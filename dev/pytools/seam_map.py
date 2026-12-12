@@ -46,7 +46,7 @@ OPENERS, CLOSERS = "([{", ")]}"
 QUALIFIERS = frozenset({"unsafe", "async", "default", "safe"})
 CONST_QUALIFIED = frozenset({"fn", "unsafe", "async", "extern"})
 TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
-TYPE_KINDS = frozenset({"struct", "enum", "union", "trait"})
+TYPE_KINDS = frozenset({"struct", "enum", "union", "trait", "type"})
 VALUE_KINDS = frozenset({"const", "static"})
 MEMBER_KINDS = frozenset({"const", "static", "type", "variant"})
 KINDS = {
@@ -244,17 +244,28 @@ class Def:
     gate: bool | None
 
 
+Targets = tuple[tuple[str | None, bool | None], ...]
+
+
+@dataclass(frozen=True)
+class Inline:
+    """One inline module around an item: its name and each `#[path]` target with its gate."""
+
+    name: str
+    targets: Targets
+
+
 @dataclass(frozen=True)
 class ModLine:
     """One `mod name;` line: the inline modules around it, its name, each `#[path]` target with its gate, and whether a build holds the line (None: unknown)."""
 
-    inline: tuple[str, ...]
+    inline: tuple[Inline, ...]
     name: str
-    targets: tuple[tuple[str | None, bool | None], ...]
+    targets: Targets
     gate: bool | None
 
 
-Site = tuple[tuple[str, ...], bool | None]
+Site = tuple[tuple[Inline, ...], bool | None]
 
 
 class Scan:
@@ -269,7 +280,7 @@ class Scan:
         self.invoked: dict[str, set[Site]] = {}
         self.passed: list[tuple[str, set[str], Site]] = []
         self.mods: list[ModLine] = []
-        self.inline: list[str] = []
+        self.inline: list[Inline] = []
         self.unread: list[str] = []
 
     def is_p(self, i: int, ch: str) -> bool:
@@ -326,7 +337,7 @@ class Scan:
     def record(self, owner: str | None, name: str, kind: str, gate: bool | None) -> None:
         """Add `name` (`Owner::name` inside an impl, trait or enum) as a `kind` in the current module unless the world drops the item."""
         if gate is not False and name != "_":
-            self.defs.append(Def(name if owner is None else f"{owner}::{name}", kind, tuple(self.inline), gate))
+            self.defs.append(Def(name if owner is None else f"{owner}::{name}", kind, tuple(m.name for m in self.inline), gate))
 
     def self_type(self, lo: int, hi: int) -> str:
         """The type an `impl` header between `lo` and `hi` is for: the last path segment after `for`, past generics, references and lifetimes."""
@@ -471,7 +482,9 @@ class Scan:
             stop = self.after_group(nxt + 1)
             body = rust_attrs.conj([gate, self.inner_gate(nxt + 2, stop - 1)])
             self.record(owner, name, "mod", body)
-            self.inline.append(name)
+            if body is not False and any(target is None for target, _ in targets):
+                self.unread.append(f"line {self.t[nxt].line}: `#[path]` of `mod {name} {{` is not one plain string")
+            self.inline.append(Inline(name, tuple(targets)))
             self.items(nxt + 2, stop - 1, None, body)
             self.inline.pop()
             return stop
@@ -694,13 +707,28 @@ class Mounts:
             self.views[name] = found
         return self.views[name]
 
+    def inline_dirs(self, path: str, home: str, inline: tuple[Inline, ...]) -> list[tuple[str, bool]]:
+        """The directories the inline modules around a `mod` line may stand for, each with whether it is certain: a `#[path]` on one replaces its name, from the file's directory at the outermost."""
+        out = [(home, True)]
+        for depth, hop in enumerate(inline):
+            nxt = []
+            for cur, sure in out:
+                base = posixpath.dirname(path) if depth == 0 else cur
+                nxt += [(posixpath.normpath(posixpath.join(base, target)), sure and gate is True) for target, gate in hop.targets if target is not None]
+                if not hop.targets or any(gate is not True for _, gate in hop.targets):
+                    nxt.append((posixpath.join(cur, hop.name), sure and not hop.targets))
+            out = nxt
+        return out
+
     def children(self, path: str, home: str, line: ModLine) -> list[tuple[str, str | None, bool]]:
         """The files the `mod` line may mount, each with the directory of its own `mod` lines (None: its own) and whether the mount is certain."""
-        here = posixpath.join(home, *line.inline)
-        base = here if line.inline else posixpath.dirname(path)
-        out = [(posixpath.normpath(posixpath.join(base, target)), None, rust_attrs.conj([line.gate, gate]) is True) for target, gate in line.targets if target is not None]
-        if not line.targets or any(gate is not True for _, gate in line.targets):
-            out += [(posixpath.join(here, f"{line.name}.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True), (posixpath.join(here, line.name, "mod.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True)]
+        out: list[tuple[str, str | None, bool]] = []
+        for here, sure in self.inline_dirs(path, home, line.inline):
+            base = here if line.inline else posixpath.dirname(path)
+            held = sure and line.gate is True
+            out += [(posixpath.normpath(posixpath.join(base, target)), None, sure and rust_attrs.conj([line.gate, gate]) is True) for target, gate in line.targets if target is not None]
+            if not line.targets or any(gate is not True for _, gate in line.targets):
+                out += [(posixpath.join(here, f"{line.name}.rs"), posixpath.join(here, line.name), held and not line.targets), (posixpath.join(here, line.name, "mod.rs"), posixpath.join(here, line.name), held and not line.targets)]
         return out
 
     def reach(self, root_file: str, world: rust_attrs.World) -> dict[str, bool]:
@@ -1007,7 +1035,8 @@ def self_test_tree() -> None:
         (root / "docs/adr/0042-x.md").write_text("")
         (root / "Cargo.toml").write_text('[package]\nname = "t"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\nmembers = ["crates/inner"]\n[features]\ndefault = ["d"]\nd = []\nother = []\n')
         (root / "src/lib.rs").write_text(
-            "pub mod engine;\n#[cfg(test)]\nmod only_test;\nmod kinds;\nmod cov;\n#[cfg(coverage)]\nmod cov_only;\nmod broken_cfg;\nmod nm;\nmod mrs;\n"
+            "pub mod engine;\n#[cfg(test)]\nmod only_test;\nmod kinds;\nmod cov;\n#[cfg(coverage)]\nmod cov_only;\nmod broken_cfg;\nmod nm;\nmod mrs;\nmod pa;\nmod pm;\n"
+            '#[path = "qd/q.rs"]\nmod qd;\n#[path = "ppr"]\nmod inlr {\n    #[path = "x.rs"]\n    mod xr;\n}\n'
             '#[cfg(feature = "other")]\nmod gated;\n#[cfg(any(test, feature = "seeded"))]\nmod seeded;\n#[cfg(feature = "d")]\nmod on;\n'
         )
         (root / "src/only_test.rs").write_text("pub struct Held;\n")
@@ -1029,6 +1058,23 @@ def self_test_tree() -> None:
         (root / "src/mrs/mod.rs").write_text('mod inner {\n    #[path = "pc.rs"]\n    mod cc;\n}\n')
         (root / "src/mrs/inner/pc.rs").write_text("pub fn mrs_right() {}\n")
         (root / "src/mrs/pc.rs").write_text("pub fn mrs_wrong() {}\n")
+        inline_paths = {
+            "src/pa.rs": '#[path = "pp"]\nmod inl_f {\n    mod xf;\n}\n#[path = "pp2"]\nmod inl_g {\n    #[path = "yg.rs"]\n    mod yg;\n}\nmod o {\n    #[path = "pp3"]\n    mod i {\n        mod zh;\n    }\n}\n'
+            '#[path = "pp4"]\nmod inl_n {\n    mod mid {\n        mod wn;\n    }\n}\n#[cfg_attr(coverage, path = "ppc")]\nmod inl_c {\n    mod xc;\n}\n',
+            "src/pm/mod.rs": '#[path = "pp"]\nmod inl_j {\n    mod xj;\n}\n',
+            "src/qd/q.rs": '#[path = "pp"]\nmod inl_k {\n    mod xk;\n}\n',
+        }
+        real_wrong = {
+            "src/pp/xf.rs": "src/pa/inl_f/xf.rs", "src/pp2/yg.rs": "src/pa/inl_g/yg.rs", "src/pa/o/pp3/zh.rs": "src/pa/o/i/zh.rs", "src/pp4/mid/wn.rs": "src/pa/inl_n/mid/wn.rs",
+            "src/pm/pp/xj.rs": "src/pm/inl_j/xj.rs", "src/qd/pp/xk.rs": "src/qd/inl_k/xk.rs", "src/ppr/x.rs": "src/inlr/x.rs",
+        }
+        for name, text in inline_paths.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        for real, wrong in real_wrong.items():
+            for name, fn in ((real, "right"), (wrong, "wrong")):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(f"pub fn {fn}() {{}}\n")
         (root / "dev").mkdir()
         (root / "dev/cursor_case.rs").write_text("pub fn cursor_case() {}\n")
         (root / "examples").mkdir()
@@ -1103,7 +1149,15 @@ def self_test_tree() -> None:
         assert held("`src/flat.rs`: `flat()`") == [], "a `#[path]` outside any inline module is relative to the file's directory"
         assert held("`src/mrs/inner/pc.rs`: `mrs_right()`") == [], "an inline module's `#[path]` in a mod.rs is relative to its directory"
         assert held("`src/mrs/pc.rs`: `mrs_wrong()`") == not_compiled("src/mrs/pc.rs", "is compiled by no crate: no `mod` line reaches it"), "the inline module's name is part of the base"
-        assert held("`src/kinds.rs`: `Alias`") == ["`src/kinds.rs` does not define `Alias`: the name is held only as type"], "a type alias is no struct, enum, union or trait"
+        assert held("`src/kinds.rs`: `Alias`") == [], "a type alias is a type"
+        assert held("`src/kinds.rs`: `Alias()`") == ["`src/kinds.rs` does not define `Alias()`: the name is held only as type"], "a type alias is no fn"
+        for name in ("src/ppc/xc.rs", "src/pa/inl_c/xc.rs"):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("pub fn gated() {}\n")
+            assert held(f"`{name}`: `gated()`") == [f"`{name}` is mounted under a cfg this scan does not read (a): a seam is defined in code a build compiles"], f"{name}: a `#[cfg_attr(.., path)]` the reader does not know leaves both directories uncertain"
+        for real, wrong in real_wrong.items():
+            assert held(f"`{real}`: `right()`") == [], f"{real}: a `#[path]` on an inline module replaces its name, from the file's directory when outermost"
+            assert held(f"`{wrong}`: `wrong()`") == not_compiled(wrong, "is compiled by no crate: no `mod` line reaches it"), f"{wrong}: the inline module's own name is not the directory"
         assert held("`src/kinds.rs`: `old()`, `Old`") == ["`src/kinds.rs` does not define `old()`: the name is held only as fn in `mod legacy`", "`src/kinds.rs` does not define `Old`: the name is held only as struct in `mod legacy`"], "an item inside an inline module is not at module level"
         assert held("`src/kinds.rs`: `Oracle`") == ["`src/kinds.rs` does not define `Oracle`: the name is held only as const"], "a const is no type"
         assert held("`src/lib.py`: `Oracle`") == ["`src/lib.py` does not define `Oracle`: the name is held only as assign"], "an assignment is no class"
