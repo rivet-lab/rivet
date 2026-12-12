@@ -3,17 +3,14 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::super::{RunSummary, progress::ChunkProgress, sink::ExportSink};
+use super::super::commit::{PartRecord, UnitId};
+use super::super::unit_driver::{ChunkDest, ChunkSpec, Fingerprint, chunk_part_kind, drive_chunk};
+use super::super::{RunSummary, progress::ChunkProgress};
 use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
-use crate::source;
+use crate::resource;
 use crate::state::StateStore;
-use crate::{format, resource};
-
-use super::math::build_chunk_query_sql;
-
-use super::ChunkOutcome;
 
 /// The label of this runner's failures, the one `summary::compact_error` and `job::classify_error_message` read.
 const RUNNER: &str = "parallel checkpoint worker";
@@ -75,7 +72,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-    let (plan_for_workers, engine) = (plan.clone(), plan.sql_engine()?);
+    let plan_for_workers = plan.clone();
     let cp_for_workers = cp.clone();
     let fmt_label = plan.format.label();
     let comp_label = plan.compression.label();
@@ -155,74 +152,23 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         }
                     };
 
-                    let chunk_query = build_chunk_query_sql(
-                        &plan_w.base_query,
-                        &cp_w.column,
-                        start,
-                        end,
-                        cp_w.by_days.is_some(),
-                        engine,
-                    );
-
-                    let mut debris: Vec<super::super::commit::PartRecord> = Vec::new();
+                    let mut debris: Vec<PartRecord> = Vec::new();
                     let result = super::attempt::run_with_retries(
                         &plan_w,
                         chunk_index,
                         tally,
                         |a| super::attempt::open_for_attempt(idle_sources, &plan_w.source, a),
-                        |thread_src| -> Result<ChunkOutcome> {
-                            let mut sink = ExportSink::new(&plan_w)?.with_row_progress(
-                                pb_w.clone(),
-                                std::sync::Arc::clone(&streamed_rows),
-                            );
-                            thread_src.export(
-                                &source::ExportRequest::wrapped(
-                                    &chunk_query,
-                                    &plan_w.base_query,
-                                    &plan_w.tuning,
-                                    &plan_w.column_overrides,
-                                )
-                                .with_catalog_hint_query(plan_w.catalog_query.as_deref()),
-                                &mut sink,
-                            )?;
-                            sink.finish_writer()?;
-                            if let Some(s) = sink.dest_schema.as_deref() {
-                                let columns = crate::state::arrow_schema_to_columns(s);
-                                let _ = shared_fingerprint
-                                    .set(crate::state::schema_fingerprint(&columns));
-                            }
-                            if sink.is_empty() {
-                                return Ok((0, Vec::new(), Default::default(), Default::default()));
-                            }
-                            let fmt = format::create_format(
-                                plan_w.format,
-                                plan_w.compression,
-                                plan_w.compression_level,
-                                None,
-                            );
-                            let base = super::chunk_part_filename(
-                                &plan_w.export_name,
-                                chunk_index,
-                                fmt.file_extension(),
-                            );
-                            let (mut recs, wrote) = super::super::commit::write_sink_parts(
-                                &**shared_destination,
-                                &mut sink,
-                                plan_w.validate.then_some(plan_w.format),
-                                |idx, count| {
-                                    super::super::commit::part_indexed_name(&base, idx, count)
-                                },
-                            );
-                            if let Err(e) = wrote {
-                                debris.append(&mut recs);
-                                return Err(e);
-                            }
-                            Ok((
-                                sink.total_rows,
-                                recs,
-                                sink.take_checksums(),
-                                sink.take_shape(),
-                            ))
+                        |thread_src| {
+                            drive_chunk(
+                                &mut **thread_src,
+                                &plan_w,
+                                &cp_w,
+                                ChunkSpec::new(chunk_index, start, end, None),
+                                ChunkDest::Shared(&**shared_destination),
+                                (&pb_w, &streamed_rows),
+                                Fingerprint::Shared(shared_fingerprint),
+                            )?
+                            .settle(&mut debris)
                         },
                         |src| idle_sources.give(src),
                     );
@@ -231,49 +177,40 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         result,
                         crate::test_hook::maybe_error_at_index("chunk_export", chunk_index),
                     ) {
-                        (Ok((_, parts, ..)), Err(e)) => {
-                            debris.extend(parts);
+                        (Ok(landed), Err(e)) => {
+                            debris.extend(landed.into_parts());
                             Err(e)
                         }
                         (result, _) => result,
                     };
                     match result {
-                        Ok((rows, parts, chunk_checksums, chunk_shape)) => {
-                            let fname_for_state: Option<String> = if parts.is_empty() {
-                                None
-                            } else {
-                                record_durable_parts(
-                                    &st,
-                                    crate::state::DurablePart {
-                                        run_id: run_id_arc.as_str(),
-                                        export_name: &plan_w.export_name,
-                                        file_name: "",
-                                        rows: 0,
-                                        bytes: 0,
-                                        format: fmt_label_w,
-                                        compression: Some(comp_label_w),
-                                        mode: mode_label_w,
-                                        cursor_high: None,
-                                    },
-                                    &parts,
-                                );
-                                let first = parts[0].file_name.clone();
-                                let unit = super::super::commit::UnitId::Chunk(chunk_index);
-                                for rec in parts {
-                                    fan_r.part(unit, rec);
-                                }
-                                fan_r.observe(chunk_shape);
-                                fan_r.contribute(unit, chunk_checksums);
-                                Some(first)
-                            };
+                        Ok(landed) => {
+                            let rows = landed.rows();
+                            let fname_for_state: Option<String> =
+                                landed.parts().first().map(|first| first.file_name.clone());
+                            record_durable_parts(
+                                &st,
+                                crate::state::DurablePart {
+                                    run_id: run_id_arc.as_str(),
+                                    export_name: &plan_w.export_name,
+                                    file_name: "",
+                                    rows: 0,
+                                    bytes: 0,
+                                    format: fmt_label_w,
+                                    compression: Some(comp_label_w),
+                                    mode: mode_label_w,
+                                    cursor_high: None,
+                                },
+                                landed.parts(),
+                            );
+                            landed.give_to_fan(fan_r, chunk_index);
                             crate::test_hook::maybe_panic_at_chunk("after_chunk_file", chunk_index);
-                            #[expect(clippy::as_conversions)]
                             fan_r.fail_on_err(
                                 &format!("chunk {chunk_index} state"),
                                 st.complete_chunk_task(
                                     run_id_arc.as_str(),
                                     chunk_index,
-                                    rows as i64,
+                                    rows,
                                     fname_for_state.as_deref(),
                                 ),
                             );
@@ -301,7 +238,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                                     },
                                     &debris,
                                 );
-                                let unit = super::super::commit::UnitId::Chunk(chunk_index);
+                                let unit = UnitId::Chunk(chunk_index);
                                 for rec in debris.drain(..) {
                                     fan_r.part(unit, rec);
                                 }
@@ -328,7 +265,9 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
         summary.schema_fingerprint = Some(fp);
     }
 
-    let failures = fan.drain(plan, summary, None, Some(governor), super::chunk_part_kind);
+    let failures = fan.drain(plan, summary, None, Some(governor), |_, unit| {
+        chunk_part_kind(unit)
+    });
     pb_cp.finish(summary.total_rows);
 
     let (pending, tasks, failures) =

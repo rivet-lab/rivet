@@ -497,13 +497,17 @@ pub(super) fn source_type(source_url: &str) -> Result<&'static str> {
 
 /// Refuse a forced `--mode` the source cannot run, in the config loader's own words.
 fn refuse_unsupported_forced_mode(source_url: &str, mode: Option<&str>) -> Result<()> {
-    match (source_type_of(source_url), mode) {
-        (Ok(st), Some(m)) if !st.is_sql() && !matches!(m, "full" | "cdc") => crate::rivet_bail!(
+    let refusal = match (source_type_of(source_url), mode) {
+        (Ok(st), Some(label)) => st.mode_label_refusal(label),
+        _ => None,
+    };
+    match refusal {
+        Some(why) => crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "init: --mode {m}: {}",
-            crate::config::non_sql_mode_refusal(st, m)
+            "init: --mode {}: {why}",
+            mode.unwrap_or_default()
         ),
-        _ => Ok(()),
+        None => Ok(()),
     }
 }
 
@@ -3949,7 +3953,7 @@ mod tests {
 
     #[test]
     fn a_forced_mode_mongo_cannot_run_is_refused_in_the_loaders_words() {
-        for m in ["incremental", "chunked", "time_window"] {
+        for m in ["incremental", "chunked", "time_window", "bogus"] {
             let err = super::refuse_unsupported_forced_mode("mongodb://h/db", Some(m))
                 .unwrap_err()
                 .to_string();

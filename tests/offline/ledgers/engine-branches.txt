@@ -141,7 +141,6 @@ src/plan/build.rs::keyset_key_remedy: wildcard SourceType	2026-12-08 engine deci
 src/plan/build.rs::keyset_key_types: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/build.rs::keyset_key_types: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/build.rs::refuse_mysql_uuid_keyset_key: compare SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/plan/build.rs::resolve_chunked_strategy: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/contract.rs::time_window_query: arm SqlEngine::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/contract.rs::time_window_query: arm SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/contract.rs::time_window_query: arm SqlEngine::Postgres|SqlEngine::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

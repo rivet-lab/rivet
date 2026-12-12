@@ -61,7 +61,7 @@ impl<'a> ContentCheck<'a> {
             if present.get(base).copied() != u64::try_from(f.bytes).ok() {
                 continue;
             }
-            let Some(task) = super::chunk_index_of(&f.file_name)
+            let Some(task) = crate::pipeline::commit::chunk_index_of(&f.file_name)
                 .and_then(|i| i.parse::<i64>().ok())
                 .and_then(|i| tasks.iter().find(|t| t.chunk_index == i))
             else {
