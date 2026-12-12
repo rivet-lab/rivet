@@ -101,63 +101,179 @@ pub(super) trait StateRow {
     fn i64(&self, i: usize) -> i64;
     fn opt_i64(&self, i: usize) -> Option<i64>;
     fn opt_bool(&self, i: usize) -> Option<bool>;
+    fn bool(&self, i: usize) -> bool;
 }
 
-impl StateRow for rusqlite::Row<'_> {
+/// The first column a state row could not give, kept so the statement fails with it and the placeholder returned meanwhile never leaves the mapper.
+#[derive(Default)]
+struct Unread(std::cell::RefCell<Option<String>>);
+
+impl Unread {
+    fn note(&self, why: impl std::fmt::Display) {
+        self.0.borrow_mut().get_or_insert_with(|| why.to_string());
+    }
+
+    /// The statement's coded error when a column was unreadable.
+    fn finish(self) -> Result<()> {
+        match self.0.into_inner() {
+            None => Ok(()),
+            Some(why) => Err(crate::error::coded(
+                crate::error::codes::INTERNAL_STATE_INVARIANT,
+                format!("a state row cannot be read: {why}"),
+            )),
+        }
+    }
+}
+
+/// A SQLite state row read through [`Unread`].
+struct SqliteRow<'r, 's> {
+    row: &'r rusqlite::Row<'s>,
+    unread: Unread,
+}
+
+impl<'r, 's> SqliteRow<'r, 's> {
+    fn new(row: &'r rusqlite::Row<'s>) -> Self {
+        Self {
+            row,
+            unread: Unread::default(),
+        }
+    }
+
+    /// Column `i` as `T`, or `T`'s empty value after noting why it could not be read.
+    fn read<T: rusqlite::types::FromSql + Default>(&self, i: usize) -> T {
+        self.row.get(i).unwrap_or_else(|e| {
+            self.unread.note(e);
+            T::default()
+        })
+    }
+}
+
+impl StateRow for SqliteRow<'_, '_> {
     fn text(&self, i: usize) -> String {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_text(&self, i: usize) -> Option<String> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn i64(&self, i: usize) -> i64 {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_i64(&self, i: usize) -> Option<i64> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
     }
     fn opt_bool(&self, i: usize) -> Option<bool> {
-        #[expect(clippy::unwrap_used)]
-        self.get(i).unwrap()
+        self.read(i)
+    }
+    fn bool(&self, i: usize) -> bool {
+        self.read(i)
     }
 }
 
-impl StateRow for postgres::Row {
+/// Typed cell reads of one Postgres row.
+pub(super) trait PgCells {
+    /// The name and type of column `i`, if the row has it.
+    fn column(&self, i: usize) -> Option<(String, postgres::types::Type)>;
+    /// Cell `i` as `T`, or why it cannot be one.
+    fn cell<T: for<'a> postgres::types::FromSql<'a>>(
+        &self,
+        i: usize,
+    ) -> std::result::Result<T, String>;
+}
+
+impl PgCells for postgres::Row {
+    fn column(&self, i: usize) -> Option<(String, postgres::types::Type)> {
+        self.columns()
+            .get(i)
+            .map(|c| (c.name().to_string(), c.type_().clone()))
+    }
+    fn cell<T: for<'a> postgres::types::FromSql<'a>>(
+        &self,
+        i: usize,
+    ) -> std::result::Result<T, String> {
+        self.try_get(i).map_err(|e| super::pg_detail(&e))
+    }
+}
+
+/// A Postgres state row read through [`Unread`], so a corrupt row fails as a SQLite one does.
+struct PgRow<'r, C: PgCells> {
+    cells: &'r C,
+    unread: Unread,
+}
+
+impl<'r, C: PgCells> PgRow<'r, C> {
+    fn new(cells: &'r C) -> Self {
+        Self {
+            cells,
+            unread: Unread::default(),
+        }
+    }
+
+    /// The name of column `i`, or its index when the row has no such column.
+    fn label(&self, i: usize) -> String {
+        self.cells
+            .column(i)
+            .map_or_else(|| i.to_string(), |(name, _)| name)
+    }
+
+    /// Cell `i` as `T`, or `T`'s empty value after noting why it could not be read.
+    fn read<T: for<'a> postgres::types::FromSql<'a> + Default>(&self, i: usize) -> T {
+        self.cells.cell(i).unwrap_or_else(|e| {
+            self.unread.note(format!("column {}: {e}", self.label(i)));
+            T::default()
+        })
+    }
+
+    /// Integer column `i` of any width (INT2/INT4/INT8) as i64, `None` for NULL or after noting why it is not one.
+    fn int(&self, i: usize) -> Option<i64> {
+        use postgres::types::Type;
+        let Some((name, ty)) = self.cells.column(i) else {
+            self.unread.note(format!("column {i} does not exist"));
+            return None;
+        };
+        match ty {
+            Type::INT2 => self.read::<Option<i16>>(i).map(i64::from),
+            Type::INT4 => self.read::<Option<i32>>(i).map(i64::from),
+            Type::INT8 => self.read(i),
+            other => {
+                self.unread.note(format!(
+                    "column {name} is {other}, not an integer (INT2/INT4/INT8)"
+                ));
+                None
+            }
+        }
+    }
+}
+
+impl<C: PgCells> StateRow for PgRow<'_, C> {
     fn text(&self, i: usize) -> String {
-        self.get(i)
+        self.read(i)
     }
     fn opt_text(&self, i: usize) -> Option<String> {
-        self.get(i)
+        self.read(i)
     }
     fn i64(&self, i: usize) -> i64 {
-        pg_int(self, i)
-            .unwrap_or_else(|| panic!("state column {} is NULL", self.columns()[i].name()))
+        self.int(i).unwrap_or_else(|| {
+            self.unread
+                .note(format!("column {} is NULL", self.label(i)));
+            0
+        })
     }
     fn opt_i64(&self, i: usize) -> Option<i64> {
-        pg_int(self, i)
+        self.int(i)
     }
     fn opt_bool(&self, i: usize) -> Option<bool> {
-        self.get(i)
+        self.read(i)
+    }
+    fn bool(&self, i: usize) -> bool {
+        self.read(i)
     }
 }
 
-/// Read Postgres column `i` of any integer width (INT2/INT4/INT8) as i64.
-fn pg_int(row: &postgres::Row, i: usize) -> Option<i64> {
-    use postgres::types::Type;
-    let col = &row.columns()[i];
-    match *col.type_() {
-        Type::INT2 => row.get::<_, Option<i16>>(i).map(i64::from),
-        Type::INT4 => row.get::<_, Option<i32>>(i).map(i64::from),
-        Type::INT8 => row.get(i),
-        ref other => panic!(
-            "state column {} is {other}, not an integer (INT2/INT4/INT8)",
-            col.name()
-        ),
-    }
+/// Map one Postgres row, failing with the coded error of the first column it could not read.
+pub(super) fn pg_mapped<C: PgCells, T>(cells: &C, map: &impl Fn(&dyn StateRow) -> T) -> Result<T> {
+    let row = PgRow::new(cells);
+    let mapped = map(&row);
+    row.unread.finish().map(|()| mapped)
 }
 
 impl StateStore {
@@ -172,15 +288,18 @@ impl StateStore {
             StateConn::Sqlite(c) => {
                 let mut stmt = c.prepare(sql)?;
                 let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
-                    Ok(map(row))
+                    let row = SqliteRow::new(row);
+                    let mapped = map(&row);
+                    Ok(row.unread.finish().map(|()| mapped))
                 })?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(Into::into)
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .collect()
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
                 let rows = c.query(&pg_sql(sql), &pg_params(params))?;
-                Ok(rows.iter().map(|row| map(row)).collect())
+                rows.iter().map(|row| pg_mapped(row, &map)).collect()
             }
         }
     }
@@ -276,9 +395,101 @@ impl Drop for OpenTx<'_> {
     }
 }
 
+/// One Postgres row as the wire holds it: a name, a type and the cell bytes (`None` is NULL).
+#[cfg(test)]
+pub(super) struct WireRow(pub(super) Vec<(&'static str, postgres::types::Type, Option<Vec<u8>>)>);
+
+#[cfg(test)]
+impl PgCells for WireRow {
+    fn column(&self, i: usize) -> Option<(String, postgres::types::Type)> {
+        self.0.get(i).map(|(n, t, _)| ((*n).to_string(), t.clone()))
+    }
+    fn cell<T: for<'a> postgres::types::FromSql<'a>>(
+        &self,
+        i: usize,
+    ) -> std::result::Result<T, String> {
+        let (_, ty, raw) = self.0.get(i).ok_or("no such column")?;
+        if !T::accepts(ty) {
+            return Err(format!(
+                "cannot convert between the Rust type `{}` and the Postgres type `{ty}`",
+                std::any::type_name::<T>()
+            ));
+        }
+        match raw {
+            Some(b) => T::from_sql(ty, b),
+            None => T::from_sql_null(ty),
+        }
+        .map_err(|e| super::pg_detail(e.as_ref()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SQLite state column the mapper cannot read fails the statement with the coded state invariant, and no mapped row leaves `query`.
+    #[test]
+    fn a_state_column_that_cannot_be_read_fails_the_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = StateStore::open_at_path(&dir.path().join("state.db")).unwrap();
+        let null_text = s.query("SELECT NULL", &[], |r| r.text(0)).unwrap_err();
+        crate::error::assert_coded(&null_text, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{null_text:#}").contains("column"),
+            "a NULL where text was expected must name the column: {null_text:#}"
+        );
+        let text_int = s.query("SELECT 'x'", &[], |r| r.i64(0)).unwrap_err();
+        crate::error::assert_coded(&text_int, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(format!("{text_int:#}").contains("Invalid column type"));
+        let read = s
+            .query("SELECT 'x', 7, NULL", &[], |r| {
+                (r.text(0), r.i64(1), r.opt_text(2))
+            })
+            .unwrap();
+        assert_eq!(read, vec![("x".to_string(), 7, None)]);
+    }
+
+    /// A Postgres state column the mapper cannot read fails the statement with the same coded state invariant as SQLite, never a panic.
+    #[test]
+    fn a_postgres_state_column_that_cannot_be_read_fails_the_statement_with_the_same_code() {
+        use postgres::types::Type;
+        let text = |v: &str| Some(v.as_bytes().to_vec());
+        let int8 = |v: i64| Some(v.to_be_bytes().to_vec());
+        let int4 = |v: i32| Some(v.to_be_bytes().to_vec());
+
+        let good = WireRow(vec![
+            ("a", Type::TEXT, text("x")),
+            ("b", Type::INT4, int4(7)),
+            ("c", Type::INT8, int8(9)),
+            ("d", Type::TEXT, None),
+        ]);
+        let read = pg_mapped(&good, &|r| (r.text(0), r.i64(1), r.i64(2), r.opt_text(3))).unwrap();
+        assert_eq!(read, ("x".to_string(), 7, 9, None));
+
+        let null_text = WireRow(vec![("a", Type::TEXT, None)]);
+        let null_int = WireRow(vec![("n", Type::INT8, None)]);
+        let text_as_int = WireRow(vec![("t", Type::TEXT, text("x"))]);
+        let past_the_end = WireRow(vec![]);
+        let int_as_text = WireRow(vec![("n", Type::INT8, int8(1))]);
+        let refused: [anyhow::Error; 6] = [
+            pg_mapped(&null_text, &|r| r.text(0)).unwrap_err(),
+            pg_mapped(&null_int, &|r| r.i64(0)).unwrap_err(),
+            pg_mapped(&text_as_int, &|r| r.i64(0)).unwrap_err(),
+            pg_mapped(&text_as_int, &|r| r.opt_i64(0)).unwrap_err(),
+            pg_mapped(&past_the_end, &|r| r.opt_i64(0)).unwrap_err(),
+            pg_mapped(&int_as_text, &|r| r.text(0)).unwrap_err(),
+        ];
+        for err in &refused {
+            crate::error::assert_coded(err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        }
+        assert!(format!("{:#}", refused[1]).contains("NULL"));
+        assert!(format!("{:#}", refused[2]).contains("not an integer"));
+        assert!(
+            format!("{:#}", refused[5]).contains("column n: cannot convert between the Rust type"),
+            "the refusal names the column and the type mismatch: {:#}",
+            refused[5]
+        );
+    }
 
     /// A unit of work that reads before it writes holds the write lock from its start.
     #[test]
@@ -354,24 +565,49 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let r: &dyn StateRow = &row;
-        assert_eq!((r.i64(0), r.i64(1), r.i64(2)), (-7, 70000, 5_000_000_000));
-        assert_eq!((r.opt_i64(1), r.opt_i64(3)), (Some(70000), None));
-        let msg = |f: &dyn Fn()| {
-            let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
-            e.downcast_ref::<String>().cloned().unwrap_or_default()
-        };
-        assert_eq!(
-            msg(&|| {
-                r.i64(3);
-            }),
-            "state column d is NULL"
+        let read = pg_mapped(&row, &|r| {
+            (r.i64(0), r.i64(1), r.i64(2), r.opt_i64(1), r.opt_i64(3))
+        })
+        .unwrap();
+        assert_eq!(read, (-7, 70000, 5_000_000_000, Some(70000), None));
+        let null_int = pg_mapped(&row, &|r| r.i64(3)).unwrap_err();
+        crate::error::assert_coded(&null_int, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(format!("{null_int:#}").contains("column d is NULL"));
+        let text = pg_mapped(&row, &|r| r.opt_i64(4)).unwrap_err();
+        crate::error::assert_coded(&text, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(format!("{text:#}").contains("column e is text, not an integer (INT2/INT4/INT8)"));
+        let mismatch = pg_mapped(&row, &|r| r.text(0)).unwrap_err();
+        crate::error::assert_coded(&mismatch, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{mismatch:#}")
+                .contains("error deserializing column 0: cannot convert between"),
+            "the live driver's refusal keeps the type mismatch, not only the column index: {mismatch:#}"
         );
-        assert_eq!(
-            msg(&|| {
-                r.opt_i64(4);
-            }),
-            "state column e is text, not an integer (INT2/INT4/INT8)"
+    }
+
+    /// A `state_lease` table whose key column is not text stops the lease read with the coded state invariant, never a panic.
+    #[test]
+    fn pg_a_state_lease_table_of_the_wrong_column_type_stops_with_the_state_invariant() {
+        let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+        };
+        if !url.starts_with("postgres") {
+            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+        }
+        let mut client = crate::state::connect_pg(&url).expect("connect pg state");
+        client
+            .batch_execute(
+                "CREATE TEMP TABLE state_lease (lease_key INT NOT NULL, holder TEXT NOT NULL, \
+                 expires_at TIMESTAMPTZ NOT NULL); \
+                 INSERT INTO state_lease VALUES (7, 'pid 1 on elsewhere', now() + INTERVAL '1 hour')",
+            )
+            .unwrap();
+        let err = crate::state::load_lease::pg_lease_held(&mut client, |e| anyhow::anyhow!("{e}"))
+            .unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
+        assert!(
+            format!("{err:#}").contains("error deserializing column 0: cannot convert between"),
+            "{err:#}"
         );
     }
 

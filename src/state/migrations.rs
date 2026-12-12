@@ -1048,6 +1048,11 @@ fn leases_unreadable(at: &str, e: &dyn std::fmt::Display) -> anyhow::Error {
     )
 }
 
+/// [`leases_unreadable`] for a failed read of the PostgreSQL state's leases.
+fn pg_leases_unreadable(e: &postgres::Error) -> anyhow::Error {
+    leases_unreadable("the PostgreSQL state", &super::pg_detail(e))
+}
+
 /// The table names a ladder's `CREATE TABLE` statements define (`IF NOT EXISTS` stripped).
 fn created_table_names(sql: &str) -> std::collections::BTreeSet<String> {
     let lower = sql.to_lowercase();
@@ -1443,8 +1448,7 @@ pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
     }
     if needs_copy(unlocked) {
         wait_while_a_lease_is_held(std::time::Duration::from_secs(super::lock_wait_s()), || {
-            super::load_lease::pg_lease_held(client)
-                .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))
+            super::load_lease::pg_lease_held(client, pg_leases_unreadable)
         })?;
     }
     let mut tx = client.transaction().map_err(|e| {
@@ -1495,8 +1499,7 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
         .get(0);
 
     if needs_copy(current) {
-        let held = super::load_lease::pg_lease_held(client)
-            .map_err(|e| leases_unreadable("the PostgreSQL state", &super::pg_detail(&e)))?;
+        let held = super::load_lease::pg_lease_held(client, pg_leases_unreadable)?;
         refuse_beside_a_live_lease(current, held)?;
         seeded!(
             "migration-without-a-way-back",
@@ -3199,7 +3202,7 @@ mod tests {
             .unwrap();
         let mut tx = client.transaction().unwrap();
         assert_eq!(
-            super::super::load_lease::pg_lease_held(&mut tx).unwrap(),
+            super::super::load_lease::pg_lease_held(&mut tx, pg_leases_unreadable).unwrap(),
             None,
             "an expired row and a dead holder on this host are not live"
         );

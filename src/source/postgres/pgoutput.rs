@@ -84,14 +84,19 @@ impl<'a> Reader<'a> {
     fn new(b: &'a [u8]) -> Self {
         Self { b, i: 0 }
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.i + n > self.b.len() {
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+    fn truncated(&self, n: usize) -> anyhow::Error {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+            format!(
                 "pgoutput: message truncated — wanted {n} byte(s) at offset {}, have {}",
                 self.i,
                 self.b.len()
-            );
+            ),
+        )
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if self.i + n > self.b.len() {
+            return Err(self.truncated(n));
         }
         let s = &self.b[self.i..self.i + n];
         self.i += n;
@@ -100,21 +105,24 @@ impl<'a> Reader<'a> {
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let Some(out) = self.b.get(self.i..).and_then(<[u8]>::first_chunk::<N>) else {
+            return Err(self.truncated(N));
+        };
+        self.i += N;
+        Ok(*out)
+    }
     fn u16(&mut self) -> Result<u16> {
-        #[expect(clippy::expect_used)]
-        Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
+        self.array().map(u16::from_be_bytes)
     }
     fn u32(&mut self) -> Result<u32> {
-        #[expect(clippy::expect_used)]
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        self.array().map(u32::from_be_bytes)
     }
     fn i32(&mut self) -> Result<i32> {
-        #[expect(clippy::expect_used)]
-        Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+        self.array().map(i32::from_be_bytes)
     }
     fn u64(&mut self) -> Result<u64> {
-        #[expect(clippy::expect_used)]
-        Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
+        self.array().map(u64::from_be_bytes)
     }
     /// A NUL-terminated string.
     fn cstr(&mut self) -> Result<String> {
@@ -337,12 +345,9 @@ pub(crate) fn value_from_binary(
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
         }
         1114 => V::DateTime(de::<chrono::NaiveDateTime>(&ty, raw, "timestamp")?),
-        #[expect(clippy::expect_used)]
-        1082 => V::DateTime(
-            de::<chrono::NaiveDate>(&ty, raw, "date")?
-                .and_hms_opt(0, 0, 0)
-                .expect("midnight is a valid time"),
-        ),
+        1082 => {
+            V::DateTime(de::<chrono::NaiveDate>(&ty, raw, "date")?.and_time(chrono::NaiveTime::MIN))
+        }
         2950 => V::Bytes(de::<uuid::Uuid>(&ty, raw, "uuid")?.as_bytes().to_vec()),
         17 => V::Bytes(de::<Vec<u8>>(&ty, raw, "bytea")?),
         114 | 3802 => V::Bytes(
