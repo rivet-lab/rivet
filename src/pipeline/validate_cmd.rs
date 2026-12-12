@@ -860,8 +860,7 @@ mod tests {
 
     fn success_manifest(parts: Vec<ManifestPart>) -> RunManifest {
         let row_count: i64 = parts.iter().map(|p| p.rows).sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = parts.len() as u32;
+        let part_count = u32::try_from(parts.len()).unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -1299,12 +1298,11 @@ mod tests {
         let part_body: &[u8] = b"AAAA";
         std::fs::write(prefix.join("part-000001.parquet"), part_body).unwrap();
 
-        #[expect(clippy::as_conversions)]
         let mut m = success_manifest(vec![ManifestPart {
             part_id: 1,
             path: "part-000001.parquet".into(),
             rows: 1,
-            size_bytes: part_body.len() as u64,
+            size_bytes: u64::try_from(part_body.len()).unwrap(),
             content_fingerprint: "xxh3:1111111111111111".into(),
             content_md5: String::new(),
             status: PartStatus::Committed,
@@ -1638,8 +1636,7 @@ mod tests {
 
     /// Land two parts under `prefix`: `id` 1..=5 with no NULL, `v` non-NULL twice, and one `v` cell recorded as written NULL.
     fn stage_readable_delivery(prefix: &Path) {
-        use arrow::array::{ArrayRef, Int64Array};
-        use std::sync::Arc;
+        use arrow::array::Int64Array;
 
         std::fs::create_dir_all(prefix).unwrap();
         let rows: [(Vec<i64>, Vec<Option<i64>>); 2] = [
@@ -1649,14 +1646,17 @@ mod tests {
         let mut parts = Vec::new();
         for (i, (ids, values)) in rows.into_iter().enumerate() {
             let path = format!("part-{i}.parquet");
-            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter_with_nullable([
                 (
                     "id",
-                    Arc::new(Int64Array::from(ids.clone())) as ArrayRef,
+                    crate::test_arrow::array_ref(Int64Array::from(ids.clone())),
                     false,
                 ),
-                ("v", Arc::new(Int64Array::from(values)) as ArrayRef, true),
+                (
+                    "v",
+                    crate::test_arrow::array_ref(Int64Array::from(values)),
+                    true,
+                ),
             ])
             .unwrap();
             let file = std::fs::File::create(prefix.join(&path)).unwrap();
@@ -1664,12 +1664,11 @@ mod tests {
                 parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None).unwrap();
             writer.write(&batch).unwrap();
             writer.close().unwrap();
-            #[expect(clippy::as_conversions)]
             parts.push(ManifestPart {
-                part_id: i as u32,
+                part_id: u32::try_from(i).unwrap(),
                 size_bytes: std::fs::metadata(prefix.join(&path)).unwrap().len(),
                 path,
-                rows: ids.len() as i64,
+                rows: i64::try_from(ids.len()).unwrap(),
                 content_fingerprint: String::new(),
                 content_md5: String::new(),
                 status: PartStatus::Committed,
@@ -1743,13 +1742,16 @@ mod tests {
                     continue;
                 }
                 assert!(!v.passed, "{v:?}");
-                #[expect(clippy::wildcard_enum_match_arm)]
                 let details: Vec<&str> = v
                     .failures
                     .iter()
-                    .map(|f| match f {
-                        VFailure::SourceReadbackMismatch { detail } => detail.as_str(),
-                        other => panic!("unexpected failure {other:?}"),
+                    .map(|f| {
+                        let other = f;
+                        if let VFailure::SourceReadbackMismatch { detail } = other {
+                            detail.as_str()
+                        } else {
+                            panic!("unexpected failure {other:?}")
+                        }
                     })
                     .collect();
                 assert_eq!(

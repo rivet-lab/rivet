@@ -175,8 +175,7 @@ mod tests {
 
     #[test]
     fn zero_and_past_i64_are_refused_by_the_knobs_own_code() {
-        #[expect(clippy::as_conversions)]
-        let past = i64::MAX as usize + 1;
+        let past = usize::try_from(i64::MAX).unwrap() + 1;
         for (knob, zero) in [
             (Knob::CHUNK_SIZE, "RIVET_CONFIG_MODE_SETTING_INVALID"),
             (Knob::CHUNK_COUNT, "RIVET_CONFIG_CHUNK_COUNT_INVALID"),
@@ -190,8 +189,7 @@ mod tests {
                     "RIVET_CONFIG_VALUE_OUT_OF_RANGE"
                 );
             }
-            #[expect(clippy::as_conversions)]
-            for ok in [1, 3, DEFAULT_COUNT, i64::MAX as usize] {
+            for ok in [1, 3, DEFAULT_COUNT, usize::try_from(i64::MAX).unwrap()] {
                 assert!(knob.validate_export("e", ok).is_ok(), "{ok}");
             }
         }

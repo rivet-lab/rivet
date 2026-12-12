@@ -31,7 +31,6 @@ fn seek_range(
     let mut c = pool.get_conn().expect("conn");
     let mut cursor = lo;
     let mut n: u64 = 0;
-    #[expect(clippy::as_conversions)]
     loop {
         let where_clause = match (cursor, hi) {
             (Some(l), Some(h)) => format!("WHERE {key} > {l} AND {key} <= {h}"),
@@ -46,17 +45,15 @@ fn seek_range(
         if rows.is_empty() {
             break;
         }
-        n += rows.len() as u64;
+        n += u64::try_from(rows.len()).unwrap();
         cursor = Some(rows.last().unwrap().0);
-        #[expect(clippy::as_conversions)]
-        if (rows.len() as u64) < page {
+        if u64::try_from(rows.len()).unwrap() < page {
             break;
         }
     }
     n
 }
 
-#[expect(clippy::as_conversions)]
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let url = a
@@ -81,8 +78,7 @@ fn main() {
     // scan — that trade-off is exactly what this probe measures.)
     let mut bounds: Vec<i64> = Vec::new();
     for i in 1..parts {
-        #[expect(clippy::as_conversions)]
-        let off = total * (i as u64) / (parts as u64);
+        let off = total * u64::try_from(i).unwrap() / u64::try_from(parts).unwrap();
         let b: i64 = c
             .query_first::<i64, _>(format!(
                 "SELECT {key} FROM {table} ORDER BY {key} LIMIT 1 OFFSET {off}"
@@ -120,9 +116,8 @@ fn main() {
 
     let max_w = *counts.iter().max().unwrap_or(&0);
     let min_w = *counts.iter().filter(|&&c| c > 0).min().unwrap_or(&0);
-    #[expect(clippy::as_conversions)]
     let skew = if min_w > 0 {
-        max_w as f64 / min_w as f64
+        f64::from(u32::try_from(max_w).unwrap()) / f64::from(u32::try_from(min_w).unwrap())
     } else {
         f64::INFINITY
     };
@@ -133,7 +128,7 @@ fn main() {
     println!("SEQUENTIAL: {seq_rows} rows in {seq_ms} ms");
     println!(
         "PARALLEL:   {par_rows} rows in {par_ms} ms   => speedup {:.2}x",
-        seq_ms as f64 / par_ms as f64
+        f64::from(u32::try_from(seq_ms).unwrap()) / f64::from(u32::try_from(par_ms).unwrap())
     );
     assert_eq!(
         seq_rows, par_rows,

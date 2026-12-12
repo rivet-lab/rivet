@@ -45,8 +45,7 @@ fn command_of(message: &[u8]) -> Option<Document> {
 fn read_message(from: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = [0u8; 4];
     from.read_exact(&mut head).ok()?;
-    #[expect(clippy::as_conversions)]
-    let len = i32::from_le_bytes(head) as usize;
+    let len = usize::try_from(i32::from_le_bytes(head)).unwrap();
     let mut message = head.to_vec();
     message.resize(len, 0);
     from.read_exact(&mut message[4..]).ok()?;

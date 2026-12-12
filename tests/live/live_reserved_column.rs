@@ -11,11 +11,12 @@ fn reserved_column_is_refused(e: SqlEngine, kind: WarehouseKind, column: &str) {
     let Some(mut w) = Warehouse::of(kind, "rsv") else {
         return;
     };
-    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     let (ty, flags) = match e {
         SqlEngine::Pg => ("BOOLEAN", ["false", "true"]),
         SqlEngine::Mysql => ("BOOLEAN", ["0", "1"]),
-        _ => ("BIT", ["0", "1"]),
+        SqlEngine::Mssql => ("BIT", ["0", "1"]),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("BIT", ["0", "1"]),
     };
     let (table, _guard) = e.create(
         "rsv",
@@ -82,11 +83,12 @@ fn reserved_column_is_refused_by_compact(e: SqlEngine, kind: WarehouseKind, colu
     let rig = reserved_rig(&w, e, &table, true);
     rig.run_ok();
     w.load(&rig);
-    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     let (add, ty, flag) = match e {
         SqlEngine::Pg => ("ADD COLUMN", "BOOLEAN", "true"),
         SqlEngine::Mysql => ("ADD COLUMN", "BOOLEAN", "1"),
-        _ => ("ADD", "BIT", "1"),
+        SqlEngine::Mssql => ("ADD", "BIT", "1"),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => ("ADD", "BIT", "1"),
     };
     e.exec(&format!("ALTER TABLE {table} {add} {column} {ty}"));
     e.exec(&format!(

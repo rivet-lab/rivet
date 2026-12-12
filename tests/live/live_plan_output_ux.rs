@@ -177,16 +177,17 @@ fn plan_artifact_row_estimate_matches_the_real_table() {
     // Fixture liveness: a plan that computed nothing at all would also have no
     // chunks, and then the estimate assertion below would be grading absence
     // against absence.
-    #[expect(clippy::as_conversions)]
-    let chunks = doc["computed"]["chunk_count"]
-        .as_u64()
-        .or_else(|| {
-            #[expect(clippy::as_conversions)]
-            doc["computed"]["chunk_ranges"]
-                .as_array()
-                .map(|c| c.len() as u64)
-        })
-        .unwrap_or(0) as usize;
+    let chunks = usize::try_from(
+        doc["computed"]["chunk_count"]
+            .as_u64()
+            .or_else(|| {
+                doc["computed"]["chunk_ranges"]
+                    .as_array()
+                    .map(|c| u64::try_from(c.len()).unwrap())
+            })
+            .unwrap_or(0),
+    )
+    .unwrap();
     assert!(
         chunks >= 4,
         "fixture went inert: a {ROWS}-row table at chunk_size 1000 must plan several \

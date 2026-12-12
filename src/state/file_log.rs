@@ -233,13 +233,12 @@ mod tests {
     fn recording_a_durable_part_projects_the_run_aggregate_from_the_parts() {
         let s = StateStore::open_in_memory().expect("in-memory state");
         for (i, rows) in [(0, 10i64), (1, 25), (2, 7)] {
-            #[expect(clippy::as_conversions)]
             s.record_durable_part(DurablePart {
                 run_id: "r1",
                 export_name: "orders",
                 file_name: &format!("orders_{i}.parquet"),
                 rows,
-                bytes: 100 * (i + 1) as i64,
+                bytes: 100 * i64::from(i + 1),
                 format: "parquet",
                 compression: Some("zstd"),
                 mode: "chunked",

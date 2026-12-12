@@ -177,11 +177,10 @@ mod tests {
 
     #[test]
     fn expected_chunk_count_matches_generated_len() {
-        #[expect(clippy::as_conversions)]
         for (min, max, cs) in [(0, 100, 25), (1, 100, 25), (42, 42, 100), (10, 20, 10_000)] {
             assert_eq!(
-                expected_chunk_count(min, max, cs as u128),
-                generate_chunks(min, max, cs).len() as u128,
+                expected_chunk_count(min, max, u128::try_from(cs).unwrap()),
+                u128::try_from(generate_chunks(min, max, cs).len()).unwrap(),
                 "span {min}..={max} / {cs}"
             );
         }
@@ -200,8 +199,7 @@ mod tests {
             "names an escape hatch: {msg}"
         );
         crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_SPARSE", 1);
-        #[expect(clippy::as_conversions)]
-        let just_over = (MAX_CHUNK_WINDOWS as i64).saturating_mul(2);
+        let just_over = i64::try_from(MAX_CHUNK_WINDOWS).unwrap().saturating_mul(2);
         assert!(generate_chunks_checked(0, just_over, 1).is_err());
     }
 

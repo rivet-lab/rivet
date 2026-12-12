@@ -372,8 +372,9 @@ fn clickhouse_relation(sql: &str) -> String {
     let q: String = format!("{sql} FORMAT Parquet")
         .bytes()
         .map(|b| match b {
-            #[expect(clippy::as_conversions)]
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(b).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect();
@@ -594,10 +595,13 @@ fn delivered(schema: &arrow::datatypes::Schema, col: &str) -> String {
     };
     let md = f.metadata();
     if let Some(form) = md.get("rivet.text_form") {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        return match f.data_type() {
-            arrow::datatypes::DataType::Utf8 => form.clone(),
-            other => format!("{form} on {other}"),
+        return {
+            let other = f.data_type();
+            if let arrow::datatypes::DataType::Utf8 = other {
+                form.clone()
+            } else {
+                format!("{form} on {other}")
+            }
         };
     }
     if let Some(ext) = md.get("ARROW:extension:name") {
@@ -638,27 +642,26 @@ fn duck_narrows(schema: &arrow::datatypes::Schema, col: &str) -> bool {
 fn ns_text(a: &dyn arrow::array::Array, r: usize) -> Option<String> {
     use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Time64NanosecondType, TimeUnit, TimestampNanosecondType};
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match a.data_type() {
-        DataType::Time64(TimeUnit::Nanosecond) => {
+    {
+        let matched = a.data_type();
+        if let DataType::Time64(TimeUnit::Nanosecond) = matched {
             let v = a.as_primitive::<Time64NanosecondType>().value(r);
-            #[expect(clippy::as_conversions)]
             let t = chrono::NaiveTime::from_num_seconds_from_midnight_opt(
-                (v / 1_000_000_000) as u32,
-                (v % 1_000_000_000) as u32,
+                u32::try_from(v / 1_000_000_000).unwrap(),
+                u32::try_from(v % 1_000_000_000).unwrap(),
             )
             .expect("time of day");
             Some(t.format("%H:%M:%S%.9f").to_string())
-        }
-        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => {
+        } else if let DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) = matched {
             let v = a.as_primitive::<TimestampNanosecondType>().value(r);
             Some(
                 chrono::DateTime::from_timestamp_nanos(v)
                     .format("%Y-%m-%d %H:%M:%S%.9f+00")
                     .to_string(),
             )
+        } else {
+            None
         }
-        _ => None,
     }
 }
 
@@ -833,10 +836,8 @@ fn seed(lg: &Ledger, st: &Stand) -> i64 {
         st.engine
     );
     let (cols, t) = (columns(&lg.rows), &st.table);
-    #[expect(clippy::as_conversions)]
-    let n = lg.rows.iter().map(|r| r.sample.len()).max().unwrap() as i64;
-    #[expect(clippy::as_conversions)]
-    for i in 0..n as usize {
+    let n = i64::try_from(lg.rows.iter().map(|r| r.sample.len()).max().unwrap()).unwrap();
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "INSERT INTO {t} (id, {}) VALUES ({}, {})",
             cols.join(", "),
@@ -861,24 +862,20 @@ fn rewrite(lg: &Ledger, st: &Stand, n: i64) {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    #[expect(clippy::as_conversions)]
-    for i in 0..n as usize {
-        #[expect(clippy::as_conversions)]
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "UPDATE {t} SET {} WHERE id = {}",
             set(&values(&lg.rows, i)),
-            n + 1 + i as i64
+            n + 1 + i64::try_from(i).unwrap()
         ));
     }
     let nulls = vec!["NULL".to_string(); cols.len()];
     (st.exec)(&format!("UPDATE {t} SET {} WHERE id = 1", set(&nulls)));
-    #[expect(clippy::as_conversions)]
-    for i in 0..n as usize {
-        #[expect(clippy::as_conversions)]
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "INSERT INTO {t} (id, {}) VALUES ({}, {})",
             cols.join(", "),
-            2 * n + 1 + i as i64,
+            2 * n + 1 + i64::try_from(i).unwrap(),
             values(&lg.rows, i).join(", ")
         ));
     }
@@ -942,15 +939,12 @@ fn state_attach(rig: &Rig, alias: &str) -> String {
 
 /// `COUNT(*)`, then `COUNT(col)` and `COUNT(DISTINCT col)` per column, over `leg`'s rows.
 fn counts_of(rows: &Cells, canons: &[Option<String>]) -> Vec<i64> {
-    #[expect(clippy::as_conversions)]
-    let mut out = vec![rows.len() as i64];
+    let mut out = vec![i64::try_from(rows.len()).unwrap()];
     for (k, how) in canons.iter().enumerate() {
         let vals: Vec<String> = rows.values().filter_map(|r| canon(&r[k], how)).collect();
         let distinct: std::collections::BTreeSet<&String> = vals.iter().collect();
-        #[expect(clippy::as_conversions)]
-        out.push(vals.len() as i64);
-        #[expect(clippy::as_conversions)]
-        out.push(distinct.len() as i64);
+        out.push(i64::try_from(vals.len()).unwrap());
+        out.push(i64::try_from(distinct.len()).unwrap());
     }
     out
 }
@@ -1544,9 +1538,12 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
     let v = |leg: &str, id: i64, k: usize| canon(&legs[leg][&id][k], &canons[k]);
     // The sample literal source id `id` holds: `NULL` for id 1 (the rewrite nulls it) and past a row's samples.
     let literal = |r: &Row, id: i64| -> String {
-        #[expect(clippy::as_conversions)]
         (id != 1)
-            .then(|| r.sample.get(((id - 1) % n) as usize).cloned())
+            .then(|| {
+                r.sample
+                    .get(usize::try_from((id - 1) % n).unwrap())
+                    .cloned()
+            })
             .flatten()
             .unwrap_or_else(|| "NULL".into())
     };
@@ -1782,8 +1779,7 @@ fn seed_refused(rows: &[Row], st: &Stand) -> usize {
             vals.join(", ")
         ));
     }
-    #[expect(clippy::as_conversions)]
-    (st.settle)(n as i64);
+    (st.settle)(i64::try_from(n).unwrap());
     n
 }
 

@@ -1390,10 +1390,13 @@ mod json_declared_tests {
         if json {
             field = field.with_extension_type(Json::default());
         }
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let col: ArrayRef = match ty {
-            DataType::LargeUtf8 => Arc::new(LargeStringArray::from(values.to_vec())),
-            _ => Arc::new(StringArray::from(values.to_vec())),
+        let col: ArrayRef = {
+            let matched = ty;
+            if let DataType::LargeUtf8 = matched {
+                Arc::new(LargeStringArray::from(values.to_vec()))
+            } else {
+                Arc::new(StringArray::from(values.to_vec()))
+            }
         };
         RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![col]).unwrap()
     }

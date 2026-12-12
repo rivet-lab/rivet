@@ -57,13 +57,13 @@ fn part_ids(dir: &Path) -> Vec<i64> {
         .iter()
         .flat_map(|batch| {
             let col = batch.column(0).clone();
-            #[expect(clippy::as_conversions)]
             (0..batch.num_rows()).map(move |row| {
                 let text = arrow::util::display::array_value_to_string(&col, row).unwrap();
-                text.trim()
-                    .parse::<f64>()
-                    .unwrap_or_else(|_| panic!("id cell `{text}` is not a number"))
-                    as i64
+                i64_trunc(
+                    text.trim()
+                        .parse::<f64>()
+                        .unwrap_or_else(|_| panic!("id cell `{text}` is not a number")),
+                )
             })
         })
         .collect()
@@ -376,11 +376,10 @@ const STDOUT_ROWS: [i64; 2] = [50, 70];
 /// The ids `stdout` carries, sorted: the first cell of every CSV data line, or of every row of the one Parquet file.
 fn stdout_ids(format: &str, stdout: &[u8]) -> Vec<i64> {
     let mut ids: Vec<i64> = if format == "csv" {
-        #[expect(clippy::as_conversions)]
         String::from_utf8_lossy(stdout)
             .lines()
             .filter_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-            .map(|id| id as i64)
+            .map(i64_trunc)
             .collect()
     } else if stdout.is_empty() {
         Vec::new()

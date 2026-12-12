@@ -37,8 +37,7 @@ fn write_csv(batches: &[RecordBatch]) -> tempfile::NamedTempFile {
 
 fn sample_batch(n: usize) -> RecordBatch {
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
-    #[expect(clippy::as_conversions)]
-    let ids: Vec<i32> = (1..=n as i32).collect();
+    let ids: Vec<i32> = (1..=i32::try_from(n).unwrap()).collect();
     RecordBatch::try_new(schema, vec![Arc::new(Int32Array::from(ids))]).unwrap()
 }
 

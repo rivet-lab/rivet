@@ -3039,10 +3039,13 @@ mod tests {
     }
 
     /// One update on `table` naming four columns and carrying `n` values in its after image.
-    #[expect(clippy::as_conversions)]
     fn named_update(table: &str, lsn: &str, n: usize) -> super::ChangeEvent {
         super::ChangeEvent {
-            after: Some((0..n as i64).map(RivetValue::Int).collect()),
+            after: Some(
+                (0..i64::try_from(n).unwrap())
+                    .map(RivetValue::Int)
+                    .collect(),
+            ),
             image_names: Some(std::sync::Arc::from(
                 ["id", "a", "b", "c"].map(String::from).to_vec(),
             )),
@@ -3051,10 +3054,13 @@ mod tests {
     }
 
     /// An update on `orders` with a whole four-value after image and a before image of `n` values named by `names` (the event's own four names when `None`).
-    #[expect(clippy::as_conversions)]
     fn update_with_before(n: usize, names: Option<&[&str]>) -> super::ChangeEvent {
         super::ChangeEvent {
-            before: Some((0..n as i64).map(RivetValue::Int).collect()),
+            before: Some(
+                (0..i64::try_from(n).unwrap())
+                    .map(RivetValue::Int)
+                    .collect(),
+            ),
             before_names: names
                 .map(|v| std::sync::Arc::from(v.iter().map(|s| s.to_string()).collect::<Vec<_>>())),
             ..named_update("orders", "0/1", 4)
@@ -3482,27 +3488,19 @@ mod tests {
     impl EnvGuard {
         fn unset(key: &'static str) -> Self {
             let prior = std::env::var(key).ok();
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                std::env::remove_var(key)
-            };
+            crate::test_env::remove(key);
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                std::env::set_var(self.key, v)
-            };
+            crate::test_env::set(self.key, v);
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
-                #[expect(clippy::undocumented_unsafe_blocks)]
-                Some(v) => unsafe { std::env::set_var(self.key, v) },
-                #[expect(clippy::undocumented_unsafe_blocks)]
-                None => unsafe { std::env::remove_var(self.key) },
+                Some(v) => crate::test_env::set(self.key, v),
+                None => crate::test_env::remove(self.key),
             }
         }
     }

@@ -180,10 +180,11 @@ fn warehouse_chain(e: SqlEngine, label: &str) {
     let dir = tempfile::tempdir().expect("config dir");
     let cfg_path = dir.path().join("rivet.yaml");
     let cfg = cfg_path.to_str().unwrap();
-    #[expect(clippy::wildcard_enum_match_arm)]
     let init_table = match e {
         SqlEngine::Mssql => format!("dbo.{table}"),
-        _ => table.clone(),
+        SqlEngine::Mysql | SqlEngine::Pg => table.clone(),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => table.clone(),
     };
     init_ok(&[
         "init",
@@ -1425,8 +1426,7 @@ fn two_configs_mssql() -> TwoConfigSource {
             for op in ops {
                 mssql_cdc_exec(&op_sql(&t, *op));
             }
-            #[expect(clippy::as_conversions)]
-            captured.set(captured.get() + ops.len() as i64);
+            captured.set(captured.get() + i64::try_from(ops.len()).unwrap());
             wait_for_capture(&ci, captured.get());
         }),
         bq_id: "id",

@@ -119,25 +119,26 @@ pub fn canon_num(s: &str) -> String {
     let zeros = all.len() - all.trim_start_matches('0').len();
     let digits = &all[zeros..];
     // Position of the decimal point within `digits`.
-    #[expect(clippy::as_conversions)]
-    let point = int.len() as i64 + exp - zeros as i64;
-    #[expect(clippy::as_conversions)]
+    let point = i64::try_from(int.len()).unwrap() + exp - i64::try_from(zeros).unwrap();
     let (i, f) = if digits.is_empty() {
         ("0".to_string(), String::new())
     } else if point <= 0 {
         (
             "0".to_string(),
-            format!("{}{digits}", "0".repeat((-point) as usize)),
+            format!("{}{digits}", "0".repeat(usize::try_from(-point).unwrap())),
         )
-    } else if point as usize >= digits.len() {
+    } else if usize::try_from(point).unwrap() >= digits.len() {
         (
-            format!("{digits}{}", "0".repeat(point as usize - digits.len())),
+            format!(
+                "{digits}{}",
+                "0".repeat(usize::try_from(point).unwrap() - digits.len())
+            ),
             String::new(),
         )
     } else {
         (
-            digits[..point as usize].to_string(),
-            digits[point as usize..].to_string(),
+            digits[..usize::try_from(point).unwrap()].to_string(),
+            digits[usize::try_from(point).unwrap()..].to_string(),
         )
     };
     let f = f.trim_end_matches('0');

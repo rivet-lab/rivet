@@ -214,7 +214,6 @@ fn seeded(mut scn: CdcScenario) -> CdcScenario {
 }
 
 /// A CDC stream of one engine, three cycles into `kind`; `scenario` builds the engine's scenario shaped for the warehouse, with `1..=FIRST` at the source before anything is anchored.
-#[expect(clippy::as_conversions)]
 fn three_cdc_cycles(
     kind: WarehouseKind,
     scenario: impl FnOnce(&dyn Fn(Rig, &str) -> Rig) -> CdcScenario,
@@ -268,8 +267,11 @@ fn three_cdc_cycles(
 
     // Read once, after everything was written.
     let source = scn.id_v_pairs();
-    assert_eq!(source.len() as i64, FIRST + 4, "the source after the delta");
-    #[expect(clippy::as_conversions)]
+    assert_eq!(
+        i64::try_from(source.len()).unwrap(),
+        FIRST + 4,
+        "the source after the delta"
+    );
     if w.loads() {
         let live = w.pairs(&scn.rig, &table, key, key, true, false);
         assert_eq!(
@@ -299,7 +301,7 @@ fn three_cdc_cycles(
         let snapshot =
             Warehouse::declared_pairs(&scn.rig.out_dir().join("snapshot"), key, key, false);
         assert_eq!(
-            snapshot.len() as i64,
+            i64::try_from(snapshot.len()).unwrap(),
             FIRST,
             "the snapshot leg holds the rows that were there, and the idle cycle added none"
         );

@@ -16,6 +16,8 @@ mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
+#[path = "../../src/test_num.rs"]
+mod num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -47,6 +49,7 @@ pub use mongo::*;
 pub use mongo_hold::*;
 pub use mssql::*;
 pub use mysql::*;
+pub use num::*;
 #[cfg(feature = "oracle")]
 pub use oracle::*;
 pub use parquet::*;
@@ -461,10 +464,15 @@ fn host_tag_of(host: &[u8]) -> String {
     format!("{hash:08x}")
 }
 
+/// `f` with its fraction cut off, as an `i64`; panics when it is not finite or does not fit.
+pub fn i64_trunc(f: f64) -> i64 {
+    format!("{:.0}", f.trunc()).parse().unwrap()
+}
+
 /// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
 pub fn host_unique_name(prefix: &str) -> String {
     let mut buf = [0u8; 256];
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: buf is a writable 256-byte buffer and its length is passed.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     assert_eq!(rc, 0, "gethostname failed");
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -486,7 +494,7 @@ pub fn cross_process_serial(name: &str) -> QuietWindowGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open serial lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(
@@ -602,7 +610,7 @@ pub fn quiet_window_guard() -> QuietWindowGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open quiet-window lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(
@@ -617,14 +625,13 @@ pub fn quiet_window_guard() -> QuietWindowGuard {
 /// Peak resident memory of any child process this test binary has reaped, in bytes.
 #[cfg(unix)]
 pub fn peak_child_rss_bytes() -> u64 {
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: zeroed is a valid value of this plain C struct.
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: ru is a writable rusage the call fills.
     if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) } != 0 {
         return 0;
     }
-    #[expect(clippy::as_conversions)]
-    let raw = ru.ru_maxrss.max(0) as u64;
+    let raw = u64::try_from(ru.ru_maxrss.max(0)).unwrap();
     if cfg!(target_os = "macos") {
         raw
     } else {

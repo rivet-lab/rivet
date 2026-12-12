@@ -480,13 +480,12 @@ mod tests {
                 .pop_front()
                 .expect("ScriptedSource: queue exhausted")
         }
-        #[expect(clippy::unimplemented)]
         fn export(
             &mut self,
             _request: &crate::source::ExportRequest<'_>,
             _sink: &mut dyn crate::source::BatchSink,
         ) -> Result<()> {
-            unimplemented!()
+            panic!("ScriptedSource: the chunk detection tests never export")
         }
         fn type_mappings(
             &mut self,
@@ -651,8 +650,7 @@ mod tests {
         assert_eq!(one, vec![(i64::MIN, i64::MAX)]);
         let two = detect_counted(&mut wide(), 100_000, Some(2)).unwrap();
         assert_eq!(two, vec![(i64::MIN, -1), (0, i64::MAX)]);
-        #[expect(clippy::as_conversions)]
-        let size = detect_counted(&mut wide(), i64::MAX as usize, None).unwrap();
+        let size = detect_counted(&mut wide(), usize::try_from(i64::MAX).unwrap(), None).unwrap();
         assert_eq!(
             size,
             vec![(i64::MIN, -2), (-1, i64::MAX - 2), (i64::MAX - 1, i64::MAX)]
@@ -661,8 +659,7 @@ mod tests {
 
     #[test]
     fn a_sealed_plan_with_a_count_past_i64_is_refused_at_run_by_code() {
-        #[expect(clippy::as_conversions)]
-        let past = i64::MAX as usize + 1;
+        let past = usize::try_from(i64::MAX).unwrap() + 1;
         for (size, count) in [(past, None), (0, None), (100, Some(past)), (100, Some(0))] {
             let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
             let err = detect_counted(&mut src, size, count).expect_err("refused before any read");

@@ -25,8 +25,8 @@ fn source_of(cfg: &Path) -> String {
 }
 
 fn child(i: usize) -> String {
-    #[expect(clippy::as_conversions)]
-    let day = chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap() + chrono::Days::new(i as u64);
+    let day = chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap()
+        + chrono::Days::new(u64::try_from(i).unwrap());
     format!("ev__{}", day.format("%Y-%m-%d"))
 }
 

@@ -266,14 +266,15 @@ impl SqlEngine {
             };
         }
         let name = unique_name(tag);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             SqlEngine::Mysql => mysql_root_connect()
                 .query_drop(format!(
                     "CREATE DATABASE {name}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
                 ))
                 .expect("mysql create database as root"),
-            _ => self.exec(&format!("CREATE DATABASE {name}")),
+            SqlEngine::Pg | SqlEngine::Mssql => self.exec(&format!("CREATE DATABASE {name}")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name}")),
         }
         SecondDatabase {
             engine: self,
@@ -669,19 +670,25 @@ impl Drop for SecondDatabase {
             }
             return;
         }
-        #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
         let drop = match self.engine {
             SqlEngine::Pg => format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name),
             SqlEngine::Mssql => format!(
                 "ALTER DATABASE {0} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {0}",
                 self.name
             ),
-            _ => format!("DROP DATABASE IF EXISTS {}", self.name),
+            SqlEngine::Mysql => {
+                format!("DROP DATABASE IF EXISTS {}", self.name)
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                format!("DROP DATABASE IF EXISTS {}", self.name)
+            }
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
         let run = || match self.engine {
             SqlEngine::Mysql => mysql_root_connect().query_drop(&drop).expect("mysql drop"),
-            _ => self.engine.exec(&drop),
+            SqlEngine::Pg | SqlEngine::Mssql => self.engine.exec(&drop),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.engine.exec(&drop),
         };
         if std::panic::catch_unwind(run).is_err() {
             eprintln!("could not drop scratch database {}", self.name);

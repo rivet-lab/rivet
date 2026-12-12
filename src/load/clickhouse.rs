@@ -1866,17 +1866,14 @@ mod tests {
 
     /// The pre-write check returns every part's rows in order, reads more parts than one wave holds, and reports the FIRST out-of-range part.
     #[test]
-    #[expect(clippy::as_conversions)]
     fn the_pre_write_check_counts_every_part_and_names_the_first_one_out_of_range() {
-        use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let write = |name: &str, secs: &[i64]| {
             let micros: Vec<i64> = secs.iter().map(|s| s * 1_000_000).collect();
             let col = arrow::array::TimestampMicrosecondArray::from(micros).with_timezone("UTC");
-            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "ts",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -1893,7 +1890,7 @@ mod tests {
             .collect();
         assert_eq!(
             checked_part_rows(|| Ok(&store), &good, PartRole::Batch).unwrap(),
-            (1..=good.len() as u64).collect::<Vec<_>>(),
+            (1..=u64::try_from(good.len()).unwrap()).collect::<Vec<_>>(),
             "one count per part, in the order given"
         );
         assert_eq!(
@@ -1932,15 +1929,12 @@ mod tests {
     const LEGACY_POS: &str = r#"{"_data":"826A4E","rt":"826A4E"}"#;
 
     fn part_of_positions(dir: &std::path::Path, name: &str, pos: &[Option<&str>]) -> String {
-        use std::sync::Arc;
-        #[expect(clippy::as_conversions)]
-        let ids = arrow::array::Int64Array::from_iter_values(0..pos.len() as i64);
-        #[expect(clippy::as_conversions)]
+        let ids = arrow::array::Int64Array::from_iter_values(0..i64::try_from(pos.len()).unwrap());
         let batch = arrow::record_batch::RecordBatch::try_from_iter([
-            ("id", Arc::new(ids) as arrow::array::ArrayRef),
+            ("id", crate::test_arrow::array_ref(ids)),
             (
                 "__pos",
-                Arc::new(arrow::array::StringArray::from(pos.to_vec())) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(arrow::array::StringArray::from(pos.to_vec())),
             ),
         ])
         .unwrap();
@@ -1999,16 +1993,15 @@ mod tests {
     /// A NULL list is refused before any write with its column and both remedies; an empty list and a NULL element pass.
     #[test]
     fn a_null_list_is_refused_before_any_write_and_an_empty_list_or_null_element_passes() {
-        use arrow::array::{ArrayRef, ListArray};
+        use arrow::array::ListArray;
         use arrow::datatypes::Int32Type;
         let dir = tempfile::tempdir().unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let write = |name: &str, rows: Vec<Option<Vec<Option<i32>>>>| {
             let col = ListArray::from_iter_primitive::<Int32Type, _, _>(rows);
-            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "tags",
-                std::sync::Arc::new(col) as ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2065,9 +2058,9 @@ mod tests {
     /// A NULL list in a change-log delete row passes only for the change-log role; every other role refuses it.
     #[test]
     fn a_null_list_in_a_delete_row_passes_only_for_the_change_log_role() {
-        use arrow::array::{ArrayRef, ListArray, StringArray};
+        use arrow::array::{ListArray, StringArray};
         use arrow::datatypes::Int32Type;
-        use std::sync::Arc;
+
         let dir = tempfile::tempdir().unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let tags =
@@ -2076,10 +2069,9 @@ mod tests {
             crate::source::cdc::ChangeOp::Insert.as_str(),
             crate::source::cdc::ChangeOp::Delete.as_str(),
         ]);
-        #[expect(clippy::as_conversions)]
         let batch = arrow::record_batch::RecordBatch::try_from_iter([
-            ("tags", Arc::new(tags) as ArrayRef),
-            ("__op", Arc::new(ops) as ArrayRef),
+            ("tags", crate::test_arrow::array_ref(tags)),
+            ("__op", crate::test_arrow::array_ref(ops)),
         ])
         .unwrap();
         let mut buf = Vec::new();
@@ -2104,14 +2096,12 @@ mod tests {
 
     #[test]
     fn a_part_is_refused_only_past_either_end_of_datetime64() {
-        use std::sync::Arc;
         let part = |secs: i64| {
             let col = arrow::array::TimestampMicrosecondArray::from(vec![secs * 1_000_000])
                 .with_timezone("UTC");
-            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "ts",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2139,13 +2129,11 @@ mod tests {
     /// A Date32 part is refused only past either end of the range ClickHouse holds.
     #[test]
     fn a_date_part_is_refused_only_past_either_end_of_date32() {
-        use std::sync::Arc;
         let part = |days: i32| {
             let col = arrow::array::Date32Array::from(vec![days]);
-            #[expect(clippy::as_conversions)]
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "d",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2183,7 +2171,7 @@ mod tests {
     #[test]
     fn a_part_the_footer_cannot_clear_is_refused() {
         use parquet::file::properties::{EnabledStatistics, WriterProperties};
-        use std::sync::Arc;
+
         let part = |groups: &[Vec<Option<i64>>], stats: EnabledStatistics| {
             let props = WriterProperties::builder()
                 .set_statistics_enabled(stats)
@@ -2195,10 +2183,9 @@ mod tests {
                         g.iter().map(|s| s.map(|s| s * 1_000_000)).collect();
                     let col =
                         arrow::array::TimestampMicrosecondArray::from(secs).with_timezone("UTC");
-                    #[expect(clippy::as_conversions)]
                     arrow::record_batch::RecordBatch::try_from_iter([(
                         "ts",
-                        Arc::new(col) as arrow::array::ArrayRef,
+                        crate::test_arrow::array_ref(col),
                     )])
                     .unwrap()
                 })
@@ -2242,10 +2229,7 @@ mod tests {
 
     #[test]
     fn a_failed_request_does_not_print_the_urls_password() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_REDACT_TEST_PASSWORD", "x")
-        };
+        crate::test_env::set("RIVET_CH_REDACT_TEST_PASSWORD", "x");
         let loader = ClickhouseLoader::new(
             "http://u:hunter2@127.0.0.1:1",
             "d",
@@ -2294,10 +2278,7 @@ mod tests {
             .unwrap();
         });
         let password = "Cq3a9e1f07b2c4d85@:/?#&\u{c9}zZk6b1d0c7e9a2f4";
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_ECHO_TEST_PASSWORD", password)
-        };
+        crate::test_env::set("RIVET_CH_ECHO_TEST_PASSWORD", password);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
             "d",
@@ -2364,10 +2345,7 @@ mod tests {
                 .unwrap();
             }
         });
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_JOURNAL_TEST_PASSWORD", "x")
-        };
+        crate::test_env::set("RIVET_CH_JOURNAL_TEST_PASSWORD", "x");
         let journal = crate::load::result::JobJournal::new(true);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
@@ -2385,11 +2363,9 @@ mod tests {
 
     #[test]
     fn the_row_count_is_the_parquet_footers() {
-        use std::sync::Arc;
-        #[expect(clippy::as_conversions)]
         let batch = arrow::record_batch::RecordBatch::try_from_iter([(
             "id",
-            Arc::new(arrow::array::Int64Array::from(vec![1, 2, 3])) as arrow::array::ArrayRef,
+            crate::test_arrow::array_ref(arrow::array::Int64Array::from(vec![1, 2, 3])),
         )])
         .unwrap();
         let mut buf = Vec::new();
@@ -2407,10 +2383,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn the_change_log_keeps_the_latest_source_position_whatever_the_insert_order() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_VERSION_TEST_PASSWORD", "rivet")
-        };
+        crate::test_env::set("RIVET_CH_VERSION_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chver_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2473,10 +2446,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn an_unknown_position_shape_fails_the_insert() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet")
-        };
+        crate::test_env::set("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chshape_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2528,11 +2498,8 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse (with dev/clickhouse/named_collections.xml) + minio"]
     fn a_pulled_part_lands_by_column_name_and_a_null_key_refuses() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
-            std::env::set_var("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
-        }
+        crate::test_env::set("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
+        crate::test_env::set("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
         let db = format!("rivet_chpull_{}", std::process::id());
         let store: crate::config::DestinationConfig = serde_yaml_ng::from_str(
             "{ type: s3, bucket: rivet-qa-ch-pull, region: us-east-1, \
@@ -2710,10 +2677,7 @@ mod tests {
     /// build_loader marks a CDC plan's loader as CDC.
     #[test]
     fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_WIRE_TEST_PASSWORD", "x")
-        };
+        crate::test_env::set("RIVET_CH_WIRE_TEST_PASSWORD", "x");
         let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
         plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
             url: "http://127.0.0.1:1".into(),

@@ -112,9 +112,8 @@ fn soak_cycles() -> usize {
 /// running away, not the spill failing to bound it (which it never claimed to do
 /// end-to-end). Compare the two numbers yourself with `RIVET_SOAK_CAP` above
 /// `RIVET_SOAK_ROWS`; when the sink learns to spill, that gap is the evidence.
-#[expect(clippy::as_conversions)]
 fn rss_ceiling() -> u64 {
-    env_usize("RIVET_SOAK_RSS_MB", 256) as u64 * 1024 * 1024
+    u64::try_from(env_usize("RIVET_SOAK_RSS_MB", 256)).unwrap() * 1024 * 1024
 }
 
 /// Rows per TRANSACTION — the knob that separates "a big transaction is expensive"
@@ -179,11 +178,11 @@ const SMALL: usize = 3;
 ///
 /// A free function rather than three copies, because the *questions* are the same on
 /// every engine and only the seeding differs. Copies drift; this is the seam.
-#[expect(clippy::as_conversions)]
 fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u64) {
     let census = rig.row_census();
     assert_eq!(
-        census.source, expected as i64,
+        census.source,
+        i64::try_from(expected).unwrap(),
         "{engine}: the fixture itself must hold what the soak seeded, or every \
          comparison below is against the wrong number: {census:?}"
     );
@@ -215,8 +214,8 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
         } else {
             tx_rows().to_string()
         },
-        peak as f64 / 1e6,
-        rss_before as f64 / 1e6,
+        f64_of(peak) / 1e6,
+        f64_of(rss_before) / 1e6,
     );
     // The ceiling is attributable ONLY process-per-test: RUSAGE_CHILDREN is a
     // process-wide high-water mark, so under plain `cargo test` (threads in one
@@ -226,7 +225,6 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
     // 2026-08-29: nightly ran exactly that shape). nextest sets NEXTEST=1 per
     // test process; without it, say the measurement is unattributable instead
     // of asserting a number that grades the wrong test.
-    #[expect(clippy::as_conversions)]
     if std::env::var_os("NEXTEST").is_some() {
         assert!(
             peak <= rss_ceiling(),
@@ -234,8 +232,8 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
              spill exists to BOUND memory — growth here with RIVET_SOAK_ROWS is a spill \
              that is quietly still buffering, which delivers identical rows and no \
              ceiling at all.",
-            peak as f64 / 1e6,
-            rss_ceiling() as f64 / 1e6,
+            f64_of(peak) / 1e6,
+            f64_of(rss_ceiling()) / 1e6,
         );
     } else {
         eprintln!(
@@ -484,8 +482,7 @@ fn soak_spill_mssql() {
         // The capture job is ASYNCHRONOUS: running before it has copied the rows
         // reads a short window and the next cycle re-reads it, which looks like a
         // resume bug rather than a fixture that did not wait.
-        #[expect(clippy::as_conversions)]
-        wait_for_capture(&ci, seeded as i64);
+        wait_for_capture(&ci, i64::try_from(seeded).unwrap());
 
         let out = run_cycle(&rig);
         assert!(

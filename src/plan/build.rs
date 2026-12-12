@@ -1605,13 +1605,12 @@ mod tests {
                 false => Err(failure(self.missing)),
             }
         }
-        #[expect(clippy::unimplemented)]
         fn export(
             &mut self,
             _request: &crate::source::ExportRequest<'_>,
             _sink: &mut dyn crate::source::BatchSink,
         ) -> Result<()> {
-            unimplemented!("the planner reads no rows")
+            panic!("the planner reads no rows, so it never exports")
         }
         fn type_mappings(
             &mut self,
@@ -1724,13 +1723,12 @@ mod tests {
             assert!(sql.contains("COUNT(*)"), "the planner probes only {sql}");
             Ok(Some("10".into()))
         }
-        #[expect(clippy::unimplemented)]
         fn export(
             &mut self,
             _request: &crate::source::ExportRequest<'_>,
             _sink: &mut dyn crate::source::BatchSink,
         ) -> Result<()> {
-            unimplemented!("the planner reads no rows")
+            panic!("the planner reads no rows, so it never exports")
         }
         fn type_mappings(
             &mut self,
@@ -1804,13 +1802,12 @@ mod tests {
                 .expect("a bounded count names its cap");
             Ok(Some(self.rows.min(cap).to_string()))
         }
-        #[expect(clippy::unimplemented)]
         fn export(
             &mut self,
             _request: &crate::source::ExportRequest<'_>,
             _sink: &mut dyn crate::source::BatchSink,
         ) -> Result<()> {
-            unimplemented!("the planner reads no rows")
+            panic!("the planner reads no rows, so it never exports")
         }
         fn type_mappings(
             &mut self,
@@ -1822,7 +1819,6 @@ mod tests {
         }
     }
 
-    #[expect(clippy::wildcard_enum_match_arm)]
     fn plan_keyed(
         source_type: SourceType,
         mut catalog: KeyedCatalog,
@@ -1841,7 +1837,7 @@ mod tests {
                 SourceType::Postgres => "postgresql://u@127.0.0.1:1/db",
                 SourceType::Mysql => "mysql://u@127.0.0.1:1/db",
                 SourceType::Mssql => "mssql://u@127.0.0.1:1/db",
-                _ => "oracle://u@127.0.0.1:1/db",
+                SourceType::Oracle | SourceType::Mongo => "oracle://u@127.0.0.1:1/db",
             }
             .into(),
         );
@@ -1858,10 +1854,12 @@ mod tests {
     }
 
     fn keyset_key_of(plan: &ResolvedRunPlan) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Keyset(k) => Some(format!("{}:{}", k.key_column, k.chunk_size)),
-            _ => None,
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. } => None,
         }
     }
 
@@ -2030,10 +2028,12 @@ mod tests {
                     assert!(text.contains(cause), "{text}");
                     assert!(text.contains("or use `mode: full`"), "{text}");
                     if explicit {
-                        #[expect(clippy::wildcard_enum_match_arm)]
                         let remedy = match source {
                             SourceType::Mssql => MSSQL_KEYSET_KEY_REMEDY,
-                            _ => KEYSET_KEY_REMEDY,
+                            SourceType::Postgres
+                            | SourceType::Mysql
+                            | SourceType::Oracle
+                            | SourceType::Mongo => KEYSET_KEY_REMEDY,
                         };
                         assert!(text.contains(remedy), "{text}");
                     }
@@ -2299,10 +2299,12 @@ mod tests {
     fn a_failed_connect_on_an_explicit_chunk_column_still_plans_that_column() {
         let plan = plan_unreachable(|e| e.chunk_column = Some("id".into()))
             .expect("an explicit column survives a probe that cannot even connect");
-        #[expect(clippy::wildcard_enum_match_arm)]
         match plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.column, "id"),
-            other => panic!("{other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. }) => panic!("{other:?}"),
         }
     }
 
@@ -2436,13 +2438,15 @@ mod tests {
             None,
         )
         .unwrap();
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Incremental(p) => {
                 assert_eq!(p.primary_column, "updated_at");
                 assert_eq!(p.mode, IncrementalCursorMode::SingleColumn);
             }
-            _ => panic!("expected Incremental"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => panic!("expected Incremental"),
         }
         assert_eq!(plan.strategy.mode_label(), "incremental");
     }
@@ -2466,7 +2470,6 @@ mod tests {
             None,
         )
         .unwrap();
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => {
                 assert_eq!(cp.column, "id");
@@ -2475,7 +2478,10 @@ mod tests {
                 assert!(cp.checkpoint);
                 assert_eq!(cp.max_attempts, 5);
             }
-            _ => panic!("expected Chunked"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => panic!("expected Chunked"),
         }
         assert_eq!(plan.strategy.mode_label(), "chunked");
         assert!(plan.validate);
@@ -2496,10 +2502,12 @@ mod tests {
             None,
         )
         .unwrap();
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.max_attempts, 4),
-            _ => panic!("expected Chunked"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => panic!("expected Chunked"),
         }
     }
 
@@ -2613,10 +2621,12 @@ mod tests {
             None,
         )
         .expect("explicit chunk_column must short-circuit auto-resolve");
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.column, "explicit_pk"),
-            _ => panic!("expected Chunked"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => panic!("expected Chunked"),
         }
     }
 
@@ -2709,7 +2719,6 @@ mod tests {
             None,
         )
         .unwrap();
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::TimeWindow {
                 column,
@@ -2720,7 +2729,10 @@ mod tests {
                 assert_eq!(*column_type, TimeColumnType::Unix);
                 assert_eq!(*days_window, 30);
             }
-            _ => panic!("expected TimeWindow"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::Keyset(_) => panic!("expected TimeWindow"),
         }
         assert_eq!(plan.strategy.mode_label(), "timewindow");
     }
@@ -2847,8 +2859,13 @@ mod tests {
         };
 
         let e = base();
-        #[expect(clippy::as_conversions)]
-        let i = intro(Some("id"), &["id"], e.chunk_size as i64, Some(100), &["id"]);
+        let i = intro(
+            Some("id"),
+            &["id"],
+            i64::try_from(e.chunk_size).unwrap(),
+            Some(100),
+            &["id"],
+        );
         assert!(matches!(
             resolve(SourceType::Postgres, &e, &i).unwrap(),
             ExtractionStrategy::Snapshot
@@ -2866,10 +2883,14 @@ mod tests {
         let mut e = base();
         e.chunk_by_key = Some("uid".into());
         let i = intro(None, &["uid"], 1_000_000, Some(100), &[]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(SourceType::Postgres, &e, &i).unwrap() {
             ExtractionStrategy::Keyset(k) => assert_eq!(k.key_column, "uid"),
-            other => panic!("usable chunk_by_key must keyset, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("usable chunk_by_key must keyset, got {other:?}")
+            }
         }
         let mut e = base();
         e.chunk_by_key = Some("nope".into());
@@ -2881,24 +2902,36 @@ mod tests {
         let mut e = base();
         e.chunk_size_memory_mb = Some(100);
         let i = intro(Some("id"), &["id"], 10_000_000, Some(1024), &["id"]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(SourceType::Postgres, &e, &i).unwrap() {
             ExtractionStrategy::Chunked(p) => assert_eq!(p.chunk_size, 102_400),
-            other => panic!("expected chunked, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("expected chunked, got {other:?}")
+            }
         }
         let i = intro(Some("id"), &["id"], 10_000_000, Some(0), &["id"]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(SourceType::Postgres, &e, &i).unwrap() {
             ExtractionStrategy::Chunked(p) => assert_eq!(p.chunk_size, 204_800),
-            other => panic!("expected chunked, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("expected chunked, got {other:?}")
+            }
         }
 
         let e = base();
         let i = intro(None, &["uuid_col"], 1_000_000, Some(100), &[]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(SourceType::Mysql, &e, &i).unwrap() {
             ExtractionStrategy::Keyset(k) => assert_eq!(k.key_column, "uuid_col"),
-            other => panic!("mysql auto-keyset expected, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("mysql auto-keyset expected, got {other:?}")
+            }
         }
         let err =
             resolve(SourceType::Postgres, &e, &i).expect_err("PG must not auto-keyset (ADR-0020)");
@@ -2922,7 +2955,6 @@ mod tests {
         e.chunk_column = None;
         e.chunk_by_key = key(&["id", "kind"]);
         let usable = table(&["id", "kind"], &["id", "kind"]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match chunked_strategy_from_introspection(SourceType::Postgres, &e, "public.t", 3, &usable)
             .unwrap()
             .0
@@ -2932,7 +2964,12 @@ mod tests {
                 assert_eq!(k.key_rest, vec!["kind".to_string()]);
                 assert_eq!(k.cursor_identity(), "tuple(id,kind)");
             }
-            other => panic!("composite primary key must keyset, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("composite primary key must keyset, got {other:?}")
+            }
         }
         for (cols, i) in [
             (&["kind", "id"][..], table(&["id", "kind"], &["id", "kind"])),
@@ -3332,7 +3369,6 @@ mod tests {
         e.chunk_by_key = Some("uid".into());
         e.chunk_checkpoint = true;
         e.keyset_incremental = false;
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(&e, &i).unwrap() {
             ExtractionStrategy::Keyset(k) => {
                 assert!(k.checkpoint, "chunk_checkpoint must set checkpoint");
@@ -3341,21 +3377,29 @@ mod tests {
                     "chunk_checkpoint alone must NOT imply incremental (the safety fix)"
                 );
             }
-            other => panic!("expected keyset, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("expected keyset, got {other:?}")
+            }
         }
 
         e.keyset_incremental = true;
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(&e, &i).unwrap() {
             ExtractionStrategy::Keyset(k) => {
                 assert!(k.checkpoint && k.incremental, "opt-in must set both");
             }
-            other => panic!("expected keyset, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("expected keyset, got {other:?}")
+            }
         }
 
         e.chunk_checkpoint = false;
         e.keyset_incremental = true;
-        #[expect(clippy::wildcard_enum_match_arm)]
         match resolve(&e, &i).unwrap() {
             ExtractionStrategy::Keyset(k) => {
                 assert!(
@@ -3363,7 +3407,12 @@ mod tests {
                     "keyset_incremental must imply checkpoint (else it is a silent no-op): {k:?}"
                 );
             }
-            other => panic!("expected keyset, got {other:?}"),
+            other @ (ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Chunked(_)
+            | ExtractionStrategy::TimeWindow { .. }) => {
+                panic!("expected keyset, got {other:?}")
+            }
         }
     }
 
@@ -3422,10 +3471,12 @@ mod tests {
             None,
         )
         .unwrap();
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => assert_eq!(cp.chunk_count, Some(5)),
-            _ => panic!("expected Chunked"),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => panic!("expected Chunked"),
         }
     }
 
