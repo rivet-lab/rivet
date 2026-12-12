@@ -41,10 +41,9 @@ fn stage_metrics(dir: &std::path::Path) -> (i64, i128, HashSet<i64>) {
             .unwrap()
             .build()
             .unwrap();
-        #[expect(clippy::as_conversions)]
         for b in r {
             let b = b.unwrap();
-            rows += b.num_rows() as i64;
+            rows += i64::try_from(b.num_rows()).unwrap();
             let a = b
                 .column(b.schema().index_of("amount").unwrap())
                 .as_any()

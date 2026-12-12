@@ -351,10 +351,9 @@ impl Drop for PgType {
 
 impl Eng {
     fn col(self) -> &'static str {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Oracle => "V",
-            _ => "v",
+            Eng::Postgres | Eng::Mysql | Eng::Mssql => "v",
         }
     }
 
@@ -395,7 +394,6 @@ impl Eng {
         let (ty, value) = (ty.replace("{T}", &pair), value.replace("{T}", &pair));
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let guard: Box<dyn std::any::Any> = match self {
             Eng::Mysql => {
                 use mysql::prelude::Queryable;
@@ -418,7 +416,7 @@ impl Eng {
                 c.batch_execute(&dml).map_err(|e| e.to_string())?;
                 Box::new((g, kept))
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec_once(&ddl)?;
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec_once(&dml)?;
@@ -520,11 +518,14 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             "declare `{}: text` to deliver the column as text",
             eng.col()
         );
-        #[expect(clippy::wildcard_enum_match_arm)]
         let want = match case.expect {
             Json => DELIVERED.to_string(),
             ValueRefused => VALUE_REFUSED.to_string(),
-            _ => REFUSED.to_string(),
+            NeverJson
+            | NeverJsonThenTextDelivers(_)
+            | NeverJsonCdcSplit
+            | Refused
+            | RefusedByType => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
             NeverJson | NeverJsonThenTextDelivers(_) => {
@@ -534,10 +535,9 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
             Refused | RefusedByType => !said.contains(&remedy),
             Json | ValueRefused => true,
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
-            _ => None,
+            NeverJson | NeverJsonCdcSplit | Refused | RefusedByType | Json | ValueRefused => None,
         };
         if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
@@ -655,7 +655,6 @@ fn stream_outcome(case: &Case) -> (String, String) {
         case.lit
     );
     let over = format!("columns: {{{}: json}}", case.eng.col());
-    #[expect(clippy::wildcard_enum_match_arm)]
     match case.eng {
         Eng::Postgres => {
             let slot = unique_name("jon_slot");
@@ -670,7 +669,7 @@ fn stream_outcome(case: &Case) -> (String, String) {
             rig.amend_export_lines(&["columns:", &format!("  {}: \"json\"", case.eng.col())]);
             stream_line(case.eng, &rig)
         }
-        _ => {
+        Eng::Mysql | Eng::Mssql | Eng::Oracle => {
             let mut c = mysql::Pool::new(mysql_cdc_url())
                 .unwrap()
                 .get_conn()

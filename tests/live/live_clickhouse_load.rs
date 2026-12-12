@@ -4510,7 +4510,6 @@ fn a_mongo_transaction_across_collections_loads_the_captured_one_in_source_order
 
 /// Drops `ct` and `ord` from every object of a JSON value, the shape an older rivet wrote.
 fn strip_ordinal(v: &mut serde_json::Value) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         serde_json::Value::Object(o) => {
             o.remove("ct");
@@ -4518,7 +4517,10 @@ fn strip_ordinal(v: &mut serde_json::Value) {
             o.values_mut().for_each(strip_ordinal);
         }
         serde_json::Value::Array(a) => a.iter_mut().for_each(strip_ordinal),
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 

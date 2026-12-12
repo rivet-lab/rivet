@@ -12,9 +12,18 @@ const LAYERS: &[(&str, &str)] = &[
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
     ),
+    ("test_num", "integer to float conversions for tests"),
     (
         "test_budget",
         "wall-clock ceilings of unit tests, widened under coverage",
+    ),
+    (
+        "test_env",
+        "the one place unit tests set or clear process env",
+    ),
+    (
+        "test_arrow",
+        "the one unsized coercion to an Arrow array ref",
     ),
     (
         "test_stub",
@@ -278,7 +287,6 @@ pub(crate) fn ident_at(t: &[(Tok, usize)], i: usize) -> Option<&str> {
 pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
     let mut depth = 0usize;
     for (k, (x, _)) in t.iter().enumerate().skip(open) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match x {
             Tok::Punct('(' | '[' | '{') => depth += 1,
             Tok::Punct(')' | ']' | '}') => {
@@ -287,7 +295,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
                     return k;
                 }
             }
-            _ => {}
+            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     t.len()
@@ -337,7 +345,6 @@ pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
     let item = ident_at(t, i).is_some_and(|w| ITEM_WORDS.contains(&w));
     let mut depth = 0usize;
     while let Some(x) = tok(t, i) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match x {
             Tok::Punct('(' | '[' | '{') => depth += 1,
             Tok::Punct(')' | ']' | '}') => {
@@ -351,7 +358,7 @@ pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
             }
             Tok::Punct(';') if depth == 0 => return i + 1,
             Tok::Punct(',') if depth == 0 && !item => return i + 1,
-            _ => {}
+            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
         i += 1;
     }
@@ -387,7 +394,6 @@ fn use_tree(
 ) -> Option<usize> {
     loop {
         let line = t.get(i)?.1;
-        #[expect(clippy::wildcard_enum_match_arm)]
         match tok(t, i)? {
             Tok::Punct('$') if pre.is_empty() => i += 1,
             Tok::Sep if pre.is_empty() => {
@@ -421,15 +427,14 @@ fn use_tree(
                         return Some(i + 1);
                     }
                     i = use_tree(t, i, pre.clone(), ctx, out)?;
-                    #[expect(clippy::wildcard_enum_match_arm)]
                     match tok(t, i)? {
                         Tok::Punct(',') => i += 1,
                         Tok::Punct('}') => {}
-                        _ => return None,
+                        Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => return None,
                     }
                 }
             }
-            _ => return None,
+            Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => return None,
         }
     }
 }
@@ -446,7 +451,6 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
     };
     while i < t.len() {
         let line = t[i].1;
-        #[expect(clippy::wildcard_enum_match_arm)]
         match &t[i].0 {
             Tok::Punct('#') => {
                 let inner = tok(&t, i + 1) == Some(&Tok::Punct('!'));
@@ -544,7 +548,7 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                 }
                 i = j;
             }
-            _ => i += 1,
+            Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => i += 1,
         }
     }
     if unbalanced || depth != 0 {

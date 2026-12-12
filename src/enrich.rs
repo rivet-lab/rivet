@@ -1169,12 +1169,11 @@ mod tests {
             Field::new("a", DataType::Utf8, true),
             Field::new("b", DataType::Utf8, true),
         ]));
-        #[expect(clippy::as_conversions)]
         let batch = RecordBatch::try_new(
             schema.clone(),
             vec![
-                Arc::new(StringArray::from(a)) as ArrayRef,
-                Arc::new(StringArray::from(b)) as ArrayRef,
+                crate::test_arrow::array_ref(StringArray::from(a)),
+                crate::test_arrow::array_ref(StringArray::from(b)),
             ],
         )
         .unwrap();
@@ -1303,8 +1302,7 @@ mod tests {
         b.values().append_value("b");
         b.append(true);
         b.append(false); // 5: NULL cell (absent, not empty)
-        #[expect(clippy::as_conversions)]
-        let arr = Arc::new(b.finish()) as ArrayRef;
+        let arr = crate::test_arrow::array_ref(b.finish());
 
         let schema = Arc::new(Schema::new(vec![Field::new(
             "tags",
@@ -1339,19 +1337,17 @@ mod tests {
     #[test]
     fn a_struct_column_distinguishes_its_fields_and_their_nulls() {
         use arrow::array::StructArray;
-        #[expect(clippy::as_conversions)]
         let f = |name: &str, v: Vec<Option<&str>>| {
             (
                 Arc::new(Field::new(name, DataType::Utf8, true)),
-                Arc::new(StringArray::from(v)) as ArrayRef,
+                crate::test_arrow::array_ref(StringArray::from(v)),
             )
         };
         // rows: 0 = {a:"x", b:""}, 1 = {a:"x", b:NULL}, 2 = {a:"", b:"x"}
-        #[expect(clippy::as_conversions)]
-        let arr = Arc::new(StructArray::from(vec![
+        let arr = crate::test_arrow::array_ref(StructArray::from(vec![
             f("a", vec![Some("x"), Some("x"), Some("")]),
             f("b", vec![Some(""), None, Some("x")]),
-        ])) as ArrayRef;
+        ]));
 
         let schema = Arc::new(Schema::new(vec![Field::new(
             "meta",

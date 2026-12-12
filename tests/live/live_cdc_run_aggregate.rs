@@ -13,7 +13,6 @@ use crate::common::*;
 const ROWS: i64 = 30;
 
 /// Rows, parts and bytes of every Parquet part under `dir`, at any depth, read from the files.
-#[expect(clippy::as_conversions)]
 fn parquet_on_disk(dir: &std::path::Path) -> (i64, i64, u64) {
     use parquet::file::reader::FileReader as _;
     let parts: Vec<_> = files_under(dir)
@@ -35,7 +34,7 @@ fn parquet_on_disk(dir: &std::path::Path) -> (i64, i64, u64) {
         .iter()
         .map(|p| std::fs::metadata(p).expect("part size").len())
         .sum();
-    (rows, parts.len() as i64, bytes)
+    (rows, i64::try_from(parts.len()).unwrap(), bytes)
 }
 
 /// The run's `--summary-output` document, after a run with `extra` flags that must exit 0.

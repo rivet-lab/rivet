@@ -200,7 +200,6 @@ fn pg_table_reads(c: &mut postgres::Client, table: &str) -> i64 {
 
 #[test]
 #[ignore = "live: requires docker compose mongo-rs + the rivet-duckdb oracle"]
-#[expect(clippy::as_conversions)]
 fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
     let rs_port = mongo_rs_port();
     let db = unique_name("harm_mongo");
@@ -223,7 +222,7 @@ fn a_mongo_cdc_drain_reads_the_oplog_not_the_collection() {
     rig.run_ok();
     let ids = duckdb_declared_distinct_set(rig.oracle_dir(), "_id");
     assert_eq!(
-        ids.len() as i64,
+        i64::try_from(ids.len()).unwrap(),
         CHANGES,
         "the drain captures exactly the new documents: {ids:?}"
     );

@@ -1257,31 +1257,49 @@ impl CdcScenario {
 
     /// Empty the captured relation the way the engine's log records as a truncate (MongoDB: drop the collection).
     pub fn truncate(&mut self) {
-        #[expect(clippy::wildcard_enum_match_arm)]
+        self.churn(
+            |m, table| m.drop_collection(table),
+            |t| format!("TRUNCATE TABLE {t}"),
+        );
+    }
+
+    /// Run `mongo` against the collection, or the statement `stmt` builds for the qualified table on every SQL engine.
+    fn churn(
+        &mut self,
+        mongo: impl FnOnce(&super::mongo::MongoTest, &str),
+        stmt: impl FnOnce(&str) -> String,
+    ) {
         match &mut self.exec {
-            ScnExec::Mongo(m) => m.drop_collection(&self.table),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("TRUNCATE TABLE {t}"))
+            ScnExec::Mongo(m) => mongo(m, &self.table),
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => {
+                let q = stmt(&self.qualified());
+                self.sql(&q)
+            }
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => {
+                let q = stmt(&self.qualified());
+                self.sql(&q)
             }
         }
     }
 
     /// The table as the engine's SQL names it (`dbo.` on SQL Server).
     fn qualified(&self) -> String {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self.exec {
             ScnExec::Mssql { .. } => format!("dbo.{}", self.table),
-            _ => self.table.clone(),
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mongo(_) => self.table.clone(),
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => self.table.clone(),
         }
     }
 
     /// The dedup key a `load:` block names for this scenario's table.
     pub fn pk(&self) -> &'static str {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self.exec {
             ScnExec::Mongo(_) => "_id",
-            _ => "id",
+            ScnExec::MySql(_) | ScnExec::Pg(_) | ScnExec::Mssql { .. } => "id",
+            #[cfg(feature = "oracle")]
+            ScnExec::Oracle => "id",
         }
     }
 
@@ -1290,45 +1308,28 @@ impl CdcScenario {
     // MSSQL change counter stays exact.
 
     pub fn insert(&mut self, id: i64) {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.insert_many(
-                &self.table,
-                vec![mongodb::bson::doc! { "_id": id, "v": id }],
-            ),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"))
-            }
-        }
+        self.churn(
+            |m, table| m.insert_many(table, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
+            |t| format!("INSERT INTO {t} (id, v) VALUES ({id}, {id})"),
+        );
     }
 
+    /// SQL Server's change table holds an UPDATE as two rows, so the count `settle` waits for rises by one more.
     pub fn update(&mut self, id: i64) {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.upsert_set(&self.table, id, "v", "99"),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("UPDATE {t} SET v = 99 WHERE id = {id}"));
-                // SQL Server's change table holds an UPDATE as TWO rows (the
-                // before and the after image), so `settle` must wait for both —
-                // counting one let a later insert slip past the wait unseen.
-                if let ScnExec::Mssql { changes, .. } = &mut self.exec {
-                    *changes += 1;
-                }
-            }
+        self.churn(
+            |m, table| m.upsert_set(table, id, "v", "99"),
+            |t| format!("UPDATE {t} SET v = 99 WHERE id = {id}"),
+        );
+        if let ScnExec::Mssql { changes, .. } = &mut self.exec {
+            *changes += 1;
         }
     }
 
     pub fn delete(&mut self, id: i64) {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match &mut self.exec {
-            ScnExec::Mongo(m) => m.delete_one(&self.table, id),
-            _ => {
-                let t = self.qualified();
-                self.sql(&format!("DELETE FROM {t} WHERE id = {id}"))
-            }
-        }
+        self.churn(
+            |m, table| m.delete_one(table, id),
+            |t| format!("DELETE FROM {t} WHERE id = {id}"),
+        );
     }
 
     /// The `(id, v)` pairs of the source table, sorted by id — the re-query oracle for values.
@@ -1395,8 +1396,7 @@ impl CdcScenario {
             ScnExec::Mssql { .. } => {
                 super::mssql::mssql_cdc_query_i64(&format!("SELECT COUNT(*) FROM {t}"))
             }
-            #[expect(clippy::as_conversions)]
-            ScnExec::Mongo(m) => m.count(&self.table) as i64,
+            ScnExec::Mongo(m) => i64::try_from(m.count(&self.table)).unwrap(),
             #[cfg(feature = "oracle")]
             ScnExec::Oracle => super::ora_text_rows(&format!("SELECT TO_CHAR(COUNT(*)) FROM {t}"))
                 [0][0]

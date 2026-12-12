@@ -871,8 +871,7 @@ mod tests {
         let dangerous = |s: &str| -> Vec<char> {
             s.chars()
                 .filter(|&c| {
-                    #[expect(clippy::as_conversions)]
-                    let cp = c as u32;
+                    let cp = u32::from(c);
                     (cp <= 0x1f && c != '\t' && c != '\n')
                         || cp == 0x7f
                         || (0x80..=0x9f).contains(&cp)
@@ -949,10 +948,8 @@ mod representative_tests {
     fn representative_collapses_random_alphanumeric_suffixes() {
         let failed: Vec<(String, String)> = (0..40)
             .map(|i| {
-                #[expect(clippy::as_conversions)]
-                let a = (b'a' + (i % 20) as u8) as char;
-                #[expect(clippy::as_conversions)]
-                let b = (b'A' + ((i * 3) % 20) as u8) as char;
+                let a = char::from(b'a' + u8::try_from(i % 20).unwrap());
+                let b = char::from(b'A' + u8::try_from((i * 3) % 20).unwrap());
                 let suffix = format!("{a}{i}x{b}{}k", i * 7 + 3);
                 (
                     format!("child{i}"),

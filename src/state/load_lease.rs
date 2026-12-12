@@ -888,11 +888,11 @@ mod tests {
         let a = StateStore::open_in_memory().unwrap();
         let key = format!("p.d.forked_{}", std::process::id());
         let held = a.try_load_lease(&key).unwrap().expect("first holder");
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: the child below calls only async-signal-safe functions and never returns.
         let child = unsafe { libc::fork() };
         assert!(child >= 0, "fork");
         if child == 0 {
-            #[expect(clippy::undocumented_unsafe_blocks)]
+            // SAFETY: sleep and _exit are async-signal-safe.
             unsafe {
                 libc::sleep(30);
                 libc::_exit(0);
@@ -900,7 +900,7 @@ mod tests {
         }
         drop(held);
         let again = a.try_load_lease(&key).unwrap().is_some();
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: child is the pid forked above and the status pointer is null.
         unsafe {
             libc::kill(child, libc::SIGKILL);
             libc::waitpid(child, std::ptr::null_mut(), 0);
@@ -1006,10 +1006,8 @@ mod lease_file_tests {
             store.try_load_lease("orders x").unwrap().is_none(),
             "and keeps excluding"
         );
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            libc::flock(held_by_0_32_1.as_raw_fd(), libc::LOCK_UN)
-        };
+        // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
+        unsafe { libc::flock(held_by_0_32_1.as_raw_fd(), libc::LOCK_UN) };
         drop(held_by_0_32_1);
         let mine = store
             .try_load_lease("orders x")

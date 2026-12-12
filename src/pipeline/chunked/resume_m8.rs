@@ -634,8 +634,7 @@ pub(crate) mod tests {
     fn m8_manifest(run_id: &str, parts: Vec<crate::manifest::ManifestPart>) -> RunManifest {
         use crate::manifest::{ManifestDestination, ManifestSource, ManifestStatus};
         let row_count = parts.iter().map(|p| p.rows).sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = parts.len() as u32;
+        let part_count = u32::try_from(parts.len()).unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -1173,9 +1172,8 @@ pub(crate) mod tests {
             m8_part("part-c.parquet", 10, 9),
             m8_part("part-d.parquet", 10, 1),
         ];
-        #[expect(clippy::as_conversions)]
         for (i, p) in parts.iter_mut().enumerate() {
-            p.part_id = (i + 1) as u32;
+            p.part_id = u32::try_from(i + 1).unwrap();
         }
         let manifest = m8_manifest(run_id, parts);
         std::fs::write(
@@ -1270,9 +1268,8 @@ pub(crate) mod tests {
             m8_part("chunk0-p0.parquet", 30, 5),
             m8_part("chunk0-p1.parquet", 20, 7),
         ];
-        #[expect(clippy::as_conversions)]
         for (i, p) in parts.iter_mut().enumerate() {
-            p.part_id = (i + 1) as u32;
+            p.part_id = u32::try_from(i + 1).unwrap();
         }
         let manifest = m8_manifest(run_id, parts);
         std::fs::write(
@@ -1576,14 +1573,13 @@ pub(crate) mod tests {
             state
                 .complete_chunk_task(run_id, chunk, 10, Some(name))
                 .unwrap();
-            #[expect(clippy::as_conversions)]
             state
                 .record_file(FilePart {
                     run_id,
                     export_name: "orders",
                     file_name: name,
                     rows: 10,
-                    bytes: bytes.len() as i64,
+                    bytes: i64::try_from(bytes.len()).unwrap(),
                     format: "parquet",
                     compression: None,
                     cursor_high: None,

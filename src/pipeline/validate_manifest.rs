@@ -907,11 +907,13 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+        let part_count = u32::try_from(
+            parts
+                .iter()
+                .filter(|p| p.status == PartStatus::Committed)
+                .count(),
+        )
+        .unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -1254,18 +1256,22 @@ mod tests {
 
         let v = verify_at_destination(&dest, "", ValidateDepth::Full).unwrap();
         assert!(!v.passed);
-        #[expect(clippy::wildcard_enum_match_arm)]
         let mismatch = v
             .failures
             .iter()
-            .find_map(|f| match f {
-                Failure::PartSizeMismatch {
+            .find_map(|f| {
+                let matched = f;
+                if let Failure::PartSizeMismatch {
                     part_id,
                     expected,
                     actual,
                     ..
-                } => Some((*part_id, *expected, *actual)),
-                _ => None,
+                } = matched
+                {
+                    Some((*part_id, *expected, *actual))
+                } else {
+                    None
+                }
             })
             .expect("must surface the size mismatch");
         assert_eq!(mismatch, (1, 4, 6));
@@ -1426,13 +1432,16 @@ mod tests {
             "a destination whose manifest cannot be parsed has not passed: {v:?}"
         );
 
-        #[expect(clippy::wildcard_enum_match_arm)]
         let detail = v
             .failures
             .iter()
-            .find_map(|f| match f {
-                Failure::ManifestSelfInconsistent { detail } => Some(detail.clone()),
-                _ => None,
+            .find_map(|f| {
+                let matched = f;
+                if let Failure::ManifestSelfInconsistent { detail } = matched {
+                    Some(detail.clone())
+                } else {
+                    None
+                }
             })
             .expect("asserted present above");
         assert!(

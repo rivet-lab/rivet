@@ -1264,13 +1264,17 @@ mod tests {
         let data: Vec<Vec<serde_json::Value>> = rows
             .iter()
             .map(|r| {
-                #[expect(clippy::wildcard_enum_match_arm)]
                 names
                     .iter()
                     .map(|n| match &r[n] {
                         serde_json::Value::Null => serde_json::Value::Null,
                         serde_json::Value::String(t) => serde_json::Value::String(t.clone()),
-                        other => serde_json::Value::String(other.to_string()),
+                        other @ (serde_json::Value::Bool(_)
+                        | serde_json::Value::Number(_)
+                        | serde_json::Value::Array(_)
+                        | serde_json::Value::Object(_)) => {
+                            serde_json::Value::String(other.to_string())
+                        }
                     })
                     .collect()
             })

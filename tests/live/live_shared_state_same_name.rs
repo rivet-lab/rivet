@@ -66,8 +66,7 @@ fn fleet(bq: &BqLive, shape: fn(Rig, &str, &BqLive, &str) -> Rig) -> Vec<Leg> {
         .into_iter()
         .enumerate()
     {
-        #[expect(clippy::as_conversions)]
-        let k = k as i64;
+        let k = i64::try_from(k).unwrap();
         let ebq = dataset_for(bq, engine);
         let label = format!("same_{engine}");
         let scn = match engine {
@@ -376,7 +375,6 @@ impl StateOracle {
 /// After every cycle: the state says one baseline per PREFIX, a spec per
 /// successful run, and the newest run per prefix succeeded.
 fn assert_state_accounts_for(oracle: &mut StateOracle, legs: &[Leg], step: &str, cdc: bool) {
-    #[expect(clippy::as_conversions)]
     for leg in legs {
         if cdc {
             assert_eq!(
@@ -388,7 +386,7 @@ fn assert_state_accounts_for(oracle: &mut StateOracle, legs: &[Leg], step: &str,
             );
         }
         assert_eq!(
-            oracle.specs_for(&leg.seen_runs) as usize,
+            usize::try_from(oracle.specs_for(&leg.seen_runs)).unwrap(),
             leg.seen_runs.len(),
             "{step}: {}: every successful run records its own load spec (runs: {:?})",
             leg.engine,
@@ -470,8 +468,8 @@ fn cdc_cycle(mut legs: Vec<Leg>, state: &str) {
     //    state must not let a neighbour's success or crash change this run's verdict.
     for victim in 0..legs.len() {
         for leg in legs.iter_mut() {
-            #[expect(clippy::as_conversions)]
-            leg.scn.insert(leg.k * 100 + 11 + victim as i64);
+            leg.scn
+                .insert(leg.k * 100 + 11 + i64::try_from(victim).unwrap());
             leg.scn.settle();
         }
         let cfgs: Vec<PathBuf> = legs.iter().map(|l| l.scn.rig.config_path()).collect();

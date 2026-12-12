@@ -91,10 +91,13 @@ fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
     assert_eq!(files.len(), 1, "full export must emit one parquet");
     let (schema, batches) = read_parquet_batches(&files[0]);
 
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let scale = match schema.field_with_name("amount").unwrap().data_type() {
-        DataType::Decimal128(_, s) => *s,
-        dt => panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}"),
+    let scale = {
+        let dt = schema.field_with_name("amount").unwrap().data_type();
+        if let DataType::Decimal128(_, s) = dt {
+            *s
+        } else {
+            panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}")
+        }
     };
 
     // Exactly one non-null amount was seeded; locate it across all batches.

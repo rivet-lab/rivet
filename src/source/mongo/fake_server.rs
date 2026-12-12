@@ -35,8 +35,7 @@ pub(super) struct FakeMongo {
 fn read_message(from: &mut TcpStream) -> Option<Vec<u8>> {
     let mut head = [0u8; 4];
     from.read_exact(&mut head).ok()?;
-    #[expect(clippy::as_conversions)]
-    let len = i32::from_le_bytes(head) as usize;
+    let len = usize::try_from(i32::from_le_bytes(head)).unwrap();
     let mut message = head.to_vec();
     message.resize(len, 0);
     from.read_exact(&mut message[4..]).ok()?;
@@ -57,8 +56,7 @@ fn reply_message(to: i32, body: &Document) -> Vec<u8> {
     payload.push(0);
     body.to_writer(&mut payload).expect("serialise a reply");
     let mut message = Vec::with_capacity(16 + payload.len());
-    #[expect(clippy::as_conversions)]
-    message.extend_from_slice(&((16 + payload.len()) as i32).to_le_bytes());
+    message.extend_from_slice(&i32::try_from(16 + payload.len()).unwrap().to_le_bytes());
     message.extend_from_slice(&1i32.to_le_bytes());
     message.extend_from_slice(&to.to_le_bytes());
     message.extend_from_slice(&OP_MSG.to_le_bytes());

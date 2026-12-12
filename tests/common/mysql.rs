@@ -87,10 +87,9 @@ pub fn seed_mysql_numeric_table(row_count: i64) -> MysqlTable {
             if i > 0 {
                 sql.push_str(", ");
             }
-            #[expect(clippy::as_conversions)]
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, DATE_SUB(NOW(), INTERVAL {} SECOND))",
-                (i as f64) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
@@ -134,7 +133,7 @@ pub fn mysql_globals_guard() -> MysqlGlobalsGuard {
         .truncate(false)
         .open(&path)
         .unwrap_or_else(|e| panic!("open mysql globals lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
     if rc != 0 {
         panic!(

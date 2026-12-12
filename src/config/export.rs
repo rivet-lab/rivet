@@ -1008,14 +1008,13 @@ mod tests {
     /// A settle age is a whole number with one of four units, positive and at most `i32::MAX` seconds.
     #[test]
     fn a_settle_age_is_whole_seconds_minutes_hours_or_days() {
-        #[expect(clippy::as_conversions)]
         for (raw, seconds) in [
             ("90s", 90),
             ("30m", 1_800),
             ("1h", 3_600),
             ("2d", 172_800),
             (" 5m ", 300),
-            ("2147483647s", i32::MAX as u64),
+            ("2147483647s", u64::try_from(i32::MAX).unwrap()),
         ] {
             assert_eq!(parse_settle_after(raw).ok(), Some(seconds), "{raw:?}");
         }
@@ -1197,8 +1196,7 @@ mod tests {
 
     #[test]
     fn resolve_query_inline_missing_var_returns_error() {
-        // SAFETY: test-only; this binary is single-threaded in the test runner context.
-        unsafe { std::env::remove_var("UNSET_RIVET_TEST_VAR") };
+        crate::test_env::remove("UNSET_RIVET_TEST_VAR");
         let exp = make_export_direct(Some("SELECT ${UNSET_RIVET_TEST_VAR}"), None);
         let p = params(&[]);
         let result = exp.resolve_query(Path::new("/tmp"), Some(&p));

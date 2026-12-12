@@ -116,10 +116,9 @@ pub fn seed_pg_numeric_table(row_count: i64) -> PgTable {
             }
             // created_at spaced one second apart so cursor-based pagination
             // has something deterministic to walk.
-            #[expect(clippy::as_conversions)]
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, now() - ({} || ' seconds')::interval)",
-                (i as f64) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
