@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import posixpath
 import re
@@ -18,6 +19,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 if __package__:
     from . import rust_attrs
@@ -54,11 +56,13 @@ BLOCK_TAGS = (
 )
 BLOCK_OPEN = re.compile(rf"^ {{0,3}}</?(?:{BLOCK_TAGS})(?:[\s>]|/>|$)", re.I)
 LONE_TAG = re.compile(r"""^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$""")
-CFG_PREDICATES = frozenset({
-    "test", "unix", "windows", "debug_assertions", "miri", "doc", "doctest", "proc_macro", "overflow_checks", "ub_checks", "feature", "target_os", "target_family",
-    "target_arch", "target_env", "target_pointer_width", "target_endian", "target_vendor", "target_has_atomic", "target_feature", "panic", "sanitize", "fmt_debug",
-    "relocation_model", "target_thread_local", "target_abi",
-})
+TYPE_KINDS = frozenset({"struct", "enum", "union", "trait"})
+VALUE_KINDS = frozenset({"const", "static"})
+MEMBER_KINDS = frozenset({"fn", "const", "static", "type", "variant"})
+KINDS = {
+    ".rs": {"const": VALUE_KINDS, "type": TYPE_KINDS, "fn": frozenset({"fn", "mod", "macro"})},
+    ".py": {"const": frozenset({"assign"}), "type": frozenset({"class"}), "fn": frozenset({"def", "assign"})},
+}
 
 
 class MapError(ValueError):
@@ -269,37 +273,61 @@ def tree_source(root: Path, rev: str | None) -> Callable[[str], str | None]:
 
 
 def defines_in(root: Path, rev: str | None = None) -> Callable[[str, str], bool]:
-    """A `defines(path, item)` reading the tree under `root`, or its git tree `rev`; a file that cannot be read for items is taken to hold the item."""
-    cache: dict[str, set[str] | bool] = {}
+    """A `defines(path, item)` reading the tree under `root`, or its git tree `rev`; a Rust file is read as test code under tests/, benches/, examples/ and fuzz/ and as product code elsewhere, with any feature possibly on, and a definition a cfg this scan does not read decides counts; a file that cannot be read for items is taken to hold the item."""
+    cache: dict[str, list[Def] | bool] = {}
     source = tree_source(root, rev)
 
     def defines(path: str, item: str) -> bool:
         if path not in cache:
             try:
                 text = source(path)
-                cache[path] = (definitions_of(text, Path(path).suffix, path.startswith("src/")) or set()) if text is not None else set()
+                world = rust_attrs.World(not rust_attrs.product(path), None)
+                cache[path] = (definitions_of(text, Path(path).suffix, world) or []) if text is not None else []
             except (SyntaxError, ValueError, OSError):
                 cache[path] = True
         found = cache[path]
-        return found is True or item.rstrip("!") in found
+        return found is True or (not isinstance(found, bool) and holds(found, item, Path(path).suffix) is not False)
 
     return defines
 
 
-class Scan:
-    """The item definitions of one Rust file read as tokens: module level, impl and trait bodies and enum variants, never a fn body, a `cfg(test)` item or a macro that nothing invokes."""
+@dataclass(frozen=True)
+class Def:
+    """One item a file defines: its name (`Owner::name` for a member), its kind, the inline modules around it, and whether a build holds it (None: a cfg this scan does not read decides)."""
 
-    def __init__(self, source: str, product: bool) -> None:
+    name: str
+    kind: str
+    mods: tuple[str, ...]
+    gate: bool | None
+
+
+@dataclass(frozen=True)
+class ModLine:
+    """One `mod name;` line: the inline modules around it, its name, each `#[path]` target with its gate, and whether a build holds the line (None: unknown)."""
+
+    inline: tuple[str, ...]
+    name: str
+    targets: tuple[tuple[str | None, bool | None], ...]
+    gate: bool | None
+
+
+Site = tuple[tuple[str, ...], bool | None]
+
+
+class Scan:
+    """The item definitions of one Rust file read as tokens in one `World`: module level, impl and trait bodies and enum variants, never a fn body, an item the world drops or a macro that nothing invokes."""
+
+    def __init__(self, source: str, world: rust_attrs.World) -> None:
         self.t = rust_attrs.lex(source)
-        self.product = product
-        self.defs: set[str] = set()
-        self.macros: dict[str, tuple[int, int]] = {}
+        self.world = world
+        self.defs: list[Def] = []
+        self.macros: dict[str, tuple[int, int, bool | None]] = {}
         self.callbacks: set[str] = set()
-        self.invoked: set[str] = set()
-        self.passed: list[tuple[str, set[str]]] = []
-        self.mods: list[tuple[tuple[str, ...], str, str | None, bool]] = []
+        self.invoked: dict[str, set[Site]] = {}
+        self.passed: list[tuple[str, set[str], Site]] = []
+        self.mods: list[ModLine] = []
         self.inline: list[str] = []
-        self.path_attr: str | None = None
+        self.unread: list[str] = []
 
     def is_p(self, i: int, ch: str) -> bool:
         """Whether token `i` is the punctuation `ch`."""
@@ -335,81 +363,27 @@ class Scan:
             i = self.step(i)
         return min(self.after_group(i) if self.is_p(i, "{") else i + 1, end)
 
-    def split_args(self, lo: int, hi: int) -> list[tuple[int, int]]:
-        """The comma-separated argument ranges of the tokens between `lo` and `hi`."""
-        out, k, start = [], lo, lo
-        while k < hi:
-            if self.is_p(k, ","):
-                out.append((start, k))
-                start = k + 1
-            k = self.step(k)
-        if start < hi:
-            out.append((start, hi))
-        return out
+    def read_gate(self, body: tuple[rust_attrs.Tok, ...]) -> bool | None:
+        """What the attribute `body` does to its item in this world; a cfg the reader cannot parse is kept in `unread` and gates as unknown."""
+        try:
+            return rust_attrs.gate(body, self.world)
+        except rust_attrs.CfgError as why:
+            self.unread.append(f"line {body[0].line if body else 0}: {why}")
+            return None
 
-    def cfg_value(self, lo: int, hi: int) -> bool | None:
-        """The value of the cfg predicate in tokens `lo..hi` for a product build without a test harness: True, False, or None when a flag this scan does not know decides it."""
-        if not self.is_id(lo):
-            raise MapError(f"cfg predicate does not start with a name: {self.t[lo].text if lo < len(self.t) else ''!r}")
-        name = self.t[lo].text
-        if self.is_p(lo + 1, "("):
-            stop = self.after_group(lo + 1)
-            if stop != hi:
-                raise MapError(f"cfg predicate `{name}(..)` is followed by more tokens")
-            args = [self.cfg_value(a, b) for a, b in self.split_args(lo + 2, hi - 1)]
-            match name:
-                case "not" if len(args) == 1:
-                    return None if args[0] is None else not args[0]
-                case "all":
-                    return False if False in args else None if None in args else True
-                case "any":
-                    return True if True in args else None if None in args else False
-            raise MapError(f"cfg function `{name}` with {len(args)} argument(s) is not one this scan reads")
-        if name not in CFG_PREDICATES:
-            raise MapError(f"cfg predicate `{name}` is not one this scan reads")
-        if lo + 1 != hi and not (self.is_p(lo + 1, "=") and lo + 3 == hi and self.t[lo + 2].kind == "str"):
-            raise MapError(f"cfg predicate `{name}` is not `{name}` or `{name} = \"..\"`")
-        return False if name == "test" and lo + 1 == hi else None
-
-    def test_only(self, attr: int, close: int) -> bool:
-        """Whether the attribute between `attr` and `close` marks an item a product build never holds: a `cfg(..)` that is False without `test`, or a `#[test]`-path attribute."""
-        if not self.product or not self.is_id(attr):
-            return False
-        name = self.t[attr].text
-        if name == "cfg":
-            if not self.is_p(attr + 1, "(") or self.after_group(attr + 1) != close:
-                raise MapError("cfg attribute is not `cfg(..)`")
-            return self.cfg_value(attr + 2, close - 1) is False
-        path, k = [name], attr + 1
-        while self.is_p(k, ":") and self.is_p(k + 1, ":") and self.is_id(k + 2):
-            path.append(self.t[k + 2].text)
-            k += 3
-        return path[-1] == "test"
-
-    def inner_dead(self, lo: int, hi: int) -> bool:
-        """Whether the inner attributes opening the body between `lo` and `hi` make all of it test-only."""
-        k = lo
+    def inner_gate(self, lo: int, hi: int) -> bool | None:
+        """What the inner attributes opening the body between `lo` and `hi` do to all of it."""
+        held, k = True, lo
         while self.is_p(k, "#") and self.is_p(k + 1, "!") and self.is_p(k + 2, "["):
             close = self.after_group(k + 2)
-            if self.test_only(k + 3, close - 1):
-                return True
+            held = rust_attrs.conj([held, self.read_gate(tuple(self.t[k + 3 : close - 1]))])
             k = close
-        return False
+        return held
 
-    def string_value(self, i: int) -> str:
-        """The text of the string literal token `i`; a literal this scan cannot read is an error."""
-        try:
-            value = ast.literal_eval(self.t[i].text)
-        except (SyntaxError, ValueError) as why:
-            raise MapError(f"string literal {self.t[i].text!r} is not one this scan reads") from why
-        if not isinstance(value, str):
-            raise MapError(f"string literal {self.t[i].text!r} is not text")
-        return value
-
-    def record(self, owner: str | None, name: str, dead: bool) -> None:
-        """Add `name` (`Owner::name` inside an impl, trait or enum) unless the item is test-only."""
-        if not dead and name != "_":
-            self.defs.add(name if owner is None else f"{owner}::{name}")
+    def record(self, owner: str | None, name: str, kind: str, gate: bool | None) -> None:
+        """Add `name` (`Owner::name` inside an impl, trait or enum) as a `kind` in the current module unless the world drops the item."""
+        if gate is not False and name != "_":
+            self.defs.append(Def(name if owner is None else f"{owner}::{name}", kind, tuple(self.inline), gate))
 
     def self_type(self, lo: int, hi: int) -> str:
         """The type an `impl` header between `lo` and `hi` is for: the last path segment after `for`, past generics, references and lifetimes."""
@@ -435,145 +409,176 @@ class Scan:
             k += 1
         return name
 
-    def enum_variants(self, name: str, lo: int, hi: int, dead: bool) -> None:
-        """Record `Enum::Variant` for each variant between `lo` and `hi`; a variant that is a macro variable is not named."""
-        k = lo
+    def enum_variants(self, name: str, lo: int, hi: int, gate: bool | None) -> None:
+        """Record `Enum::Variant` for each variant between `lo` and `hi`, gated by its own attributes; a variant that is a macro variable is not named."""
+        k, held = lo, True
         while k < hi:
             if self.is_p(k, "#"):
-                k = self.step(k + 1 + self.is_p(k + 1, "!"))
+                at = k + 1 + self.is_p(k + 1, "!")
+                close = self.step(at)
+                if at == k + 1 and self.is_p(at, "["):
+                    held = rust_attrs.conj([held, self.read_gate(tuple(self.t[at + 1 : close - 1]))])
+                k = close
                 continue
             if self.is_id(k):
-                self.record(name, self.t[k].text, dead)
+                self.record(name, self.t[k].text, "variant", rust_attrs.conj([gate, held]))
             while k < hi and not self.is_p(k, ","):
                 k = self.step(k)
             k += 1
+            held = True
 
-    def invocation(self, i: int, end: int, dead: bool) -> int | None:
-        """The index after an item-level `name! group;` at `i`, or None when `i` starts none; unless `dead`, `name` is invoked and the names in the group are passed to it."""
+    def invocation(self, i: int, end: int, gate: bool | None) -> int | None:
+        """The index after an item-level `name! group;` at `i`, or None when `i` starts none; unless the world drops it, `name` is invoked here and the names in the group are passed to it."""
         if not (self.is_id(i) and self.is_p(i + 1, "!") and i + 2 < end and self.t[i + 2].text in OPENERS):
             return None
         stop = self.after_group(i + 2)
-        if not dead:
-            self.invoked.add(self.t[i].text)
-            self.passed.append((self.t[i].text, {x.text for x in self.t[i + 3 : stop - 1] if x.kind == "id"}))
+        if gate is not False:
+            site = (tuple(self.inline), gate)
+            self.invoked.setdefault(self.t[i].text, set()).add(site)
+            self.passed.append((self.t[i].text, {x.text for x in self.t[i + 3 : stop - 1] if x.kind == "id"}, site))
         return stop + self.is_p(stop, ";")
 
-    def items(self, i: int, end: int, owner: str | None, dead: bool) -> None:
-        """Walk the items between `i` and `end`; `owner` is the impl or trait type, None at module level."""
-        test = False
+    def qualified(self, j: int, end: int) -> int:
+        """The index of the keyword that follows the visibility and qualifiers from `j`."""
+        while j < end:
+            if self.is_id(j, "pub"):
+                j = self.step(j + 1) if self.is_p(j + 1, "(") else j + 1
+            elif self.t[j].kind == "id" and (self.t[j].text in QUALIFIERS or (self.t[j].text == "const" and self.is_id(j + 1) and self.t[j + 1].text in CONST_QUALIFIED)):
+                j += 1
+            elif self.is_id(j, "extern"):
+                j += 1 + (j + 1 < end and self.t[j + 1].kind == "str")
+            else:
+                break
+        return j
+
+    def items(self, i: int, end: int, owner: str | None, gate: bool | None) -> None:
+        """Walk the items between `i` and `end`; `owner` is the impl or trait type, None at module level; `gate` is what the enclosing items do to them."""
+        held: bool | None = True
+        targets: list[tuple[str | None, bool | None]] = []
         while i < end:
             if self.is_p(i, "#"):
                 j = i + 1 + self.is_p(i + 1, "!")
                 if self.is_p(j, "["):
                     close = self.after_group(j)
-                    test = test or (j == i + 1 and self.test_only(j + 1, close - 1))
-                    if j == i + 1 and self.is_id(j + 1, "path") and self.is_p(j + 2, "=") and self.t[j + 3].kind == "str" and j + 4 == close - 1:
-                        self.path_attr = self.string_value(j + 3)
+                    if j == i + 1:
+                        body = tuple(self.t[j + 1 : close - 1])
+                        held = rust_attrs.conj([held, self.read_gate(body)])
+                        targets += rust_attrs.path_targets(body, self.world)
                     i = close
                     continue
-            j = i
-            while j < end:
-                if self.is_id(j, "pub"):
-                    j = self.step(j + 1) if self.is_p(j + 1, "(") else j + 1
-                elif self.t[j].kind == "id" and (self.t[j].text in QUALIFIERS or (self.t[j].text == "const" and self.is_id(j + 1) and self.t[j + 1].text in CONST_QUALIFIED)):
-                    j += 1
-                elif self.is_id(j, "extern"):
-                    j += 1 + (j + 1 < end and self.t[j + 1].kind == "str")
-                else:
-                    break
+            j = self.qualified(i, end)
             if j >= end:
                 return
-            kind = self.t[j].text if self.is_id(j) else ""
-            hidden = dead or test
-            nxt = j + 1
-            if kind == "fn" and self.is_id(nxt):
-                self.record(owner, self.t[nxt].text, hidden)
-                i = self.to_body(nxt + 1, end)
-            elif kind in ("struct", "union") and self.is_id(nxt):
-                self.record(owner, self.t[nxt].text, hidden)
-                i = self.to_body(nxt + 1, end)
-            elif kind == "enum" and self.is_id(nxt):
-                name = self.t[nxt].text
-                self.record(owner, name, hidden)
-                k = nxt + 1
-                while k < end and not self.is_p(k, "{"):
-                    k += 1
-                i = min(self.after_group(k), end)
-                self.enum_variants(name, k + 1, i - 1, hidden)
-            elif kind == "trait" and self.is_id(nxt):
-                name = self.t[nxt].text
-                self.record(owner, name, hidden)
-                k = nxt + 1
-                while k < end and not self.is_p(k, "{") and not self.is_p(k, ";"):
-                    k += 1
-                i = min(self.after_group(k), end) if self.is_p(k, "{") else k + 1
-                if self.is_p(k, "{") and owner is None:
-                    self.items(k + 1, i - 1, name, hidden)
-            elif kind in ("type", "const", "static") and (self.is_id(nxt) or self.is_id(nxt, "mut")):
-                name = self.t[nxt + self.is_id(nxt, "mut")].text
-                self.record(owner, name, hidden)
-                i = self.to_semicolon(nxt + 1, end)
-            elif kind == "mod" and self.is_id(nxt):
-                body_dead = hidden or (self.is_p(nxt + 1, "{") and self.inner_dead(nxt + 2, self.after_group(nxt + 1) - 1))
-                self.record(owner, self.t[nxt].text, body_dead)
-                if self.is_p(nxt + 1, "{"):
-                    i = self.after_group(nxt + 1)
-                    self.inline.append(self.t[nxt].text)
-                    self.items(nxt + 2, i - 1, None, body_dead)
-                    self.inline.pop()
-                else:
-                    self.mods.append((tuple(self.inline), self.t[nxt].text, self.path_attr, hidden))
-                    i = nxt + 2
-            elif kind == "impl":
-                k = nxt
-                while k < end and not self.is_p(k, "{") and not self.is_p(k, ";"):
-                    k += 1
-                i = min(self.after_group(k), end) if self.is_p(k, "{") else k + 1
-                if self.is_p(k, "{") and owner is None:
-                    self.items(k + 1, i - 1, self.self_type(nxt, k), hidden)
-            elif kind == "macro_rules" and self.is_p(nxt, "!") and self.is_id(nxt + 1) and nxt + 2 < end and self.t[nxt + 2].text in OPENERS:
-                name = self.t[nxt + 1].text
-                self.record(owner, name, hidden)
-                stop = self.after_group(nxt + 2)
-                if not hidden:
-                    self.macros[name] = (nxt + 2, stop)
-                    if any(self.is_p(k, "$") and self.is_id(k + 1) and self.is_p(k + 2, "!") for k in range(nxt + 2, stop)):
-                        self.callbacks.add(name)
-                i = stop + self.is_p(stop, ";")
-            elif kind in ("use", "extern"):
-                i = self.to_semicolon(nxt, end) if kind == "use" or self.is_id(nxt, "crate") else self.step(nxt) if nxt < end else end
-            elif owner is None and (stop := self.invocation(j, end, hidden)) is not None:
-                i = stop
-            else:
-                i = self.step(j) if j < end else end
-            i = max(i, j + 1)
-            test = False
-            self.path_attr = None
+            i = max(self.item(j, end, owner, rust_attrs.conj([gate, held]), targets), j + 1)
+            held, targets = True, []
 
-    def unfold(self) -> set[str]:
-        """The definitions, with the items of every macro that something invokes: its transcribers read as module-level items; a macro handed to an invoked callback macro counts as invoked."""
-        if self.inner_dead(0, len(self.t)):
-            return self.defs
-        self.items(0, len(self.t), None, False)
-        done: set[str] = set()
+    def item(self, j: int, end: int, owner: str | None, gate: bool | None, targets: list[tuple[str | None, bool | None]]) -> int:
+        """Record what the item whose keyword is at `j` defines; the index after it."""
+        kind = self.t[j].text if self.is_id(j) else ""
+        nxt = j + 1
+        named = self.is_id(nxt)
+        if kind in ("fn", "struct", "union") and named:
+            self.record(owner, self.t[nxt].text, kind, gate)
+            return self.to_body(nxt + 1, end)
+        if kind == "enum" and named:
+            return self.enum(nxt, end, owner, gate)
+        if kind in ("trait", "impl") and (named or kind == "impl"):
+            return self.block(kind, nxt, end, owner, gate)
+        if kind in ("type", "const", "static") and (named or self.is_id(nxt, "mut")):
+            self.record(owner, self.t[nxt + self.is_id(nxt, "mut")].text, kind, gate)
+            return self.to_semicolon(nxt + 1, end)
+        if kind == "mod" and named:
+            return self.module(nxt, end, owner, gate, targets)
+        if kind == "macro_rules" and self.is_p(nxt, "!") and self.is_id(nxt + 1) and nxt + 2 < end and self.t[nxt + 2].text in OPENERS:
+            return self.macro_rules(nxt, owner, gate)
+        if kind in ("use", "extern"):
+            return self.to_semicolon(nxt, end) if kind == "use" or self.is_id(nxt, "crate") else self.step(nxt) if nxt < end else end
+        if owner is None and (stop := self.invocation(j, end, gate)) is not None:
+            return stop
+        return self.step(j) if j < end else end
+
+    def enum(self, nxt: int, end: int, owner: str | None, gate: bool | None) -> int:
+        """Record the enum named at `nxt` and its variants; the index after its body."""
+        name = self.t[nxt].text
+        self.record(owner, name, "enum", gate)
+        k = nxt + 1
+        while k < end and not self.is_p(k, "{"):
+            k += 1
+        stop = min(self.after_group(k), end)
+        self.enum_variants(name, k + 1, stop - 1, gate)
+        return stop
+
+    def block(self, kind: str, nxt: int, end: int, owner: str | None, gate: bool | None) -> int:
+        """Record a trait (named at `nxt`) and read the body of a trait or an impl as members of its type; the index after it."""
+        name = self.t[nxt].text if kind == "trait" else ""
+        if name:
+            self.record(owner, name, "trait", gate)
+        k = nxt + bool(name)
+        while k < end and not self.is_p(k, "{") and not self.is_p(k, ";"):
+            k += 1
+        stop = min(self.after_group(k), end) if self.is_p(k, "{") else k + 1
+        if self.is_p(k, "{") and owner is None:
+            self.items(k + 1, stop - 1, name or self.self_type(nxt, k), gate)
+        return stop
+
+    def module(self, nxt: int, end: int, owner: str | None, gate: bool | None, targets: list[tuple[str | None, bool | None]]) -> int:
+        """Record the module named at `nxt`; read an inline body in place, or note an out-of-line `mod name;` for the mount graph; the index after it."""
+        name = self.t[nxt].text
+        if self.is_p(nxt + 1, "{"):
+            stop = self.after_group(nxt + 1)
+            body = rust_attrs.conj([gate, self.inner_gate(nxt + 2, stop - 1)])
+            self.record(owner, name, "mod", body)
+            self.inline.append(name)
+            self.items(nxt + 2, stop - 1, None, body)
+            self.inline.pop()
+            return stop
+        self.record(owner, name, "mod", gate)
+        if gate is not False:
+            if any(target is None for target, _ in targets):
+                self.unread.append(f"line {self.t[nxt].line}: `#[path]` of `mod {name};` is not one plain string")
+            self.mods.append(ModLine(tuple(self.inline), name, tuple(targets), gate))
+        return nxt + 2
+
+    def macro_rules(self, nxt: int, owner: str | None, gate: bool | None) -> int:
+        """Record the `macro_rules!` at `nxt`; unless the world drops it, keep its body for the invocations that instantiate it; the index after it."""
+        name = self.t[nxt + 1].text
+        self.record(owner, name, "macro", gate)
+        stop = self.after_group(nxt + 2)
+        if gate is not False:
+            self.macros[name] = (nxt + 2, stop, gate)
+            if any(self.is_p(k, "$") and self.is_id(k + 1) and self.is_p(k + 2, "!") for k in range(nxt + 2, stop)):
+                self.callbacks.add(name)
+        return stop + self.is_p(stop, ";")
+
+    def unfold(self) -> list[Def]:
+        """The definitions, with the items of every macro that something invokes: its transcribers read as items of the module that invokes it; a macro handed to an invoked callback macro counts as invoked there."""
+        self.items(0, len(self.t), None, self.inner_gate(0, len(self.t)))
+        done: set[tuple[str, Site]] = set()
         while True:
-            for macro, names in self.passed:
-                if macro in self.invoked and macro in self.callbacks:
-                    self.invoked |= names
-            todo = [n for n in self.macros if n in self.invoked and n not in done]
+            for macro, names, site in self.passed:
+                if macro in self.callbacks:
+                    for name in names:
+                        self.invoked.setdefault(name, set()).add(site)
+            todo = [(n, s) for n in self.macros for s in self.invoked.get(n, ()) if (n, s) not in done]
             if not todo:
                 return self.defs
-            for name in todo:
-                done.add(name)
-                lo, hi = self.macros[name]
-                k = lo + 1
-                while k < hi - 1:
-                    if self.is_p(k, "=") and self.is_p(k + 1, ">") and k + 2 < hi and self.t[k + 2].text in OPENERS:
-                        stop = self.after_group(k + 2)
-                        self.items(k + 3, stop - 1, None, False)
-                        k = stop
-                    else:
-                        k = self.step(k)
+            for name, site in todo:
+                done.add((name, site))
+                lo, hi, made = self.macros[name]
+                self.inline[:] = site[0]
+                self.transcribe(lo, hi, rust_attrs.conj([site[1], made]))
+            self.inline.clear()
+
+    def transcribe(self, lo: int, hi: int, gate: bool | None) -> None:
+        """Read each `=> { .. }` transcriber of the macro body between `lo` and `hi` as items."""
+        k = lo + 1
+        while k < hi - 1:
+            if self.is_p(k, "=") and self.is_p(k + 1, ">") and k + 2 < hi and self.t[k + 2].text in OPENERS:
+                stop = self.after_group(k + 2)
+                self.items(k + 3, stop - 1, None, gate)
+                k = stop
+            else:
+                k = self.step(k)
 
 
 def bound(target: ast.expr) -> list[str]:
@@ -585,87 +590,188 @@ def bound(target: ast.expr) -> list[str]:
     return bound(target.value) if isinstance(target, ast.Starred) else []
 
 
-def python_defs(source: str) -> set[str]:
-    """The names a Python file binds at module level: a def, a class or an assignment."""
-    names: set[str] = set()
+def python_defs(source: str) -> list[Def]:
+    """What a Python file binds at module level: a class, a def or an assignment."""
+    found: list[Def] = []
     for node in ast.parse(source).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+            found.append(Def(node.name, "class" if isinstance(node, ast.ClassDef) else "def", (), True))
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and (not isinstance(node, ast.AnnAssign) or node.value is not None):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names.update(n for t in targets for n in bound(t))
-    return names
+            found += [Def(n, "assign", (), True) for t in targets for n in bound(t)]
+    return found
 
 
-def definitions_of(source: str, suffix: str, product: bool) -> set[str] | None:
-    """What a file of kind `suffix` with text `source` defines (`product` is a file under `src/`, where a test-only item does not count); None when the kind cannot be read for items."""
+def wanted(item: str, suffix: str) -> frozenset[str]:
+    """The kinds of definition a row's item may be, read from its shape: `name!` a macro, `Type::member` a member, `NAME` a const or static (a class's constant in Python), `Name` a struct, enum, union or trait (a class), a single capital either, `name` a fn, mod or macro (a def or an assignment); a YAML key has one kind."""
+    table = KINDS.get(suffix)
+    name = item.removesuffix("!")
+    bare = name.lstrip("_") or name
+    if table is None:
+        return frozenset({"key"})
+    if suffix == ".rs" and item.endswith("!"):
+        return frozenset({"macro"})
+    if suffix == ".rs" and "::" in item:
+        return MEMBER_KINDS
+    if bare.isupper():
+        return table["const"] | (table["type"] if len(bare) == 1 else frozenset())
+    return table["type"] if bare[0].isupper() else table["fn"]
+
+
+def holds(found: list[Def], item: str, suffix: str) -> bool | None:
+    """True when `found` has a module-level definition of the kind the item's shape needs that every build holds, None when only a definition a cfg this scan does not read decides, False when there is none."""
+    kinds = wanted(item, suffix)
+    gates = [d.gate for d in found if d.name == item.removesuffix("!") and d.kind in kinds and not d.mods]
+    return True if True in gates else None if gates else False
+
+
+def definitions_of(source: str, suffix: str, world: rust_attrs.World) -> list[Def] | None:
+    """What a file of kind `suffix` with text `source` defines (a Rust file read in `world`); None when the kind cannot be read for items."""
     match suffix:
         case ".rs":
-            return Scan(source, product).unfold()
+            scan = Scan(source, world)
+            found = scan.unfold()
+            if scan.unread:
+                raise ValueError("; ".join(scan.unread))
+            return found
         case ".py":
             return python_defs(source)
         case ".yaml" | ".yml":
-            return set(YAML_KEY.findall(source))
+            return [Def(key, "key", (), True) for key in YAML_KEY.findall(source)]
         case _:
             return None
 
 
-def definitions(path: Path, product: bool) -> set[str] | None:
-    """What the file at `path` defines, by its extension; see `definitions_of`."""
-    return definitions_of(path.read_text(errors="replace"), path.suffix, product)
+def elsewhere(found: list[Def], item: str) -> str:
+    """How `found` holds the name of `item` when it does not hold the item: another kind, or inside an inline module; an empty string when it does not hold the name."""
+    seen = sorted({d.kind + (f" in `mod {'::'.join(d.mods)}`" if d.mods else "") for d in found if d.name == item.removesuffix("!")})
+    return f": the name is held only as {', '.join(seen)}" if seen else ""
 
 
-CRATE_ROOT = re.compile(r"^(?:src/(?:lib|main)\.rs|src/bin/[^/]+\.rs|src/bin/[^/]+/main\.rs|tests/[^/]+\.rs|tests/[^/]+/main\.rs|tests/[^/]+/src/(?:lib|main)\.rs)$")
+class Target(NamedTuple):
+    """One compiled root file of a package: its kind (`product` for a lib or bin, `test`, `other` for an example, a bench or a build script) and the package's default and full feature sets."""
+
+    path: str
+    kind: str
+    defaults: frozenset[str]
+    every: frozenset[str]
+
+
+class View(NamedTuple):
+    """One way to build the targets of a kind: with `cfg(test)` or without it, with every feature or the default ones."""
+
+    kind: str
+    test: bool
+    every: bool
+
+
+VIEWS = {
+    "product": View("product", False, False),
+    "test": View("test", True, True),
+    "unit": View("product", True, False),
+    "feature": View("product", False, True),
+    "other": View("other", True, True),
+}
+NOT_BUILT = (
+    ("unit", "is compiled only under cfg(test) and by no test crate"),
+    ("feature", "is compiled only under a feature outside the default features"),
+    ("other", "is compiled only by an example, a bench or a build script"),
+)
+KIND_OF = {"lib": "product", "rlib": "product", "dylib": "product", "cdylib": "product", "staticlib": "product", "proc-macro": "product", "bin": "product", "test": "test"}
+
+
+def feature_closure(features: dict[str, list[str]], start: str) -> frozenset[str]:
+    """The features `start` turns on, through the features it lists (`dep:x` and weak `x?/y` entries turn none on)."""
+    seen: set[str] = set()
+    todo = [start] if start in features else []
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += [child for entry in features[name] if not entry.startswith("dep:") and "?/" not in entry and (child := entry.split("/")[0]) in features]
+    return frozenset(seen)
+
+
+def targets_of(root: Path) -> list[Target]:
+    """Every root file `cargo metadata` lists for the packages under `root`, each with its kind and its package's features."""
+    run = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"], cwd=root, capture_output=True, text=True, errors="replace")
+    if run.returncode:
+        raise MapError(f"cargo metadata failed in {root}: {run.stderr.strip()[-300:]}")
+    base = root.resolve()
+    found = []
+    for package in json.loads(run.stdout)["packages"]:
+        features = package["features"]
+        for target in package["targets"]:
+            src = Path(target["src_path"]).resolve()
+            if src.is_relative_to(base):
+                kind = next((KIND_OF[k] for k in target["kind"] if k in KIND_OF), "other")
+                found.append(Target(src.relative_to(base).as_posix(), kind, feature_closure(features, "default"), frozenset(features)))
+    return found
 
 
 class Mounts:
-    """The Rust files of `src/` and `tests/` that some crate root compiles, found over the `mod` lines from every crate root."""
+    """Which Rust files a build compiles: from every root file `cargo metadata` lists, over the `mod` lines each file holds in the world its build reads them in."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.mods: dict[str, tuple[tuple[tuple[str, ...], str, str | None, bool], ...]] = {}
-        files = sorted(p.relative_to(root).as_posix() for d in ("src", "tests") for p in (root / d).rglob("*.rs"))
-        roots = [f for f in files if CRATE_ROOT.match(f)]
-        product_roots = [f for f in roots if f.startswith("src/")]
-        self.product = self.reach(product_roots, True)
-        self.product_and_test_lines = self.reach(product_roots, False)
-        self.tests = self.reach([f for f in roots if not f.startswith("src/")], False)
+        self.targets = targets_of(root)
+        self.scans: dict[tuple[str, rust_attrs.World], Scan] = {}
+        self.views: dict[str, dict[str, tuple[bool, rust_attrs.World]]] = {}
 
-    def declared(self, path: str) -> tuple[tuple[tuple[str, ...], str, str | None, bool], ...]:
-        """The `mod name;` lines of the file: (inline module names around it, name, path attribute, under cfg(test))."""
-        if path not in self.mods:
-            scan = Scan((self.root / path).read_text(errors="replace"), True)
+    def scan(self, path: str, world: rust_attrs.World) -> Scan:
+        """The scan of the Rust file at `path` read in `world`."""
+        if (path, world) not in self.scans:
+            scan = Scan((self.root / path).read_text(errors="replace"), world)
             scan.unfold()
-            self.mods[path] = tuple(scan.mods)
-        return self.mods[path]
+            self.scans[(path, world)] = scan
+        return self.scans[(path, world)]
 
-    def reach(self, roots: list[str], skip_test: bool) -> set[str]:
-        """The files the crate roots `roots` compile, past a module line under `cfg(test)` only when `skip_test` is False."""
-        owner = {f: posixpath.dirname(f) for f in roots}
-        todo = list(roots)
+    def view(self, name: str) -> dict[str, tuple[bool, rust_attrs.World]]:
+        """The files the build `name` compiles, each with whether every `mod` line to it is certain and the world it is read in."""
+        if name not in self.views:
+            kind, test, every = VIEWS[name]
+            found: dict[str, tuple[bool, rust_attrs.World]] = {}
+            for target in (t for t in self.targets if t.kind == kind):
+                world = rust_attrs.World(test, target.every if every else target.defaults)
+                for path, sure in self.reach(target.path, world).items():
+                    if path not in found or (sure and not found[path][0]):
+                        found[path] = (sure, world)
+            self.views[name] = found
+        return self.views[name]
+
+    def children(self, path: str, home: str, line: ModLine) -> list[tuple[str, str | None, bool]]:
+        """The files the `mod` line may mount, each with the directory of its own `mod` lines (None: its own) and whether the mount is certain."""
+        here = posixpath.join(home, *line.inline)
+        out = [(posixpath.normpath(posixpath.join(posixpath.dirname(path), *line.inline, target)), None, rust_attrs.conj([line.gate, gate]) is True) for target, gate in line.targets if target is not None]
+        if not line.targets or any(gate is not True for _, gate in line.targets):
+            out += [(posixpath.join(here, f"{line.name}.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True), (posixpath.join(here, line.name, "mod.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True)]
+        return out
+
+    def reach(self, root_file: str, world: rust_attrs.World) -> dict[str, bool]:
+        """The files `root_file` compiles in `world`, each with whether every `mod` line to it is certain (a line under a cfg the reader does not know is not)."""
+        home = {root_file: posixpath.dirname(root_file)}
+        sure = {root_file: True}
+        todo = [root_file]
         while todo:
             path = todo.pop()
-            for inline, name, attr, hidden in self.declared(path):
-                if hidden and skip_test:
-                    continue
-                if attr is not None:
-                    found = [(posixpath.normpath(posixpath.join(posixpath.dirname(path), *inline, attr)), None)]
-                else:
-                    here = posixpath.join(owner[path], *inline)
-                    found = [(posixpath.join(here, f"{name}.rs"), posixpath.join(here, name)), (posixpath.join(here, name, "mod.rs"), posixpath.join(here, name))]
-                for child, home in found:
-                    if child not in owner and (self.root / child).is_file():
-                        owner[child] = home if home is not None else posixpath.dirname(child)
+            for line in self.scan(path, world).mods:
+                for child, dir_, certain in self.children(path, home[path], line):
+                    held = sure[path] and certain
+                    if (self.root / child).is_file() and (child not in sure or (held and not sure[child])):
+                        home.setdefault(child, dir_ if dir_ is not None else posixpath.dirname(child))
+                        sure[child] = held
                         todo.append(child)
-        return set(owner)
+        return sure
 
-    def problem(self, path: str) -> str | None:
-        """Why no crate compiles the Rust file at `path` as product code or as a module of a test crate, or None."""
-        if not path.endswith(".rs") or not path.startswith(("src/", "tests/")) or path in self.tests or path in self.product:
-            return None
-        if path in self.product_and_test_lines:
-            return "is compiled only under cfg(test) and by no test crate"
-        return "is compiled by no crate: no `mod` line reaches it"
+    def verdict(self, path: str) -> tuple[rust_attrs.World | None, str | None]:
+        """The world a build compiles the Rust file at `path` in, or None and why no build compiles it with certainty."""
+        hits = [hit for name in ("product", "test") if (hit := self.view(name).get(path)) is not None]
+        for sure, world in hits:
+            if sure:
+                return world, None
+        if hits:
+            return None, "is mounted under a cfg this scan does not read"
+        return None, next((why for name, why in NOT_BUILT if path in self.view(name)), "is compiled by no crate: no `mod` line reaches it")
 
 
 def adr_numbers(cell: str) -> list[str]:
@@ -691,32 +797,51 @@ def adr_problem(root: Path, row: Row) -> str | None:
     return f"ADR-{gone} has no file in docs/adr ({row.concern})" if gone else None
 
 
+def defined_in(root: Path, mounts: Mounts | None, path: str, world: rust_attrs.World | None) -> tuple[list[Def] | None, list[str]]:
+    """What the file at `path` defines, with the cfg texts the scan could not read; a Rust file is read in the `world` a build compiles it in."""
+    if mounts is not None and world is not None:
+        scan = mounts.scan(path, world)
+        return scan.defs, scan.unread
+    return definitions_of((root / path).read_text(errors="replace"), Path(path).suffix, rust_attrs.World(False, None)), []
+
+
+def path_problems(root: Path, mounts: Mounts | None, concern: str, path: str, items: tuple[str, ...]) -> list[str]:
+    """Every way the file at `path` fails to be a compiled file that defines each of `items`."""
+    full = root / path
+    if not full.exists():
+        return [f"`{path}` ({concern}) does not exist"]
+    if full.is_dir():
+        return [f"`{path}` is a directory: items cannot be checked in it ({concern})"]
+    world = None
+    if mounts is not None and path.endswith(".rs"):
+        world, why = mounts.verdict(path)
+        if world is None:
+            return [f"`{path}` {why} ({concern}): a seam is defined in code a build compiles"]
+    try:
+        found, unread = defined_in(root, mounts, path, world)
+    except (SyntaxError, ValueError) as why:
+        return [f"`{path}` cannot be read for items: {why}"]
+    if unread:
+        return [f"`{path}` holds a cfg or `#[path]` this scan cannot read ({'; '.join(unread)}) ({concern})"]
+    out = []
+    for item in items:
+        held = None if found is None else holds(found, item, full.suffix)
+        if found is None:
+            out.append(f"`{path}` is a {full.suffix} file: items cannot be checked in it (`{item}`)")
+        elif held is False:
+            out.append(f"`{path}` does not define `{item}`{elsewhere(found, item)}")
+        elif held is None:
+            out.append(f"`{path}` defines `{item}` only under a cfg this scan does not read")
+    return out
+
+
 def problems(root: Path, rows: tuple[Row, ...]) -> list[str]:
     """Every way the rows disagree with the tree under `root`: each seam item and each `path`: `item` the refused-shapes cell names must be defined in compiled code."""
     out: list[str] = []
     mounts = Mounts(root) if any(p.endswith(".rs") for r in rows for p, _ in (*r.seams, *r.refs)) else None
     for row in rows:
         for path, items in (*row.seams, *((p, (i,)) for p, i in row.refs)):
-            full = root / path
-            if not full.exists():
-                out.append(f"`{path}` ({row.concern}) does not exist")
-                continue
-            if full.is_dir():
-                out.append(f"`{path}` is a directory: items cannot be checked in it ({row.concern})")
-                continue
-            if mounts is not None and (why := mounts.problem(path)) is not None:
-                out.append(f"`{path}` {why} ({row.concern}): a seam is defined in code a build compiles")
-                continue
-            try:
-                defined = definitions(full, path.startswith("src/"))
-            except (SyntaxError, ValueError) as why:
-                out.append(f"`{path}` cannot be read for items: {why}")
-                continue
-            for item in items:
-                if defined is None:
-                    out.append(f"`{path}` is a {full.suffix} file: items cannot be checked in it (`{item}`)")
-                elif item.rstrip("!") not in defined:
-                    out.append(f"`{path}` does not define `{item}`")
+            out += path_problems(root, mounts, row.concern, path, items)
         if (why := adr_problem(root, row)) is not None:
             out.append(why)
     return out
@@ -801,8 +926,53 @@ def self_test_reader() -> None:
     assert spaced == parse(table(good)), "a re-spaced row is the same row"
 
 
+PRODUCT = rust_attrs.World(False, None)
+UNIT = rust_attrs.World(True, None)
+
+
+def names_of(src: str, world: rust_attrs.World = PRODUCT) -> set[str]:
+    """The names a Rust source defines in `world`, whatever their kind or module."""
+    return {d.name for d in Scan(src, world).unfold()}
+
+
+def self_test_cfg() -> None:
+    """One cfg reader: `test`, `feature` and `#[test]` are known, every other predicate is unknown, a malformed cfg is an error."""
+    prod, unit = rust_attrs.World(False, frozenset({"d"})), rust_attrs.World(True, frozenset({"d"}))
+
+    def gate_of(attr: str, world: rust_attrs.World) -> bool | None:
+        return rust_attrs.gate(rust_attrs.attributes(rust_attrs.lex(attr))[0].body, world)
+
+    table = [
+        ("#[test]", False, True), ("#[tokio::test(flavor = \"x\")]", False, True), ("#[cfg(test)]", False, True), ("#[cfg(any(test))]", False, True),
+        ("#[cfg(any(test, feature = \"seeded\"))]", False, True), ("#[cfg(not(not(test)))]", False, True), ("#[cfg(feature = \"d\")]", True, True),
+        ("#[cfg(feature = \"fuzzing\")]", False, False), ("#[cfg(any(test, feature = \"d\"))]", True, True), ("#[cfg(not(coverage))]", None, None),
+        ("#[cfg(all(test, unix))]", False, None), ("#[cfg(any(test, unix))]", None, True), ("#[cfg(any())]", False, False), ("#[cfg(all())]", True, True),
+        ("#[cfg_attr(test, derive(Debug))]", True, True), ("#[cfg_attr(coverage, test)]", None, True), ("#[derive(Debug)]", True, True),
+        ("#[cfg(tokio_unstable)]", None, None), ("#[cfg(target_os = \"linux\")]", None, None), ("#[cfg(FALSE)]", None, None),
+    ]
+    for attr, product_value, unit_value in table:
+        assert gate_of(attr, prod) is product_value, f"{attr} in a product build is {product_value}"
+        assert gate_of(attr, unit) is unit_value, f"{attr} in a test build is {unit_value}"
+    assert gate_of("#[cfg(feature = \"d\")]", rust_attrs.World(False, None)) is None, "a feature set nobody gave is unknown"
+    for bad in ("#[cfg]", "#[cfg(test, unix)]", "#[cfg(maybe(test))]", "#[cfg(feature = 1)]", "#[cfg(not(test, unix))]", "#[cfg(\"test\")]", "#[cfg_attr]"):
+        try:
+            gate_of(bad, prod)
+        except rust_attrs.CfgError:
+            continue
+        raise AssertionError(f"{bad!r} is a cfg form no build reads and must be an error")
+
+    def targets(attr: str) -> list[tuple[str | None, bool | None]]:
+        return rust_attrs.path_targets(rust_attrs.attributes(rust_attrs.lex(attr))[0].body, prod)
+
+    assert targets('#[path = "a.rs"]') == [("a.rs", True)]
+    assert targets('#[cfg_attr(feature = "d", path = "a.rs")]') == [("a.rs", True)], "a path under a cfg_attr that holds is read"
+    assert targets('#[cfg_attr(feature = "off", path = "a.rs")]') == [], "a path under a cfg_attr that is false is no path"
+    assert targets('#[cfg_attr(coverage, path = "a.rs")]') == [("a.rs", None)], "a path under an unknown cfg_attr is uncertain"
+    assert targets("#[path = concat!(\"a\", \".rs\")]") == [(None, True)], "a path that is no plain string is unreadable"
+
+
 def self_test_rust() -> None:
-    """The Rust scan counts a product item at module level or in an impl of its type, and nothing else."""
+    """The Rust scan counts an item at module level or in an impl of its type, and nothing else."""
     live = (
         "pub enum SourceType {\n    Alpha,\n    Beta(u8),\n}\n"
         "macro_rules! unused { () => { pub fn from_unused() {} }; }\n"
@@ -822,7 +992,8 @@ def self_test_rust() -> None:
         "pub trait Seam { fn needed(&self); const K: u8; }\n"
         "pub(crate) async fn qualified() {}\npub const unsafe fn forged() {}\n"
     )
-    defs = Scan(live, True).unfold()
+    found = Scan(live, PRODUCT).unfold()
+    defs = {d.name for d in found}
     for name in ("SourceType", "SourceType::Alpha", "SourceType::Beta", "SourceType::ALL", "SourceType::key_name", "Other", "Other::from", "Other::of",
                  "unused", "used", "table", "FromMacro", "FromMacro::ALL", "codes", "BAD", "NOTE", "RAW", "helper", "product", "Seam", "Seam::needed",
                  "Seam::K", "qualified", "forged"):
@@ -831,36 +1002,41 @@ def self_test_rust() -> None:
                  "solo_test", "a_test", "from_unused", "codes::BAD", "SourceKind"):
         assert name not in defs, f"{name} is not a product item"
     assert "SourceType::from" not in defs, "an impl of another type does not give this type its items"
-    lone = Scan("fn x() {}\nmacro_rules! m { () => { fn y() {} }; }\nfn z() { m!(); }\n", True).unfold()
+    kinds = {(d.name, d.kind, d.mods) for d in found}
+    for expect in (("SourceType", "enum", ()), ("SourceType::Alpha", "variant", ()), ("SourceType::ALL", "const", ()), ("NOTE", "const", ()), ("helper", "fn", ()),
+                   ("codes", "mod", ()), ("BAD", "const", ("codes",)), ("Seam", "trait", ()), ("Seam::needed", "fn", ()), ("used", "macro", ()), ("Other", "struct", ())):
+        assert expect in kinds, f"{expect} is a definition of that kind in that module"
+    lone = names_of("fn x() {}\nmacro_rules! m { () => { fn y() {} }; }\nfn z() { m!(); }\n")
     assert lone == {"x", "m", "z"}, f"a macro invoked only inside a fn body is not instantiated: {lone}"
-    assert Scan("br\"\\\"; fn a() {} /* \" */ fn b() {}", True).unfold() == {"a", "b"}, "a raw byte string with a backslash closes at its quote"
-    assert Scan("#[cfg(all(test, unix))] mod t { fn a() {} }\nmod live { fn b() {} }", True).unfold() == {"live", "b"}
-    assert Scan("#[test]\nfn a_test() {}\n#[cfg(test)]\nmod t { fn b() {} }\n", False).unfold() == {"a_test", "t", "b"}, "a file outside src/ is all test code and every item of it counts"
-
-    def product(src: str) -> set[str]:
-        return Scan(src, True).unfold()
-
-    assert product("#[cfg(all(test, not(feature = \"x\")))]\nfn a() {}\nfn b() {}") == {"b"}, "a cfg that needs test is test-only whatever else it holds"
-    assert product("#[cfg(any())]\nfn a() {}\n#[cfg(all())]\nfn b() {}") == {"b"}, "an empty any is never built and an empty all always"
-    assert product("#[cfg(any(test, feature = \"x\"))]\nfn a() {}") == {"a"}, "an item a feature may build is a product item"
-    assert product("#[cfg(not(any(test, debug_assertions)))]\nfn a() {}\n#[cfg(not(not(test)))]\nfn b() {}") == {"a"}
-    assert product("#[tokio::test(flavor = \"x\")]\nfn a() {}\n#[cfg_attr(test, derive(Debug))]\nstruct B;") == {"B"}, "a test-path attribute with arguments marks a test"
-    assert product("#![cfg(test)]\nfn a() {}\nfn b() {}") == set(), "an inner cfg(test) at the top of a file hides the whole file"
-    assert product("#![allow(dead_code)]\nfn a() {}\nfn b() {}") == {"a", "b"}, "an inner attribute is not an outer attribute of the next item"
-    assert product("mod t { #![cfg(test)]\n fn a() {}\n fn b() {} }\nfn c() {}") == {"c"}, "an inner cfg(test) in a mod hides the mod and all of its body"
-    assert product("mod t { #![allow(dead_code)]\n fn a() {} }") == {"t", "a"}
-    assert product("macro_rules! m { () => { fn x() {} }; }\n#[cfg(test)]\nmod t { m!(); }") == {"m"}, "a macro invoked only from a test mod is not instantiated"
-    assert product("macro_rules! m { () => { fn x() {} }; }\nmacro_rules! n { () => { fn y() {} }; }\nn!(m);") == {"m", "n", "y"}, "a macro named only as an argument is not invoked"
+    assert names_of("br\"\\\"; fn a() {} /* \" */ fn b() {}") == {"a", "b"}, "a raw byte string with a backslash closes at its quote"
+    assert names_of("#[cfg(all(test, unix))] mod t { fn a() {} }\nmod live { fn b() {} }") == {"live", "b"}
+    assert names_of("#[test]\nfn a_test() {}\n#[cfg(test)]\nmod t { fn b() {} }\n", UNIT) == {"a_test", "t", "b"}, "a test build holds the test items"
+    assert names_of("#[cfg(all(test, not(feature = \"x\")))]\nfn a() {}\nfn b() {}") == {"b"}, "a cfg that needs test is test-only whatever else it holds"
+    assert names_of("#[cfg(any())]\nfn a() {}\n#[cfg(all())]\nfn b() {}") == {"b"}, "an empty any is never built and an empty all always"
+    assert names_of("#[cfg(not(any(test, debug_assertions)))]\nfn a() {}\n#[cfg(not(not(test)))]\nfn b() {}") == {"a"}
+    assert names_of("#[tokio::test(flavor = \"x\")]\nfn a() {}\n#[cfg_attr(test, derive(Debug))]\nstruct B;") == {"B"}, "a test-path attribute with arguments marks a test"
+    assert names_of("#![cfg(test)]\nfn a() {}\nfn b() {}") == set(), "an inner cfg(test) at the top of a file hides the whole file"
+    assert names_of("#![allow(dead_code)]\nfn a() {}\nfn b() {}") == {"a", "b"}, "an inner attribute is not an outer attribute of the next item"
+    assert names_of("mod t { #![cfg(test)]\n fn a() {}\n fn b() {} }\nfn c() {}") == {"c"}, "an inner cfg(test) in a mod hides the mod and all of its body"
+    assert names_of("mod t { #![allow(dead_code)]\n fn a() {} }") == {"t", "a"}
+    assert names_of("enum E { A, #[cfg(test)] B, #[cfg(not(test))] C }") == {"E", "E::A", "E::C"}, "a variant a cfg drops is not a variant"
+    assert names_of("macro_rules! m { () => { fn x() {} }; }\n#[cfg(test)]\nmod t { m!(); }") == {"m"}, "a macro invoked only from a test mod is not instantiated"
+    assert names_of("macro_rules! m { () => { fn x() {} }; }\nmacro_rules! n { () => { fn y() {} }; }\nn!(m);") == {"m", "n", "y"}, "a macro named only as an argument is not invoked"
     both = "macro_rules! each { ($cb:ident) => { $cb! {} }; }\nmacro_rules! def { () => { fn z() {} }; }\neach!(def);"
-    assert product(both) == {"each", "def", "z"}, "a macro handed to an invoked callback macro is invoked"
-    assert product(both.replace("each!(def);", "")) == {"each", "def"}, "a callback macro nothing invokes hands nothing on"
-    for bad in ("#[cfg(FALSE)]\nfn a() {}", "#[cfg(not(FALSE))]\nfn a() {}", "#[cfg(test, unix)]\nfn a() {}", "#[cfg(maybe(test))]\nfn a() {}", "#[cfg]\nfn a() {}", "#[cfg(feature = 1)]\nfn a() {}"):
-        try:
-            product(bad)
-        except MapError:
-            continue
-        raise AssertionError(f"{bad!r} is a cfg form this scan cannot read and must be an error")
-    assert Scan("#[cfg(FALSE)]\nfn a() {}", False).unfold() == {"a"}, "a file outside src/ is not cfg-graded"
+    assert names_of(both) == {"each", "def", "z"}, "a macro handed to an invoked callback macro is invoked"
+    assert names_of(both.replace("each!(def);", "")) == {"each", "def"}, "a callback macro nothing invokes hands nothing on"
+    nested = Scan("macro_rules! m { () => { fn x() {} }; }\nmod legacy { m!(); }\n", PRODUCT).unfold()
+    assert [(d.name, d.mods) for d in nested if d.name == "x"] == [("x", ("legacy",))], "a macro invoked inside a module defines its items there"
+    assert names_of("#[cfg(FALSE)]\nfn a() {}\n#[cfg(not(coverage))]\nfn b() {}\n#[cfg(tokio_unstable)]\nfn c() {}") == {"a", "b", "c"}, "an item an unknown cfg decides is kept as uncertain"
+    maybe = Scan("#[cfg(not(coverage))]\nfn a() {}\nfn b() {}", PRODUCT)
+    assert {d.name: d.gate for d in maybe.unfold()} == {"a": None, "b": True} and not maybe.unread, "an unknown predicate is no error, and the item it gates is uncertain"
+    for bad in ("#[cfg(test, unix)]\nfn a() {}", "#[cfg(maybe(test))]\nfn a() {}", "#[cfg]\nfn a() {}", "#[cfg(feature = 1)]\nfn a() {}", "#[path = x]\nmod a;"):
+        scan = Scan(bad, PRODUCT)
+        scan.unfold()
+        assert scan.unread, f"{bad!r} is a form this scan cannot read and must be reported for the file that holds it"
+    both_paths = Scan('#[cfg_attr(test, path = "a.rs")]\n#[cfg_attr(coverage, path = "b.rs")]\nmod m;', PRODUCT)
+    both_paths.unfold()
+    assert [(m.name, m.targets) for m in both_paths.mods] == [("m", (("b.rs", None),))], "a mod line keeps the path attributes the world holds, through cfg_attr"
 
 
 def self_test_tree() -> None:
@@ -870,18 +1046,41 @@ def self_test_tree() -> None:
         (root / "docs/adr").mkdir(parents=True)
         (root / "src").mkdir()
         (root / "docs/adr/0042-x.md").write_text("")
-        (root / "src/lib.rs").write_text("pub mod engine;\n#[cfg(test)]\nmod only_test;\n")
+        (root / "Cargo.toml").write_text('[package]\nname = "t"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\nmembers = ["crates/inner"]\n[features]\ndefault = ["d"]\nd = []\nother = []\n')
+        (root / "src/lib.rs").write_text(
+            "pub mod engine;\n#[cfg(test)]\nmod only_test;\nmod kinds;\nmod cov;\n#[cfg(coverage)]\nmod cov_only;\nmod broken_cfg;\n"
+            '#[cfg(feature = "other")]\nmod gated;\n#[cfg(any(test, feature = "seeded"))]\nmod seeded;\n#[cfg(feature = "d")]\nmod on;\n'
+        )
         (root / "src/only_test.rs").write_text("pub struct Held;\n")
+        (root / "src/gated.rs").write_text("pub struct Held;\n")
+        (root / "src/seeded.rs").write_text("pub struct Held;\n")
+        (root / "src/on.rs").write_text("pub struct Held;\n")
+        (root / "src/cov.rs").write_text("#[cfg(not(coverage))]\npub fn covered() {}\n#[cfg(tokio_unstable)]\npub fn unstable() {}\npub fn plain() {}\n")
+        (root / "src/cov_only.rs").write_text("pub struct Held;\n")
+        (root / "src/broken_cfg.rs").write_text("#[cfg(test, unix)]\nfn a() {}\npub fn b() {}\n")
+        (root / "src/kinds.rs").write_text("pub const SEAM: u8 = 1;\npub type Alias = u8;\npub mod legacy { pub fn old() {} pub struct Old; }\npub fn seam() {}\nconst Oracle: u8 = 1;\n")
         (root / "src/orphan.rs").write_text("pub struct Held;\n")
+        (root / "dev").mkdir()
+        (root / "dev/cursor_case.rs").write_text("pub fn cursor_case() {}\n")
+        (root / "examples").mkdir()
+        (root / "examples/ex.rs").write_text("pub fn ex_case() {}\nfn main() {}\n")
+        (root / "benches").mkdir()
+        (root / "benches/b.rs").write_text("pub fn bench_case() {}\n")
+        (root / "crates/inner/src").mkdir(parents=True)
+        (root / "crates/inner/Cargo.toml").write_text('[package]\nname = "inner"\nversion = "0.0.0"\nedition = "2021"\n')
+        (root / "crates/inner/src/lib.rs").write_text("mod a;\n")
+        (root / "crates/inner/src/a.rs").write_text("pub fn inner_a() {}\n")
+        (root / "crates/inner/src/b.rs").write_text("pub fn inner_b() {}\n")
         (root / "tests").mkdir()
-        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n')
+        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n#[cfg_attr(test, path = "helpers/via_attr.rs")]\nmod via_attr;\n')
         (root / "tests/helpers").mkdir()
         (root / "tests/helpers/lent.rs").write_text("pub fn lent() {}\n")
+        (root / "tests/helpers/via_attr.rs").write_text("pub fn via_attr() {}\n")
         (root / "tests/common").mkdir()
         (root / "tests/common/mod.rs").write_text("pub fn shared() {}\n")
         (root / "tests/common/unmounted.rs").write_text("pub fn skip_live() {}\n")
         (root / "src/engine.rs").write_text("pub enum SourceType { Alpha }\nimpl SourceType { pub const ALL: u8 = 1; }\npub struct Other;\nimpl From<SourceType> for Other { fn of() {} }\n")
-        (root / "src/lib.py").write_text('def kept():\n    def inner(): pass\nNAME = 1\nclass K:\n    attr = 1\nif True:\n    late = 1\n# def gone():\n"""def doc():"""\nNAME.a = 2\nTABLE["b"] = 1\nfirst, (second, *rest) = 1, (2, 3)\n')
+        (root / "src/lib.py").write_text('def kept():\n    def inner(): pass\nNAME = 1\nclass K:\n    attr = 1\nif True:\n    late = 1\n# def gone():\n"""def doc():"""\nNAME.a = 2\nTABLE["b"] = 1\nfirst, (second, *rest) = 1, (2, 3)\nOracle = None\nclass Real: pass\n')
         (root / "docs/seams.yaml").write_text("seams:\n  - id: a\n# commented: 1\n")
         (root / "docs/notes.md").write_text("# n\n")
         (root / "src/broken.py").write_text("def (:\n")
@@ -889,8 +1088,11 @@ def self_test_tree() -> None:
         def held(cell: str, adr: str = "ADR-0042") -> list[str]:
             return problems(root, parse(table(f"| a | {cell} | b | {adr} |")))
 
+        def not_compiled(path: str, why: str) -> list[str]:
+            return [f"`{path}` {why} (a): a seam is defined in code a build compiles"]
+
         assert held("`src/engine.rs`: `SourceType`, `SourceType::Alpha`, `SourceType::ALL`") == []
-        assert held("`src/lib.py`: `kept`, `NAME`, `K`, `first`, `second`, `rest`", "none (a ledger)") == []
+        assert held("`src/lib.py`: `kept`, `NAME`, `K`, `first`, `second`, `rest`, `Real`", "none (a ledger)") == []
         assert held("`src/lib.py`: `a`, `b`, `TABLE`") == [f"`src/lib.py` does not define `{n}`" for n in ("a", "b", "TABLE")], "an attribute or subscript assignment binds no name"
         assert held("`docs/seams.yaml`: `seams`") == []
 
@@ -904,9 +1106,27 @@ def self_test_tree() -> None:
         assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` | none |")), "a line number in a refused-shapes cell goes stale"
         assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` and `:13` | none |")), "each line number in a cell is refused"
         assert held("`tests/helpers/lent.rs`: `lent`; `tests/common/mod.rs`: `shared`") == [], "a file a test crate mounts by `#[path]` or by `mod` is compiled"
-        assert held("`src/only_test.rs`: `Held`") == ["`src/only_test.rs` is compiled only under cfg(test) and by no test crate (a): a seam is defined in code a build compiles"], "a module mounted under cfg(test) is no seam"
-        assert held("`src/orphan.rs`: `Held`") == ["`src/orphan.rs` is compiled by no crate: no `mod` line reaches it (a): a seam is defined in code a build compiles"], "a file no crate mounts is no seam"
-        assert held("`tests/common/unmounted.rs`: `skip_live`") == ["`tests/common/unmounted.rs` is compiled by no crate: no `mod` line reaches it (a): a seam is defined in code a build compiles"], "an unmounted tests file is no seam"
+        assert held("`tests/helpers/via_attr.rs`: `via_attr`") == [], "a `#[path]` under a cfg_attr is read through it"
+        assert held("`src/only_test.rs`: `Held`") == not_compiled("src/only_test.rs", "is compiled only under cfg(test) and by no test crate"), "a module mounted under cfg(test) is no seam"
+        assert held("`src/orphan.rs`: `Held`") == not_compiled("src/orphan.rs", "is compiled by no crate: no `mod` line reaches it"), "a file no crate mounts is no seam"
+        assert held("`tests/common/unmounted.rs`: `skip_live`") == not_compiled("tests/common/unmounted.rs", "is compiled by no crate: no `mod` line reaches it"), "an unmounted tests file is no seam"
+        assert held("`dev/cursor_case.rs`: `cursor_case`") == not_compiled("dev/cursor_case.rs", "is compiled by no crate: no `mod` line reaches it"), "a Rust file outside src/ and tests/ that no crate roots is no seam"
+        assert held("`examples/ex.rs`: `ex_case`") == not_compiled("examples/ex.rs", "is compiled only by an example, a bench or a build script"), "an example is no seam"
+        assert held("`benches/b.rs`: `bench_case`") == not_compiled("benches/b.rs", "is compiled only by an example, a bench or a build script"), "a bench is no seam"
+        assert held("`src/gated.rs`: `Held`") == not_compiled("src/gated.rs", "is compiled only under a feature outside the default features"), "a module under a non-default feature is no seam"
+        assert held("`src/seeded.rs`: `Held`") == not_compiled("src/seeded.rs", "is compiled only under cfg(test) and by no test crate"), "a module under any(test, a non-default feature) is no seam"
+        assert held("`src/on.rs`: `Held`") == [], "a module under a default feature is a seam"
+        assert held("`crates/inner/src/a.rs`: `inner_a`") == [], "a file a member crate mounts is compiled"
+        assert held("`crates/inner/src/b.rs`: `inner_b`") == not_compiled("crates/inner/src/b.rs", "is compiled by no crate: no `mod` line reaches it"), "a member crate's unmounted file is no seam"
+        assert held("`src/cov.rs`: `plain`") == [], "a cfg the scan does not know in a file the map names for another item is no problem"
+        assert held("`src/cov.rs`: `covered`") == ["`src/cov.rs` defines `covered` only under a cfg this scan does not read"], "an item an unknown cfg decides is not a seam"
+        assert held("`src/cov_only.rs`: `Held`") == not_compiled("src/cov_only.rs", "is mounted under a cfg this scan does not read"), "a module an unknown cfg mounts is not a seam"
+        assert "holds a cfg or `#[path]` this scan cannot read (line 1: " in held("`src/broken_cfg.rs`: `b`")[0], "a malformed cfg in a named file is refused with its file and line"
+        assert held("`src/kinds.rs`: `SEAM`, `seam`") == [], "a const and a fn are found by their shape"
+        assert held("`src/kinds.rs`: `Alias`") == ["`src/kinds.rs` does not define `Alias`: the name is held only as type"], "a type alias is no struct, enum, union or trait"
+        assert held("`src/kinds.rs`: `old`, `Old`") == ["`src/kinds.rs` does not define `old`: the name is held only as fn in `mod legacy`", "`src/kinds.rs` does not define `Old`: the name is held only as struct in `mod legacy`"], "an item inside an inline module is not at module level"
+        assert held("`src/kinds.rs`: `Oracle`") == ["`src/kinds.rs` does not define `Oracle`: the name is held only as const"], "a const is no type"
+        assert held("`src/lib.py`: `Oracle`") == ["`src/lib.py` does not define `Oracle`: the name is held only as assign"], "an assignment is no class"
         assert held("`src/moved.rs`: `SourceType`") == ["`src/moved.rs` (a) does not exist"]
         assert held("`src/engine.rs`: `SourceKind`") == ["`src/engine.rs` does not define `SourceKind`"]
         assert held("`src/engine.rs`: `SourceType::of`") == ["`src/engine.rs` does not define `SourceType::of`"], "an item of another type's impl is not this type's"
@@ -925,6 +1145,9 @@ def self_test_tree() -> None:
         assert grade(root) == ["`src/engine.rs` does not define `Gone`"]
         (root / MAP_PATH).write_text("# no map\n")
         assert grade(root) == [f"{MAP_PATH} has no `{HEADING}` section"], "an unreadable map is one problem"
+        (root / "Cargo.toml").unlink()
+        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `SourceType` | b | ADR-0042 |"))
+        assert grade(root)[0].startswith("cargo metadata failed"), "a tree cargo cannot read has no crate roots and is one problem"
 
 
 def self_test_shrink() -> None:
@@ -959,7 +1182,7 @@ def self_test_shrink() -> None:
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         (root / "src").mkdir()
-        (root / "a.py").write_text("def Oracle():\n    pass\n")
+        (root / "a.py").write_text("class Oracle:\n    pass\n")
         (root / "src/b.rs").write_text("pub struct Delivery;\nmacro_rules! m { () => {} }\n")
         (root / "src/bad.rs").write_text("#[cfg(maybe(test))]\nfn a() {}\n")
         (root / "c.txt").write_text("Oracle\n")
@@ -1041,6 +1264,7 @@ def self_test() -> None:
     """Run every group of checks."""
     self_test_reader()
     self_test_visible()
+    self_test_cfg()
     self_test_rust()
     self_test_tree()
     self_test_shrink()
