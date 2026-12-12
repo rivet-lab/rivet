@@ -283,26 +283,6 @@ const CYCLES: &[PinnedCycle] = &[
     },
 ]; // ratchet-pin: end
 
-/// Keywords that open an item or a `let`, where a top-level `,` does not end it; a visibility in front is read apart.
-const ITEM_WORDS: &[&str] = &[
-    "mod",
-    "fn",
-    "use",
-    "impl",
-    "struct",
-    "enum",
-    "union",
-    "const",
-    "static",
-    "type",
-    "trait",
-    "unsafe",
-    "async",
-    "extern",
-    "macro_rules",
-    "let",
-];
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
@@ -356,7 +336,7 @@ fn string_body(
 pub(crate) fn lex(text: &str) -> Toks {
     let c: Vec<char> = text.chars().collect();
     let word = |x: char| x.is_alphanumeric() || x == '_';
-    let (mut i, mut line, mut out, mut raw_name) = (0, 1, Toks::new(), false);
+    let (mut i, mut line, mut out) = (0, 1, Toks::new());
     while i < c.len() {
         let (ch, next, at) = (c[i], c.get(i + 1).copied(), line);
         if ch.is_whitespace() {
@@ -425,12 +405,8 @@ pub(crate) fn lex(text: &str) -> Toks {
                 i = end;
             } else if w == "r" && hashes == 1 && c.get(i + 1).is_some_and(|x| word(*x)) {
                 i += 1;
-                raw_name = true;
-                continue;
             } else if ch.is_ascii_digit() {
                 out.push((Tok::Lit(w), at));
-            } else if std::mem::take(&mut raw_name) && ITEM_WORDS.contains(&w.as_str()) {
-                out.push((Tok::Ident(format!("r#{w}")), at));
             } else {
                 out.push((Tok::Ident(w), at));
             }
@@ -557,10 +533,32 @@ pub(crate) fn mod_declaration(t: &[(Tok, usize)], i: usize) -> Option<String> {
         .flatten()
 }
 
+/// Whether an item or a `let` starts at `i`, where a top-level `,` does not end it: a keyword counts only with the shape an item gives it (`fn(` is a type, `union:` a field).
+pub(crate) fn starts_item(t: &[(Tok, usize)], i: usize) -> bool {
+    let named = ident_at(t, i + 1).is_some();
+    match ident_at(t, i) {
+        Some("let") => true,
+        Some("fn" | "struct" | "enum" | "trait" | "mod" | "type" | "static") => named,
+        Some("union") => named && ident_at(t, i + 1) != Some("as"),
+        Some("macro_rules") => tok(t, i + 1) == Some(&Tok::Punct('!')),
+        Some("const") => named || tok(t, i + 1) == Some(&Tok::Punct('{')),
+        Some("impl") => named || tok(t, i + 1) == Some(&Tok::Punct('<')),
+        Some("use") => named || matches!(tok(t, i + 1), Some(Tok::Sep | Tok::Punct('{'))),
+        Some("unsafe" | "async") => starts_item(t, i + 1),
+        Some("extern") => {
+            let j = i + 1 + usize::from(matches!(tok(t, i + 1), Some(Tok::Lit(_))));
+            tok(t, j) == Some(&Tok::Punct('{'))
+                || ident_at(t, j) == Some("crate")
+                || starts_item(t, j)
+        }
+        _ => false,
+    }
+}
+
 /// The index after the item, statement, field or arm that starts at `i`.
 pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
     let mut i = after_attributes(t, i);
-    let item = ident_at(t, after_visibility(t, i)).is_some_and(|w| ITEM_WORDS.contains(&w));
+    let item = starts_item(t, after_visibility(t, i));
     let mut depth = 0usize;
     while let Some(x) = tok(t, i) {
         match x {
@@ -666,15 +664,29 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
 fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
     out.test_mods.append(&mut sub.test_mods);
     out.unread.append(&mut sub.unread);
+    out.macros.append(&mut sub.macros);
+    out.scoped_macros.append(&mut sub.scoped_macros);
+    out.macro_use_mods.append(&mut sub.macro_use_mods);
     out.gated.append(&mut sub.gated);
     out.gated.push(sub);
 }
 
+/// The macro attributes read in front of the next item; the next item takes them and clears them.
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    exported: bool,
+    macro_use: bool,
+}
+
 /// Scans the tokens of a file or item whose module path from its crate root is `base`.
 fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
+    scan_item(t, base, Pending::default())
+}
+
+/// Scans the tokens of an item that follows the attributes in `pending`.
+fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileScan {
     let mut out = FileScan::default();
-    let (mut i, mut depth, mut exported, mut unbalanced) = (0, 0usize, false, false);
-    let mut macro_use = false;
+    let (mut i, mut depth, mut unbalanced) = (0, 0usize, false);
     let mut mods: Vec<(String, usize)> = Vec::new();
     let ctx = |mods: &[(String, usize)]| -> Vec<String> {
         let inline = mods.iter().map(|m| m.0.clone());
@@ -697,7 +709,14 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                         "{line}: a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file"
                     ));
                 }
-                macro_use |= ident_at(attr, 0) == Some("macro_use");
+                if ident_at(attr, 0) == Some("macro_use") {
+                    if inner {
+                        out.unread.push(format!(
+                            "{line}: an inner `#![macro_use]`: put it on the `mod` declaration"
+                        ));
+                    }
+                    pending.macro_use = true;
+                }
                 match test_gate(attr) {
                     None => {
                         out.unread
@@ -705,7 +724,7 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                         i = close + 1;
                     }
                     Some(false) => {
-                        exported |= ident_at(attr, 0) == Some("macro_export");
+                        pending.exported |= ident_at(attr, 0) == Some("macro_export");
                         i = open + 1;
                     }
                     Some(true) if inner && depth == 0 => {
@@ -728,7 +747,8 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                         let end = skip_item(t, close + 1);
                         let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
                         let item = &t[(close + 1).min(t.len())..stop.min(t.len())];
-                        keep_gated(&mut out, scan_tokens(item, &ctx(&mods)));
+                        let carried = std::mem::take(&mut pending);
+                        keep_gated(&mut out, scan_item(item, &ctx(&mods), carried));
                         i = end;
                     }
                 }
@@ -746,9 +766,16 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                 i += 1;
             }
             Tok::Ident(w) if w == "mod" => {
-                let used = std::mem::take(&mut macro_use);
+                let Pending {
+                    macro_use: used, ..
+                } = std::mem::take(&mut pending);
                 match (ident_at(t, i + 1), tok(t, i + 2)) {
                     (Some(name), Some(Tok::Punct('{'))) => {
+                        if used {
+                            out.unread.push(format!(
+                                "{line}: an inline `#[macro_use] mod {name}`: put the module in its own file so its macros can be placed"
+                            ));
+                        }
                         mods.push((name.to_string(), depth));
                         out.inline_mods.push(ctx(&mods));
                         depth += 1;
@@ -765,7 +792,7 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                 }
             }
             Tok::Ident(w) if w == "use" && tok(t, i + 1) != Some(&Tok::Punct('<')) => {
-                macro_use = false;
+                pending = Pending::default();
                 let end = use_tree(t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
                 match end {
                     Some(end) if tok(t, end) == Some(&Tok::Punct(';')) => i = end + 1,
@@ -784,19 +811,19 @@ fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
                     j += 2;
                 }
                 let bang = tok(t, j) == Some(&Tok::Punct('!'));
-                if ITEM_WORDS.contains(&w.as_str()) && w != "macro_rules" {
-                    macro_use = false;
+                if w != "macro_rules" && starts_item(t, i) {
+                    pending = Pending::default();
                 }
                 if w == "macro_rules" {
                     if let (true, Some(name)) = (bang, ident_at(t, j + 1)) {
-                        let kept = if exported {
+                        let kept = if pending.exported {
                             &mut out.macros
                         } else {
                             &mut out.scoped_macros
                         };
                         kept.push(name.to_string());
                     }
-                    exported = false;
+                    pending = Pending::default();
                 } else if segs.len() > 1 {
                     out.paths.push(PathRef {
                         line,
@@ -944,15 +971,22 @@ fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
         .iter()
         .flat_map(|u| u.found.macro_use_mods.iter().map(Vec::as_slice))
         .collect();
-    let macros: BTreeMap<&str, &str> = lib
-        .iter()
-        .flat_map(|u| {
-            let scoped = macro_use_mods.contains(u.base.as_slice());
-            let names = u.found.macros.iter();
-            let textual = u.found.scoped_macros.iter().filter(move |_| scoped);
-            names.chain(textual).map(|m| (m.as_str(), u.layer.as_str()))
-        })
-        .collect();
+    let mut macros: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut clashes = BTreeSet::new();
+    for u in &lib {
+        let scoped = macro_use_mods.contains(u.base.as_slice());
+        let names = u.found.macros.iter();
+        let textual = u.found.scoped_macros.iter().filter(|_| scoped);
+        for name in names.chain(textual) {
+            let owner = macros.entry(name.as_str()).or_insert(u.layer.as_str());
+            if *owner != u.layer.as_str() {
+                clashes.insert(format!(
+                    "macro `{name}` is defined in `{owner}` and in `{}`: macros are placed by name, so give one another name",
+                    u.layer
+                ));
+            }
+        }
+    }
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
         let aliases = module_aliases(&u.found.paths.iter().collect::<Vec<_>>(), u.root, &modules);
@@ -962,7 +996,8 @@ fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
             }
         }
     }
-    let (mut refs, mut unread) = (Vec::new(), Vec::new());
+    let (mut refs, mut unread): (Vec<Reference>, Vec<String>) =
+        (Vec::new(), clashes.into_iter().collect());
     for u in &units {
         let whole = under_test(u);
         let mut scans: Vec<(&FileScan, bool)> = vec![(&u.found, whole)];
@@ -1632,10 +1667,69 @@ pub struct Pair(#[cfg(test)] pub (u8, crate::high::Gated), pub crate::high::Pair
 }
 
 #[test]
-fn a_raw_keyword_is_a_name_and_opens_no_item() {
-    let toks = lex("let x = r#type; r#fn(); r#plain;");
-    let words: Vec<&str> = (0..toks.len()).filter_map(|i| ident_at(&toks, i)).collect();
-    assert_eq!(words, vec!["let", "x", "r#type", "r#fn", "plain"]);
+fn a_keyword_opens_an_item_only_with_an_item_shape() {
+    let shapes = [
+        ("fn f<A, B>() {}", true),
+        ("pub(crate) async fn f() {}", true),
+        ("unsafe extern \"C\" fn f() {}", true),
+        ("unsafe impl T for S {}", true),
+        ("extern crate x;", true),
+        ("extern \"C\" { fn g(); }", true),
+        ("union U { a: u8 }", true),
+        ("macro_rules! m { () => {}; }", true),
+        ("const N: usize = 1;", true),
+        ("let a = 1;", true),
+        ("fn() -> u8", false),
+        ("pub fn() -> u8", false),
+        ("unsafe extern \"C\" fn()", false),
+        ("extern \"C\" fn(u8)", false),
+        ("union: u8", false),
+        ("pub union: u8", false),
+        ("union", false),
+        ("union as u8", false),
+        ("macro_rules: u8", false),
+        ("r#type: u8", false),
+        ("r#fn: u8", false),
+        ("unsafe { f() }", false),
+        ("async move { f() }", false),
+    ];
+    for (text, item) in shapes {
+        let toks = lex(text);
+        let at = after_visibility(&toks, 0);
+        assert_eq!(starts_item(&toks, at), item, "{text}");
+    }
+}
+
+#[test]
+fn a_gated_element_whose_first_word_is_a_keyword_ends_at_its_comma() {
+    let low = "\
+pub struct FnPtr(#[cfg(test)] pub fn() -> u8, pub crate::high::FnPtr);
+pub struct Ext(#[cfg(test)] pub unsafe extern \"C\" fn(), pub crate::high::Ext);
+pub struct Weak { #[cfg(test)] union: u8, b: crate::high::Weak }
+pub struct Pub { #[cfg(test)] pub union: u8, b: crate::high::Pub }
+pub struct Mac { #[cfg(test)] macro_rules: u8, b: crate::high::Mac }
+pub enum Var { #[cfg(test)] union, B(crate::high::Var) }
+fn param(#[cfg(test)] union: u8, b: crate::high::Param) {}
+fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(
+        found,
+        vec![
+            "low -> high::Ext",
+            "low -> high::FnPtr",
+            "low -> high::Mac",
+            "low -> high::Param",
+            "low -> high::Pub",
+            "low -> high::Shorthand",
+            "low -> high::Var",
+            "low -> high::Weak",
+        ]
+    );
 }
 
 #[test]
@@ -1650,6 +1744,88 @@ fn a_macro_in_a_macro_use_module_belongs_to_that_module() {
         ("user.rs", "fn f() { twice!(); lonely!(); }\n"),
     ]);
     assert_eq!(found, vec!["user -> scoped::twice"]);
+}
+
+#[test]
+fn macro_use_belongs_to_the_next_item_only() {
+    let found = |lib: &str| {
+        found_in(&[
+            ("lib.rs", lib),
+            ("tm.rs", "macro_rules! gated { () => {}; }\n"),
+            ("plain.rs", "macro_rules! lonely { () => {}; }\n"),
+            ("user.rs", "fn f() { gated!(); lonely!(); }\n"),
+        ])
+    };
+    let user = "pub mod user;\n";
+    let after = found(&format!(
+        "#[macro_use]\n#[cfg(test)]\nmod tm;\nmod plain;\n{user}"
+    ));
+    assert_eq!(after, vec!["user -> tm::gated"]);
+    let before = found(&format!(
+        "#[cfg(test)]\n#[macro_use]\nmod tm;\nmod plain;\n{user}"
+    ));
+    assert_eq!(before, vec!["user -> tm::gated"]);
+}
+
+#[test]
+fn a_test_gated_macro_use_module_keeps_its_edges_as_test_edges() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[cfg(test)]\n#[macro_use]\nmod tm;\npub mod user;\npub mod back;\n",
+        ),
+        (
+            "tm.rs",
+            "macro_rules! gated { () => {}; }\nfn f() { crate::back::b(); }\n",
+        ),
+        ("user.rs", "#[cfg(test)]\nfn f() { gated!(); }\n"),
+        ("back.rs", "fn b() { crate::user::f(); }\n"),
+    ]);
+    let (refs, unread) = all_references(&files);
+    assert_eq!(unread, Vec::<String>::new());
+    let seen: Vec<(String, bool)> = refs
+        .iter()
+        .filter(|r| r.to == "tm")
+        .map(|r| (r.item.clone(), r.test))
+        .collect();
+    assert_eq!(seen, vec![("tm::gated".to_string(), true)]);
+}
+
+#[test]
+fn an_inline_macro_use_module_or_an_inner_macro_use_is_an_error() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[macro_use]\nmod inline { macro_rules! m { () => {}; } }\n",
+        ),
+        ("other.rs", "#![macro_use]\n"),
+    ]);
+    let (_, unread) = all_references(&files);
+    assert_eq!(
+        unread,
+        vec![
+            "src/lib.rs:2: an inline `#[macro_use] mod inline`: put the module in its own file so its macros can be placed".to_string(),
+            "src/other.rs:1: an inner `#![macro_use]`: put it on the `mod` declaration".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn one_macro_name_defined_in_two_macro_use_modules_is_an_error() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[macro_use]\nmod a;\n#[macro_use]\nmod b;\npub mod user;\n",
+        ),
+        ("a.rs", "macro_rules! same { () => {}; }\n"),
+        ("b.rs", "macro_rules! same { () => {}; }\n"),
+        ("user.rs", "fn f() { same!(); }\n"),
+    ]);
+    let (_, unread) = all_references(&files);
+    assert_eq!(
+        unread,
+        vec!["macro `same` is defined in `a` and in `b`: macros are placed by name, so give one another name".to_string()]
+    );
 }
 
 #[test]
