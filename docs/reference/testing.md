@@ -275,7 +275,7 @@ direction), on a pinned pair that is gone, and on a pair whose kind changed: a `
 pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
 became `Code` is a new product cycle. The count of cyclic pairs is the measure
 ADR-0044 sizes its steps with. A macro defined in a `#[macro_use] mod` belongs to that module, like an
-`#[macro_export]` one; a `#[path]` on a `mod`, a `macro_use` inside `cfg_attr`, an inline `#[macro_use] mod` and an attribute inside a generic parameter list are shapes the scan cannot place, so each is an error. A raw identifier (`r#let`) is a name, never a keyword.
+`#[macro_export]` one; a `#[path]` on a `mod`, a `cfg`, `cfg_attr`, `macro_use` or `macro_export` inside `cfg_attr`, an inline `#[macro_use] mod`, an attribute inside a generic parameter list (read whole, over balanced `<>`, `()`, `[]` and `{}`) and any attribute not in the `KNOWN_ATTRIBUTES` list of `module_layer_guard.rs` are shapes the scan cannot place, so each is an error. A raw identifier (`r#let`) is a name, never a keyword, and an attribute name reads the same raw or plain; `spelling_every_name_raw_changes_no_verdict_on_the_tree` re-reads `src/` with every name written raw and requires the same verdict.
 
 ## CDC gremlins (real faults)
 

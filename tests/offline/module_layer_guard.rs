@@ -508,7 +508,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
 
 /// Whether an attribute gates its item on `test`; None for a `cfg` shape this guard does not read.
 pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
-    let words: Vec<&str> = (0..attr.len()).filter_map(|i| ident_at(attr, i)).collect();
+    let words: Vec<&str> = (0..attr.len()).filter_map(|i| name_at(attr, i)).collect();
     if words.first() != Some(&"cfg") || !words.contains(&"test") {
         return Some(false);
     }
@@ -521,46 +521,129 @@ pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
     }
 }
 
-/// Whether an attribute is `path = ".."` or a `cfg_attr` that sets one.
-fn names_a_path_attribute(attr: &[(Tok, usize)]) -> bool {
-    let sets_path = |from: usize| {
-        (from..attr.len()).any(|k| {
-            ident_at(attr, k) == Some("path") && tok(attr, k + 1) == Some(&Tok::Punct('='))
-        })
-    };
-    match ident_at(attr, 0) {
-        Some("path") => sets_path(0),
-        Some("cfg_attr") => sets_path(1),
-        _ => false,
+/// Attributes that change neither which items exist, where a module's file is, nor which macros a module owns.
+const KNOWN_ATTRIBUTES: &[&str] = &[
+    "allow",
+    "arg",
+    "cold",
+    "command",
+    "default",
+    "deny",
+    "deprecated",
+    "derive",
+    "doc",
+    "expect",
+    "forbid",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "must_use",
+    "non_exhaustive",
+    "proptest_config",
+    "repr",
+    "rustfmt::skip",
+    "schemars",
+    "serde",
+    "should_panic",
+    "test",
+    "track_caller",
+    "unsafe",
+    "warn",
+];
+
+/// The path of an attribute (`serde`, `rustfmt::skip`), raw and plain spellings alike.
+fn attribute_name(attr: &[(Tok, usize)]) -> String {
+    let (mut name, mut i) = (String::new(), 0);
+    while let Some(part) = name_at(attr, i) {
+        name.push_str(part);
+        i += 1;
+        if tok(attr, i) != Some(&Tok::Sep) {
+            break;
+        }
+        name.push_str("::");
+        i += 1;
+    }
+    name
+}
+
+/// The attributes inside the parentheses of `cfg_attr(predicate, a, b)`, when it has that shape.
+fn cfg_attr_payload(attr: &[(Tok, usize)]) -> Option<Vec<&[(Tok, usize)]>> {
+    let open = attribute_name(attr).matches("::").count() * 2 + 1;
+    let close = closer_of(attr, open);
+    (tok(attr, open) == Some(&Tok::Punct('(')) && close < attr.len()).then(|| {
+        let (mut parts, mut from, mut depth) = (Vec::new(), open + 1, 0usize);
+        for k in open + 1..close {
+            match tok(attr, k) {
+                Some(Tok::Punct('(' | '[' | '{')) => depth += 1,
+                Some(Tok::Punct(')' | ']' | '}')) => depth = depth.saturating_sub(1),
+                Some(Tok::Punct(',')) if depth == 0 => {
+                    parts.push(&attr[from..k]);
+                    from = k + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&attr[from..close]);
+        parts.split_off(1)
+    })
+}
+
+/// Why this guard cannot read an attribute: it moves a file, or it is not one of the attributes known to hide no edge.
+fn unreadable_attribute(attr: &[(Tok, usize)]) -> Option<String> {
+    let name = attribute_name(attr);
+    match name.as_str() {
+        "path" => Some("a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file".to_string()),
+        "cfg" | "macro_use" | "macro_export" => None,
+        "cfg_attr" => match cfg_attr_payload(attr) {
+            None => Some("a `cfg_attr` this guard cannot read".to_string()),
+            Some(inner) => inner.into_iter().find_map(|a| {
+                let inner_name = attribute_name(a);
+                match inner_name.as_str() {
+                    "cfg" | "cfg_attr" | "macro_use" | "macro_export" => Some(format!(
+                        "a `{inner_name}` inside `cfg_attr`: put it on the item itself"
+                    )),
+                    _ => unreadable_attribute(a),
+                }
+            }),
+        },
+        known if KNOWN_ATTRIBUTES.contains(&known) => None,
+        other => Some(format!(
+            "an attribute `{other}` that this guard does not know hides no reference: add it to KNOWN_ATTRIBUTES or remove it"
+        )),
     }
 }
 
-/// Whether a `cfg_attr` carries `macro_use`, which hides the macros of its `mod` from this guard.
-fn cfg_attr_sets_macro_use(attr: &[(Tok, usize)]) -> bool {
-    ident_at(attr, 0) == Some("cfg_attr")
-        && (1..attr.len()).any(|k| ident_at(attr, k) == Some("macro_use"))
-}
-
-/// Whether the token at `i` sits in a generic parameter list (`fn f<..>`, `struct S<..>`, `impl<..>`), found by walking back to the `<` that opens it.
-fn in_generic_params(t: &[(Tok, usize)], i: usize) -> bool {
-    let mut open = 0usize;
-    for k in (0..i).rev() {
+/// The index of the `>` that closes the generic parameter list opened at `open`.
+fn generic_list_end(t: &[(Tok, usize)], open: usize) -> usize {
+    let (mut angle, mut nest) = (0usize, 0usize);
+    for k in open..t.len() {
         match tok(t, k) {
-            Some(Tok::Punct('>')) if k > 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => open += 1,
-            Some(Tok::Punct('<')) if open > 0 => open -= 1,
-            Some(Tok::Punct('<')) => {
-                let after_item = k >= 2
-                    && matches!(
-                        ident_at(t, k - 2),
-                        Some("fn" | "struct" | "enum" | "union" | "trait" | "type")
-                    );
-                return after_item || ident_at(t, k.wrapping_sub(1)) == Some("impl");
+            Some(Tok::Punct('(' | '[' | '{')) => nest += 1,
+            Some(Tok::Punct(')' | ']' | '}')) => nest = nest.saturating_sub(1),
+            Some(Tok::Punct('<')) if nest == 0 => angle += 1,
+            Some(Tok::Punct('>')) if nest == 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => {
+                angle = angle.saturating_sub(1);
+                if angle == 0 {
+                    return k;
+                }
             }
-            Some(Tok::Punct(';' | '{' | '}')) | None => return false,
+            Some(Tok::Punct(';')) if nest == 0 => return k,
             _ => {}
         }
     }
-    false
+    t.len()
+}
+
+/// The index of the `<` that opens a generic parameter list when the item header starts at `i` (`fn f<`, `struct S<`, `impl<`, `for<`).
+fn generic_list_open(t: &[(Tok, usize)], i: usize) -> Option<usize> {
+    let open = match ident_at(t, i)? {
+        "fn" | "struct" | "enum" | "union" | "trait" | "type" if name_at(t, i + 1).is_some() => {
+            i + 2
+        }
+        "impl" | "for" => i + 1,
+        _ => return None,
+    };
+    (tok(t, open) == Some(&Tok::Punct('<'))).then_some(open)
 }
 
 /// The index after any attributes that start at `i`.
@@ -717,8 +800,8 @@ fn use_tree(
 }
 
 /// Scans one file whose module path from its crate root is `base`; `#[cfg(test)]` items are scanned apart into `gated`.
-fn scan_file(text: &str, base: &[String]) -> FileScan {
-    scan_tokens(&lex_marking_raw(text), base)
+fn scan_file(text: &str, base: &[String], lexer: fn(&str) -> Toks) -> FileScan {
+    scan_tokens(&lexer(text), base)
 }
 
 /// Folds a scan of test-gated tokens into `out` as one gated scan.
@@ -765,22 +848,10 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 }
                 let close = closer_of(t, open);
                 let attr = &t[(open + 1).min(close)..close.min(t.len())];
-                if names_a_path_attribute(attr) {
-                    out.unread.push(format!(
-                        "{line}: a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file"
-                    ));
+                if let Some(why) = unreadable_attribute(attr) {
+                    out.unread.push(format!("{line}: {why}"));
                 }
-                if cfg_attr_sets_macro_use(attr) {
-                    out.unread.push(format!(
-                        "{line}: a `macro_use` inside `cfg_attr`: put `#[macro_use]` on the `mod` itself"
-                    ));
-                }
-                if !inner && in_generic_params(t, i) {
-                    out.unread.push(format!(
-                        "{line}: an attribute inside a generic parameter list: this guard cannot tell what it gates"
-                    ));
-                }
-                if ident_at(attr, 0) == Some("macro_use") {
+                if attribute_name(attr) == "macro_use" {
                     if inner {
                         out.unread.push(format!(
                             "{line}: an inner `#![macro_use]`: put it on the `mod` declaration"
@@ -795,7 +866,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         i = close + 1;
                     }
                     Some(false) => {
-                        pending.exported |= ident_at(attr, 0) == Some("macro_export");
+                        pending.exported |= attribute_name(attr) == "macro_export";
                         i = open + 1;
                     }
                     Some(true) if inner && depth == 0 => {
@@ -876,6 +947,19 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
             }
             Tok::Ident(w) | Tok::Raw(w) => {
                 let word = ident_at(t, i);
+                if let Some(open) = generic_list_open(t, i) {
+                    let end = generic_list_end(t, open);
+                    let hash = |k: &usize| {
+                        tok(t, *k) == Some(&Tok::Punct('#'))
+                            && tok(t, k + 1) == Some(&Tok::Punct('['))
+                    };
+                    if let Some(k) = (open..end).find(hash) {
+                        out.unread.push(format!(
+                            "{}: an attribute inside a generic parameter list: this guard cannot tell what it gates",
+                            t[k].1
+                        ));
+                    }
+                }
                 let mut segs = vec![w.clone()];
                 let mut j = i + 1;
                 while let (Some(Tok::Sep), Some(s)) = (tok(t, j), name_at(t, j + 1)) {
@@ -997,7 +1081,7 @@ struct Unit<'a> {
 }
 
 /// Scans one `src/`-relative file as part of the library or of a binary.
-fn unit_of<'a>(rel: &'a str, text: &str) -> Unit<'a> {
+fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
     let mut base: Vec<String> = rel
         .trim_end_matches(".rs")
         .split('/')
@@ -1014,14 +1098,25 @@ fn unit_of<'a>(rel: &'a str, text: &str) -> Unit<'a> {
         rel,
         layer,
         root: if binary { "rivet" } else { "crate" },
-        found: scan_file(text, &base),
+        found: scan_file(text, &base, lexer),
         base,
     }
 }
 
 /// Every reference between top-level modules of `files` (`src/`-relative path, text), test-only ones flagged, and what the scan could not read.
 fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
-    let units: Vec<Unit> = files.iter().map(|(rel, text)| unit_of(rel, text)).collect();
+    all_references_with(files, lex_marking_raw)
+}
+
+/// `all_references` with the lexer that turns each file into tokens.
+fn all_references_with(
+    files: &[(String, String)],
+    lexer: fn(&str) -> Toks,
+) -> (Vec<Reference>, Vec<String>) {
+    let units: Vec<Unit> = files
+        .iter()
+        .map(|(rel, text)| unit_of(rel, text, lexer))
+        .collect();
     let library = |u: &&Unit| u.root == "crate";
     let test_mods: BTreeSet<&[String]> = units
         .iter()
@@ -1804,6 +1899,191 @@ fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
     );
 }
 
+/// Words that stay as written whatever the spelling: a keyword or a contextual keyword has no raw form.
+const UNSPELLABLE_RAW: &[&str] = &[
+    "_",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "become",
+    "box",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "do",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "final",
+    "fn",
+    "for",
+    "gen",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "macro",
+    "macro_rules",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "override",
+    "priv",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "union",
+    "unsafe",
+    "unsized",
+    "use",
+    "virtual",
+    "where",
+    "while",
+    "yield",
+];
+
+/// `lex_marking_raw` with every name that has a raw spelling written raw.
+fn spelled_raw(text: &str) -> Toks {
+    lex_marking_raw(text)
+        .into_iter()
+        .map(|(t, line)| {
+            let raw = match &t {
+                Tok::Ident(w) => {
+                    (!UNSPELLABLE_RAW.contains(&w.as_str())).then(|| Tok::Raw(w.clone()))
+                }
+                Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => None,
+            };
+            (raw.unwrap_or(t), line)
+        })
+        .collect()
+}
+
+/// Every reference and unread shape as one sorted line each.
+fn verdict_lines((refs, unread): (Vec<Reference>, Vec<String>)) -> Vec<String> {
+    let mut lines: Vec<String> = refs
+        .iter()
+        .map(|r| {
+            format!(
+                "{} -> {} at {}:{} test={}",
+                r.from, r.item, r.file, r.line, r.test
+            )
+        })
+        .chain(unread.into_iter().map(|u| format!("unread {u}")))
+        .collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
+    let files = src_files();
+    let plain = verdict_lines(all_references_with(&files, lex_marking_raw));
+    let raw = verdict_lines(all_references_with(&files, spelled_raw));
+    super::nonvacuity::require_enumerated(
+        plain.len(),
+        1000,
+        "references the guard reads from src/",
+        "the scanner in module_layer_guard.rs no longer reads the tree",
+    );
+    assert_eq!(plain, raw);
+}
+
+#[test]
+fn a_raw_spelled_attribute_name_reads_like_the_plain_one() {
+    let files = |attrs: &str| {
+        in_memory_files(&[
+            ("lib.rs", &format!("{attrs}\nmod seeded;\npub mod user;\n")),
+            ("seeded.rs", "macro_rules! seeded { () => {}; }\n"),
+            ("user.rs", "fn f() { seeded!(); }\n"),
+        ])
+    };
+    let keys = |attrs: &str| verdict_lines(all_references(&files(attrs)));
+    let plain = keys("#[macro_use]");
+    assert!(
+        plain
+            .iter()
+            .any(|l| l.starts_with("user -> seeded::seeded")),
+        "{plain:?}"
+    );
+    assert_eq!(keys("#[r#macro_use]"), plain);
+    for attrs in [
+        "#[r#path = \"x.rs\"]",
+        "#[cfg_attr(unix, r#path = \"x.rs\")]",
+        "#[cfg_attr(unix, r#macro_use)]",
+        "#[r#cfg_attr(unix, macro_use)]",
+    ] {
+        let unread: Vec<String> = keys(attrs)
+            .into_iter()
+            .filter(|l| l.starts_with("unread"))
+            .collect();
+        assert_eq!(unread.len(), 1, "{attrs}: {unread:?}");
+    }
+}
+
+#[test]
+fn a_generic_parameter_list_is_read_whole_before_its_attributes_are_refused() {
+    let lists = [
+        "pub fn p<T: AsRef<[u8; 3]>, #[cfg(test)] const N: usize, U: Into<crate::secret::Secret>>(_t: T, _u: U) {}",
+        "pub struct P<const M: usize = { 1 }, #[cfg(test)] const N: usize = 0, T: Into<crate::secret::Secret> = crate::secret::Secret>(T);",
+        "pub fn p<T: Fn() -> [u8; 2], #[cfg(test)] const N: usize, U>(_t: T) { let _ = crate::secret::Secret::new(String::new()); }",
+        "pub struct Foo<const N: usize>;\npub fn p<T: AsRef<Foo<{ 3 }>>, #[cfg(test)] const N: usize, U: Into<crate::secret::Secret>>(_t: T, _u: U) {}",
+        "impl<T: AsRef<[u8; 3]>, #[cfg(test)] const N: usize> Q<T> {}",
+        "pub trait Tr<#[cfg(test)] const N: usize> {}",
+    ];
+    for list in lists {
+        let files = in_memory_files(&[
+            ("lib.rs", "pub mod low;\npub mod secret;\n"),
+            ("low.rs", list),
+            ("secret.rs", "\n"),
+        ]);
+        let (_, unread) = all_references(&files);
+        assert_eq!(unread.len(), 1, "{list}: {unread:?}");
+        assert!(
+            unread[0].contains("generic parameter list"),
+            "{list}: {unread:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attribute_this_guard_does_not_know_is_an_error_not_a_guess() {
+    for (attrs, named) in [
+        ("#[strange]\nfn f() {}", "strange"),
+        ("#[strange]\nmod m;", "strange"),
+        ("#[cfg_attr(unix, strange)]\nfn f() {}", "strange"),
+        ("#[r#strange]\nfn f() {}", "strange"),
+        ("#[cfg_attr(unix, cfg(test))]\nmod m;", "cfg"),
+        (
+            "#[cfg_attr(unix, cfg_attr(unix, macro_export))]\nfn f() {}",
+            "cfg_attr",
+        ),
+    ] {
+        let files = in_memory_files(&[("lib.rs", attrs), ("m.rs", "\n")]);
+        let (_, unread) = all_references(&files);
+        assert_eq!(unread.len(), 1, "{attrs}: {unread:?}");
+        assert!(unread[0].contains(named), "{attrs}: {unread:?}");
+    }
+    let known = "#[allow(dead_code)]\n#[derive(Debug)]\n#[r#inline]\nfn f() {}\n#[cfg_attr(unix, allow(dead_code))]\nfn g() {}\n";
+    let files = in_memory_files(&[("lib.rs", known)]);
+    assert_eq!(all_references(&files).1, Vec::<String>::new());
+}
+
 #[test]
 fn a_raw_identifier_is_a_name_and_never_a_keyword() {
     for word in [
@@ -2013,7 +2293,7 @@ fn a_path_attribute_on_a_mod_is_an_error_not_a_guess() {
         ("lib.rs", "pub mod low;\n"),
         (
             "low.rs",
-            "#[path = \"elsewhere.rs\"]\nmod a;\n#[cfg_attr(unix, path = \"b.rs\")]\nmod b;\n#[path_like]\nfn f() {}\n",
+            "#[path = \"elsewhere.rs\"]\nmod a;\n#[cfg_attr(unix, path = \"b.rs\")]\nmod b;\n#[must_use]\nfn f() {}\n",
         ),
     ]);
     let (_, unread) = references(&files);
