@@ -53,6 +53,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import md_visible
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import md_visible  # type: ignore[no-redef]
+
+if __package__:
     from . import seam_map
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -94,14 +100,6 @@ ADR_LIKE = re.compile(r"(?<![\w-])(?P<word>adrs?(?:['\u2019]s)?)(?P<sep>[\s_.:/#
 SEAM_MAP_UNCHANGED = re.compile(r"^Seam map: unchanged \((?P<why>.+)\)\s*$")
 SEAM_MAP_DOC = seam_map.MAP_PATH
 SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
-HTML_TAG = re.compile(r"<(?P<close>/?)(?P<name>[A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*?)?(?P<self>/?)>")
-HTML_ELEMENTS = frozenset(
-    "a abbr address article aside audio b bdi bdo blockquote body button canvas caption center cite code colgroup data datalist dd del details dfn dialog dir div dl dt em fieldset "
-    "figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup html i iframe ins kbd label legend li main map mark menu meter nav noscript object ol "
-    "optgroup option output p picture pre progress q rp rt ruby s samp script search section select slot small span strike strong style sub summary sup table tbody td template "
-    "textarea tfoot th thead time title tr tt u ul var video xmp".split()
-)
-HTML_VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
     ("src/cli/", "a command"),
@@ -664,7 +662,7 @@ class AdrTitleError(ValueError):
 
 
 def adr_step(title: str, held: Callable[[str], bool] | None = None) -> str | None:
-    """`ADR-00NN` when the title names an ADR `held` confirms (default: a file in docs/adr): upper-case `ADR` in any spelling (dash kinds, `#`, `.`, `:`, `/`, `(`, `[`, space or underscore, plural or possessive, invisible or combining marks), or `adr-NNNN` in four digits; None otherwise; an `ADR-` token with no four-digit number above zero, or a zero-padded `ADR-0NNN` no file holds, is an AdrTitleError."""
+    """`ADR-00NN` when the title names an ADR `held` confirms, else None; a malformed `ADR-` token raises AdrTitleError."""
     held = held or repo_holds
     kept = "".join(c for c in unicodedata.normalize("NFKD", title) if unicodedata.category(c) not in ("Cf", "Mn"))
     flat = "".join("-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in kept)
@@ -708,42 +706,16 @@ def reason_refers(reason: str, held: Callable[[str], bool]) -> bool:
     return False
 
 
-def declared_lines(body: str) -> list[str]:
-    """The lines of a PR body a reader sees as the author's own top-level paragraph lines: past fences and comments, at column 0, starting a paragraph, outside every open HTML element."""
-    text = seam_map.visible(body)
-    masked = re.sub(r"`[^`\n]*`", lambda m: " " * len(m.group()), text)
-    tags = list(HTML_TAG.finditer(masked))
-    out: list[str] = []
-    open_tags: list[str] = []
-    starts, at, seen = True, 0, 0
-    for line in text.splitlines(keepends=True):
-        if starts and not open_tags and line[:1] not in (" ", "\t", ">"):
-            out.append(line.rstrip())
-        while seen < len(tags) and tags[seen].start() < at + len(line):
-            m = tags[seen]
-            seen += 1
-            name = m.group("name").lower()
-            if m.group("self") or name in HTML_VOID or name not in HTML_ELEMENTS:
-                continue
-            if not m.group("close"):
-                open_tags.append(name)
-            elif name in open_tags:
-                del open_tags[open_tags.index(name):]
-        starts = not line.strip() or line.startswith("#")
-        at += len(line)
-    return out
-
-
 def seam_map_declarations(body: str, held: Callable[[str], bool]) -> list[str]:
     """The reasons of every `Seam map: unchanged (<reason>)` paragraph line of the body whose reason names a place `held` confirms."""
-    found = (SEAM_MAP_UNCHANGED.match(line) for line in declared_lines(body))
+    found = (SEAM_MAP_UNCHANGED.match(line) for line in md_visible.declared_lines(body))
     return [m.group("why") for m in found if m and reason_refers(m.group("why"), held)]
 
 
 def removal_declared(body: str, concern: str, held: Callable[[str], bool]) -> bool:
     """Whether the body holds the paragraph line `Seam map: removed <concern> (<reason>)` with a reason naming a place `held` confirms."""
     prefix = f"Seam map: removed {concern} ("
-    for line in declared_lines(body):
+    for line in md_visible.declared_lines(body):
         flat = seam_map.squash(line)
         if flat.startswith(prefix) and flat.endswith(")") and reason_refers(flat[len(prefix):-1], held):
             return True
@@ -1728,9 +1700,9 @@ def self_test() -> int:
     assert changelog_verdict(["src/a.rs", "changelog.d/fix-a.md"], log, log, "## Why\n")[0] == "PASS"
     assert changelog_verdict(["src/a.rs", "changelog.d/README.md"], log, log, "## Why\n")[0] == "FAIL", "the README is not a fragment"
     head = f"{seam_map.HEADER}\n{seam_map.SEPARATOR}\n"
-    row = "| a concern | `src/sql/dialect.rs`: `SqlEngine`; `tests/live/x.rs`: `x`; `docs/seams.yaml`: `seams` | a copy | ADR-0042 |\n"
+    row = "| a concern | `src/sql/dialect.rs`: `SqlEngine`; `tests/live/x.rs`: `x`; `docs/seams.yaml`: `seams` | a copy | ADR-0042 | product |\n"
     docs = f"# D\n\n## Seam map\n{head}{row}\n## Enforcement\nx\n"
-    more = docs.replace(row, row + "| b concern | `src/engine.rs`: `SourceType` | a copy | ADR-0042 |\n")
+    more = docs.replace(row, row + "| b concern | `src/engine.rs`: `SourceType` | a copy | ADR-0042 | product |\n")
     step, code = "harness: one dialect (ADR-0042 D5)", ["src/sql/dialect.rs", "tests/a.rs"]
     here = {"src/sql/dialect.rs", "src/load/mod.rs", "ADR-0003", "ADR-0007", "ADR-0042", "ADR-0043", "ADR-0044"}.__contains__
 
@@ -1818,8 +1790,8 @@ def self_test() -> int:
                   f"<b>x</b>\n\n{unchanged}\n", f"<img src='x'/>\n\n{unchanged}\n"):
         assert sm(step, docs, docs, shown) == "PASS", f"{shown!r} is a top-level paragraph line of the author"
 
-    keep = f"# D\n\n## Seam map\n{head}| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 |\n{row}\n## Enforcement\nx\n"
-    without = keep.replace("| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 |\n", "")
+    keep = f"# D\n\n## Seam map\n{head}| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 | product |\n{row}\n## Enforcement\nx\n"
+    without = keep.replace("| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 | product |\n", "")
     gone = "Seam map: removed load (the load seam moved to `src/load/mod.rs`)"
     assert kept(keep, keep) == "PASS", "an untouched map is kept"
     assert kept("# D\n", "# D\n") == "N/A", "a tree with no map has nothing to keep"
@@ -1859,7 +1831,7 @@ def self_test() -> int:
     assert kept(keep, absorbed) == "FAIL", "a row absorbed into an unrelated row is a removal"
     shrunk = keep.replace("`TargetLoader`, `run_load`", "`run_load`")
     assert kept(keep, shrunk) == "FAIL", "a row that lost an item is a removal"
-    assert kept(keep, without.replace(f"{row}\n## Enforcement", f"{row}| other | `src/load/mod.rs`: `run_load` | a loop | ADR-0035 |\n\n## Enforcement")) == "FAIL", "a new row taking one item does not stand in for a removed row"
+    assert kept(keep, without.replace(f"{row}\n## Enforcement", f"{row}| other | `src/load/mod.rs`: `run_load` | a loop | ADR-0035 | product |\n\n## Enforcement")) == "FAIL", "a new row taking one item does not stand in for a removed row"
     assert kept(keep, keep + "\n## Seam map\n") == "FAIL", "a map the reader refuses fails the row"
 
     with tempfile.TemporaryDirectory() as t:

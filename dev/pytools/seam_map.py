@@ -22,46 +22,36 @@ from pathlib import Path
 from typing import NamedTuple
 
 if __package__:
-    from . import rust_attrs
+    from . import md_visible, rust_attrs
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import md_visible  # type: ignore[no-redef]
     import rust_attrs  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
 MAP_PATH = "docs/dev/design-rules.md"
 HEADING = "## Seam map"
-HEADER = "| I need to ... | The seam | Do not write instead | ADR |"
-SEPARATOR = "|---|---|---|---|"
-COLUMNS = 4
+HEADER = "| I need to ... | The seam | Do not write instead | ADR | World |"
+SEPARATOR = "|---|---|---|---|---|"
+COLUMNS = 5
+WORLDS = ("product", "harness")
 ADR_DIGITS = 4
 SECTION_HEADING = re.compile(r"^#{1,6}\s*seam\s+map\b", re.I)
-ITEM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*!?(?:::[A-Za-z_][A-Za-z0-9_]*)?$")
+ITEM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?(?:!|\(\))?$")
 PATH_SUFFIX = re.compile(r"\.[A-Za-z0-9]+$")
 LINE_REF = re.compile(r"^[^`\s]*\.[A-Za-z0-9]+:\d+$")
-REFERENCE = re.compile(r"`(?P<path>[^`\s]+)`:\s*`(?P<item>[A-Za-z_][A-Za-z0-9_]*!?(?:::[A-Za-z_][A-Za-z0-9_]*)?)`")
+REFERENCE = re.compile(r"`(?P<path>[^`\s]+)`:\s*`(?P<item>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?(?:!|\(\))?)`")
 YAML_KEY = re.compile(r"^([A-Za-z0-9_.-]+):", re.M)
 OPENERS, CLOSERS = "([{", ")]}"
 QUALIFIERS = frozenset({"unsafe", "async", "default", "safe"})
 CONST_QUALIFIED = frozenset({"fn", "unsafe", "async", "extern"})
 TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-CODE_OR_HIDDEN = re.compile(r"`[^`\n]*`|<!--|<\?|<!\[CDATA\[|<![A-Za-z]")
-HIDDEN_END = {"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}
-HTML_TAG_TEXT = re.compile(r"</?[A-Za-z][^<>]*>")
-RAW_OPEN = re.compile(r"^ {0,3}<(script|pre|style|textarea)(?:[\s>]|$)", re.I)
-RAW_CLOSE = re.compile(r"</(?:script|pre|style|textarea)>", re.I)
-BLOCK_TAGS = (
-    "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
-    "h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul"
-)
-BLOCK_OPEN = re.compile(rf"^ {{0,3}}</?(?:{BLOCK_TAGS})(?:[\s>]|/>|$)", re.I)
-LONE_TAG = re.compile(r"""^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$""")
 TYPE_KINDS = frozenset({"struct", "enum", "union", "trait"})
 VALUE_KINDS = frozenset({"const", "static"})
-MEMBER_KINDS = frozenset({"fn", "const", "static", "type", "variant"})
+MEMBER_KINDS = frozenset({"const", "static", "type", "variant"})
 KINDS = {
-    ".rs": {"const": VALUE_KINDS, "type": TYPE_KINDS, "fn": frozenset({"fn", "mod", "macro"})},
-    ".py": {"const": frozenset({"assign"}), "type": frozenset({"class"}), "fn": frozenset({"def", "assign"})},
+    ".rs": {"const": VALUE_KINDS, "type": TYPE_KINDS, "fn": frozenset({"fn"}), "plain": frozenset({"mod"})},
+    ".py": {"const": frozenset({"assign"}), "type": frozenset({"class"}), "fn": frozenset({"def"}), "plain": frozenset({"assign"})},
 }
 
 
@@ -75,12 +65,13 @@ class NoSection(MapError):
 
 @dataclass(frozen=True)
 class Row:
-    """One table row: its concern, each seam path with the items it must define, the refused shapes and the ADR cell."""
+    """One table row: concern, seam paths with their items, refused shapes, ADR cell and the world its code is compiled in."""
 
     concern: str
     seams: tuple[tuple[str, tuple[str, ...]], ...]
     instead: str
     adr: str
+    world: str
     refs: tuple[tuple[str, str], ...] = ()
 
     def items(self) -> frozenset[str]:
@@ -109,7 +100,7 @@ def references(cell: str, line: str) -> tuple[tuple[str, str], ...]:
 
 
 def row_of(line: str) -> Row:
-    """One data line as a row; a line that is not `| a | b | c | d |` with each path followed by items is an error."""
+    """One data line as a row; a line that is not five cells with each path followed by items is an error."""
     if not (line.startswith("|") and line.endswith("|") and len(line) > 1):
         raise MapError(f"a line of the section is not a table row: {line!r}")
     cells = [squash(c) for c in line[1:-1].split("|")]
@@ -124,7 +115,7 @@ def row_of(line: str) -> Row:
         if is_path(token):
             seams.append((token, []))
         elif not ITEM.match(token):
-            raise MapError(f"`{token}` is not an item name (`name`, `name!` or `Type::name`): {line}")
+            raise MapError(f"`{token}` is not an item name (`name`, `name()`, `name!` or `Type::name`): {line}")
         elif not seams:
             raise MapError(f"item `{token}` comes before any path: {line}")
         else:
@@ -134,64 +125,14 @@ def row_of(line: str) -> Row:
     for path, items in seams:
         if not items:
             raise MapError(f"`{path}` names no item: a path with nothing the tree must define in it is not graded: {line}")
-    return Row(cells[0], tuple((p, tuple(i)) for p, i in seams), cells[2], cells[3], references(cells[2], line))
-
-
-def visible(text: str) -> str:
-    """The text a renderer shows, read once in order: a fenced code block, a raw HTML block (`<script>`, `<pre>`, `<style>`, `<textarea>` to its closing tag, dropped whole; a block-level tag or a lone tag to the next blank line, reduced to its tags) and the HTML a renderer shows as nothing (a comment, `<?..?>`, `<![CDATA[..]]>`, `<!X ..>`) are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
-    kept: list[str] = []
-    mark: str | None = None
-    end: str | None = None
-    raw = block = False
-    prev_blank = True
-    for line in text.splitlines():
-        blank, was_blank, prev_blank = not line.strip(), prev_blank, not line.strip()
-        if raw:
-            raw = RAW_CLOSE.search(line) is None
-            continue
-        if block:
-            if not blank:
-                kept.append("".join(HTML_TAG_TEXT.findall(line)))
-                continue
-            block = False
-        if mark is None and end is None and RAW_OPEN.match(line):
-            raw = RAW_CLOSE.search(line) is None
-            continue
-        if mark is None and end is None and (BLOCK_OPEN.match(line) or (was_blank and LONE_TAG.match(line))):
-            block = True
-            kept.append("".join(HTML_TAG_TEXT.findall(line)))
-            continue
-        if mark is not None:
-            if re.match(rf"^ {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*$", line):
-                mark = None
-            continue
-        if end is None and (m := FENCE_OPEN.match(line)) and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
-            mark = m.group(1)
-            continue
-        out, at = [], 0
-        while at <= len(line):
-            if end is not None:
-                stop = line.find(end, at)
-                if stop < 0:
-                    break
-                end, at = None, stop + len(end)
-                continue
-            m = CODE_OR_HIDDEN.search(line, at)
-            if m is None or m.group(0).startswith("`"):
-                out.append(line[at:] if m is None else line[at : m.end()])
-                if m is None:
-                    break
-                at = m.end()
-                continue
-            out.append(line[at : m.start()])
-            end, at = HIDDEN_END.get(m.group(0), ">"), m.end()
-        kept.append("".join(out))
-    return "\n".join(kept)
+    if cells[4] not in WORLDS:
+        raise MapError(f"the world cell `{cells[4]}` is not one of {', '.join(WORLDS)}: {line}")
+    return Row(cells[0], tuple((p, tuple(i)) for p, i in seams), cells[2], cells[3], cells[4], references(cells[2], line))
 
 
 def parse(doc: str) -> tuple[Row, ...]:
-    """The table under the one `## Seam map` heading as rows, read from what a renderer shows; prose may precede the exact header, then only table lines follow until the next heading."""
-    lines = visible(doc).splitlines()
+    """The table under the one `## Seam map` heading as rows."""
+    lines = md_visible.visible(doc).splitlines()
     heads = [i for i, line in enumerate(lines) if SECTION_HEADING.match(line)]
     if not heads:
         raise NoSection(f"{MAP_PATH} has no `{HEADING}` section")
@@ -228,9 +169,11 @@ def parse(doc: str) -> tuple[Row, ...]:
 
 
 def lost(row: Row, now: Row | None, head_defines: Callable[[str, str], bool], base_defines: Callable[[str, str], bool]) -> str | None:
-    """Why the head row `now` does not keep every item of `row`, or None when it does. An item named at another path is a move only when the old path no longer defines it at the head and a new path did not already define it at the merge base; anything else is another definition the row was pointed at."""
+    """Why the head row `now` does not keep every item of `row`, or None when it does."""
     if now is None:
         return "the concern has no row at the head"
+    if row.world == "product" and now.world != "product":
+        return "the row's world changed from product to harness: declare the removal"
     for path, items in row.seams:
         for item in items:
             at = [p for p, held in now.seams if item in held]
@@ -253,7 +196,7 @@ def dropped(base: tuple[Row, ...], head: tuple[Row, ...], head_defines: Callable
 
 
 def tree_source(root: Path, rev: str | None) -> Callable[[str], str | None]:
-    """A reader of the text of a path in the tree under `root` (rev None) or in the git tree `rev`; None when the path is no file there. A rev git cannot read is an error."""
+    """A reader of a path's text in the tree under `root` or the git tree `rev`; None when it is no file."""
 
     def read(path: str) -> str | None:
         if rev is None:
@@ -273,7 +216,7 @@ def tree_source(root: Path, rev: str | None) -> Callable[[str], str | None]:
 
 
 def defines_in(root: Path, rev: str | None = None) -> Callable[[str, str], bool]:
-    """A `defines(path, item)` reading the tree under `root`, or its git tree `rev`; a Rust file is read as test code under tests/, benches/, examples/ and fuzz/ and as product code elsewhere, with any feature possibly on, and a definition a cfg this scan does not read decides counts; a file that cannot be read for items is taken to hold the item."""
+    """A `defines(path, item)` over the tree under `root` or its git tree `rev`, judging names in either cfg(test) world."""
     cache: dict[str, list[Def] | bool] = {}
     source = tree_source(root, rev)
 
@@ -281,8 +224,8 @@ def defines_in(root: Path, rev: str | None = None) -> Callable[[str, str], bool]
         if path not in cache:
             try:
                 text = source(path)
-                world = rust_attrs.World(not rust_attrs.product(path), None)
-                cache[path] = (definitions_of(text, Path(path).suffix, world) or []) if text is not None else []
+                found = [definitions_of(text, Path(path).suffix, rust_attrs.World(test, None)) or [] for test in (False, True)] if text is not None else []
+                cache[path] = [d for each in found for d in each]
             except (SyntaxError, ValueError, OSError):
                 cache[path] = True
         found = cache[path]
@@ -293,7 +236,7 @@ def defines_in(root: Path, rev: str | None = None) -> Callable[[str, str], bool]
 
 @dataclass(frozen=True)
 class Def:
-    """One item a file defines: its name (`Owner::name` for a member), its kind, the inline modules around it, and whether a build holds it (None: a cfg this scan does not read decides)."""
+    """One item a file defines: name, kind, enclosing inline modules and whether a build holds it."""
 
     name: str
     kind: str
@@ -315,7 +258,7 @@ Site = tuple[tuple[str, ...], bool | None]
 
 
 class Scan:
-    """The item definitions of one Rust file read as tokens in one `World`: module level, impl and trait bodies and enum variants, never a fn body, an item the world drops or a macro that nothing invokes."""
+    """The item definitions of one Rust file read as tokens in one `World`."""
 
     def __init__(self, source: str, world: rust_attrs.World) -> None:
         self.t = rust_attrs.lex(source)
@@ -428,7 +371,7 @@ class Scan:
             held = True
 
     def invocation(self, i: int, end: int, gate: bool | None) -> int | None:
-        """The index after an item-level `name! group;` at `i`, or None when `i` starts none; unless the world drops it, `name` is invoked here and the names in the group are passed to it."""
+        """The index after an item-level `name! group;` at `i`, or None."""
         if not (self.is_id(i) and self.is_p(i + 1, "!") and i + 2 < end and self.t[i + 2].text in OPENERS):
             return None
         stop = self.after_group(i + 2)
@@ -551,7 +494,7 @@ class Scan:
         return stop + self.is_p(stop, ";")
 
     def unfold(self) -> list[Def]:
-        """The definitions, with the items of every macro that something invokes: its transcribers read as items of the module that invokes it; a macro handed to an invoked callback macro counts as invoked there."""
+        """The definitions, with the items of every macro something invokes."""
         self.items(0, len(self.t), None, self.inner_gate(0, len(self.t)))
         done: set[tuple[str, Site]] = set()
         while True:
@@ -602,26 +545,32 @@ def python_defs(source: str) -> list[Def]:
     return found
 
 
+def item_name(item: str) -> str:
+    """The name an item spells without its `!` or `()` mark."""
+    return item.removesuffix("!").removesuffix("()")
+
+
 def wanted(item: str, suffix: str) -> frozenset[str]:
-    """The kinds of definition a row's item may be, read from its shape: `name!` a macro, `Type::member` a member, `NAME` a const or static (a class's constant in Python), `Name` a struct, enum, union or trait (a class), a single capital either, `name` a fn, mod or macro (a def or an assignment); a YAML key has one kind."""
+    """The kinds an item's spelling names: `name!` macro, `name()` fn, `Type::name` member, `NAME` const, `Name` type, `name` mod."""
     table = KINDS.get(suffix)
-    name = item.removesuffix("!")
-    bare = name.lstrip("_") or name
     if table is None:
         return frozenset({"key"})
-    if suffix == ".rs" and item.endswith("!"):
+    if item.endswith("!"):
         return frozenset({"macro"})
-    if suffix == ".rs" and "::" in item:
+    if item.endswith("()"):
+        return table["fn"]
+    bare = item_name(item).rsplit("::", 1)[-1].lstrip("_") or "_"
+    if "::" in item:
         return MEMBER_KINDS
     if bare.isupper():
         return table["const"] | (table["type"] if len(bare) == 1 else frozenset())
-    return table["type"] if bare[0].isupper() else table["fn"]
+    return table["type"] if bare[0].isupper() else table["plain"]
 
 
 def holds(found: list[Def], item: str, suffix: str) -> bool | None:
-    """True when `found` has a module-level definition of the kind the item's shape needs that every build holds, None when only a definition a cfg this scan does not read decides, False when there is none."""
+    """True when `found` has a module-level definition of the item's kind that every build holds, None when only an unread cfg decides, else False."""
     kinds = wanted(item, suffix)
-    gates = [d.gate for d in found if d.name == item.removesuffix("!") and d.kind in kinds and not d.mods]
+    gates = [d.gate for d in found if d.name == item_name(item) and d.kind in kinds and not d.mods]
     return True if True in gates else None if gates else False
 
 
@@ -643,13 +592,13 @@ def definitions_of(source: str, suffix: str, world: rust_attrs.World) -> list[De
 
 
 def elsewhere(found: list[Def], item: str) -> str:
-    """How `found` holds the name of `item` when it does not hold the item: another kind, or inside an inline module; an empty string when it does not hold the name."""
-    seen = sorted({d.kind + (f" in `mod {'::'.join(d.mods)}`" if d.mods else "") for d in found if d.name == item.removesuffix("!")})
+    """How `found` holds the name of `item` when it does not hold the item, or an empty string."""
+    seen = sorted({d.kind + (f" in `mod {'::'.join(d.mods)}`" if d.mods else "") for d in found if d.name == item_name(item)})
     return f": the name is held only as {', '.join(seen)}" if seen else ""
 
 
 class Target(NamedTuple):
-    """One compiled root file of a package: its kind (`product` for a lib or bin, `test`, `other` for an example, a bench or a build script) and the package's default and full feature sets."""
+    """One compiled root file of a package: its kind and the package's feature sets."""
 
     path: str
     kind: str
@@ -672,11 +621,14 @@ VIEWS = {
     "feature": View("product", False, True),
     "other": View("other", True, True),
 }
-NOT_BUILT = (
-    ("unit", "is compiled only under cfg(test) and by no test crate"),
-    ("feature", "is compiled only under a feature outside the default features"),
-    ("other", "is compiled only by an example, a bench or a build script"),
-)
+BUILDS = {"product": ("product",), "harness": ("unit", "test")}
+ONLY_TEST = "is compiled only in test builds (cfg(test) or a test crate) and the row's world is product"
+ONLY_FEATURE = "is compiled only under a feature outside the default features"
+ONLY_OTHER = "is compiled only by an example, a bench or a build script"
+NOT_BUILT = {
+    "product": (("unit", ONLY_TEST), ("test", ONLY_TEST), ("feature", ONLY_FEATURE), ("other", ONLY_OTHER)),
+    "harness": (("feature", ONLY_FEATURE), ("other", ONLY_OTHER)),
+}
 KIND_OF = {"lib": "product", "rlib": "product", "dylib": "product", "cdylib": "product", "staticlib": "product", "proc-macro": "product", "bin": "product", "test": "test"}
 
 
@@ -694,7 +646,10 @@ def feature_closure(features: dict[str, list[str]], start: str) -> frozenset[str
 
 def targets_of(root: Path) -> list[Target]:
     """Every root file `cargo metadata` lists for the packages under `root`, each with its kind and its package's features."""
-    run = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"], cwd=root, capture_output=True, text=True, errors="replace")
+    try:
+        run = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"], cwd=root, capture_output=True, text=True, errors="replace")
+    except OSError as why:
+        raise MapError(f"cargo metadata cannot run in {root}: {why}") from why
     if run.returncode:
         raise MapError(f"cargo metadata failed in {root}: {run.stderr.strip()[-300:]}")
     base = root.resolve()
@@ -742,7 +697,8 @@ class Mounts:
     def children(self, path: str, home: str, line: ModLine) -> list[tuple[str, str | None, bool]]:
         """The files the `mod` line may mount, each with the directory of its own `mod` lines (None: its own) and whether the mount is certain."""
         here = posixpath.join(home, *line.inline)
-        out = [(posixpath.normpath(posixpath.join(posixpath.dirname(path), *line.inline, target)), None, rust_attrs.conj([line.gate, gate]) is True) for target, gate in line.targets if target is not None]
+        base = here if line.inline else posixpath.dirname(path)
+        out = [(posixpath.normpath(posixpath.join(base, target)), None, rust_attrs.conj([line.gate, gate]) is True) for target, gate in line.targets if target is not None]
         if not line.targets or any(gate is not True for _, gate in line.targets):
             out += [(posixpath.join(here, f"{line.name}.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True), (posixpath.join(here, line.name, "mod.rs"), posixpath.join(here, line.name), not line.targets and line.gate is True)]
         return out
@@ -763,15 +719,15 @@ class Mounts:
                         todo.append(child)
         return sure
 
-    def verdict(self, path: str) -> tuple[rust_attrs.World | None, str | None]:
-        """The world a build compiles the Rust file at `path` in, or None and why no build compiles it with certainty."""
-        hits = [hit for name in ("product", "test") if (hit := self.view(name).get(path)) is not None]
+    def verdict(self, path: str, row_world: str) -> tuple[rust_attrs.World | None, str | None]:
+        """The world a `row_world` build compiles the Rust file at `path` in, or None and why no such build compiles it with certainty."""
+        hits = [hit for name in BUILDS[row_world] if (hit := self.view(name).get(path)) is not None]
         for sure, world in hits:
             if sure:
                 return world, None
         if hits:
             return None, "is mounted under a cfg this scan does not read"
-        return None, next((why for name, why in NOT_BUILT if path in self.view(name)), "is compiled by no crate: no `mod` line reaches it")
+        return None, next((why for name, why in NOT_BUILT[row_world] if path in self.view(name)), "is compiled by no crate: no `mod` line reaches it")
 
 
 def adr_numbers(cell: str) -> list[str]:
@@ -805,24 +761,24 @@ def defined_in(root: Path, mounts: Mounts | None, path: str, world: rust_attrs.W
     return definitions_of((root / path).read_text(errors="replace"), Path(path).suffix, rust_attrs.World(False, None)), []
 
 
-def path_problems(root: Path, mounts: Mounts | None, concern: str, path: str, items: tuple[str, ...]) -> list[str]:
+def path_problems(root: Path, mounts: Mounts | None, row: Row, path: str, items: tuple[str, ...]) -> list[str]:
     """Every way the file at `path` fails to be a compiled file that defines each of `items`."""
     full = root / path
     if not full.exists():
-        return [f"`{path}` ({concern}) does not exist"]
+        return [f"`{path}` ({row.concern}) does not exist"]
     if full.is_dir():
-        return [f"`{path}` is a directory: items cannot be checked in it ({concern})"]
+        return [f"`{path}` is a directory: items cannot be checked in it ({row.concern})"]
     world = None
     if mounts is not None and path.endswith(".rs"):
-        world, why = mounts.verdict(path)
+        world, why = mounts.verdict(path, row.world)
         if world is None:
-            return [f"`{path}` {why} ({concern}): a seam is defined in code a build compiles"]
+            return [f"`{path}` {why} ({row.concern}): a seam is defined in code a build compiles"]
     try:
         found, unread = defined_in(root, mounts, path, world)
     except (SyntaxError, ValueError) as why:
         return [f"`{path}` cannot be read for items: {why}"]
     if unread:
-        return [f"`{path}` holds a cfg or `#[path]` this scan cannot read ({'; '.join(unread)}) ({concern})"]
+        return [f"`{path}` holds a cfg or `#[path]` this scan cannot read ({'; '.join(unread)}) ({row.concern})"]
     out = []
     for item in items:
         held = None if found is None else holds(found, item, full.suffix)
@@ -841,7 +797,7 @@ def problems(root: Path, rows: tuple[Row, ...]) -> list[str]:
     mounts = Mounts(root) if any(p.endswith(".rs") for r in rows for p, _ in (*r.seams, *r.refs)) else None
     for row in rows:
         for path, items in (*row.seams, *((p, (i,)) for p, i in row.refs)):
-            out += path_problems(root, mounts, row.concern, path, items)
+            out += path_problems(root, mounts, row, path, items)
         if (why := adr_problem(root, row)) is not None:
             out.append(why)
     return out
@@ -897,7 +853,7 @@ def git_pair(base_files: dict[str, str], head_files: dict[str, str | None]) -> I
 
 def self_test_reader() -> None:
     """The reader refuses every table shape it does not understand."""
-    good = "| a | `src/x.rs`: `X` | b | none |"
+    good = "| a | `src/x.rs`: `X` | b | none | product |"
     assert len(parse(table(good))) == 1
     assert len(parse(table(good, tail="\n"))) == 1, "blank lines after the last row end the table"
     assert "no `## Seam map` section" in refused("# no section"), "no section"
@@ -905,24 +861,27 @@ def self_test_reader() -> None:
     assert "not exactly" in refused(table(good).replace(HEADING, "## Seam  map")), "a loosely spelled heading is an error"
     assert "header" in refused(table(good).replace(HEADER, "| a | b |")), "a wrong header is an error"
     assert "not followed by" in refused(table(good).replace(SEPARATOR, "|--|--|--|--|")), "a wrong separator is an error"
-    assert "blank line" in refused(table(good, "", "| c | `src/y.rs`: `Y` | d | none |")), "a blank line inside the table is an error"
+    assert "blank line" in refused(table(good, "", "| c | `src/y.rs`: `Y` | d | none | product |")), "a blank line inside the table is an error"
     assert "blank line" in refused(table(good, "", "a sentence after the table")), "prose after the table is an error"
     assert "not a table row" in refused(table(good, " " + good)), "an indented row is an error"
     assert "not a table row" in refused(table(good, "a stray sentence")), "a stray sentence is an error"
     assert "3 cells" in refused(table("| a | x | y |")), "a short row is an error"
-    assert "5 cells" in refused(table("| a | `src/x.rs`: `X` | b | none | e |")), "a long row is an error"
-    assert "no concern" in refused(table("|  | `src/x.rs`: `X` | b | none |")), "an empty concern is an error"
-    assert "no path" in refused(table("| a | no ticks | b | none |")), "a row with no path is an error"
-    assert "before any path" in refused(table("| a | `X` | b | none |")), "an item before a path is an error"
-    assert "names no item" in refused(table("| a | `src/x.rs` | b | none |")), "a bare path is an error"
-    assert "names no item" in refused(table("| a | `src/x.rs`: `X`; `tests/offline/` | b | none |")), "a directory path has no item"
-    assert "names no item" in refused(table("| a | `src/x.rs`; `docs/y.yaml`: `Y` | b | none |")), "every path of a row needs an item, not the row"
-    assert "unclosed backtick" in refused(table("| a | `src/x.rs: `X` | b | none |")), "an unclosed backtick is an error"
-    assert "not an item name" in refused(table("| a | `src/x.rs`: `A::b::c` | b | none |")), "a deep item path is an error"
-    assert "not an item name" in refused(table("| a | `src/x.rs`: `X Y` | b | none |")), "a spaced item is an error"
-    assert "share the concern" in refused(table(good, "| a | `src/y.rs`: `Y` | b | none |")), "a concern is one row"
+    assert "4 cells" in refused(table("| a | `src/x.rs`: `X` | b | none |")), "a row with no world cell is an error"
+    assert "6 cells" in refused(table("| a | `src/x.rs`: `X` | b | none | product | e |")), "a long row is an error"
+    assert "world cell" in refused(table("| a | `src/x.rs`: `X` | b | none | tests |")), "a world other than product or harness is an error"
+    assert parse(table("| a | `src/x.rs`: `x()`, `y!`, `T::z()`, `T::Z` | b | none | harness |"))[0].world == "harness", "the world cell is read"
+    assert "no concern" in refused(table("|  | `src/x.rs`: `X` | b | none | product |")), "an empty concern is an error"
+    assert "no path" in refused(table("| a | no ticks | b | none | product |")), "a row with no path is an error"
+    assert "before any path" in refused(table("| a | `X` | b | none | product |")), "an item before a path is an error"
+    assert "names no item" in refused(table("| a | `src/x.rs` | b | none | product |")), "a bare path is an error"
+    assert "names no item" in refused(table("| a | `src/x.rs`: `X`; `tests/offline/` | b | none | product |")), "a directory path has no item"
+    assert "names no item" in refused(table("| a | `src/x.rs`; `docs/y.yaml`: `Y` | b | none | product |")), "every path of a row needs an item, not the row"
+    assert "unclosed backtick" in refused(table("| a | `src/x.rs: `X` | b | none | product |")), "an unclosed backtick is an error"
+    assert "not an item name" in refused(table("| a | `src/x.rs`: `A::b::c` | b | none | product |")), "a deep item path is an error"
+    assert "not an item name" in refused(table("| a | `src/x.rs`: `X Y` | b | none | product |")), "a spaced item is an error"
+    assert "share the concern" in refused(table(good, "| a | `src/y.rs`: `Y` | b | none | product |")), "a concern is one row"
     assert "holds no table rows" in refused(table()), "an empty table is an error"
-    spaced = parse(table("|  a  | `src/x.rs`:   `X` | b | none |"))
+    spaced = parse(table("|  a  | `src/x.rs`:   `X` | b | none | product |"))
     assert spaced == parse(table(good)), "a re-spaced row is the same row"
 
 
@@ -1048,7 +1007,7 @@ def self_test_tree() -> None:
         (root / "docs/adr/0042-x.md").write_text("")
         (root / "Cargo.toml").write_text('[package]\nname = "t"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\nmembers = ["crates/inner"]\n[features]\ndefault = ["d"]\nd = []\nother = []\n')
         (root / "src/lib.rs").write_text(
-            "pub mod engine;\n#[cfg(test)]\nmod only_test;\nmod kinds;\nmod cov;\n#[cfg(coverage)]\nmod cov_only;\nmod broken_cfg;\n"
+            "pub mod engine;\n#[cfg(test)]\nmod only_test;\nmod kinds;\nmod cov;\n#[cfg(coverage)]\nmod cov_only;\nmod broken_cfg;\nmod nm;\nmod mrs;\n"
             '#[cfg(feature = "other")]\nmod gated;\n#[cfg(any(test, feature = "seeded"))]\nmod seeded;\n#[cfg(feature = "d")]\nmod on;\n'
         )
         (root / "src/only_test.rs").write_text("pub struct Held;\n")
@@ -1058,8 +1017,18 @@ def self_test_tree() -> None:
         (root / "src/cov.rs").write_text("#[cfg(not(coverage))]\npub fn covered() {}\n#[cfg(tokio_unstable)]\npub fn unstable() {}\npub fn plain() {}\n")
         (root / "src/cov_only.rs").write_text("pub struct Held;\n")
         (root / "src/broken_cfg.rs").write_text("#[cfg(test, unix)]\nfn a() {}\npub fn b() {}\n")
-        (root / "src/kinds.rs").write_text("pub const SEAM: u8 = 1;\npub type Alias = u8;\npub mod legacy { pub fn old() {} pub struct Old; }\npub fn seam() {}\nconst Oracle: u8 = 1;\n")
+        (root / "src/kinds.rs").write_text("pub const SEAM: u8 = 1;\npub type Alias = u8;\npub mod legacy { pub fn old() {} pub struct Old; }\npub fn seam() {}\nconst Oracle: u8 = 1;\nmacro_rules! mac { () => {} }\nmac!();\npub mod empty {}\n")
         (root / "src/orphan.rs").write_text("pub struct Held;\n")
+        (root / "src/nm/inner").mkdir(parents=True)
+        (root / "src/inner").mkdir()
+        (root / "src/mrs/inner").mkdir(parents=True)
+        (root / "src/nm.rs").write_text('mod inner {\n    #[path = "pc.rs"]\n    mod cc;\n}\n#[path = "flat.rs"]\nmod fl;\n')
+        (root / "src/nm/inner/pc.rs").write_text("pub fn nm_right() {}\n")
+        (root / "src/inner/pc.rs").write_text("pub fn nm_wrong() {}\n")
+        (root / "src/flat.rs").write_text("pub fn flat() {}\n")
+        (root / "src/mrs/mod.rs").write_text('mod inner {\n    #[path = "pc.rs"]\n    mod cc;\n}\n')
+        (root / "src/mrs/inner/pc.rs").write_text("pub fn mrs_right() {}\n")
+        (root / "src/mrs/pc.rs").write_text("pub fn mrs_wrong() {}\n")
         (root / "dev").mkdir()
         (root / "dev/cursor_case.rs").write_text("pub fn cursor_case() {}\n")
         (root / "examples").mkdir()
@@ -1072,7 +1041,7 @@ def self_test_tree() -> None:
         (root / "crates/inner/src/a.rs").write_text("pub fn inner_a() {}\n")
         (root / "crates/inner/src/b.rs").write_text("pub fn inner_b() {}\n")
         (root / "tests").mkdir()
-        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n#[cfg_attr(test, path = "helpers/via_attr.rs")]\nmod via_attr;\n')
+        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n#[cfg_attr(test, path = "helpers/via_attr.rs")]\nmod via_attr;\n#[path = "../src/only_test.rs"]\nmod ot;\n')
         (root / "tests/helpers").mkdir()
         (root / "tests/helpers/lent.rs").write_text("pub fn lent() {}\n")
         (root / "tests/helpers/via_attr.rs").write_text("pub fn via_attr() {}\n")
@@ -1085,46 +1054,57 @@ def self_test_tree() -> None:
         (root / "docs/notes.md").write_text("# n\n")
         (root / "src/broken.py").write_text("def (:\n")
 
-        def held(cell: str, adr: str = "ADR-0042") -> list[str]:
-            return problems(root, parse(table(f"| a | {cell} | b | {adr} |")))
+        def held(cell: str, adr: str = "ADR-0042", world: str = "product") -> list[str]:
+            return problems(root, parse(table(f"| a | {cell} | b | {adr} | {world} |")))
 
         def not_compiled(path: str, why: str) -> list[str]:
             return [f"`{path}` {why} (a): a seam is defined in code a build compiles"]
 
         assert held("`src/engine.rs`: `SourceType`, `SourceType::Alpha`, `SourceType::ALL`") == []
-        assert held("`src/lib.py`: `kept`, `NAME`, `K`, `first`, `second`, `rest`, `Real`", "none (a ledger)") == []
+        assert held("`src/lib.py`: `kept()`, `NAME`, `K`, `first`, `second`, `rest`, `Real`", "none (a ledger)") == []
         assert held("`src/lib.py`: `a`, `b`, `TABLE`") == [f"`src/lib.py` does not define `{n}`" for n in ("a", "b", "TABLE")], "an attribute or subscript assignment binds no name"
         assert held("`docs/seams.yaml`: `seams`") == []
 
         def instead(cell: str) -> list[str]:
-            return problems(root, parse(table(f"| a | `src/engine.rs`: `SourceType` | {cell} | ADR-0042 |")))
+            return problems(root, parse(table(f"| a | `src/engine.rs`: `SourceType` | {cell} | ADR-0042 | product |")))
 
         assert instead("a copy, known exception in `src/engine.rs`: `Other` and `:1`") == [], "a path: item reference that resolves and a bare bind marker are no problem"
         assert instead("a copy, known exception in `src/engine.rs`: `Gone`") == ["`src/engine.rs` does not define `Gone`"], "a function a refused-shapes cell names is renamed away: the map fails loudly"
         assert instead("a copy in `src/moved.rs`: `Other`") == ["`src/moved.rs` (a) does not exist"], "a reference to a path that is gone fails"
         assert instead("a copy in `src/orphan.rs`: `Held`")[0].startswith("`src/orphan.rs` is compiled by no crate"), "a reference into unmounted code fails"
-        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` | none |")), "a line number in a refused-shapes cell goes stale"
-        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` and `:13` | none |")), "each line number in a cell is refused"
-        assert held("`tests/helpers/lent.rs`: `lent`; `tests/common/mod.rs`: `shared`") == [], "a file a test crate mounts by `#[path]` or by `mod` is compiled"
-        assert held("`tests/helpers/via_attr.rs`: `via_attr`") == [], "a `#[path]` under a cfg_attr is read through it"
-        assert held("`src/only_test.rs`: `Held`") == not_compiled("src/only_test.rs", "is compiled only under cfg(test) and by no test crate"), "a module mounted under cfg(test) is no seam"
+        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` | none | product |")), "a line number in a refused-shapes cell goes stale"
+        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` and `:13` | none | product |")), "each line number in a cell is refused"
+        assert held("`tests/helpers/lent.rs`: `lent()`; `tests/common/mod.rs`: `shared()`", world="harness") == [], "a file a test crate mounts by `#[path]` or by `mod` is compiled"
+        assert held("`tests/helpers/via_attr.rs`: `via_attr()`", world="harness") == [], "a `#[path]` under a cfg_attr is read through it"
+        assert held("`src/only_test.rs`: `Held`") == not_compiled("src/only_test.rs", ONLY_TEST), "a module mounted under cfg(test) is no seam"
+        assert held("`src/only_test.rs`: `Held`", world="harness") == [], "a module mounted under cfg(test) is a seam of a harness row"
         assert held("`src/orphan.rs`: `Held`") == not_compiled("src/orphan.rs", "is compiled by no crate: no `mod` line reaches it"), "a file no crate mounts is no seam"
-        assert held("`tests/common/unmounted.rs`: `skip_live`") == not_compiled("tests/common/unmounted.rs", "is compiled by no crate: no `mod` line reaches it"), "an unmounted tests file is no seam"
-        assert held("`dev/cursor_case.rs`: `cursor_case`") == not_compiled("dev/cursor_case.rs", "is compiled by no crate: no `mod` line reaches it"), "a Rust file outside src/ and tests/ that no crate roots is no seam"
-        assert held("`examples/ex.rs`: `ex_case`") == not_compiled("examples/ex.rs", "is compiled only by an example, a bench or a build script"), "an example is no seam"
-        assert held("`benches/b.rs`: `bench_case`") == not_compiled("benches/b.rs", "is compiled only by an example, a bench or a build script"), "a bench is no seam"
+        assert held("`tests/common/unmounted.rs`: `skip_live()`", world="harness") == not_compiled("tests/common/unmounted.rs", "is compiled by no crate: no `mod` line reaches it"), "an unmounted tests file is no seam"
+        assert held("`dev/cursor_case.rs`: `cursor_case()`") == not_compiled("dev/cursor_case.rs", "is compiled by no crate: no `mod` line reaches it"), "a Rust file outside src/ and tests/ that no crate roots is no seam"
+        assert held("`examples/ex.rs`: `ex_case()`") == not_compiled("examples/ex.rs", "is compiled only by an example, a bench or a build script"), "an example is no seam"
+        assert held("`benches/b.rs`: `bench_case()`") == not_compiled("benches/b.rs", "is compiled only by an example, a bench or a build script"), "a bench is no seam"
         assert held("`src/gated.rs`: `Held`") == not_compiled("src/gated.rs", "is compiled only under a feature outside the default features"), "a module under a non-default feature is no seam"
-        assert held("`src/seeded.rs`: `Held`") == not_compiled("src/seeded.rs", "is compiled only under cfg(test) and by no test crate"), "a module under any(test, a non-default feature) is no seam"
+        assert held("`src/seeded.rs`: `Held`") == not_compiled("src/seeded.rs", ONLY_TEST), "a module under any(test, a non-default feature) is no seam"
         assert held("`src/on.rs`: `Held`") == [], "a module under a default feature is a seam"
-        assert held("`crates/inner/src/a.rs`: `inner_a`") == [], "a file a member crate mounts is compiled"
-        assert held("`crates/inner/src/b.rs`: `inner_b`") == not_compiled("crates/inner/src/b.rs", "is compiled by no crate: no `mod` line reaches it"), "a member crate's unmounted file is no seam"
-        assert held("`src/cov.rs`: `plain`") == [], "a cfg the scan does not know in a file the map names for another item is no problem"
-        assert held("`src/cov.rs`: `covered`") == ["`src/cov.rs` defines `covered` only under a cfg this scan does not read"], "an item an unknown cfg decides is not a seam"
+        assert held("`crates/inner/src/a.rs`: `inner_a()`") == [], "a file a member crate mounts is compiled"
+        assert held("`crates/inner/src/b.rs`: `inner_b()`") == not_compiled("crates/inner/src/b.rs", "is compiled by no crate: no `mod` line reaches it"), "a member crate's unmounted file is no seam"
+        assert held("`src/cov.rs`: `plain()`") == [], "a cfg the scan does not know in a file the map names for another item is no problem"
+        assert held("`src/cov.rs`: `covered()`") == ["`src/cov.rs` defines `covered()` only under a cfg this scan does not read"], "an item an unknown cfg decides is not a seam"
         assert held("`src/cov_only.rs`: `Held`") == not_compiled("src/cov_only.rs", "is mounted under a cfg this scan does not read"), "a module an unknown cfg mounts is not a seam"
-        assert "holds a cfg or `#[path]` this scan cannot read (line 1: " in held("`src/broken_cfg.rs`: `b`")[0], "a malformed cfg in a named file is refused with its file and line"
-        assert held("`src/kinds.rs`: `SEAM`, `seam`") == [], "a const and a fn are found by their shape"
+        assert "holds a cfg or `#[path]` this scan cannot read (line 1: " in held("`src/broken_cfg.rs`: `b()`")[0], "a malformed cfg in a named file is refused with its file and line"
+        assert held("`src/kinds.rs`: `SEAM`, `seam()`") == [], "a const and a fn are found by their shape"
+        assert held("`src/kinds.rs`: `mac!`, `empty`") == [], "a macro is named with `!` and a module by its bare name"
+        assert held("`src/kinds.rs`: `mac()`") == ["`src/kinds.rs` does not define `mac()`: the name is held only as macro"], "a macro does not satisfy a fn row"
+        assert held("`src/kinds.rs`: `empty()`") == ["`src/kinds.rs` does not define `empty()`: the name is held only as mod"], "an empty module does not satisfy a fn row"
+        assert held("`src/kinds.rs`: `seam`") == ["`src/kinds.rs` does not define `seam`: the name is held only as fn"], "a fn does not satisfy a module row"
+        assert held("`src/kinds.rs`: `seam!`") == ["`src/kinds.rs` does not define `seam!`: the name is held only as fn"], "a fn does not satisfy a macro row"
+        assert held("`src/nm/inner/pc.rs`: `nm_right()`") == [], "an inline module's `#[path]` in a non-mod-rs file is relative to the file's own directory"
+        assert held("`src/inner/pc.rs`: `nm_wrong()`") == not_compiled("src/inner/pc.rs", "is compiled by no crate: no `mod` line reaches it"), "the directory beside the non-mod-rs file is not the base"
+        assert held("`src/flat.rs`: `flat()`") == [], "a `#[path]` outside any inline module is relative to the file's directory"
+        assert held("`src/mrs/inner/pc.rs`: `mrs_right()`") == [], "an inline module's `#[path]` in a mod.rs is relative to its directory"
+        assert held("`src/mrs/pc.rs`: `mrs_wrong()`") == not_compiled("src/mrs/pc.rs", "is compiled by no crate: no `mod` line reaches it"), "the inline module's name is part of the base"
         assert held("`src/kinds.rs`: `Alias`") == ["`src/kinds.rs` does not define `Alias`: the name is held only as type"], "a type alias is no struct, enum, union or trait"
-        assert held("`src/kinds.rs`: `old`, `Old`") == ["`src/kinds.rs` does not define `old`: the name is held only as fn in `mod legacy`", "`src/kinds.rs` does not define `Old`: the name is held only as struct in `mod legacy`"], "an item inside an inline module is not at module level"
+        assert held("`src/kinds.rs`: `old()`, `Old`") == ["`src/kinds.rs` does not define `old()`: the name is held only as fn in `mod legacy`", "`src/kinds.rs` does not define `Old`: the name is held only as struct in `mod legacy`"], "an item inside an inline module is not at module level"
         assert held("`src/kinds.rs`: `Oracle`") == ["`src/kinds.rs` does not define `Oracle`: the name is held only as const"], "a const is no type"
         assert held("`src/lib.py`: `Oracle`") == ["`src/lib.py` does not define `Oracle`: the name is held only as assign"], "an assignment is no class"
         assert held("`src/moved.rs`: `SourceType`") == ["`src/moved.rs` (a) does not exist"]
@@ -1139,22 +1119,29 @@ def self_test_tree() -> None:
         assert held("`src/engine.rs`: `SourceType`", "ADR-42") == ["`ADR-42` is not a 4-digit ADR number (a)"]
         assert held("`src/engine.rs`: `SourceType`", "see the doc") == ["ADR cell `see the doc` names no ADR and does not start with `none` (a)"]
         (root / "docs/dev").mkdir()
-        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `SourceType` | b | ADR-0042 |"))
+        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `SourceType` | b | ADR-0042 | product |"))
         assert grade(root) == [], "a map that holds is no problem"
-        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `Gone` | b | ADR-0042 |"))
+        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `Gone` | b | ADR-0042 | product |"))
         assert grade(root) == ["`src/engine.rs` does not define `Gone`"]
         (root / MAP_PATH).write_text("# no map\n")
         assert grade(root) == [f"{MAP_PATH} has no `{HEADING}` section"], "an unreadable map is one problem"
         (root / "Cargo.toml").unlink()
-        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `SourceType` | b | ADR-0042 |"))
+        (root / MAP_PATH).write_text(table("| a | `src/engine.rs`: `SourceType` | b | ADR-0042 | product |"))
         assert grade(root)[0].startswith("cargo metadata failed"), "a tree cargo cannot read has no crate roots and is one problem"
+        (root / "Cargo.toml").write_text('[package]\nname = "t"\nversion = "0.0.0"\nedition = "2021"\n')
+        kept_path = os.environ["PATH"]
+        os.environ["PATH"] = str(root / "no-bin")
+        try:
+            assert grade(root)[0].startswith("cargo metadata cannot run"), "a missing cargo is one coded problem, not a traceback"
+        finally:
+            os.environ["PATH"] = kept_path
 
 
 def self_test_shrink() -> None:
     """A base row is dropped unless the head row of the same concern still names every one of its items."""
-    load = "| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |"
-    mode = "| mode | `src/a.rs`: `old_name` | x | none |"
-    keep = "| keep | `src/k.rs`: `K` | x | none |"
+    load = "| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none | product |"
+    mode = "| mode | `src/a.rs`: `old_name` | x | none | product |"
+    keep = "| keep | `src/k.rs`: `K` | x | none | product |"
     base = parse(table(load, mode, keep))
 
     def lost(*rows: str) -> list[str]:
@@ -1162,13 +1149,13 @@ def self_test_shrink() -> None:
 
     assert lost(load, mode, keep) == []
     assert lost(mode, keep) == ["load"], "a deleted row is dropped"
-    assert lost("| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == [], "a row whose items moved to another path stays"
-    assert lost("| load | `src/load/mod.rs`: `TargetLoader`, `run_load`, `More` | x | none |", mode, keep) == [], "a row that gained an item stays"
-    assert lost("| load driver | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == ["load"], "a reworded concern is a removal until declared"
-    assert lost("| load | `src/error.rs`: `ExitClass`, `ExitClass::stop_rank` | x | none |", mode, keep) == ["load"], "a concern kept over another seam loses the old seam"
-    assert lost("| load | `src/load/mod.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a row whose concern stays but shrinks is dropped"
-    assert lost(mode, keep, "| other | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |") == ["load"], "an unrelated row absorbing the pairs does not keep the concern"
-    moved = "| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none |"
+    assert lost("| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none | product |", mode, keep) == [], "a row whose items moved to another path stays"
+    assert lost("| load | `src/load/mod.rs`: `TargetLoader`, `run_load`, `More` | x | none | product |", mode, keep) == [], "a row that gained an item stays"
+    assert lost("| load driver | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none | product |", mode, keep) == ["load"], "a reworded concern is a removal until declared"
+    assert lost("| load | `src/error.rs`: `ExitClass`, `ExitClass::stop_rank` | x | none | product |", mode, keep) == ["load"], "a concern kept over another seam loses the old seam"
+    assert lost("| load | `src/load/mod.rs`: `run_load` | x | none | product |", mode, keep) == ["load"], "a row whose concern stays but shrinks is dropped"
+    assert lost(mode, keep, "| other | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none | product |") == ["load"], "an unrelated row absorbing the pairs does not keep the concern"
+    moved = "| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none | product |"
 
     def lost_when(held: set[tuple[str, str]], at_base: set[tuple[str, str]], *rows: str) -> list[str]:
         return [c for c, _ in dropped(base, parse(table(*rows)), lambda path, item: (path, item) in held, lambda path, item: (path, item) in at_base)]
@@ -1192,8 +1179,8 @@ def self_test_shrink() -> None:
         assert not defines("missing.py", "Oracle"), "a path that is gone holds nothing"
         assert not defines("c.txt", "Oracle"), "a file of a kind with no items holds nothing"
         assert defines("src/bad.rs", "Delivery"), "a file that cannot be read for items is taken to hold the item"
-    shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none |", "| manifest | `src/m.rs`: `Delivery` | x | none |"))
-    head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none |"))
+    shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none | product |", "| manifest | `src/m.rs`: `Delivery` | x | none | product |"))
+    head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none | product |"))
     assert [c for c, _ in dropped(shared, head)] == ["src", "manifest"], "a bare item name shared by two rows keeps neither"
 
 
@@ -1201,7 +1188,7 @@ def self_test_moves() -> None:
     """A changed path is kept only when git trees show the item left the old path for a path that did not define it at the merge base."""
 
     def row(*cells: str) -> str:
-        return "| s | " + "; ".join(cells) + " | x | none |"
+        return "| s | " + "; ".join(cells) + " | x | none | product |"
 
     def why(base_files: dict[str, str], head_files: dict[str, str | None], was: str, now: str) -> str | None:
         with git_pair(base_files, head_files) as (root, mb):
@@ -1216,44 +1203,49 @@ def self_test_moves() -> None:
     assert "already defined it at the merge base" in (why(base, {"src/seam.rs": None}, seam, repoint) or ""), "the seam deleted and the row repointed to a path that held the name"
     assert "already defined it at the merge base" in (why(base, {"d/seam.py": "class Duck:\n    pass\n"}, row("`d/seam.py`: `Oracle`"), row("`d/failure.py`: `Oracle`")) or ""), "a python class renamed away and the row repointed to a file that defined the name"
     two = {"src/a.rs": "pub struct Seam;\npub fn run() {}\n", "src/lib_like.rs": "pub struct Seam;\n"}
-    assert why(two, {"src/a.rs": "pub struct Out;\npub fn run() {}\n"}, row("`src/a.rs`: `Seam`, `run`"), row("`src/lib_like.rs`: `Seam`", "`src/a.rs`: `run`")) is not None, "one item repointed to an unrelated definition while the rest stays"
+    assert why(two, {"src/a.rs": "pub struct Out;\npub fn run() {}\n"}, row("`src/a.rs`: `Seam`, `run()`"), row("`src/lib_like.rs`: `Seam`", "`src/a.rs`: `run()`")) is not None, "one item repointed to an unrelated definition while the rest stays"
     assert why(base, {"src/seam.rs": None, "src/moved.rs": "pub struct Seam;\n"}, seam, row("`src/moved.rs`: `Seam`")) is None, "a file renamed with its item is a move"
     assert why(base, {"src/seam.rs": "pub struct Left;\n", "src/moved.rs": "pub struct Seam;\n"}, seam, row("`src/moved.rs`: `Seam`")) is None, "an item moved to a new file is a move"
     assert why(base, {"src/seam.rs": "pub struct Left;\n", "src/other.rs": "pub struct Other;\npub struct Seam;\n"}, seam, row("`src/other.rs`: `Seam`")) is None, "an item moved into an existing file that did not define it is a move"
+    worlds = {"src/a.rs": "#[cfg(test)]\npub fn only_test() {}\n", "tests/b.rs": "#[cfg(not(test))]\npub fn only_product() {}\n"}
+    with git_pair(worlds, {}) as (root, _):
+        held = defines_in(root, "HEAD")
+        assert held("src/a.rs", "only_test()") and held("tests/b.rs", "only_product()"), "a name is judged in either cfg(test) world, whatever the path"
+        assert not held("src/a.rs", "absent()"), "a name no world defines is not held"
     wrapper = "pub fn seam_wrapper() { super::moved::seam_fn() }\n"
-    func = row("`src/seam.rs`: `seam_fn`")
-    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() { super::moved::seam_fn() }\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) is not None, "a forwarding wrapper at the old path still defines the item"
-    assert "delete it there or declare the removal" in (why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() {}\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) or ""), "the remedy names the old path still defining the item"
-    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": wrapper, "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) is None, "a different name left at the old path is no definition of the item"
+    func = row("`src/seam.rs`: `seam_fn()`")
+    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() { super::moved::seam_fn() }\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn()`")) is not None, "a forwarding wrapper at the old path still defines the item"
+    assert "delete it there or declare the removal" in (why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() {}\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn()`")) or ""), "the remedy names the old path still defining the item"
+    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": wrapper, "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn()`")) is None, "a different name left at the old path is no definition of the item"
 
 
 def self_test_visible() -> None:
     """The renderer's view drops fences and comments in order, each hiding the other's markers."""
-    assert visible("a\n```\n<!--\n```\nb\n") == "a\nb", "a fence holding a comment opener opens no comment"
-    assert visible("a <!-- x\n```\n--> b\n") == "a \n\n b", "a comment holding a fence marker opens no fence"
-    assert visible("a\n~~~~\n```\n~~~\nx\n~~~~\nb\n") == "a\nb", "a fence closes only on its own mark at least as long"
-    assert visible("a\n```\nnever closed\n") == "a", "an unclosed fence runs to the end"
-    assert visible("<!-- never closed\nb\n") == "\n", "an unclosed comment runs to the end"
-    assert visible("keep `<!--` this\nand this\n") == "keep `<!--` this\nand this", "a code span holds a literal comment opener"
-    assert visible("a<!-- x -->b<!-- y -->c") == "abc", "a line may hold several comments"
-    doc = table("| a | `src/x.rs`: `X` | b | none |")
+    assert md_visible.visible("a\n```\n<!--\n```\nb\n") == "a\nb", "a fence holding a comment opener opens no comment"
+    assert md_visible.visible("a <!-- x\n```\n--> b\n") == "a \n\n b", "a comment holding a fence marker opens no fence"
+    assert md_visible.visible("a\n~~~~\n```\n~~~\nx\n~~~~\nb\n") == "a\nb", "a fence closes only on its own mark at least as long"
+    assert md_visible.visible("a\n```\nnever closed\n") == "a", "an unclosed fence runs to the end"
+    assert md_visible.visible("<!-- never closed\nb\n") == "\n", "an unclosed comment runs to the end"
+    assert md_visible.visible("keep `<!--` this\nand this\n") == "keep `<!--` this\nand this", "a code span holds a literal comment opener"
+    assert md_visible.visible("a<!-- x -->b<!-- y -->c") == "abc", "a line may hold several comments"
+    doc = table("| a | `src/x.rs`: `X` | b | none | product |")
     assert "no `## Seam map` section" in refused(f"<!--\n{doc}\n-->\n"), "a map wrapped in a comment is no map"
     assert "no `## Seam map` section" in refused(f"```\n{doc}\n```\n"), "a map inside a fence is no map"
     assert len(parse(f"```\n<!--\n```\n{doc}")) == 1, "a map after a fence holding a comment opener is read"
-    assert visible("a <?php\nx ?> b") == "a \n b", "a processing instruction shows as nothing"
-    assert visible("a<![CDATA[ x\ny ]]>b") == "a\nb", "a CDATA section shows as nothing"
-    assert visible("a <!DOCTYPE x\ny> b") == "a \n b", "a declaration shows as nothing"
-    assert visible("<?never closed\nb") == "\n", "an unclosed processing instruction runs to the end"
-    assert visible("keep `<?` and `<!X` here") == "keep `<?` and `<!X` here", "a code span holds a literal opener"
-    assert visible("a <!-- <? --> b ?> c") == "a  b ?> c", "each opener closes on its own marker"
-    assert visible("a\n\n<pre>\nx\n</pre>\nb") == "a\n\nb", "a pre block runs to its closing tag"
-    assert visible("<script>\n\nx\n</script>\nb") == "b", "a script block runs past a blank line to its closing tag"
-    assert visible("a\n\n<details>\nx\n\nb") == "a\n\n<details>\n\n\nb", "a block-level tag runs to the next blank line and shows only its tags"
-    assert visible("a\n<details>\nx") == "a\n<details>\n", "a block-level tag interrupts a paragraph and is never closed"
-    assert visible("a\n<br>\nb") == "a\n<br>\nb", "a lone tag does not interrupt a paragraph"
-    assert visible("a\n\n<br>\nb\n\nc") == "a\n\n<br>\n\n\nc", "a lone tag after a blank line runs to the next blank line"
-    assert visible("<b>x</b>\n| r |") == "<b>x</b>\n| r |", "a tag with text after it opens no block"
-    assert visible("x <div>\n| r |") == "x <div>\n| r |", "a tag inside a line opens no block"
+    assert md_visible.visible("a <?php\nx ?> b") == "a \n b", "a processing instruction shows as nothing"
+    assert md_visible.visible("a<![CDATA[ x\ny ]]>b") == "a\nb", "a CDATA section shows as nothing"
+    assert md_visible.visible("a <!DOCTYPE x\ny> b") == "a \n b", "a declaration shows as nothing"
+    assert md_visible.visible("<?never closed\nb") == "\n", "an unclosed processing instruction runs to the end"
+    assert md_visible.visible("keep `<?` and `<!X` here") == "keep `<?` and `<!X` here", "a code span holds a literal opener"
+    assert md_visible.visible("a <!-- <? --> b ?> c") == "a  b ?> c", "each opener closes on its own marker"
+    assert md_visible.visible("a\n\n<pre>\nx\n</pre>\nb") == "a\n\nb", "a pre block runs to its closing tag"
+    assert md_visible.visible("<script>\n\nx\n</script>\nb") == "b", "a script block runs past a blank line to its closing tag"
+    assert md_visible.visible("a\n\n<details>\nx\n\nb") == "a\n\n<details>\n\n\nb", "a block-level tag runs to the next blank line and shows only its tags"
+    assert md_visible.visible("a\n<details>\nx") == "a\n<details>\n", "a block-level tag interrupts a paragraph and is never closed"
+    assert md_visible.visible("a\n<br>\nb") == "a\n<br>\nb", "a lone tag does not interrupt a paragraph"
+    assert md_visible.visible("a\n\n<br>\nb\n\nc") == "a\n\n<br>\n\n\nc", "a lone tag after a blank line runs to the next blank line"
+    assert md_visible.visible("<b>x</b>\n| r |") == "<b>x</b>\n| r |", "a tag with text after it opens no block"
+    assert md_visible.visible("x <div>\n| r |") == "x <div>\n| r |", "a tag inside a line opens no block"
     assert "no `## Seam map` section" in refused("<details>\n" + doc.replace("# Rules\n\n", "", 1)), "a heading inside an unclosed details block is no heading"
     assert len(parse(f"<pre>x</pre>\n\n{doc}")) == 1, "a one-line pre block ends on its own line"
     for hidden in ("<?php\n", "<![CDATA[\n", "<!DOCTYPE x\n"):
