@@ -109,7 +109,7 @@ struct PinnedCycle {
 
 /// Module pairs that reference each other, measured 2026-12-12 on main 8394e6c8 (ADR-0044). Shrink-only.
 const CYCLES: &[PinnedCycle] = &[
-    // ratchet-pin: module-cycles (review 2027-02-01) pairs
+    // ratchet-pin: module-cycles (review 2027-02-01) strings
     PinnedCycle {
         a: "cli",
         b: "redact",

@@ -266,7 +266,7 @@ pair (`--no-capture`) for that.
 ### Module cycles
 
 Two top-level modules that reference each other form a cycle. The same scan finds them,
-and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles`:
+and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles` (three strings a row):
 one row per pair (`a` sorts before `b`) with its kind and a dated reason. A `Code` pair
 has a reference in each direction from product code; a `TestOnly` pair needs a
 reference from `#[cfg(test)]` code to close it, and the verdict marks that reference
