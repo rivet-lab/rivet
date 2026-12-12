@@ -507,14 +507,13 @@ fn grade(
     if pre.exit < 0 || exec.exit < 0 {
         return (Outcome::Red, format!("{ev} killed by a signal"));
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match (pre.exit == 0, exec.exit == 0) {
         (true, true) => match expect {
             Expect::Refuse => (
                 Outcome::NotGraded,
                 format!("{ev} shape not provoked: both passed"),
             ),
-            _ => (Outcome::Pass, ev),
+            Expect::Pass | Expect::Either => (Outcome::Pass, ev),
         },
         (true, false) => match exec.code.as_deref() {
             Some(c) if expect != Expect::Pass && value_codes().contains(c) => (
@@ -558,13 +557,12 @@ fn grade(
                     format!("{ev} same code, different exit class"),
                 );
             }
-            #[expect(clippy::wildcard_enum_match_arm)]
             match expect {
                 Expect::Pass => (
                     Outcome::NotGraded,
                     format!("{ev} {CONTROL_REFUSED} {}", pre.first),
                 ),
-                _ => (Outcome::Pass, ev),
+                Expect::Refuse | Expect::Either => (Outcome::Pass, ev),
             }
         }
     }
@@ -1407,10 +1405,12 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
     caught(|| match sql_of(engine) {
         Some(eng) => {
             eng.alive();
-            #[expect(clippy::wildcard_enum_match_arm)]
             let (table, guard) = match mode {
                 ExportMode::Chunked => eng.range_table("pm_check_equals_run_t"),
-                _ => eng.table("pm_check_equals_run_t"),
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => eng.table("pm_check_equals_run_t"),
             };
             eng.insert(&table, 1..=5, 10, Some(3));
             Fixture {
@@ -1521,10 +1521,12 @@ fn cell_rig(
         (None, _) => missing.to_string(),
     };
     let mongo = fx.and_then(|f| f.mongo_url.as_deref());
-    #[expect(clippy::wildcard_enum_match_arm)]
     let mut rig = match mode {
         ExportMode::Cdc => cdc_rig(engine, &table, slot),
-        _ => base_rig(engine, &table, mongo).mode(mode.as_str()),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => base_rig(engine, &table, mongo).mode(mode.as_str()),
     };
     if let (Some(url), true) = (mongo, matches!(mode, ExportMode::Cdc)) {
         rig = rig.source_url(url);
@@ -1608,10 +1610,12 @@ fn run_rig_cell(
     t: Option<ExportTarget>,
 ) {
     let key = cell_key(e, m, s, t);
-    #[expect(clippy::wildcard_enum_match_arm)]
     let fx = match m {
         ExportMode::Cdc => None,
-        _ => match fixture(e, m) {
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => match fixture(e, m) {
             Ok(f) => Some(f),
             Err(why) => {
                 skip_live(&format!("{MATRIX} {key}: {NO_FIXTURE} {why}"));
@@ -1634,10 +1638,12 @@ fn run_rig_cell(
     let rig = cell_rig(e, m, s, t, fx.as_ref(), out.path(), &slot)
         .source_url_env(URL_ENV)
         .no_oracle(NO_ORACLE);
-    #[expect(clippy::wildcard_enum_match_arm)]
     let h = match m {
         ExportMode::Cdc => cdc_harness(&rig),
-        _ => rig_harness(&rig, &[], false),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => rig_harness(&rig, &[], false),
     };
     let expect = if t.is_some() {
         Expect::Either
@@ -2243,10 +2249,11 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         if !recipes.contains(recipe_key(r)) {
             continue;
         }
-        #[expect(clippy::wildcard_enum_match_arm)]
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
-            _ => run_prior_batch_cell(rows, codes, e, r),
+            Recipe::CursorSwitched | Recipe::DestinationMoved => {
+                run_prior_batch_cell(rows, codes, e, r)
+            }
         }
     }
 }

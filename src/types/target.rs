@@ -1938,8 +1938,7 @@ mod tests {
     #[test]
     fn decimals_below_the_snowflake_scale_ceiling_resolve_as_before() {
         for precision in 1..=38u8 {
-            #[expect(clippy::as_conversions)]
-            for scale in 0..=precision.min(37) as i8 {
+            for scale in 0..=i8::try_from(precision.min(37)).unwrap() {
                 let rt = RivetType::Decimal { precision, scale };
                 let s = sf(&rt);
                 assert_eq!(s.status, TargetStatus::Ok, "decimal({precision},{scale})");

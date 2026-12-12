@@ -102,7 +102,6 @@ fn mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export(state: 
 
 // ─── C2: sequential — crash after chunk 0 file (before commit) → re-runs ─────
 
-#[expect(clippy::as_conversions)]
 fn mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce(
     state: &StateCell,
 ) {
@@ -186,14 +185,13 @@ fn mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleas
         "every seeded id must survive the at-least-once re-run (no loss)"
     );
     assert!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64 >= 150,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap() >= 150,
         "at-least-once: physical destination rows must be >= source (150)"
     );
 }
 
 // ─── C3: parallel checkpoint — panic during worker → clean resume ────────────
 
-#[expect(clippy::as_conversions)]
 fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates(
     state: &StateCell,
 ) {
@@ -291,19 +289,19 @@ fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
     let parquet_files = files_with_extension(&rig.out_dir(), "parquet");
     assert!(
-        parquet_files.len() >= EXPECTED_CHUNKS as usize,
+        parquet_files.len() >= usize::try_from(EXPECTED_CHUNKS).unwrap(),
         "at least {EXPECTED_CHUNKS} parquet files must exist; found {}: {parquet_files:?}",
         parquet_files.len()
     );
     // Destination re-read: no parallel double-write → exactly ROW_COUNT rows,
     // ROW_COUNT distinct ids.
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         ROW_COUNT,
         "destination must hold exactly ROW_COUNT rows — no parallel double-write"
     );
     assert_eq!(
-        duckdb_dir_parquet_id_set(&rig.out_dir()).len() as i64,
+        i64::try_from(duckdb_dir_parquet_id_set(&rig.out_dir()).len()).unwrap(),
         ROW_COUNT,
         "ROW_COUNT distinct source ids must be present"
     );
@@ -311,7 +309,6 @@ fn mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_dup
 
 // ─── C4: parallel — stuck-running recovery via at-least-once ─────────────────
 
-#[expect(clippy::as_conversions)]
 fn mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chunk(
     state: &StateCell,
 ) {
@@ -409,19 +406,19 @@ fn mysql_parallel_chunked_crash_after_chunk_file_stuck_running_resume_reruns_chu
 
     let parquet_files = files_with_extension(&rig.out_dir(), "parquet");
     assert!(
-        parquet_files.len() >= EXPECTED_CHUNKS as usize,
+        parquet_files.len() >= usize::try_from(EXPECTED_CHUNKS).unwrap(),
         "at least {EXPECTED_CHUNKS} parquet files must exist; found {}: {parquet_files:?}",
         parquet_files.len()
     );
     // Destination re-read: every source id survives the stuck-running reset +
     // at-least-once re-run (no loss); physical rows >= source (the dup is surplus).
     assert_eq!(
-        duckdb_dir_parquet_id_set(&rig.out_dir()).len() as i64,
+        i64::try_from(duckdb_dir_parquet_id_set(&rig.out_dir()).len()).unwrap(),
         ROW_COUNT,
         "every seeded id must land after stuck-running reset + at-least-once re-run"
     );
     assert!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64 >= ROW_COUNT,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap() >= ROW_COUNT,
         "at-least-once: physical destination rows must be >= ROW_COUNT"
     );
 }

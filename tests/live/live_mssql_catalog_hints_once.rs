@@ -187,7 +187,6 @@ impl Drop for StatementLog {
 }
 
 /// Run an export of `table` as the login of `url` with `lines` and return the statements the server received.
-#[expect(clippy::as_conversions)]
 fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &[&str]) -> Reads {
     let log = StatementLog::start(table.name());
     let tmp = tempfile::tempdir().expect("tmpdir");
@@ -202,7 +201,11 @@ fn run_and_count(table: &MssqlTable, url: &str, name: &str, mode: &str, lines: &
     }
     rig.run_ok();
     let rows: usize = read_all_parts(&out_dir).iter().map(|b| b.num_rows()).sum();
-    assert_eq!(rows as i64, ROWS, "{name}: every row is delivered");
+    assert_eq!(
+        i64::try_from(rows).unwrap(),
+        ROWS,
+        "{name}: every row is delivered"
+    );
     log.reads()
 }
 

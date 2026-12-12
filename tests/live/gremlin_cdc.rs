@@ -66,8 +66,7 @@ fn distinct_ids(out: &std::path::Path) -> std::collections::HashSet<i64> {
             let col = batch.column(idx);
             if let Some(a) = col.as_any().downcast_ref::<Int32Array>() {
                 (0..a.len()).for_each(|i| {
-                    #[expect(clippy::as_conversions)]
-                    ids.insert(a.value(i) as i64);
+                    ids.insert(i64::from(a.value(i)));
                 });
             } else if let Some(a) = col.as_any().downcast_ref::<Int64Array>() {
                 (0..a.len()).for_each(|i| {

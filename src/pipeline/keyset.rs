@@ -2459,7 +2459,6 @@ mod tests {
         ) -> Result<()> {
             unreachable!("sampling reads scalars only")
         }
-        #[expect(clippy::as_conversions)]
         fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
             self.sql.push(sql.to_string());
             if self.refuse.is_some_and(|r| sql.contains(r)) {
@@ -2470,8 +2469,10 @@ mod tests {
                 let head = inner
                     .strip_suffix(&format!(" {}", first_rows(self.st, PROBE_ROWS)))
                     .unwrap_or_else(|| panic!("not a bounded count: {sql}"));
-                #[expect(clippy::as_conversions)]
-                let n = self.hits(head).len().min(PROBE_ROWS as usize);
+                let n = self
+                    .hits(head)
+                    .len()
+                    .min(usize::try_from(PROBE_ROWS).unwrap());
                 return Ok(Some(n.to_string()));
             }
             let (head, skip) = match sql.rsplit_once(" OFFSET ") {
@@ -2489,7 +2490,10 @@ mod tests {
                     0,
                 ),
             };
-            assert!(skip <= PROBE_ROWS as usize, "a deep probe: {sql}");
+            assert!(
+                skip <= usize::try_from(PROBE_ROWS).unwrap(),
+                "a deep probe: {sql}"
+            );
             let found = if head.ends_with(" DESC") {
                 self.hits(head).into_iter().rev().nth(skip)
             } else {
@@ -2948,8 +2952,7 @@ mod tests {
     fn a_skewed_uuid_key_keeps_every_row_once_in_balanced_ranges() {
         let plan = crate::plan::test_support::test_plan();
         let uuid = |units: i64| {
-            #[expect(clippy::as_conversions)]
-            uuid::Uuid::from_u128((units as u128) << 96)
+            uuid::Uuid::from_u128(u128::try_from(units).unwrap() << 96)
                 .hyphenated()
                 .to_string()
         };
@@ -2969,10 +2972,8 @@ mod tests {
         };
         let spread: Vec<usize> = ranges.iter().map(|(_, lo, hi, _)| held(lo, hi)).collect();
         assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
-        #[expect(clippy::as_conversions)]
-        let mean = all.len() as f64 / spread.len() as f64;
-        #[expect(clippy::as_conversions)]
-        let heaviest = *spread.iter().max().unwrap() as f64;
+        let mean = crate::test_num::f64_of(all.len()) / crate::test_num::f64_of(spread.len());
+        let heaviest = crate::test_num::f64_of(*spread.iter().max().unwrap());
         assert!(heaviest <= 2.0 * mean, "{spread:?}");
     }
 
@@ -2982,8 +2983,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         for low in [0u128, 1] {
             let uuid = |units: i64| {
-                #[expect(clippy::as_conversions)]
-                uuid::Uuid::from_u128(((units as u128) << 96) | low)
+                uuid::Uuid::from_u128((u128::try_from(units).unwrap() << 96) | low)
                     .hyphenated()
                     .to_string()
             };
@@ -3015,12 +3015,10 @@ mod tests {
                     spread.len() >= parts,
                     "{parts} workers, low bit {low}: {spread:?}"
                 );
-                #[expect(clippy::as_conversions)]
-                let share = all.len() as f64 / parts as f64;
+                let share = crate::test_num::f64_of(all.len()) / crate::test_num::f64_of(parts);
                 let thin = spread.iter().filter(|&&n| n < 3).count();
                 assert!(thin <= 1, "{parts} workers, low bit {low}: {spread:?}");
-                #[expect(clippy::as_conversions)]
-                let heaviest = *spread.iter().max().unwrap() as f64;
+                let heaviest = crate::test_num::f64_of(*spread.iter().max().unwrap());
                 assert!(
                     heaviest <= share,
                     "{parts} workers, low bit {low}: {spread:?}"
@@ -3059,10 +3057,8 @@ mod tests {
                 })
                 .collect();
             assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
-            #[expect(clippy::as_conversions)]
-            let mean = all.len() as f64 / spread.len() as f64;
-            #[expect(clippy::as_conversions)]
-            let heaviest = *spread.iter().max().unwrap() as f64;
+            let mean = crate::test_num::f64_of(all.len()) / crate::test_num::f64_of(spread.len());
+            let heaviest = crate::test_num::f64_of(*spread.iter().max().unwrap());
             assert!(
                 spread.len() >= parts && heaviest <= 2.0 * mean,
                 "{parts} workers: {spread:?}"
@@ -3076,8 +3072,7 @@ mod tests {
         let mut plan = crate::plan::test_support::test_plan();
         plan.source.source_type = SourceType::Mssql;
         let uuid = |units: i64| {
-            #[expect(clippy::as_conversions)]
-            uuid::Uuid::from_u128((units as u128) << 96)
+            uuid::Uuid::from_u128(u128::try_from(units).unwrap() << 96)
                 .hyphenated()
                 .to_string()
         };
@@ -3108,9 +3103,8 @@ mod tests {
         };
         let mut keys: Vec<i64> = (1..=9_500).collect();
         let mut at = 9_500i64;
-        #[expect(clippy::as_conversions)]
         for _ in 0..500 {
-            at += 1 + (next() % 10_000) as i64;
+            at += 1 + i64::try_from(next() % 10_000).unwrap();
             keys.push(at);
         }
         let mut src = Indexed::new(keys.iter().map(|k| k.to_string()).collect(), true);
@@ -3130,10 +3124,8 @@ mod tests {
         };
         let spread: Vec<usize> = ranges.iter().map(|(_, lo, hi, _)| held(lo, hi)).collect();
         assert_eq!(spread.iter().sum::<usize>(), all.len(), "{spread:?}");
-        #[expect(clippy::as_conversions)]
-        let mean = all.len() as f64 / spread.len() as f64;
-        #[expect(clippy::as_conversions)]
-        let heaviest = *spread.iter().max().unwrap() as f64;
+        let mean = crate::test_num::f64_of(all.len()) / crate::test_num::f64_of(spread.len());
+        let heaviest = crate::test_num::f64_of(*spread.iter().max().unwrap());
         assert!(heaviest <= 2.0 * mean, "{spread:?}");
     }
 

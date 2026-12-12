@@ -261,8 +261,7 @@ session_token_env: AWS_SESSION_TOKEN
     #[test]
     fn read_credential_env_missing_var_errors_with_label() {
         let name = "RIVET_TEST_S3_TOKEN_DEFINITELY_UNSET_XYZ";
-        // SAFETY: test-only; binary is single-threaded in this test context.
-        unsafe { std::env::remove_var(name) };
+        crate::test_env::remove(name);
         let err = super::read_credential_env(name, "session token").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains(name), "missing env var name in error: {msg}");
@@ -275,13 +274,9 @@ session_token_env: AWS_SESSION_TOKEN
     #[test]
     fn read_credential_env_reads_value_into_zeroizing() {
         let name = "RIVET_TEST_S3_TOKEN_PRESENT_XYZ";
-        // SAFETY: test-only; binary is single-threaded in this test context.
-        unsafe { std::env::set_var(name, "fake-token-value") };
+        crate::test_env::set(name, "fake-token-value");
         let zeroizing = super::read_credential_env(name, "session token").unwrap();
         assert_eq!(zeroizing.expose(), "fake-token-value");
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var(name)
-        };
+        crate::test_env::remove(name);
     }
 }

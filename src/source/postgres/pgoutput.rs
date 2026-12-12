@@ -786,7 +786,6 @@ mod tests {
     /// `Relation` carries the column TYPES and the replica-identity flags.
     #[test]
     fn relation_names_the_columns_their_type_oids_and_which_ones_are_the_key() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let rel = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
@@ -797,7 +796,14 @@ mod tests {
                     columns,
                     ..
                 } => Some((namespace, name, columns)),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a Relation");
         assert_eq!(
@@ -835,12 +841,18 @@ mod tests {
     fn a_null_and_an_unchanged_toast_are_their_own_tags_not_strings() {
         let msgs: Vec<Message> = fixture().iter().filter_map(|b| decode(b).ok()).collect();
 
-        #[expect(clippy::wildcard_enum_match_arm)]
         let nulls = msgs.iter().any(|m| match m {
             Message::Insert { after, .. } => {
                 after.iter().filter(|c| **c == Cell::Null).count() >= 7
             }
-            _ => false,
+            Message::Begin { .. }
+            | Message::Commit { .. }
+            | Message::Relation { .. }
+            | Message::Update { .. }
+            | Message::Delete { .. }
+            | Message::Truncate { .. }
+            | Message::Logical { .. }
+            | Message::Other(_) => false,
         });
         assert!(
             nulls,
@@ -849,10 +861,16 @@ mod tests {
              text column whose value is `null`"
         );
 
-        #[expect(clippy::wildcard_enum_match_arm)]
         let toast = msgs.iter().any(|m| match m {
             Message::Update { after, .. } => after.contains(&Cell::ToastUnchanged),
-            _ => false,
+            Message::Begin { .. }
+            | Message::Commit { .. }
+            | Message::Relation { .. }
+            | Message::Insert { .. }
+            | Message::Delete { .. }
+            | Message::Truncate { .. }
+            | Message::Logical { .. }
+            | Message::Other(_) => false,
         });
         assert!(
             toast,
@@ -863,14 +881,18 @@ mod tests {
         );
 
         for m in &msgs {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let cells: Vec<&Cell> = match m {
                 Message::Insert { after, .. } => after.iter().collect(),
                 Message::Update { before, after, .. } => {
                     before.iter().flatten().chain(after.iter()).collect()
                 }
                 Message::Delete { before, .. } => before.iter().collect(),
-                _ => vec![],
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => vec![],
             };
             for c in cells {
                 if let Cell::Text(v) | Cell::Binary(v) = c {
@@ -886,13 +908,19 @@ mod tests {
     /// An UPDATE's pre-image is OPTIONAL, and absent is not empty.
     #[test]
     fn an_update_reports_a_missing_pre_image_as_none_not_as_an_empty_tuple() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let updates: Vec<Option<Vec<Cell>>> = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
             .filter_map(|m| match m {
                 Message::Update { before, .. } => Some(before),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .collect();
         assert_eq!(updates.len(), 2, "the capture has one UPDATE per identity");
@@ -916,13 +944,19 @@ mod tests {
     /// A DELETE carries its values in the pre-image, and nothing after.
     #[test]
     fn a_delete_carries_only_a_before_image() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let del = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
             .find_map(|m| match m {
                 Message::Delete { before, .. } => Some(before),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a DELETE");
         assert_eq!(del.len(), 12, "a tuple is always as wide as its relation");
@@ -936,13 +970,19 @@ mod tests {
     /// Truncation is its OWN message, not a DDL statement to be string-matched.
     #[test]
     fn truncate_is_a_typed_message_carrying_relation_ids() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let ids = fixture()
             .iter()
             .filter_map(|b| decode(b).ok())
             .find_map(|m| match m {
                 Message::Truncate { relation_ids } => Some(relation_ids),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a TRUNCATE");
         assert_eq!(ids.len(), 1, "one table was truncated");
@@ -968,20 +1008,32 @@ mod tests {
             })
             .collect();
 
-        #[expect(clippy::wildcard_enum_match_arm)]
         let cols = msgs
             .iter()
             .find_map(|m| match m {
                 Message::Relation { columns, .. } => Some(columns.clone()),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("a Relation");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let inserts: Vec<&Vec<Cell>> = msgs
             .iter()
             .filter_map(|m| match m {
                 Message::Insert { after, .. } => Some(after),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .collect();
         assert_eq!(
@@ -990,7 +1042,6 @@ mod tests {
             "three rows in one transaction — see the framing test for why"
         );
 
-        #[expect(clippy::wildcard_enum_match_arm)]
         let decoded: Vec<V> = inserts[0]
             .iter()
             .zip(&cols)
@@ -998,7 +1049,9 @@ mod tests {
                 Cell::Null => V::Null,
                 Cell::Binary(raw) => value_from_binary(col.type_oid, raw)
                     .unwrap_or_else(|e| panic!("{}: {e}", col.name)),
-                other => panic!("{}: expected a BINARY cell, got {other:?}", col.name),
+                other @ (Cell::ToastUnchanged | Cell::Text(_)) => {
+                    panic!("{}: expected a BINARY cell, got {other:?}", col.name)
+                }
             })
             .collect();
 
@@ -1079,10 +1132,17 @@ mod tests {
     #[test]
     fn binary_arms_decode_hand_built_wire_bytes_to_literal_values() {
         use crate::source::cdc::value::RivetValue as V;
-        #[expect(clippy::wildcard_enum_match_arm)]
         let bytes = |oid: u32, raw: &[u8]| match value_from_binary(oid, raw).unwrap() {
             V::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("oid {oid}: expected Bytes, got {other:?}"),
+            other @ (V::Null
+            | V::Bool(_)
+            | V::Int(_)
+            | V::UInt(_)
+            | V::Float(_)
+            | V::DateTime(_)
+            | V::TimeMicros(_)
+            | V::TimeNanos(_)
+            | V::Array(_)) => panic!("oid {oid}: expected Bytes, got {other:?}"),
         };
 
         assert_eq!(

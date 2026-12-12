@@ -144,8 +144,7 @@ fn governor_activates_and_run_completes() {
     require_alive(LiveService::Postgres);
 
     const N: usize = 1000;
-    #[expect(clippy::as_conversions)]
-    let table = seed_pg_numeric_table(N as i64);
+    let table = seed_pg_numeric_table(i64::try_from(N).unwrap());
     // Config through the canonical rig (it owns the tempdir and the
     // destination); the governor knobs ride the `tuning:` block as source
     // lines and the chunked plan as export lines.
@@ -195,7 +194,6 @@ fn governor_activates_and_run_completes() {
 /// trips a timeout instead of hanging the whole test binary.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn governor_backs_off_under_concurrent_write_pressure() {
     require_alive(LiveService::Postgres);
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
@@ -291,7 +289,7 @@ fn governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip despite concurrent writes to the same rows"
     );
 }
@@ -360,7 +358,6 @@ fn governor_does_not_deadlock_when_chunks_fail() {
 /// governor wiring removed (batches still adapt, but no "backed off" line).
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn keyset_governor_backs_off_under_concurrent_write_pressure() {
     require_alive(LiveService::Postgres);
     // Quiet window: this test's CHECKPOINT spam is a sibling's false foreign
@@ -430,7 +427,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip through the governed keyset run"
     );
 }
@@ -459,7 +456,6 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
 /// this fails on the `backed off` assertion.
 #[test]
 #[ignore = "live: requires docker-compose mysql"]
-#[expect(clippy::as_conversions)]
 fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     use mysql::prelude::Queryable;
     require_alive(LiveService::Mysql);
@@ -629,7 +625,7 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&out_dir),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip"
     );
     drop(prior);
@@ -698,7 +694,6 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // at their real cadence (the governor per wall-interval, the batch
     // controller per ADAPTIVE_SAMPLE_INTERVAL batches).
     // Canonical Rig config + runner per leg — no bespoke YAML/Command.
-    #[expect(clippy::as_conversions)]
     let run = |adaptive: bool| -> (f64, String) {
         let rig = Rig::mysql_batch(table.name())
             .mode("chunked")
@@ -719,7 +714,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -762,7 +757,6 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     let _quiet = quiet_window_guard();
     const ROWS: i64 = 40_000;
     let table = seed_pg_wide_table(ROWS, 512);
-    #[expect(clippy::as_conversions)]
     let run = |adaptive: bool| -> (f64, String) {
         let rig = Rig::pg_batch(table.name())
             .mode("chunked")
@@ -783,7 +777,7 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -838,7 +832,6 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
     // drift from the run it grades — the hand-typed-dimension trap, in miniature.
     const MIN_PARALLEL: usize = 1;
     const CEILING: usize = 4;
-    #[expect(clippy::as_conversions)]
     let run = |adaptive: bool| -> (f64, String) {
         let rig = Rig::mssql_governor_batch(table.name())
             .mode("chunked")
@@ -859,7 +852,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -1150,7 +1143,6 @@ fn pg_modern_exec(sql: &str) {
 /// proof of attribution; (2) is the load-bearing one.
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-#[expect(clippy::as_conversions)]
 fn mysql_governor_backs_off_under_real_redo_pressure() {
     use mysql::prelude::Queryable;
 
@@ -1329,7 +1321,7 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&out_dir),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip while the governor is shedding"
     );
 }
@@ -1494,7 +1486,6 @@ fn governor_pressure_fixtures_are_reaped_by_a_panicking_run() {
 /// the writer hammers the shared server forever.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-#[expect(clippy::as_conversions)]
 fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     // Same dedicated instance, opposite direction: this one needs its OWN
     // writer to be the thing moving the counter. On the shared server it failed
@@ -1651,7 +1642,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip while the governor is shedding"
     );
 }
@@ -1675,7 +1666,6 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
 /// proves the event was RECORDED — the artifact an operator actually reads back.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
     require_alive(LiveService::Postgres);
     let _quiet = quiet_window_guard();
@@ -1733,7 +1723,7 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip while the governor resizes the pool mid-run — a shed \
          that strands a chunk delivers a short export with a green exit"
     );
@@ -1779,7 +1769,6 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
 /// judged by the same pure verdict the single-export canaries use.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down() {
     require_alive(LiveService::Postgres);
     let _quiet = quiet_window_guard();
@@ -1834,7 +1823,7 @@ fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down(
     // Delivery, by the independent oracle: every row of both exports.
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "the governed pooled giant must deliver every row"
     );
     assert_eq!(

@@ -35,7 +35,6 @@ fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// finalize-time writes still fail the run — so no single write is load-bearing here.
 #[test]
 #[ignore = "live: requires postgres + postgres-state + toxiproxy"]
-#[expect(clippy::as_conversions)]
 fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_once() {
     let _lock = toxiproxy_guard();
     ensure_toxi_proxy("postgres_state", 15433, "postgres-state:5432");
@@ -92,7 +91,7 @@ fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_
     let ids = dir_manifest_copy_id_set(&rig.out_dir());
     let declared_rows = duckdb_declared_dir_scalar(&rig.out_dir(), "count(*)");
     assert_eq!(
-        (ids.len() as i64, declared_rows),
+        (i64::try_from(ids.len()).unwrap(), declared_rows),
         (ROWS, ROWS),
         "every row delivered, each once"
     );

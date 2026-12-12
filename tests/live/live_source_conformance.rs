@@ -170,7 +170,6 @@ fn counters_are_the_engines_own(source: &mut dyn Source, prefix: &str) {
     }
 }
 
-#[expect(clippy::as_conversions)]
 fn conforms(engine: SqlEngine) {
     engine.alive();
     let way = ways(engine);
@@ -291,7 +290,7 @@ fn conforms(engine: SqlEngine) {
     let mut ids = all.first_column.clone();
     ids.sort_unstable();
     assert_eq!(
-        (all.rows as i64, ids),
+        (i64::try_from(all.rows).unwrap(), ids),
         (ROWS, (1..=ROWS).collect::<Vec<_>>())
     );
     let none = read(s, &format!("SELECT * FROM {table} WHERE id < 0"), None);
@@ -334,7 +333,6 @@ fn a_source_answers_every_method_oracle() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
-#[expect(clippy::as_conversions)]
 fn a_source_answers_every_method_mongo() {
     require_alive(LiveService::Mongo);
     let db = unique_name("conf");
@@ -382,7 +380,7 @@ fn a_source_answers_every_method_mongo() {
     let document = vec!["_id".to_string(), "document".to_string()];
     let all = read(s, "SELECT * FROM t", Some("t"));
     assert_eq!(
-        (all.rows as i64, &all.schemas),
+        (i64::try_from(all.rows).unwrap(), &all.schemas),
         (ROWS, &vec![document.clone()])
     );
     let none = read(s, "SELECT * FROM none", Some("none"));

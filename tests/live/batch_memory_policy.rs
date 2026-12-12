@@ -148,8 +148,7 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
     // Definition of done: export succeeds, parquet file is non-empty.
     require_alive(LiveService::Postgres);
     const ROWS: usize = 2000;
-    #[expect(clippy::as_conversions)]
-    let table = seed_pg_wide_table(ROWS as i64, 0);
+    let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_shrink_pq");
 
@@ -196,12 +195,10 @@ fn auto_shrink_parquet_output_is_complete_and_readable() {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-#[expect(clippy::as_conversions)]
 fn auto_shrink_csv_output_is_complete_and_valid() {
     require_alive(LiveService::Postgres);
     const ROWS: usize = 2000;
-    #[expect(clippy::as_conversions)]
-    let table = seed_pg_wide_table(ROWS as i64, 0);
+    let table = seed_pg_wide_table(i64::try_from(ROWS).unwrap(), 0);
     let out = tempfile::tempdir().unwrap();
     let export_name = unique_name("bmp_shrink_csv");
 
@@ -256,7 +253,7 @@ fn auto_shrink_csv_output_is_complete_and_valid() {
     // gate asks for this on a name that claims "is_complete".
     assert_eq!(
         duckdb_dir_csv_rows(out.path()),
-        ROWS as i64,
+        i64::try_from(ROWS).unwrap(),
         "auto_shrink CSV, parsed by DuckDB: every source row must be there"
     );
     for f in &files {

@@ -109,19 +109,17 @@ impl Eng {
     /// A fresh table name as the engine's catalog stores it (Oracle folds unquoted names to upper case).
     fn table_name(self, prefix: &str) -> String {
         let name = unique_name(prefix);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Or => name.to_uppercase(),
-            _ => name,
+            Eng::Pg | Eng::My | Eng::Ms => name,
         }
     }
 
     /// A fixture column as a config key must spell it (the Oracle catalog holds it upper-case).
     fn col(self, name: &str) -> String {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Or => name.to_uppercase(),
-            _ => name.to_string(),
+            Eng::Pg | Eng::My | Eng::Ms => name.to_string(),
         }
     }
 
@@ -315,7 +313,6 @@ fn run_pool_split_resume_with(
 }
 
 /// As [`run_pool_split_resume_with`], with run 2 passing `--resume` only when `resume` is set.
-#[expect(clippy::as_conversions)]
 fn run_pool_split_rerun_with(
     eng: Eng,
     table: &str,
@@ -325,8 +322,7 @@ fn run_pool_split_rerun_with(
     crash: (&str, &str),
     resume: bool,
 ) {
-    #[expect(clippy::as_conversions)]
-    let n = original_ids.len() as i64;
+    let n = i64::try_from(original_ids.len()).unwrap();
     let chunk = (n / 4).max(1); // 2 units of n/2 → 2 chunks/pages each → the hook fires
     let sibling_q = format!("SELECT id FROM {} WHERE id <= 100", eng.qualified(table));
     let sibling = unique_name("split_sibling");
@@ -401,8 +397,7 @@ fn run_pool_split_rerun_with(
                 .collect();
             primed.sort_by_key(|(_, ms, _)| -*ms);
             let ratio = match primed.as_slice() {
-                #[expect(clippy::as_conversions)]
-                [(_, a, _), (_, b, _), ..] if *b > 0 => *a as f64 / *b as f64,
+                [(_, a, _), (_, b, _), ..] if *b > 0 => f64_of(*a) / f64_of(*b),
                 _ => f64::NAN,
             };
             // Report the MARGIN on every run, not only on the failing one. The
@@ -432,8 +427,7 @@ fn run_pool_split_rerun_with(
         "run 1 must fail (a unit errored mid-split):\n{}",
         String::from_utf8_lossy(&crashed.stderr)
     );
-    #[expect(clippy::as_conversions)]
-    let partial = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let partial = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert!(
         partial < n,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {n}"
@@ -471,7 +465,7 @@ fn run_pool_split_rerun_with(
     let grown = grow.map_or(0, |(lo, hi)| hi - lo + 1);
     assert_eq!(
         (
-            declared.len() as i64,
+            i64::try_from(declared.len()).unwrap(),
             dir_manifest_copy_total_rows(&rig.out_dir())
         ),
         (n + grown, n + grown),
@@ -818,12 +812,11 @@ fn run_keyset_decimal_key_bails(eng: Eng) {
         !out.status.success(),
         "a DECIMAL keyset key must BAIL, not run; stderr:\n{stderr}"
     );
-    #[expect(clippy::wildcard_enum_match_arm)]
     let cause = match eng {
         Eng::Or => {
             "Column 'DKEY' is a NUMBER with a scale or a FLOAT, which the cursor cannot advance past exactly"
         }
-        _ => "is a decimal, which the cursor cannot advance past exactly",
+        Eng::Pg | Eng::My | Eng::Ms => "is a decimal, which the cursor cannot advance past exactly",
     };
     assert!(
         stderr.contains("not a usable keyset key") && stderr.contains(cause),
@@ -1752,8 +1745,7 @@ fn stand_keyset_unsigned_key_completeness_mysql() {
     require_alive(LiveService::Mysql);
     let dense = 20i64;
     let (table, _guard) = seed_mysql_unsigned_key(dense);
-    #[expect(clippy::as_conversions)]
-    let expected = (dense + 3) as usize; // dense low ids + 3 past i64::MAX
+    let expected = usize::try_from(dense + 3).unwrap(); // dense low ids + 3 past i64::MAX
     let rig = Rig::mysql_batch(&table)
         .mode("chunked")
         .export_line("chunk_by_key: id")
@@ -2556,8 +2548,7 @@ fn run_unreadable_range_bounds_must_not_export_nothing(eng: Eng) {
     }
     // DuckDB, not the parquet crate rivet wrote with: a symmetric read/write
     // fault cannot be seen by the reader that shares the writer's code.
-    #[expect(clippy::as_conversions)]
-    let got = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let got = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert_eq!(
         got,
         ROWS,
@@ -2724,8 +2715,7 @@ fn run_partial_unique_index_is_not_a_keyset_key(eng: Eng) {
     }
     // If it ran, it must have read EVERY row. DuckDB, not the parquet crate
     // rivet wrote with.
-    #[expect(clippy::as_conversions)]
-    let got = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let got = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert_eq!(
         got,
         DUPS + LIVE,
@@ -3352,7 +3342,6 @@ mod oracle_cells {
     /// `mode: chunked` over a `table:` with no `chunk_column` range-chunks on the single integer primary key.
     #[test]
     #[ignore = "live: requires docker compose up -d oracle"]
-    #[expect(clippy::as_conversions)]
     fn stand_range_auto_single_int_pk_oracle() {
         Eng::Or.require();
         const ROWS: i64 = 2000;
@@ -3370,7 +3359,7 @@ mod oracle_cells {
         let files = files_with_extension(&rig.out_dir(), "parquet");
         assert_eq!(files.len(), 4, "2000 rows / 500 per chunk: {files:?}");
         assert_eq!(
-            count_parquet_rows(&rig.out_dir()) as i64,
+            i64::try_from(count_parquet_rows(&rig.out_dir())).unwrap(),
             ROWS,
             "the four windows hold every row (the rig oracle grades them against the source)"
         );

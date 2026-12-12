@@ -1445,12 +1445,11 @@ mod slot_retention_warning_tests {
         );
 
         let many = |n: usize| -> String {
-            #[expect(clippy::as_conversions)]
             let slots: Vec<(String, i64, String)> = (0..n)
                 .map(|i| {
                     (
                         format!("s{i}"),
-                        PG_RETAINED_WAL_FAIL_BYTES + 1 + i as i64,
+                        PG_RETAINED_WAL_FAIL_BYTES + 1 + i64::try_from(i).unwrap(),
                         "logical".to_string(),
                     )
                 })

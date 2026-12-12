@@ -197,13 +197,18 @@ fn engine_enums(files: &[(String, syn::File)]) -> Vec<EngineEnum> {
             let (_, ast) = files.iter().find(|(f, _)| f == home).unwrap_or_else(|| {
                 panic!("{home} is not a product file: the engine enum {name} moved")
             });
-            #[expect(clippy::wildcard_enum_match_arm)]
             let def = ast
                 .items
                 .iter()
-                .find_map(|i| match i {
-                    Item::Enum(e) if e.ident == name => Some(e),
-                    _ => None,
+                .find_map(|i| {
+                    let matched = i;
+                    if let Item::Enum(e) = matched
+                        && e.ident == name
+                    {
+                        Some(e)
+                    } else {
+                        None
+                    }
                 })
                 .unwrap_or_else(|| panic!("{home} no longer defines `enum {name}`"));
             EngineEnum {
@@ -328,33 +333,41 @@ fn segments(p: &syn::Path) -> Vec<String> {
 
 /// The trait names a bound list names.
 fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> Vec<String> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     bounds
         .into_iter()
-        .filter_map(|b| match b {
-            TypeParamBound::Trait(t) => t.path.segments.last().map(|s| s.ident.to_string()),
-            _ => None,
+        .filter_map(|b| {
+            if let TypeParamBound::Trait(t) = b {
+                t.path.segments.last().map(|s| s.ident.to_string())
+            } else {
+                None
+            }
         })
         .collect()
 }
 
 /// The name a type goes by in an id: its last path segment, `dyn Trait` for a trait object, `-` for anything else.
 fn type_name(t: &Type) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        Type::Path(p) => p
-            .path
-            .segments
-            .last()
-            .map_or_else(|| "-".to_string(), |s| s.ident.to_string()),
-        Type::Reference(r) => type_name(&r.elem),
-        Type::Paren(p) => type_name(&p.elem),
-        Type::Group(g) => type_name(&g.elem),
-        Type::TraitObject(o) => format!(
-            "dyn {}",
-            bound_names(&o.bounds).first().map_or("-", String::as_str)
-        ),
-        _ => "-".to_string(),
+    {
+        let matched = t;
+        if let Type::Path(p) = matched {
+            p.path
+                .segments
+                .last()
+                .map_or_else(|| "-".to_string(), |s| s.ident.to_string())
+        } else if let Type::Reference(r) = matched {
+            type_name(&r.elem)
+        } else if let Type::Paren(p) = matched {
+            type_name(&p.elem)
+        } else if let Type::Group(g) = matched {
+            type_name(&g.elem)
+        } else if let Type::TraitObject(o) = matched {
+            format!(
+                "dyn {}",
+                bound_names(&o.bounds).first().map_or("-", String::as_str)
+            )
+        } else {
+            "-".to_string()
+        }
     }
 }
 
@@ -363,18 +376,21 @@ fn trait_label(p: &syn::Path) -> String {
     let Some(last) = p.segments.last() else {
         return "-".to_string();
     };
-    #[expect(clippy::wildcard_enum_match_arm)]
     let args = match &last.arguments {
         PathArguments::AngleBracketed(a) => a
             .args
             .iter()
-            .filter_map(|g| match g {
-                GenericArgument::Type(t) => Some(type_name(t)),
-                GenericArgument::Lifetime(_) => None,
-                _ => Some("-".to_string()),
+            .filter_map(|g| {
+                if let GenericArgument::Type(t) = g {
+                    Some(type_name(t))
+                } else if let GenericArgument::Lifetime(_) = g {
+                    None
+                } else {
+                    Some("-".to_string())
+                }
             })
             .collect::<Vec<_>>(),
-        _ => Vec::new(),
+        PathArguments::None | PathArguments::Parenthesized(_) => Vec::new(),
     };
     if args.is_empty() {
         last.ident.to_string()
@@ -461,12 +477,17 @@ fn unique_join(labels: &[String]) -> String {
 
 /// The tuple patterns an arm pattern is or holds at its top.
 fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match p {
-        Pat::Tuple(t) => vec![t],
-        Pat::Or(o) => o.cases.iter().flat_map(tuple_cases).collect(),
-        Pat::Paren(x) => tuple_cases(&x.pat),
-        _ => Vec::new(),
+    {
+        let matched = p;
+        if let Pat::Tuple(t) = matched {
+            vec![t]
+        } else if let Pat::Or(o) = matched {
+            o.cases.iter().flat_map(tuple_cases).collect()
+        } else if let Pat::Paren(x) = matched {
+            tuple_cases(&x.pat)
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -537,14 +558,25 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// The label when the operand is an engine variant, through references, parentheses and derefs.
     fn engine_operand(&self, e: &Expr) -> Option<String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match e {
-            Expr::Path(p) if p.qself.is_none() => self.engine_path(&p.path),
-            Expr::Reference(r) => self.engine_operand(&r.expr),
-            Expr::Paren(p) => self.engine_operand(&p.expr),
-            Expr::Group(g) => self.engine_operand(&g.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.engine_operand(&u.expr),
-            _ => None,
+        {
+            let matched = e;
+            if let Expr::Path(p) = matched
+                && p.qself.is_none()
+            {
+                self.engine_path(&p.path)
+            } else if let Expr::Reference(r) = matched {
+                self.engine_operand(&r.expr)
+            } else if let Expr::Paren(p) = matched {
+                self.engine_operand(&p.expr)
+            } else if let Expr::Group(g) = matched {
+                self.engine_operand(&g.expr)
+            } else if let Expr::Unary(u) = matched
+                && matches!(u.op, UnOp::Deref(_))
+            {
+                self.engine_operand(&u.expr)
+            } else {
+                None
+            }
         }
     }
 
@@ -594,23 +626,31 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// Whether the pattern takes every engine value left: a bare `_` or binding, an or-case that does, or a tuple whose engine position does.
     fn engine_wild(&self, p: &Pat, positions: &[usize]) -> bool {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match p {
-            Pat::Wild(_) => true,
-            Pat::Ident(i) => match &i.subpat {
-                Some((_, sub)) => self.engine_wild(sub, positions),
-                None => !self.scope.bare.contains_key(&i.ident.to_string()),
-            },
-            Pat::Or(o) => o.cases.iter().any(|c| self.engine_wild(c, positions)),
-            Pat::Paren(x) => self.engine_wild(&x.pat, positions),
-            Pat::Reference(x) => self.engine_wild(&x.pat, positions),
-            Pat::Tuple(t) => positions.iter().any(|k| {
-                t.elems
-                    .iter()
-                    .nth(*k)
-                    .is_some_and(|e| self.engine_wild(e, &[]))
-            }),
-            _ => false,
+        {
+            let matched = p;
+            if let Pat::Wild(_) = matched {
+                true
+            } else if let Pat::Ident(i) = matched {
+                match &i.subpat {
+                    Some((_, sub)) => self.engine_wild(sub, positions),
+                    None => !self.scope.bare.contains_key(&i.ident.to_string()),
+                }
+            } else if let Pat::Or(o) = matched {
+                o.cases.iter().any(|c| self.engine_wild(c, positions))
+            } else if let Pat::Paren(x) = matched {
+                self.engine_wild(&x.pat, positions)
+            } else if let Pat::Reference(x) = matched {
+                self.engine_wild(&x.pat, positions)
+            } else if let Pat::Tuple(t) = matched {
+                positions.iter().any(|k| {
+                    t.elems
+                        .iter()
+                        .nth(*k)
+                        .is_some_and(|e| self.engine_wild(e, &[]))
+                })
+            } else {
+                false
+            }
         }
     }
 }
@@ -662,14 +702,16 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
     }
 
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let owner = match &*i.self_ty {
-            Type::Path(p) => p
-                .path
-                .segments
-                .last()
-                .and_then(|s| self.scope.enum_of(&s.ident.to_string())),
-            _ => None,
+        let owner = {
+            let matched = &*i.self_ty;
+            if let Type::Path(p) = matched {
+                p.path
+                    .segments
+                    .last()
+                    .and_then(|s| self.scope.enum_of(&s.ident.to_string()))
+            } else {
+                None
+            }
         };
         let ty = type_name(&i.self_ty);
         let label = match &i.trait_ {
@@ -900,60 +942,79 @@ fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
     ) {
         return None;
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
     match &last.arguments {
         PathArguments::AngleBracketed(a) => Some(
             a.args
                 .iter()
-                .filter_map(|g| match g {
-                    GenericArgument::Type(t) => Some(t),
-                    _ => None,
+                .filter_map(|g| {
+                    if let GenericArgument::Type(t) = g {
+                        Some(t)
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
         ),
-        _ => None,
+        PathArguments::None | PathArguments::Parenthesized(_) => None,
     }
 }
 
 /// The bounds of the trait object a self type is, itself or behind `Box`, `Arc`, `Rc`, `Pin` or a reference.
 fn dyn_bounds(t: &Type) -> Option<Vec<String>> {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        Type::TraitObject(o) => Some(bound_names(&o.bounds)),
-        Type::Reference(r) => dyn_bounds(&r.elem),
-        Type::Paren(p) => dyn_bounds(&p.elem),
-        Type::Group(g) => dyn_bounds(&g.elem),
-        Type::Path(p) if p.qself.is_none() => pointee(&p.path)?.iter().find_map(|t| dyn_bounds(t)),
-        _ => None,
+    {
+        let matched = t;
+        if let Type::TraitObject(o) = matched {
+            Some(bound_names(&o.bounds))
+        } else if let Type::Reference(r) = matched {
+            dyn_bounds(&r.elem)
+        } else if let Type::Paren(p) = matched {
+            dyn_bounds(&p.elem)
+        } else if let Type::Group(g) = matched {
+            dyn_bounds(&g.elem)
+        } else if let Type::Path(p) = matched
+            && p.qself.is_none()
+        {
+            pointee(&p.path)?.iter().find_map(|t| dyn_bounds(t))
+        } else {
+            None
+        }
     }
 }
 
 /// The names of the type parameters a self type is made of: `T`, `&T`, `Box<T>`.
 fn self_params(t: &Type, out: &mut Vec<String>) {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    match t {
-        Type::Reference(r) => self_params(&r.elem, out),
-        Type::Paren(p) => self_params(&p.elem, out),
-        Type::Group(g) => self_params(&g.elem, out),
-        Type::Path(p) if p.qself.is_none() => match pointee(&p.path) {
-            Some(inner) => inner.into_iter().for_each(|t| self_params(t, out)),
-            None => out.push(type_name(t)),
-        },
-        _ => {}
+    {
+        let matched = t;
+        if let Type::Reference(r) = matched {
+            self_params(&r.elem, out)
+        } else if let Type::Paren(p) = matched {
+            self_params(&p.elem, out)
+        } else if let Type::Group(g) = matched {
+            self_params(&g.elem, out)
+        } else if let Type::Path(p) = matched
+            && p.qself.is_none()
+        {
+            match pointee(&p.path) {
+                Some(inner) => inner.into_iter().for_each(|t| self_params(t, out)),
+                None => out.push(type_name(t)),
+            }
+        }
     }
 }
 
 /// The traits a `where Self: X` clause of a trait names.
 fn self_bounds(g: &syn::Generics) -> Vec<String> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     g.where_clause
         .iter()
         .flat_map(|w| w.predicates.iter())
-        .filter_map(|p| match p {
-            WherePredicate::Type(t) if type_name(&t.bounded_ty) == "Self" => {
+        .filter_map(|p| {
+            if let WherePredicate::Type(t) = p
+                && type_name(&t.bounded_ty) == "Self"
+            {
                 Some(bound_names(&t.bounds))
+            } else {
+                None
             }
-            _ => None,
         })
         .flatten()
         .collect()
@@ -966,7 +1027,6 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
     }
 
     fn visit_item_trait(&mut self, i: &'ast ItemTrait) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         self.into.traits.push(TraitDef {
             file: self.file.to_string(),
             name: i.ident.to_string(),
@@ -977,9 +1037,14 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
             defaults: i
                 .items
                 .iter()
-                .filter_map(|it| match it {
-                    TraitItem::Fn(f) if f.default.is_some() => Some(f.sig.ident.to_string()),
-                    _ => None,
+                .filter_map(|it| {
+                    if let TraitItem::Fn(f) = it
+                        && f.default.is_some()
+                    {
+                        Some(f.sig.ident.to_string())
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
             macros: i.items.iter().any(|it| matches!(it, TraitItem::Macro(_))),
@@ -1000,7 +1065,6 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
             }
         };
         if !bounds.is_empty() {
-            #[expect(clippy::wildcard_enum_match_arm)]
             self.into.extensions.push(Extension {
                 file: self.file.to_string(),
                 label: label.to_string(),
@@ -1012,9 +1076,12 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 methods: i
                     .items
                     .iter()
-                    .filter_map(|it| match it {
-                        ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
-                        _ => None,
+                    .filter_map(|it| {
+                        if let ImplItem::Fn(f) = it {
+                            Some(f.sig.ident.to_string())
+                        } else {
+                            None
+                        }
                     })
                     .collect(),
                 macros: i.items.iter().any(|it| matches!(it, ImplItem::Macro(_))),

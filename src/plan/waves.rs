@@ -180,12 +180,11 @@ mod tests {
     fn k_is_the_heaviest_class_in_the_group_not_the_front_runner() {
         let mut items = vec![item("low_but_long", 4, CostClass::Low, 500.0)];
         for n in 0..5 {
-            #[expect(clippy::as_conversions)]
             items.push(item(
                 &format!("giant{n}"),
                 4,
                 CostClass::High,
-                400.0 - n as f64,
+                400.0 - crate::test_num::f64_of(n),
             ));
         }
         let waves = pack(&items, i64::MAX);
@@ -216,7 +215,6 @@ mod tests {
 
     /// The optimality claim as a PROPERTY, not an example.
     #[test]
-    #[expect(clippy::as_conversions)]
     fn consecutive_k_never_loses_to_a_shuffle() {
         use proptest::prelude::*;
         proptest!(|(durs in proptest::collection::vec(1.0f64..1000.0, 4..24), seed in 0u64..1000)| {
@@ -233,7 +231,7 @@ mod tests {
             let mut s = seed;
             for i in (1..shuffled.len()).rev() {
                 s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                shuffled.swap(i, (s as usize) % (i + 1));
+                shuffled.swap(i, usize::try_from(s % u64::try_from(i + 1).unwrap()).unwrap());
             }
             let theirs: f64 = shuffled
                 .chunks(3)

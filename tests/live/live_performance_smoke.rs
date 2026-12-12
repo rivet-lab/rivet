@@ -59,10 +59,9 @@ fn seed_wide_table(row_count: i64) -> (String, WideTableCleanup) {
             // lpad(id::text, 200, '0') produces a unique 200-char string per row,
             // preventing Parquet dictionary encoding from collapsing all payloads.
             // repeat('x', 200) caused the split test to produce < 64KB total.
-            #[expect(clippy::as_conversions)]
             sql.push_str(&format!(
                 "({id}, 'name_{id}', {:.2}, lpad({id}::text, 200, '0'))",
-                (id as f64) * 0.1
+                f64_of(id) * 0.1
             ));
         }
         c.batch_execute(&sql).unwrap();
@@ -75,7 +74,6 @@ fn seed_wide_table(row_count: i64) -> (String, WideTableCleanup) {
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-#[expect(clippy::as_conversions)]
 fn task_9_1_moderate_dataset_exports_within_time_budget() {
     require_alive(LiveService::Postgres);
 
@@ -122,12 +120,11 @@ fn task_9_1_moderate_dataset_exports_within_time_budget() {
         .unwrap()
         .map(|b| b.unwrap().num_rows())
         .sum();
-    assert_eq!(total, ROWS as usize);
+    assert_eq!(total, usize::try_from(ROWS).unwrap());
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-#[expect(clippy::as_conversions)]
 fn task_9_1_split_by_size_produces_multiple_files_and_no_row_loss() {
     // Forcing a small max_file_size splits the single dataset into several
     // parquet files.  Every chunk must go somewhere; the total row count
@@ -174,7 +171,8 @@ fn task_9_1_split_by_size_produces_multiple_files_and_no_row_loss() {
         })
         .sum();
     assert_eq!(
-        total, ROWS as usize,
+        total,
+        usize::try_from(ROWS).unwrap(),
         "split-by-size must never lose or duplicate rows"
     );
 }

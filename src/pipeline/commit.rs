@@ -556,7 +556,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn write_part_file_copies_to_destination_and_returns_real_bytes_and_fingerprint() {
         let src_dir = tempfile::tempdir().unwrap();
         let dst_dir = tempfile::tempdir().unwrap();
@@ -581,7 +580,7 @@ pub(crate) mod tests {
 
         assert_eq!(rec.file_name, "out/part.parquet");
         assert_eq!(rec.rows, 7);
-        assert_eq!(rec.bytes, payload.len() as u64);
+        assert_eq!(rec.bytes, u64::try_from(payload.len()).unwrap());
         assert!(
             rec.fingerprint.starts_with("xxh3:") && rec.fingerprint.len() == 21,
             "fingerprint should be xxh3:<16 hex chars>, got {:?}",
@@ -764,19 +763,18 @@ pub(crate) mod tests {
 
         let events = summary.journal.chunk_events();
         assert_eq!(events.len(), 1, "must journal one ChunkCompleted");
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match &events[0].event {
-            RunEvent::ChunkCompleted {
-                chunk_index,
-                rows,
-                file_name,
-            } => {
-                assert_eq!(*chunk_index, 7);
-                assert_eq!(*rows, part.rows);
-                assert_eq!(file_name.as_deref(), Some(part.file_name.as_str()));
-            }
-            other => panic!("expected ChunkCompleted, got {other:?}"),
-        }
+        let other = &events[0].event;
+        let RunEvent::ChunkCompleted {
+            chunk_index,
+            rows,
+            file_name,
+        } = other
+        else {
+            panic!("expected ChunkCompleted, got {other:?}");
+        };
+        assert_eq!(*chunk_index, 7);
+        assert_eq!(*rows, part.rows);
+        assert_eq!(file_name.as_deref(), Some(part.file_name.as_str()));
         assert!(
             summary.journal.files().is_empty(),
             "Chunk kind must not journal FileWritten"
@@ -826,12 +824,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn synthetic_parts(n: usize) -> Vec<PartRecord> {
-        #[expect(clippy::as_conversions)]
         (0..n)
             .map(|i| PartRecord {
                 file_name: format!("part_{i}.parquet"),
-                rows: 100 + (i as i64) * 10,
-                bytes: 1024 * ((i as u64) + 1),
+                rows: 100 + i64::try_from(i).unwrap() * 10,
+                bytes: 1024 * (u64::try_from(i).unwrap() + 1),
                 fingerprint: format!("xxh3:{i:016x}"),
                 md5: String::new(),
             })
@@ -882,16 +879,15 @@ pub(crate) mod tests {
         let parts = synthetic_parts(5);
 
         for (i, p) in parts.iter().enumerate() {
-            #[expect(clippy::as_conversions)]
             record_part(
                 &plan,
                 &mut summary,
                 None,
                 p,
                 PartKind::Chunk {
-                    chunk_index: i as i64,
+                    chunk_index: i64::try_from(i).unwrap(),
                 },
-                UnitId::Chunk(i as i64),
+                UnitId::Chunk(i64::try_from(i).unwrap()),
             );
         }
 

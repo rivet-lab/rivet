@@ -506,8 +506,7 @@ mod tests {
             unreachable!("the governor's monitoring connection never maps types")
         }
         fn sample_governor_pressure(&mut self) -> Option<u64> {
-            #[expect(clippy::as_conversions)]
-            Some(self.samples.fetch_add(1, Ordering::Relaxed) as u64)
+            Some(u64::try_from(self.samples.fetch_add(1, Ordering::Relaxed)).unwrap())
         }
     }
 

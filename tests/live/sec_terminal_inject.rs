@@ -47,8 +47,7 @@ fn dangerous_control_bytes(bytes: &[u8]) -> Vec<char> {
     String::from_utf8_lossy(bytes)
         .chars()
         .filter(|&c| {
-            #[expect(clippy::as_conversions)]
-            let cp = c as u32;
+            let cp = u32::from(c);
             (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
         })
         .collect()

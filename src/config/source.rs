@@ -1161,13 +1161,9 @@ mod tests {
         let wrong = "postgresql://carol@pg.example.com:5432/db";
         let mut env_src = make_source(SourceType::Mysql);
         env_src.url_env = Some("RIVET_TEST_I4_SCHEME_ENV".into());
-        // SAFETY: a name unique to this test, set before the read and removed after.
-        unsafe { std::env::set_var("RIVET_TEST_I4_SCHEME_ENV", wrong) };
+        crate::test_env::set("RIVET_TEST_I4_SCHEME_ENV", wrong);
         let env_err = env_src.check_url_scheme_offline();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var("RIVET_TEST_I4_SCHEME_ENV")
-        };
+        crate::test_env::remove("RIVET_TEST_I4_SCHEME_ENV");
         assert_eq!(
             crate::error::error_code(&env_err.expect_err("url_env scheme")),
             Some("RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH")

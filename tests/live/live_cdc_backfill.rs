@@ -231,14 +231,13 @@ fn query_one(sql: &str) -> i64 {
 /// anchor. Capture-works is not resume-works.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
-#[expect(clippy::as_conversions)]
 fn a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run() {
     let (tbl, _guard) = seeded("rivet_bf_cycle", 5);
     let rig = backfill_rig(&tbl);
 
     rig.run_ok();
     assert_eq!(
-        total_parquet_rows(&snapshot_dir(&rig)) as i64,
+        i64::try_from(total_parquet_rows(&snapshot_dir(&rig))).unwrap(),
         query_one(&format!("SELECT COUNT(*) FROM {tbl}")),
         "run 1 backfills the whole table through the recipe — graded against the SOURCE"
     );
@@ -330,7 +329,6 @@ fn a_crashed_chunked_baseline_finishes_on_the_next_plain_run() {
 /// chunked runner: one part per chunk, every id once, and the next run reads only the delta.
 #[test]
 #[ignore = "live: requires docker compose --profile cdc up -d mysql-cdc"]
-#[expect(clippy::as_conversions)]
 fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
     let (tbl, _guard) = seeded("rivet_bf_plain", 150);
     let rig = Rig::mysql_cdc(&tbl)
@@ -348,7 +346,7 @@ fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
     );
     assert_eq!(dir_manifest_copy_id_set(&snap).len(), 150, "every id once");
     assert_eq!(
-        total_parquet_rows(&snap) as i64,
+        i64::try_from(total_parquet_rows(&snap)).unwrap(),
         query_one(&format!("SELECT COUNT(*) FROM {tbl}")),
         "no duplicate rows, graded against the source"
     );

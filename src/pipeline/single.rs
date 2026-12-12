@@ -413,8 +413,7 @@ mod tests {
             let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
             sink.on_schema(Arc::clone(&schema))?;
             if self.0 > 0 {
-                #[expect(clippy::as_conversions)]
-                let ids: Vec<i64> = (0..self.0 as i64).collect();
+                let ids: Vec<i64> = (0..i64::try_from(self.0).unwrap()).collect();
                 let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(ids))])
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 sink.on_batch(&batch)?;
@@ -602,7 +601,6 @@ mod tests {
     fn decide_retry_transient_after_files_committed_is_duplicate_guard() {
         let err = transient_err();
         let d = decide_export_retry(1, 3, 2, "orders", &err);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match d {
             ExportRetry::BailDuplicateGuard(synth) => {
                 let s = format!("{:#}", synth);
@@ -620,7 +618,9 @@ mod tests {
                     "must chain the original error: {s}"
                 );
             }
-            other => panic!("expected BailDuplicateGuard, got {other:?}"),
+            other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
+                panic!("expected BailDuplicateGuard, got {other:?}")
+            }
         }
     }
 
@@ -628,10 +628,11 @@ mod tests {
     fn duplicate_guard_is_typed_data_integrity_exit_3() {
         let err = transient_err();
         let d = decide_export_retry(1, 3, 2, "orders", &err);
-        #[expect(clippy::wildcard_enum_match_arm)]
         let synth = match d {
             ExportRetry::BailDuplicateGuard(e) => e,
-            other => panic!("expected BailDuplicateGuard, got {other:?}"),
+            other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
+                panic!("expected BailDuplicateGuard, got {other:?}")
+            }
         };
         assert!(
             synth.downcast_ref::<DataIntegrityError>().is_some(),

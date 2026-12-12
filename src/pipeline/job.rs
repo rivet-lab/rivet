@@ -2136,15 +2136,14 @@ mod snapshot_leg_tests {
 
     /// One finished run of `name` that wrote `rows` rows in `files` parts.
     fn wrote(name: &str, status: &str, rows: i64, files: usize) -> (Result<()>, RunSummary) {
-        #[expect(clippy::as_conversions)]
         let summary = RunSummary {
             run_id: format!("{name}_run"),
             export_name: name.into(),
             status: status.into(),
             total_rows: rows,
             files_produced: files,
-            bytes_written: rows as u64 * 10,
-            bytes_read: rows as u64 * 20,
+            bytes_written: u64::try_from(rows).unwrap() * 10,
+            bytes_read: u64::try_from(rows).unwrap() * 20,
             mode: "cdc".into(),
             ..Default::default()
         };
@@ -4568,9 +4567,8 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-reconcile", export);
             summary.total_rows = total_rows;
             for (i, rows) in part_rows.iter().enumerate() {
-                #[expect(clippy::as_conversions)]
                 summary.manifest_parts.push(crate::manifest::ManifestPart {
-                    part_id: i as u32,
+                    part_id: u32::try_from(i).unwrap(),
                     path: format!("part-{i}.parquet"),
                     rows: *rows,
                     size_bytes: 1,
