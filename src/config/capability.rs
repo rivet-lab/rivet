@@ -6,12 +6,12 @@ use crate::error::{Code, codes};
 
 /// Declares `Capability`: each export mode, then the standalone capabilities, whose list (`Capability::STANDALONE`) is read from this declaration.
 macro_rules! capabilities {
-    ($($(#[$vmeta:meta])* $variant:ident),+ $(,)?) => {
+    ($($variant:ident),+ $(,)?) => {
         /// What an engine can be asked to do; a variant added without an answer below fails to compile.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub(crate) enum Capability {
             Mode(ExportMode),
-            $($(#[$vmeta])* $variant),+
+            $($variant),+
         }
 
         #[cfg(test)]

@@ -268,7 +268,7 @@ shapes:
         (tests/live/live_cdc.rs). The DELIVERY half DOCUMENTS — three mutants (ack before the
         checkpoint, ack before the flush, ack to pg_current_wal_lsn) all stay green, because
         the crash fires before run 1's first ack and PG's resume authority is the SLOT, which
-        run 1 never moved; the checkpoint file is a boolean (`resume_expected`), never a
+        run 1 never moved; the checkpoint file is a boolean, never a
         position. The RETENTION half GUARDS: the crash pins 2304 B and the resume releases to
         0, and neutering advance_slot leaves 2480 B pinned (RED). Closes the slot-pinning
         class from the crash side, where empty_transaction_churn covers the row-less side.
