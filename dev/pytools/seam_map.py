@@ -35,6 +35,13 @@ OPENERS, CLOSERS = "([{", ")]}"
 QUALIFIERS = frozenset({"unsafe", "async", "default", "safe"})
 CONST_QUALIFIED = frozenset({"fn", "unsafe", "async", "extern"})
 TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+CODE_OR_COMMENT = re.compile(r"`[^`\n]*`|<!--")
+CFG_PREDICATES = frozenset({
+    "test", "unix", "windows", "debug_assertions", "miri", "doc", "doctest", "proc_macro", "overflow_checks", "ub_checks", "feature", "target_os", "target_family",
+    "target_arch", "target_env", "target_pointer_width", "target_endian", "target_vendor", "target_has_atomic", "target_feature", "panic", "sanitize", "fmt_debug",
+    "relocation_model", "target_thread_local", "target_abi",
+})
 
 
 class MapError(ValueError):
@@ -54,9 +61,9 @@ class Row:
     instead: str
     adr: str
 
-    def items(self) -> frozenset[str]:
-        """Every item the row names, path-less."""
-        return frozenset(item for _, items in self.seams for item in items)
+    def pairs(self) -> frozenset[tuple[str, str]]:
+        """Every (path, item) the row names."""
+        return frozenset((path, item) for path, items in self.seams for item in items)
 
 
 def squash(cell: str) -> str:
@@ -98,9 +105,43 @@ def row_of(line: str) -> Row:
     return Row(cells[0], tuple((p, tuple(i)) for p, i in seams), cells[2], cells[3])
 
 
+def visible(text: str) -> str:
+    """The text a renderer shows, read once in order: a fenced code block and an HTML comment are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
+    kept: list[str] = []
+    mark: str | None = None
+    in_comment = False
+    for line in text.splitlines():
+        if mark is not None:
+            if re.match(rf"^ {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*$", line):
+                mark = None
+            continue
+        if not in_comment and (m := FENCE_OPEN.match(line)) and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+            mark = m.group(1)
+            continue
+        out, at = [], 0
+        while at <= len(line):
+            if in_comment:
+                end = line.find("-->", at)
+                if end < 0:
+                    break
+                in_comment, at = False, end + 3
+                continue
+            m = CODE_OR_COMMENT.search(line, at)
+            if m is None or m.group(0) != "<!--":
+                out.append(line[at:] if m is None else line[at : m.end()])
+                if m is None:
+                    break
+                at = m.end()
+                continue
+            out.append(line[at : m.start()])
+            in_comment, at = True, m.end()
+        kept.append("".join(out))
+    return "\n".join(kept)
+
+
 def parse(doc: str) -> tuple[Row, ...]:
-    """The table under the one `## Seam map` heading as rows; prose may precede the exact header, then only table lines follow until the next heading."""
-    lines = doc.splitlines()
+    """The table under the one `## Seam map` heading as rows, read from what a renderer shows; prose may precede the exact header, then only table lines follow until the next heading."""
+    lines = visible(doc).splitlines()
     heads = [i for i, line in enumerate(lines) if SECTION_HEADING.match(line)]
     if not heads:
         raise NoSection(f"{MAP_PATH} has no `{HEADING}` section")
@@ -137,11 +178,10 @@ def parse(doc: str) -> tuple[Row, ...]:
 
 
 def dropped(base: tuple[Row, ...], head: tuple[Row, ...]) -> tuple[Row, ...]:
-    """The base rows whose concern is gone from the head and whose items no new head row names: removed, not rewritten."""
-    kept = {r.concern for r in head}
-    known = {r.concern for r in base}
-    reborn = frozenset().union(*(r.items() for r in head if r.concern not in known))
-    return tuple(r for r in base if r.concern not in kept and not (r.items() & reborn))
+    """The base rows that shrank away: a row stays when every (path, item) it names is still named by the head, or its concern stays with no fewer pairs."""
+    now = frozenset().union(*(r.pairs() for r in head))
+    same = {r.concern: len(r.pairs()) for r in head}
+    return tuple(r for r in base if not r.pairs() <= now and same.get(r.concern, -1) < len(r.pairs()))
 
 
 class Scan:
@@ -152,7 +192,9 @@ class Scan:
         self.product = product
         self.defs: set[str] = set()
         self.macros: dict[str, tuple[int, int]] = {}
+        self.callbacks: set[str] = set()
         self.invoked: set[str] = set()
+        self.passed: list[tuple[str, set[str]]] = []
 
     def is_p(self, i: int, ch: str) -> bool:
         """Whether token `i` is the punctuation `ch`."""
@@ -188,14 +230,66 @@ class Scan:
             i = self.step(i)
         return min(self.after_group(i) if self.is_p(i, "{") else i + 1, end)
 
+    def split_args(self, lo: int, hi: int) -> list[tuple[int, int]]:
+        """The comma-separated argument ranges of the tokens between `lo` and `hi`."""
+        out, k, start = [], lo, lo
+        while k < hi:
+            if self.is_p(k, ","):
+                out.append((start, k))
+                start = k + 1
+            k = self.step(k)
+        if start < hi:
+            out.append((start, hi))
+        return out
+
+    def cfg_value(self, lo: int, hi: int) -> bool | None:
+        """The value of the cfg predicate in tokens `lo..hi` for a product build without a test harness: True, False, or None when a flag this scan does not know decides it."""
+        if not self.is_id(lo):
+            raise MapError(f"cfg predicate does not start with a name: {self.t[lo].text if lo < len(self.t) else ''!r}")
+        name = self.t[lo].text
+        if self.is_p(lo + 1, "("):
+            stop = self.after_group(lo + 1)
+            if stop != hi:
+                raise MapError(f"cfg predicate `{name}(..)` is followed by more tokens")
+            args = [self.cfg_value(a, b) for a, b in self.split_args(lo + 2, hi - 1)]
+            match name:
+                case "not" if len(args) == 1:
+                    return None if args[0] is None else not args[0]
+                case "all":
+                    return False if False in args else None if None in args else True
+                case "any":
+                    return True if True in args else None if None in args else False
+            raise MapError(f"cfg function `{name}` with {len(args)} argument(s) is not one this scan reads")
+        if name not in CFG_PREDICATES:
+            raise MapError(f"cfg predicate `{name}` is not one this scan reads")
+        if lo + 1 != hi and not (self.is_p(lo + 1, "=") and lo + 3 == hi and self.t[lo + 2].kind == "str"):
+            raise MapError(f"cfg predicate `{name}` is not `{name}` or `{name} = \"..\"`")
+        return False if name == "test" and lo + 1 == hi else None
+
     def test_only(self, attr: int, close: int) -> bool:
-        """Whether the attribute between `attr` and `close` marks a test-only item: `cfg(test)`, `cfg(all(test, ..))` or a `#[..test]`."""
-        ids = [x.text for x in self.t[attr:close] if x.kind == "id"]
-        if not self.product:
+        """Whether the attribute between `attr` and `close` marks an item a product build never holds: a `cfg(..)` that is False without `test`, or a `#[test]`-path attribute."""
+        if not self.product or not self.is_id(attr):
             return False
-        if ids[:1] == ["cfg"]:
-            return "test" in ids and "not" not in ids
-        return ids[-1:] == ["test"]
+        name = self.t[attr].text
+        if name == "cfg":
+            if not self.is_p(attr + 1, "(") or self.after_group(attr + 1) != close:
+                raise MapError("cfg attribute is not `cfg(..)`")
+            return self.cfg_value(attr + 2, close - 1) is False
+        path, k = [name], attr + 1
+        while self.is_p(k, ":") and self.is_p(k + 1, ":") and self.is_id(k + 2):
+            path.append(self.t[k + 2].text)
+            k += 3
+        return path[-1] == "test"
+
+    def inner_dead(self, lo: int, hi: int) -> bool:
+        """Whether the inner attributes opening the body between `lo` and `hi` make all of it test-only."""
+        k = lo
+        while self.is_p(k, "#") and self.is_p(k + 1, "!") and self.is_p(k + 2, "["):
+            close = self.after_group(k + 2)
+            if self.test_only(k + 3, close - 1):
+                return True
+            k = close
+        return False
 
     def record(self, owner: str | None, name: str, dead: bool) -> None:
         """Add `name` (`Owner::name` inside an impl, trait or enum) unless the item is test-only."""
@@ -239,12 +333,14 @@ class Scan:
                 k = self.step(k)
             k += 1
 
-    def invocation(self, i: int, end: int) -> int | None:
-        """The index after an item-level `name! group;` at `i` with every name in it noted as invoked, or None when `i` starts none."""
+    def invocation(self, i: int, end: int, dead: bool) -> int | None:
+        """The index after an item-level `name! group;` at `i`, or None when `i` starts none; unless `dead`, `name` is invoked and the names in the group are passed to it."""
         if not (self.is_id(i) and self.is_p(i + 1, "!") and i + 2 < end and self.t[i + 2].text in OPENERS):
             return None
         stop = self.after_group(i + 2)
-        self.invoked.update(x.text for x in self.t[i : stop] if x.kind == "id")
+        if not dead:
+            self.invoked.add(self.t[i].text)
+            self.passed.append((self.t[i].text, {x.text for x in self.t[i + 3 : stop - 1] if x.kind == "id"}))
         return stop + self.is_p(stop, ";")
 
     def items(self, i: int, end: int, owner: str | None, dead: bool) -> None:
@@ -255,7 +351,7 @@ class Scan:
                 j = i + 1 + self.is_p(i + 1, "!")
                 if self.is_p(j, "["):
                     close = self.after_group(j)
-                    test = test or self.test_only(j + 1, close - 1)
+                    test = test or (j == i + 1 and self.test_only(j + 1, close - 1))
                     i = close
                     continue
             j = i
@@ -301,10 +397,11 @@ class Scan:
                 self.record(owner, name, hidden)
                 i = self.to_semicolon(nxt + 1, end)
             elif kind == "mod" and self.is_id(nxt):
-                self.record(owner, self.t[nxt].text, hidden)
+                body_dead = hidden or (self.is_p(nxt + 1, "{") and self.inner_dead(nxt + 2, self.after_group(nxt + 1) - 1))
+                self.record(owner, self.t[nxt].text, body_dead)
                 if self.is_p(nxt + 1, "{"):
                     i = self.after_group(nxt + 1)
-                    self.items(nxt + 2, i - 1, None, hidden)
+                    self.items(nxt + 2, i - 1, None, body_dead)
                 else:
                     i = nxt + 2
             elif kind == "impl":
@@ -320,10 +417,12 @@ class Scan:
                 stop = self.after_group(nxt + 2)
                 if not hidden:
                     self.macros[name] = (nxt + 2, stop)
+                    if any(self.is_p(k, "$") and self.is_id(k + 1) and self.is_p(k + 2, "!") for k in range(nxt + 2, stop)):
+                        self.callbacks.add(name)
                 i = stop + self.is_p(stop, ";")
             elif kind in ("use", "extern"):
                 i = self.to_semicolon(nxt, end) if kind == "use" or self.is_id(nxt, "crate") else self.step(nxt) if nxt < end else end
-            elif owner is None and (stop := self.invocation(j, end)) is not None:
+            elif owner is None and (stop := self.invocation(j, end, hidden)) is not None:
                 i = stop
             else:
                 i = self.step(j) if j < end else end
@@ -331,10 +430,18 @@ class Scan:
             test = False
 
     def unfold(self) -> set[str]:
-        """The definitions, with the items of every macro that something invokes: its transcribers read as module-level items."""
+        """The definitions, with the items of every macro that something invokes: its transcribers read as module-level items; a macro handed to an invoked callback macro counts as invoked."""
+        if self.inner_dead(0, len(self.t)):
+            return self.defs
         self.items(0, len(self.t), None, False)
         done: set[str] = set()
-        while todo := [n for n in self.macros if n in self.invoked and n not in done]:
+        while True:
+            for macro, names in self.passed:
+                if macro in self.invoked and macro in self.callbacks:
+                    self.invoked |= names
+            todo = [n for n in self.macros if n in self.invoked and n not in done]
+            if not todo:
+                return self.defs
             for name in todo:
                 done.add(name)
                 lo, hi = self.macros[name]
@@ -346,7 +453,15 @@ class Scan:
                         k = stop
                     else:
                         k = self.step(k)
-        return self.defs
+
+
+def bound(target: ast.expr) -> list[str]:
+    """The names an assignment target binds: a name, or the names of a tuple, list or starred unpacking; an attribute or a subscript binds none."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for t in target.elts for n in bound(t)]
+    return bound(target.value) if isinstance(target, ast.Starred) else []
 
 
 def python_defs(source: str) -> set[str]:
@@ -357,7 +472,7 @@ def python_defs(source: str) -> set[str]:
             names.add(node.name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and (not isinstance(node, ast.AnnAssign) or node.value is not None):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names.update(n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name))
+            names.update(n for t in targets for n in bound(t))
     return names
 
 
@@ -514,6 +629,31 @@ def self_test_rust() -> None:
     assert Scan("#[cfg(all(test, unix))] mod t { fn a() {} }\nmod live { fn b() {} }", True).unfold() == {"live", "b"}
     assert Scan("#[test]\nfn a_test() {}\n#[cfg(test)]\nmod t { fn b() {} }\n", False).unfold() == {"a_test", "t", "b"}, "a file outside src/ is all test code and every item of it counts"
 
+    def product(src: str) -> set[str]:
+        return Scan(src, True).unfold()
+
+    assert product("#[cfg(all(test, not(feature = \"x\")))]\nfn a() {}\nfn b() {}") == {"b"}, "a cfg that needs test is test-only whatever else it holds"
+    assert product("#[cfg(any())]\nfn a() {}\n#[cfg(all())]\nfn b() {}") == {"b"}, "an empty any is never built and an empty all always"
+    assert product("#[cfg(any(test, feature = \"x\"))]\nfn a() {}") == {"a"}, "an item a feature may build is a product item"
+    assert product("#[cfg(not(any(test, debug_assertions)))]\nfn a() {}\n#[cfg(not(not(test)))]\nfn b() {}") == {"a"}
+    assert product("#[tokio::test(flavor = \"x\")]\nfn a() {}\n#[cfg_attr(test, derive(Debug))]\nstruct B;") == {"B"}, "a test-path attribute with arguments marks a test"
+    assert product("#![cfg(test)]\nfn a() {}\nfn b() {}") == set(), "an inner cfg(test) at the top of a file hides the whole file"
+    assert product("#![allow(dead_code)]\nfn a() {}\nfn b() {}") == {"a", "b"}, "an inner attribute is not an outer attribute of the next item"
+    assert product("mod t { #![cfg(test)]\n fn a() {}\n fn b() {} }\nfn c() {}") == {"c"}, "an inner cfg(test) in a mod hides the mod and all of its body"
+    assert product("mod t { #![allow(dead_code)]\n fn a() {} }") == {"t", "a"}
+    assert product("macro_rules! m { () => { fn x() {} }; }\n#[cfg(test)]\nmod t { m!(); }") == {"m"}, "a macro invoked only from a test mod is not instantiated"
+    assert product("macro_rules! m { () => { fn x() {} }; }\nmacro_rules! n { () => { fn y() {} }; }\nn!(m);") == {"m", "n", "y"}, "a macro named only as an argument is not invoked"
+    both = "macro_rules! each { ($cb:ident) => { $cb! {} }; }\nmacro_rules! def { () => { fn z() {} }; }\neach!(def);"
+    assert product(both) == {"each", "def", "z"}, "a macro handed to an invoked callback macro is invoked"
+    assert product(both.replace("each!(def);", "")) == {"each", "def"}, "a callback macro nothing invokes hands nothing on"
+    for bad in ("#[cfg(FALSE)]\nfn a() {}", "#[cfg(not(FALSE))]\nfn a() {}", "#[cfg(test, unix)]\nfn a() {}", "#[cfg(maybe(test))]\nfn a() {}", "#[cfg]\nfn a() {}", "#[cfg(feature = 1)]\nfn a() {}"):
+        try:
+            product(bad)
+        except MapError:
+            continue
+        raise AssertionError(f"{bad!r} is a cfg form this scan cannot read and must be an error")
+    assert Scan("#[cfg(FALSE)]\nfn a() {}", False).unfold() == {"a"}, "a file outside src/ is not cfg-graded"
+
 
 def self_test_tree() -> None:
     """A map is graded against a tree: a moved path, an undefined item, a bad ADR cell and every shape the scan refuses."""
@@ -523,7 +663,7 @@ def self_test_tree() -> None:
         (root / "src").mkdir()
         (root / "docs/adr/0042-x.md").write_text("")
         (root / "src/engine.rs").write_text("pub enum SourceType { Alpha }\nimpl SourceType { pub const ALL: u8 = 1; }\npub struct Other;\nimpl From<SourceType> for Other { fn of() {} }\n")
-        (root / "src/lib.py").write_text('def kept():\n    def inner(): pass\nNAME = 1\nclass K:\n    attr = 1\nif True:\n    late = 1\n# def gone():\n"""def doc():"""\n')
+        (root / "src/lib.py").write_text('def kept():\n    def inner(): pass\nNAME = 1\nclass K:\n    attr = 1\nif True:\n    late = 1\n# def gone():\n"""def doc():"""\nNAME.a = 2\nTABLE["b"] = 1\nfirst, (second, *rest) = 1, (2, 3)\n')
         (root / "docs/seams.yaml").write_text("seams:\n  - id: a\n# commented: 1\n")
         (root / "docs/notes.md").write_text("# n\n")
         (root / "src/broken.py").write_text("def (:\n")
@@ -532,7 +672,8 @@ def self_test_tree() -> None:
             return problems(root, parse(table(f"| a | {cell} | b | {adr} |")))
 
         assert held("`src/engine.rs`: `SourceType`, `SourceType::Alpha`, `SourceType::ALL`") == []
-        assert held("`src/lib.py`: `kept`, `NAME`, `K`", "none (a ledger)") == []
+        assert held("`src/lib.py`: `kept`, `NAME`, `K`, `first`, `second`, `rest`", "none (a ledger)") == []
+        assert held("`src/lib.py`: `a`, `b`, `TABLE`") == [f"`src/lib.py` does not define `{n}`" for n in ("a", "b", "TABLE")], "an attribute or subscript assignment binds no name"
         assert held("`docs/seams.yaml`: `seams`") == []
         assert held("`src/moved.rs`: `SourceType`") == ["`src/moved.rs` (a) does not exist"]
         assert held("`src/engine.rs`: `SourceKind`") == ["`src/engine.rs` does not define `SourceKind`"]
@@ -555,22 +696,47 @@ def self_test_tree() -> None:
 
 
 def self_test_shrink() -> None:
-    """A base row is dropped when its concern is gone and no new row names its items."""
-    base = parse(table("| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", "| mode | `src/a.rs`: `old_name` | x | none |", "| keep | `src/k.rs`: `K` | x | none |"))
-    assert dropped(base, base) == ()
-    gone = parse(table("| mode | `src/a.rs`: `old_name` | x | none |", "| keep | `src/k.rs`: `K` | x | none |"))
-    assert [r.concern for r in dropped(base, gone)] == ["load"], "a deleted row is dropped"
-    moved = parse(table("| load driver | `src/load/driver.rs`: `run_load` | x | none |", "| mode | `src/a.rs`: `old_name` | x | none |", "| keep | `src/k.rs`: `K` | x | none |"))
-    assert dropped(base, moved) == (), "a row rewritten under a new concern with its item is not dropped"
-    other = parse(table("| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", "| mode | `src/b.rs`: `new_name` | x | none |", "| keep | `src/k.rs`: `K` | x | none |"))
-    assert dropped(base, other) == (), "a row whose concern stays is kept even when its seam moved"
-    junk = parse(table("| mode | `src/a.rs`: `old_name` | x | none |", "| keep | `src/k.rs`: `K` | x | none |", "| other | `src/load/mod.rs`: `Different` | x | none |"))
-    assert [r.concern for r in dropped(base, junk)] == ["load"], "a new row at the same path with other items does not stand in for the old row"
+    """A base row is dropped unless every (path, item) it names is still named, or its concern stays with no fewer pairs."""
+    load = "| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |"
+    mode = "| mode | `src/a.rs`: `old_name` | x | none |"
+    keep = "| keep | `src/k.rs`: `K` | x | none |"
+    base = parse(table(load, mode, keep))
+
+    def lost(*rows: str) -> list[str]:
+        return [r.concern for r in dropped(base, parse(table(*rows)))]
+
+    assert lost(load, mode, keep) == []
+    assert lost(mode, keep) == ["load"], "a deleted row is dropped"
+    assert lost("| load driver | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == [], "a row reworded under a new concern with every pair is not dropped"
+    assert lost("| load | `src/load/other.rs`: `Other`, `Second` | x | none |", mode, keep) == [], "a row whose concern stays with as many pairs is rewritten, not dropped"
+    assert lost("| load | `src/load/mod.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a row whose concern stays but shrinks is dropped"
+    assert lost("| load driver | `src/load/driver.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a new row with one of two items does not stand in for the old row"
+    assert lost(mode, keep, "| other | `src/load/mod.rs`: `Different` | x | none |") == ["load"], "a new row at the same path with other items does not stand in"
+    assert lost(mode, keep, "| other | `src/load/mod.rs`: `run_load` | x | none |") == ["load"], "an unrelated row taking one item does not keep the row"
+    shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none |", "| manifest | `src/m.rs`: `Delivery` | x | none |"))
+    head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none |"))
+    assert [r.concern for r in dropped(shared, head)] == ["src"], "a bare item name shared by two rows keeps neither"
+
+
+def self_test_visible() -> None:
+    """The renderer's view drops fences and comments in order, each hiding the other's markers."""
+    assert visible("a\n```\n<!--\n```\nb\n") == "a\nb", "a fence holding a comment opener opens no comment"
+    assert visible("a <!-- x\n```\n--> b\n") == "a \n\n b", "a comment holding a fence marker opens no fence"
+    assert visible("a\n~~~~\n```\n~~~\nx\n~~~~\nb\n") == "a\nb", "a fence closes only on its own mark at least as long"
+    assert visible("a\n```\nnever closed\n") == "a", "an unclosed fence runs to the end"
+    assert visible("<!-- never closed\nb\n") == "\n", "an unclosed comment runs to the end"
+    assert visible("keep `<!--` this\nand this\n") == "keep `<!--` this\nand this", "a code span holds a literal comment opener"
+    assert visible("a<!-- x -->b<!-- y -->c") == "abc", "a line may hold several comments"
+    doc = table("| a | `src/x.rs`: `X` | b | none |")
+    assert "no `## Seam map` section" in refused(f"<!--\n{doc}\n-->\n"), "a map wrapped in a comment is no map"
+    assert "no `## Seam map` section" in refused(f"```\n{doc}\n```\n"), "a map inside a fence is no map"
+    assert len(parse(f"```\n<!--\n```\n{doc}")) == 1, "a map after a fence holding a comment opener is read"
 
 
 def self_test() -> None:
     """Run every group of checks."""
     self_test_reader()
+    self_test_visible()
     self_test_rust()
     self_test_tree()
     self_test_shrink()
