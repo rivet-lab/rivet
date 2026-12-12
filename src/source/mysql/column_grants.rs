@@ -119,6 +119,15 @@ pub(crate) fn readable_columns_of(
     Ok(out)
 }
 
+/// The primary key of `db.table`, in key order; empty for a table without one.
+fn primary_key_of(conn: &mut mysql::Conn, db: &str, table: &str) -> Result<Vec<String>> {
+    Ok(conn.exec(
+        "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
+        (db, table),
+    )?)
+}
+
 /// The MySQL catalog reads behind the key-readability check.
 struct MysqlKeys<'a> {
     conn: &'a mut mysql::Conn,
@@ -134,7 +143,7 @@ impl KeyCatalog for MysqlKeys<'_> {
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
         let (db, table) = relation_of(configured, self.own_db, self.bare_db)?;
-        super::primary_key_answer(self.conn, Some(&db), &table)?.settle_or_default()
+        primary_key_of(self.conn, &db, &table)
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {

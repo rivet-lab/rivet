@@ -806,29 +806,6 @@ fn mysql_run_export(
     Ok(total_rows)
 }
 
-/// The primary key of `schema.table` (the connection's own database when `schema` is `None`), in key order, as a catalog answer.
-pub(crate) fn primary_key_answer(
-    conn: &mut mysql::Conn,
-    schema: Option<&str>,
-    table: &str,
-) -> Result<CatalogAnswer<Vec<String>>> {
-    let schema = schema.map_or_else(
-        || "DATABASE()".to_string(),
-        |s| format!("'{}'", s.replace('\'', "''")),
-    );
-    let sql = format!(
-        "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-         WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
-         AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
-        table.replace('\'', "''")
-    );
-    let cols: Vec<String> = conn.query(sql)?;
-    Ok(CatalogAnswer::known_or(
-        crate::source::split_key_list(Some(cols.join("\u{1f}"))),
-        Unknown::NotInCatalog,
-    ))
-}
-
 impl Catalog for MysqlSource {
     fn type_mappings(
         &mut self,
@@ -842,12 +819,22 @@ impl Catalog for MysqlSource {
     fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
         let bare = table.replace('`', "");
         let (schema, name) = match bare.split_once('.') {
-            Some((s, t)) => (Some(s), t),
-            None => (None, bare.as_str()),
+            Some((s, t)) => (format!("'{}'", s.replace('\'', "''")), t.to_string()),
+            None => ("DATABASE()".to_string(), bare.clone()),
         };
+        let sql = format!(
+            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
+             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
+            name.replace('\'', "''")
+        );
         let mut conn = self.pool.get_conn()?;
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
-        primary_key_answer(guard.conn().as_mut(), schema, name)
+        let cols: Vec<String> = guard.conn().query(sql)?;
+        Ok(CatalogAnswer::known_or(
+            crate::source::split_key_list(Some(cols.join("\u{1f}"))),
+            Unknown::NotInCatalog,
+        ))
     }
 
     fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
