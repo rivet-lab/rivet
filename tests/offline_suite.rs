@@ -196,6 +196,8 @@ mod schema_drift;
 mod schema_evolution;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
+#[path = "offline/seam_map_guard.rs"]
+mod seam_map_guard;
 #[path = "offline/silent_degrade_ratchet.rs"]
 mod silent_degrade_ratchet;
 #[path = "offline/site_ledger.rs"]

@@ -13,9 +13,12 @@ Every agent that writes, plans or reviews code applies these. Vocabulary: module
 9. Parse at the boundary: config and source text become typed values where they are read; raw strings do not travel.
 10. No hand-synced lists: a list is derived from one source (enum iteration, registry); where that is impossible a drift guard grades it.
 11. A function does one thing; the function-length ledger only shrinks.
-12. Persisted formats are versioned; a migration keeps a way back. A new seam, or a change against an ADR, amends the ADR in the same PR.
-13. Harness: one parametrised test body for all engines; every cell owns its state DB, target dir and RIVET_* env.
-14. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate (for rivet-architect / rivet-deepener) instead of patching.
+12. (owner 2026-12-10) An ADR-0042 refactor step is done only when it deletes a hand list and a test-matrix axis is read from a type with a compiler-checked `ALL` (engine, runner, crash point, capability). Proof: an offline test counts the generated cells against the product of the axes minus `na:`, and a new variant without a test body fails to compile or goes RED, shown in the PR.
+13. (owner 2026-12-10) A review finding of duplication or a per-engine copy names the matrix axis it breaks and how the fix makes that axis derived. A candidate that names no axis is not accepted.
+14. Persisted formats are versioned; a migration keeps a way back. A new seam, or a change against an ADR, amends the ADR in the same PR.
+15. Harness: one parametrised test body for all engines; every cell owns its state DB, target dir and RIVET_* env.
+16. Fix PRs do not refactor beyond their class. If a fix would add a copy, a text match, an engine branch in shared code or a hand-synced list, stop and report a deepening candidate (for rivet-architect / rivet-deepener) instead of patching.
+17. (owner 2026-12-12) Use the existing seam. Before writing or planning code, read the Seam map below and build on the seam it names for that concern. Code that re-implements what a listed seam does is a defect; a reviewer checks the diff against the map. If the map has no seam for the case, stop and report a candidate. An ADR step that adds a seam adds its map row in the same PR (`pr_ready` row `seam map declared`).
 
 ## Rust rules
 1. No panics in product code: no `unwrap()` / `expect()` outside `#[cfg(test)]` and tests; use `?` and a coded error. A dependency's panic is prevented before the call.
@@ -26,7 +29,36 @@ Every agent that writes, plans or reviews code applies these. Vocabulary: module
 6. The per-row / per-value hot path allocates nothing per value and clones no value; a change there carries a benchmark against the previous release.
 7. `unsafe` only where listed in the lint config, each with a one-line `// SAFETY:` reason (the only comment beyond docstrings allowed).
 8. No blocking call inside async code; synchronous drivers go through `spawn_blocking`.
-9. Lints in `Cargo.toml` `[lints.clippy]` enforce what they can; a violation that predates the rules carries `#[expect(clippy::<lint>)]`. New code never adds one.
+9. Lints in `Cargo.toml` `[lints.clippy]` are deny; an old site carries `#[expect(clippy::<lint>)]` on the narrowest statement. New code adds no `#[allow]` and no `#[expect]`.
+
+## Seam map
+One row per seam that exists on main. Read it before writing code (design rule 17): the seam named for your concern is what you call; a copy of what it does is a defect. A concern with no row means stop and report a candidate. Each row names, in backticks, a path and the items that path defines; `tests/offline/seam_map_guard.rs` fails when a path is missing or an item is not defined there, and the ADR column names an ADR file in `docs/adr/` or starts with `none`.
+
+| I need to ... | The seam | Do not write instead | ADR |
+|---|---|---|---|
+| name an engine, branch on it, or key anything by it | `src/engine.rs`: `SourceType`, `SourceType::ALL`, `SourceType::key_name`, `SourceType::from_key_name`, `SourceType::from_url_scheme` | a second engine enum or a view that copies the variants; a `Debug` text as a persisted key; `engine == "postgres"` on a string | ADR-0042 D3 |
+| spell SQL that differs by engine: identifier quote, first rows, row at, page limit, bind marker | `src/sql/dialect.rs`: `SqlEngine`, `quote_ident`, `first_rows`, `row_at`, `page_limit`, `bind_marker` | a per-engine `format!` of quotes, `LIMIT` / `TOP` / `FETCH FIRST` or `$1` / `?` / `:1` in an engine module or shared code | ADR-0042 D5 |
+| size a batch or cap it by memory | `src/source/batch_controller.rs`: `AdaptiveBatchController`, `AdaptiveBatchController::cap_from_first_batch`, `CapRule::for_engine`; the floors in `src/sql/dialect.rs`: `cap_floors` | an engine-local cap formula or floor; a shadow one-shot flag | ADR-0042 D6 |
+| read, seal and commit one unit of a run, and pick the runner for a plan | `src/pipeline/unit_driver.rs`: `drive_unit`, `drive_chunk`, `UnitPhase`, `UnitPhase::ALL`, `for_each_unit_phase`, `BatchRunner`, `BatchRunner::ALL`, `BatchRunner::of`, `BatchRunner::runs_on`; `src/pipeline/fan_in.rs`: `commit_unit` | a runner that orders read, seal, manifest and cursor itself; a hand list of crash points or runners; a crash hook named by a string | ADR-0042 D1 |
+| end an export: checksums, schema drift, cursor range, resume anchor | `src/pipeline/finalize.rs`: `finalize_export`; `src/pipeline/commit.rs`: `CommitLedger` | a runner that assembles its own tail | ADR-0028 |
+| ask whether a run's manifest write delivered | `src/pipeline/manifest_writer.rs`: `Delivery`, `write_manifest_as` | a reader that infers "delivered" from `_SUCCESS` or the manifest alone | none (PR 1479) |
+| read what a destination prefix holds, which exports a run covers, a CDC export's tables, a URL's userinfo, the destination credential, redaction, object-store retry, a numeric knob, keyset key types, who may still be writing, or how a run opens and closes | `docs/seams.yaml`: each entry's owner is the seam, its bypass shapes are what is refused; `tests/offline/seam_bypass_guard.rs` grades it | any bypass shape a registry entry lists, outside its owner file and its dated exceptions | none (the registry names its seams) |
+| hold a credential | `src/secret.rs`: `Secret`, `Secret::expose` | a `String` credential field; a credential formatted into an error, log or state | ADR-0040 I1 |
+| classify a source type and its delivery | `src/types/kind.rs`: `CommonKind`; `src/types/mapping.rs`: `TypeMapping`; `src/types/delivery.rs`: `Delivery`, `TextForm`; `src/types/policy.rs`: `TypePolicy`, `plan_columns` | an engine-local table for a type every engine reads alike; `_ =>` that answers NULL; a lossy mapping with no refusal | ADR-0038 |
+| decide whether a `columns:` override may retype a column, and its refusal and remedy | `src/types/override_table.rs`: `override_is_read`, `resolve_column`, `refusal_message`, `text_remedy` | a compatibility check in check, plan or a converter; a remedy sentence written at the call site | ADR-0040 D1 |
+| list or grade the type pairs an engine carries | `docs/type-capability-matrix.yaml` with `tests/offline/type_capability_matrix_guard.rs` | a hand type list or a per-engine type table in a test | ADR-0038 |
+| classify an error: its code, exit class or retry | `src/error.rs`: `Code`, `CodedError`, `coded`, `codes`, `ExitClass`, `classify_exit`; `src/error/retry.rs`: `RetryClass`, `classify_error` | matching message text; `process::exit(n)`; a retry predicate of its own; an uncoded `bail!` for a refusal | ADR-0040 I4 |
+| add or drive a warehouse load target | `src/load/mod.rs`: `TargetLoader`, `run_load` | a target-specific driver loop | ADR-0035 |
+| generate crash, resume or chunked cells over engine, runner, phase | `tests/live/resilience_batch_crash.rs`: `runner_cells`, `phase_cells`; `tests/common/cells.rs`: `state_cells` | one test body per engine, runner or phase; a hand list of engines or phases | ADR-0042 D8 |
+| grade a crash boundary on a stand and its destination without a parquet reader, DuckDB or the rig in the body | `tests/scenarios/src/lib.rs`: `Stand`, `Destination`, `grade`, `guarantees`, `Guarantee` | a boundary body that reads a file, runs a process or opens the state itself; a guarantee list kept beside a ledger | ADR-0043 (what stays) |
+| ask whether an engine can run an export mode, and the refusal text | `src/config/source.rs`: `SourceType::supports_mode`, `SourceType::mode_refusal`, `SourceType::mode_label_refusal` | a `match` on engine and mode at the call site; a refusal sentence spelled at a second site | ADR-0042 (amendment item 3) |
+| grade a cell under both state backends | `tests/common/state_db.rs`: `StateDb`, `StateBackend`, `StateAt` | a test that opens the state file or a state DSN itself | ADR-0042 D8 |
+| run the built binary in a live test and read the output back | `tests/common/rig/mod.rs`: `Rig` | a hand YAML template; a `Command::new(RIVET_BIN)` site | none (the rig is the conformance gate's capture marker) |
+| grade what a run that did not exit 0 may leave | `tests/common/refusal.rs`: `Leftover`; `tests/common/rig/verify.rs`: `a_failed_run_may_leave`; `tests/common/verify.rs`: `settle` | a hand check that the prefix or the state is empty after a failure | ADR-0040 I5 |
+| name a stand container, host port or DSN in a test | `tests/common/registry.rs`: `stand_container`, `stand_host_port`, `stand_url`; compose is read only by `tests/common/stand.rs`: `stand`, `read_services`, `compose_files`; the census is `tests/offline/stand_census_ratchet.rs` | a port, container name or DSN literal in a test, dev tool or workflow; a second compose parser | ADR-0043 H0 |
+| record debt that may only shrink | `tests/offline/site_ledger.rs`: `hold`; lists in `tests/offline/ledgers/` | a count pin raised in place; a list with no shrink check | ADR-0042 D9 |
+| grade an invariant on every engine | `dev/release_oracle/properties.py`: `PROPERTIES`; a matrix is the property_<name> file for a registered name | a matrix named by number; an invariant check outside a property file | ADR-0040 D1 |
+| accept a gate red | `dev/release_oracle/known_red.py`: `KNOWN_RED` | a skip, an `#[ignore]` or a text-matched pass; an entry with no dated reason | none (a dated ledger entry) |
 
 ## Enforcement
 

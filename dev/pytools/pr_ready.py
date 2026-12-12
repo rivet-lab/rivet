@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import unicodedata
 from pathlib import Path
 from unittest import mock
 
@@ -81,6 +82,12 @@ FIGURE = re.compile(r"(\d+)\s*(?:->|\u2192)\s*(\d+)|(?<![\w.])\+(\d+)\b")
 DECLARED = re.compile(r"[\s:=|]*(?:" + FIGURE.pattern + ")")
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 ANSWERED = re.compile(r"\bI([1-5])\b(.*)")
+ADR_STEP = re.compile(r"(?<![a-z0-9])adr[\s_-]*0*(42|43)(?!\d)")
+SEAM_MAP_HEADING = re.compile(r"^## Seam map\s*$", re.M)
+SEAM_MAP_UNCHANGED = re.compile(r"^Seam map: unchanged \((?P<why>[^)]+)\)\s*$", re.M)
+SEAM_MAP_DOC = "docs/dev/design-rules.md"
+SEAM_MAP_MIN_WORDS = 3
+FENCE = re.compile(r"^[ \t]*(?P<mark>`{3,}|~{3,}).*?(?:^[ \t]*(?P=mark)[`~]*[ \t]*$|\Z)", re.M | re.S)
 SEAMS = (
     ("src/cli/", "a command"),
     ("src/config/", "a config field"),
@@ -622,6 +629,67 @@ def invariants_verdict(changed: list[str], body: str | None, root: Path = ROOT) 
     return "PASS", f"{where}; I1-I5 answered"
 
 
+def seam_map_text(doc: str) -> str:
+    """The Seam map section of the design rules: from its heading to the next `## ` heading (empty when absent)."""
+    m = SEAM_MAP_HEADING.search(doc)
+    return doc[m.end():].split("\n## ", 1)[0] if m else ""
+
+
+def seam_map_rows(doc: str) -> tuple[tuple[str, ...], ...]:
+    """The table rows of the Seam map as cells with their whitespace collapsed, so a re-spaced row is the same row."""
+    rows = []
+    for line in seam_map_text(doc).splitlines():
+        if line.lstrip().startswith("|") and not re.fullmatch(r"[\s|:-]*", line):
+            rows.append(tuple(" ".join(c.split()) for c in line.strip().strip("|").split("|")))
+    return tuple(rows)
+
+
+def seam_map_paths(*docs: str) -> tuple[set[str], tuple[str, ...]]:
+    """(files, directories) the map's rows name: each backticked path itself, and the directory of a mapped source file."""
+    files: set[str] = set()
+    for doc in docs:
+        for row in seam_map_rows(doc):
+            for token in re.findall(r"`([^`]+)`", row[1] if len(row) > 1 else ""):
+                if "/" in token or re.search(r"\.\w+$", token):
+                    files.add(token)
+    dirs = {p.rsplit("/", 1)[0] + "/" for p in files if "/" in p and p.endswith((".rs", ".py"))}
+    return files, tuple(sorted(dirs))
+
+
+def adr_step(title: str) -> str | None:
+    """`ADR-0042` or `ADR-0043` when the title names that ADR in any spelling (dash kinds, case, padding, space or underscore), else None."""
+    flat = "".join("-" if unicodedata.category(c) == "Pd" else c for c in unicodedata.normalize("NFKC", title)).casefold()
+    m = ADR_STEP.search(flat)
+    return f"ADR-00{m.group(1)}" if m else None
+
+
+def seam_map_declarations(body: str) -> list[str]:
+    """The reasons of every `Seam map: unchanged (<reason>)` line outside HTML comments and code fences."""
+    text = FENCE.sub("", HTML_COMMENT.sub("", body))
+    return [m.group("why") for m in SEAM_MAP_UNCHANGED.finditer(text)]
+
+
+def seam_map_verdict(changed: list[str], title: str, base_doc: str, head_doc: str, body: str | None) -> tuple[str, str]:
+    """(verdict, line): a PR titled for an ADR-0042 or ADR-0043 step that changes a path the Seam map names or sits beside changes the map, or says `Seam map: unchanged (<reason>)`."""
+    step = adr_step(title)
+    if not step:
+        return "N/A", "the title names no ADR-0042 or ADR-0043 step"
+    files, dirs = seam_map_paths(base_doc, head_doc)
+    code = [c for c in changed if c in files or c.startswith(dirs)]
+    if not code:
+        return "N/A", f"{step} step with no change to a path the Seam map names or sits beside"
+    where = f"{step} step changed {len(code)} file(s) the Seam map names or sits beside"
+    if seam_map_rows(base_doc) != seam_map_rows(head_doc):
+        return "PASS", f"{where}; the Seam map rows of {SEAM_MAP_DOC} changed"
+    remedy = f"change a row of the `## Seam map` section of {SEAM_MAP_DOC} (a step that adds a seam adds its row), or write `Seam map: unchanged (<reason>)` in the PR body"
+    if body is None:
+        return "DECLARE", f"{where}: {remedy}"
+    why = [w for w in seam_map_declarations(body) if len({x.casefold() for x in re.findall(r"\w+", w)}) >= SEAM_MAP_MIN_WORDS]
+    if why:
+        return "PASS", f"{where}; the PR body declares `Seam map: unchanged ({why[0]})`"
+    return "FAIL", f"{where}: the Seam map rows did not change and the body has no `Seam map: unchanged (<reason of at least {SEAM_MAP_MIN_WORDS} distinct words>)` line outside a code fence: {remedy}"
+
+
 # ── CHANGELOG ───────────────────────────────────────────────────────────────
 
 
@@ -659,8 +727,8 @@ def review_row(expiry: bool) -> tuple[str, str, str]:
     return "review dates", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or counted
 
 
-def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, str, str]]:
-    """(check, verdict, line) for every rule graded off git alone; `expiry` also fails a review date that has passed."""
+def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = None) -> list[tuple[str, str, str]]:
+    """(check, verdict, line) for every rule graded off git alone; `expiry` also fails a review date that has passed; `title` is the PR title, else the branch's commit subjects."""
     mb = git("merge-base", base, "HEAD").strip()
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
@@ -691,6 +759,9 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
     rows.append(("invariants declared", *invariants_verdict(changed, body)))
+    names = title if title is not None else git("log", "--no-merges", "--format=%s", f"{mb}..HEAD")
+    base_doc = git("show", f"{mb}:{SEAM_MAP_DOC}", check=False)
+    rows.append(("seam map declared", *seam_map_verdict(changed, names, base_doc, git("show", f"HEAD:{SEAM_MAP_DOC}", check=False), body)))
     rows.append(("deleted tests re-seeded", *recall_owed_row(mb, expiry)))
     return rows
 
@@ -909,12 +980,14 @@ def run_local(args: argparse.Namespace) -> int:
 
 def run_ci(args: argparse.Namespace) -> int:
     """The PR-rules CI job: every branch rule, graded against the PR's own title and body."""
+    title = None
     if args.body:
         body = Path(args.body).read_text()
     else:
         pr = json.loads(Path(args.event).read_text())["pull_request"]
-        body = f"{pr.get('title') or ''}\n\n{pr.get('body') or ''}"
-    rows = branch_rows(args.base, body, expiry=False)
+        title = pr.get("title") or ""
+        body = f"{title}\n\n{pr.get('body') or ''}"
+    rows = branch_rows(args.base, body, expiry=False, title=title)
     print_rows(f"PR rules (base {args.base})", rows)
     return 1 if any(v in ("FAIL", "DECLARE") for _, v, _ in rows) else 0
 
@@ -1507,7 +1580,7 @@ def self_test() -> int:
     stubs = dict(
         offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
-        branch_rows=lambda base, body, expiry: graded.append(expiry) or [],
+        branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )
     with mock.patch.multiple(me, **stubs), tempfile.NamedTemporaryFile("w", suffix=".md") as body:
         run_local(argparse.Namespace(body=None, fast=True, base="origin/main", jobs=1))
@@ -1538,6 +1611,37 @@ def self_test() -> int:
     assert changelog_verdict(["src/a.rs"], log, log, None)[0] == "DECLARE"
     assert changelog_verdict(["src/a.rs", "changelog.d/fix-a.md"], log, log, "## Why\n")[0] == "PASS"
     assert changelog_verdict(["src/a.rs", "changelog.d/README.md"], log, log, "## Why\n")[0] == "FAIL", "the README is not a fragment"
+    head = "| I need to ... | The seam | Do not write instead | ADR |\n|---|---|---|---|\n"
+    row = "| a concern | `src/sql/dialect.rs`: `SqlEngine`; `tests/live/x.rs`; `docs/seams.yaml` | a copy | ADR-0042 |\n"
+    docs = f"# D\n\n## Seam map\n{head}{row}\n## Enforcement\nx\n"
+    more = docs.replace(row, row + "| b concern | `src/engine.rs`: `SourceType` | a copy | ADR-0042 |\n")
+    step, code = "harness: one dialect (ADR-0042 D5)", ["src/sql/dialect.rs", "tests/a.rs"]
+    assert seam_map_verdict(code, "fix: a bug", docs, docs, "")[0] == "N/A", "a title with no ADR step is not graded"
+    assert seam_map_verdict(code, "ADR-00420 x", docs, docs, "")[0] == "N/A", "the marker is a whole token"
+    assert seam_map_verdict(code, "ADR-0044 x", docs, docs, "")[0] == "N/A", "another ADR is not a step of these two"
+    for spelled in ("ADR-42 x", "adr-0042 x", "ADR 0042 x", "ADR_0042 x", "ADR\u20110042 x", "ADR\u20130043 x", "(ADR-0043 H1)"):
+        assert adr_step(spelled), f"{spelled!r} names an ADR step"
+        assert seam_map_verdict(code, spelled, docs, docs, "")[0] == "FAIL", f"{spelled!r} must be graded"
+    assert adr_step("ADR-420 x") is None and adr_step("MADR-0042") is None, "a longer number or a longer word is not the marker"
+    assert seam_map_verdict(["docs/a.md", "tests/a.rs"], step, docs, docs, "")[0] == "N/A", "a path the map neither names nor sits beside is not graded"
+    for graded in ("tests/live/other.rs", "docs/seams.yaml", "src/sql/other.rs"):
+        assert seam_map_verdict([graded], step, docs, docs, "")[0] == "FAIL", f"{graded} is a path the map names or sits beside"
+    assert seam_map_verdict(["src/pipeline/job.rs"], step, more, more, "")[0] == "FAIL", "a map that names a file of src/ grades all of src/"
+    assert seam_map_verdict(code, step, docs, docs, "## Why\n")[0] == "FAIL", "an ADR step on mapped paths that leaves the map and says nothing must fail"
+    assert seam_map_verdict(code, step, docs, docs, None)[0] == "DECLARE", "make pr-ready without --body asks"
+    assert seam_map_verdict(code, step, docs, more, "")[0] == "PASS", "a changed map row passes"
+    assert seam_map_verdict(code, step, docs, docs.replace("x\n", "y\n"), "")[0] == "FAIL", "a change outside the map section is not a map change"
+    spaced = docs.replace("| a concern |", "|  a   concern  |").replace("`SqlEngine`; ", "`SqlEngine`;   ")
+    assert seam_map_verdict(code, step, docs, spaced, "")[0] == "FAIL", "a whitespace-only edit of a row is not a map change"
+    assert seam_map_verdict(code, step, docs, docs.replace("a copy", "a second copy"), "")[0] == "PASS", "a changed cell is a map change"
+    assert seam_map_verdict(code, step, docs, docs, "Seam map: unchanged (the dialect row already names it)")[0] == "PASS"
+    assert seam_map_verdict(code, step, docs, docs, "Seam map: unchanged (none)")[0] == "FAIL", "a reason of fewer than three words is silence"
+    assert seam_map_verdict(code, step, docs, docs, "Seam map: unchanged (none none none)")[0] == "FAIL", "a repeated word is one word"
+    assert seam_map_verdict(code, step, docs, docs, "<!-- Seam map: unchanged (the template line) -->")[0] == "FAIL", "the template comment is not a declaration"
+    fenced = "```\nSeam map: unchanged (inside a code fence here)\n```\n"
+    assert seam_map_verdict(code, step, docs, docs, fenced)[0] == "FAIL", "a line inside a fence is an example, not a declaration"
+    assert seam_map_verdict(code, step, docs, docs, "~~~\nSeam map: unchanged (inside a code fence here)\n")[0] == "FAIL", "an unclosed fence runs to the end"
+    assert seam_map_verdict(code, step, docs, docs, fenced + "Seam map: unchanged (a real reason here)\n")[0] == "PASS", "a declaration after a fence counts"
 
     with tempfile.TemporaryDirectory() as t:
         m = Path(t) / "mutants.out"
