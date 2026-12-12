@@ -239,6 +239,7 @@ impl Family {
                 Shape::Incremental,
                 Shape::TimeWindow,
                 Shape::Range,
+                Shape::Keyset,
                 Shape::MongoFull,
             ],
             Family::Single => &[

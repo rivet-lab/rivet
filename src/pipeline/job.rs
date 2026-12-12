@@ -1354,8 +1354,8 @@ fn run_batch_runner(
     (config_path, chunk_source): (&str, chunked::ChunkSource),
     meta: &mut MetaConn<'_>,
 ) -> Result<()> {
-    match BatchRunner::of(&plan.strategy) {
-        Some(BatchRunner::ChunkedParallelCheckpoint) => run_chunked_parallel_checkpoint(
+    match BatchRunner::of(plan) {
+        BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
             config_path,
             state,
             plan,
@@ -1364,15 +1364,17 @@ fn run_batch_runner(
             meta,
             progress,
         ),
-        Some(BatchRunner::ChunkedParallel) => {
+        BatchRunner::ChunkedParallel => {
             chunked::run_chunked_parallel(state, plan, summary, chunk_source, meta)
         }
-        Some(
-            BatchRunner::Single
-            | BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedSequentialCheckpoint,
-        )
-        | None => run_with_reconnect(state, progress, plan, summary, config_path, chunk_source),
+        BatchRunner::Single
+        | BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::KeysetSequential
+        | BatchRunner::KeysetParallel
+        | BatchRunner::MongoParallel => {
+            run_with_reconnect(state, progress, plan, summary, config_path, chunk_source)
+        }
     }
 }
 

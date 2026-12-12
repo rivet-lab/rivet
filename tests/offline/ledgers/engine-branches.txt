@@ -119,7 +119,6 @@ src/pipeline/planning.rs::mssql_cdc_baseline_parent: compare SourceType::Mssql	2
 src/pipeline/planning.rs::refuse_mssql_datetime_text_declared: arg SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/planning.rs::refuse_text_the_stream_renders_otherwise: arg SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/planning.rs::refuse_text_the_stream_renders_otherwise: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/single.rs::run_export: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/sink/cursor.rs::bc_year_text: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/sink/cursor.rs::bc_year_text: arm SourceType::Postgres #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/sink/cursor.rs::bc_year_text: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
