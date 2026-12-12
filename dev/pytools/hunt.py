@@ -60,7 +60,7 @@ LENSES: dict[str, tuple[str, tuple[str, ...]]] = {
     "duplicates": ("duplicates: the same decision derived in N places (engine copies, repeated classification, parallel match arms) that can drift apart",
                    ("source engine copies (match arms)", "warehouse targets (match arms)", "object-store destinations (match arms)", "state backends (match arms)", "typed error classification",
                     "error text matching", "catalog order seam", "credential mask sites")),
-    "engine-drift": ("engine drift: rows of the seam map where a concept present on some engines is missing on another engine",
+    "engine-drift": ("engine drift: rows of the seam-sites list where a concept present on some engines is missing on another engine",
                      ("source engine copies (files)", "source engine copies (match arms)", "warehouse targets (files)", "warehouse targets (match arms)", "object-store destinations (files)",
                       "object-store destinations (match arms)", "state backends (functions)", "state backends (match arms)")),
 }
@@ -992,7 +992,7 @@ class Hunt:
         return [{"id": f"D{i}", **d} for i, d in enumerate(got, 1)]
 
     def entries(self) -> list[dict] | None:
-        """The seam map, once the map step has written it."""
+        """The seam-sites list, once the map step has written it."""
         p = self.path("map", "seams.json")
         return load_map(p) if p.is_file() else None
 
@@ -1215,7 +1215,7 @@ class Hunt:
         return text2, (obj if not errs else None), errs
 
     def step_map(self) -> bool:
-        """Write the seam map of the worktree into OUT/map, once for every lens."""
+        """Write the seam-sites list of the worktree into OUT/map, once for every lens."""
         if self.path("map", "seams.json").is_file():
             return False
         self.ensure_worktree()
@@ -1230,7 +1230,7 @@ class Hunt:
         focus = [f"- {n}: {counts.get(n, 0)} sites" for n in x.seams]
         drift = drift_rows(entries, x.seams) if x.name == "engine-drift" else []
         return (f"Lens {x.name}: {x.text}\n\n" + WORKTREE_NOTE.format(wt=self.wt, out=out) + "\n\n" + ENGLISH + "\n\n"
-                f"The seam map of this tree is {self.path('map', 'seams.md')} (every site in seams.json beside it)."
+                f"The seam sites of this tree are {self.path('map', 'seams.md')} (every site in seams.json beside it)."
                 + (("\nFocus seams of this lens:\n" + "\n".join(focus)) if focus else "")
                 + (("\nRows with a missing engine:\n" + "\n".join(drift)) if drift else "")
                 + "\n\nRun the review through this ONE lens and reply with the report itself, in Markdown, one `## ` section per candidate. "
@@ -1774,7 +1774,7 @@ def self_test() -> int:
         mapped: list[tuple[Path, str | None]] = []
 
         def fake_map(root: Path, out_dir: Path, since: str | None, all_kinds: bool) -> list[dict]:
-            """The fixture seam map, restricted to the files changed since SINCE when given, written where hunt asks for it."""
+            """The fixture seam-sites list, restricted to the files changed since SINCE when given, written where hunt asks for it."""
             mapped.append((root, since))
             changed = set(subprocess.run([GIT, "diff", "--name-only", since, "--"], cwd=root, capture_output=True, text=True, check=True).stdout.split()) if since else None
             site = lambda p, n: {"path": p, "line": n, "kind": "prod", "text": "x", "changed": changed is not None and p in changed}

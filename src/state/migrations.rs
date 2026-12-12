@@ -1868,10 +1868,10 @@ mod tests {
     #[test]
     fn pg_v37_adds_the_applied_plan_to_run_status_on_a_v36_state_and_on_a_fresh_one() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         for (schema, from_v36) in [
@@ -1988,10 +1988,10 @@ mod tests {
     #[test]
     fn pg_v40_adds_the_lease_stop_mark_to_run_status_and_an_old_row_reads_unmarked() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         let schema = "rivet_v40_from_v39_test";
@@ -2289,10 +2289,10 @@ mod tests {
     #[test]
     fn pg_upgrade_from_v18_lands_keyset_range_as_bigint_and_keeps_data() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         client
@@ -2362,10 +2362,10 @@ mod tests {
     #[test]
     fn pg_v32_replays_over_a_load_spec_table_already_in_its_v32_shape() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         client
@@ -2728,7 +2728,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
         let _restore = Mode(dir.path().to_path_buf(), 0o755);
         if std::fs::write(dir.path().join("probe"), b"").is_ok() {
-            return crate::test_hook::skip_live("a read-only directory is writable for this user");
+            return crate::skip_log::skip_live("a read-only directory is writable for this user");
         }
 
         let e = migrate(&conn).unwrap_err();
@@ -2760,10 +2760,10 @@ mod tests {
     #[test]
     fn pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = connect_pg(&url).expect("connect pg state");
         let reset = "DROP SCHEMA IF EXISTS rivet_wayback_test CASCADE; \
@@ -2905,10 +2905,10 @@ mod tests {
     #[test]
     fn pg_a_copy_that_cannot_be_written_refuses_the_migration_and_leaves_the_state_as_it_was() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut admin = connect_pg(&url).expect("connect pg state");
         let superuser: bool = admin
@@ -2919,7 +2919,7 @@ mod tests {
             .unwrap()
             .get(0);
         if !superuser {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_TEST_STATE_URL is not a superuser: cannot create the test role",
             );
         }
@@ -3125,10 +3125,10 @@ mod tests {
     #[test]
     fn pg_a_state_behind_this_build_is_not_migrated_while_a_live_holder_keeps_a_lease_row() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let schema = format!("rivet_lease_mig_test_{}", std::process::id());
         let old = SCHEMA_VERSION - 1;
