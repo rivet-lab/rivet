@@ -517,3 +517,140 @@ pub(crate) mod scripted {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::scripted::ScriptedCatalog;
+    use super::*;
+    use crate::error::codes;
+
+    fn refusal() -> anyhow::Error {
+        anyhow::Error::new(crate::error::CodedError::new(
+            codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
+            "refused by the server".to_string(),
+        ))
+    }
+
+    fn plain_failure() -> anyhow::Error {
+        anyhow::anyhow!("connection reset")
+    }
+
+    #[test]
+    fn a_read_that_returned_is_known() {
+        let answer = CatalogAnswer::read(Ok(vec!["id".to_string()])).unwrap();
+        assert!(matches!(answer, CatalogAnswer::Known(v) if v == ["id"]));
+    }
+
+    #[test]
+    fn a_coded_refusal_is_the_refused_answer_and_keeps_its_code_and_text() {
+        let answer = CatalogAnswer::<u8>::read(Err(refusal())).unwrap();
+        let CatalogAnswer::Refused(e) = answer else {
+            panic!("a refusal is the Refused answer");
+        };
+        assert_eq!(
+            code_of(&e).map(|c| c.id),
+            Some(codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED.id)
+        );
+        assert!(format!("{e:#}").contains("refused by the server"));
+    }
+
+    #[test]
+    fn a_failure_that_is_not_a_refusal_stays_the_reads_error() {
+        let err = CatalogAnswer::<u8>::read(Err(plain_failure())).unwrap_err();
+        assert!(format!("{err:#}").contains("connection reset"));
+        let err = CatalogAnswer::<u8>::read_present(Err(plain_failure()), Unknown::NotInCatalog)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("connection reset"));
+    }
+
+    #[test]
+    fn a_failure_with_a_code_that_is_not_a_refusal_stays_the_reads_error() {
+        let coded = anyhow::Error::new(crate::error::CodedError::new(
+            codes::SOURCE_STATEMENT_TIMEOUT,
+            "too slow".to_string(),
+        ));
+        assert!(CatalogAnswer::<u8>::read(Err(coded)).is_err());
+    }
+
+    #[test]
+    fn a_present_value_is_known_and_an_absent_one_is_unknown_for_its_reason() {
+        assert!(matches!(
+            CatalogAnswer::read_present(Ok(Some(1_u8)), Unknown::NotInCatalog).unwrap(),
+            CatalogAnswer::Known(1)
+        ));
+        assert!(matches!(
+            CatalogAnswer::<u8>::read_present(Ok(None), Unknown::NoSuchCatalog).unwrap(),
+            CatalogAnswer::Unknown(Unknown::NoSuchCatalog)
+        ));
+        assert!(matches!(
+            CatalogAnswer::<u8>::known_or(None, Unknown::NotInCatalog),
+            CatalogAnswer::Unknown(Unknown::NotInCatalog)
+        ));
+        assert!(matches!(
+            CatalogAnswer::<u8>::read_present(Err(refusal()), Unknown::NotInCatalog).unwrap(),
+            CatalogAnswer::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn settle_gives_the_value_none_or_the_refusal() {
+        assert_eq!(CatalogAnswer::Known(7_u8).settle().unwrap(), Some(7));
+        assert_eq!(
+            CatalogAnswer::<u8>::Unknown(Unknown::NotInCatalog)
+                .settle()
+                .unwrap(),
+            None
+        );
+        let err = CatalogAnswer::<u8>::Refused(refusal())
+            .settle()
+            .unwrap_err();
+        assert!(code_of(&err).is_some());
+    }
+
+    #[test]
+    fn settle_or_default_gives_the_default_for_an_unknown_answer_and_the_value_for_a_known_one() {
+        assert_eq!(
+            CatalogAnswer::<Vec<u8>>::Unknown(Unknown::NoSuchCatalog)
+                .settle_or_default()
+                .unwrap(),
+            Vec::<u8>::new()
+        );
+        assert_eq!(
+            CatalogAnswer::Known(vec![1_u8])
+                .settle_or_default()
+                .unwrap(),
+            vec![1]
+        );
+        assert!(
+            CatalogAnswer::<Vec<u8>>::Refused(refusal())
+                .settle_or_default()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn every_unknown_reason_has_its_own_words() {
+        assert_ne!(
+            Unknown::NotInCatalog.as_str(),
+            Unknown::NoSuchCatalog.as_str()
+        );
+    }
+
+    #[test]
+    fn the_primary_key_judge_gives_the_key_and_none_for_everything_else() {
+        let mut keyed = ScriptedCatalog::default()
+            .key_with(|_| Ok(CatalogAnswer::Known(vec!["id".to_string()])));
+        assert_eq!(
+            primary_key_of(&mut keyed, "e", "t"),
+            Some(vec!["id".to_string()])
+        );
+        let mut unknown = ScriptedCatalog::default()
+            .key_with(|_| Ok(CatalogAnswer::Unknown(Unknown::NotInCatalog)));
+        assert_eq!(primary_key_of(&mut unknown, "e", "t"), None);
+        let mut refused =
+            ScriptedCatalog::default().key_with(|_| Ok(CatalogAnswer::Refused(refusal())));
+        assert_eq!(primary_key_of(&mut refused, "e", "t"), None);
+        let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
+        assert_eq!(primary_key_of(&mut failing, "e", "t"), None);
+    }
+}

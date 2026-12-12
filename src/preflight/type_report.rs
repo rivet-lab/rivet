@@ -504,27 +504,32 @@ pub fn capture_load_units(
     let stream = is_stream(export);
     units
         .into_iter()
-        .map(|unit| {
-            let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
-            let primary_key = match unit.relation.as_deref() {
-                Some(relation) => primary_key_of(src.catalog(), &export.name, relation),
-                None => None,
-            };
-            let finer_than_microsecond = finer_than_microsecond_of(
-                src.as_mut(),
-                unit.relation.as_deref(),
-                &unit.query,
-                &export.name,
-            );
-            Ok(CapturedUnit {
-                table: unit.table,
-                mappings,
-                primary_key,
-                finer_than_microsecond,
-            })
-        })
+        .map(|unit| captured_unit(src.as_mut(), stream, export, column_overrides, unit))
         .collect()
+}
+
+/// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
+fn captured_unit(
+    src: &mut dyn source::Source,
+    stream: bool,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    unit: ReportUnit,
+) -> Result<CapturedUnit> {
+    let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
+    let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+    let primary_key = match unit.relation.as_deref() {
+        Some(relation) => primary_key_of(src.catalog(), &export.name, relation),
+        None => None,
+    };
+    let finer_than_microsecond =
+        finer_than_microsecond_of(src, unit.relation.as_deref(), &unit.query, &export.name);
+    Ok(CapturedUnit {
+        table: unit.table,
+        mappings,
+        primary_key,
+        finer_than_microsecond,
+    })
 }
 
 /// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
@@ -996,6 +1001,37 @@ mod tests {
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
         let stream = super::probe_mappings(&mut unmapped(), true, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
+    }
+
+    /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
+    #[test]
+    fn the_load_capture_records_the_catalog_key_of_the_units_relation() {
+        use crate::source::catalog::CatalogAnswer;
+        use crate::types::ColumnOverrides;
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let capture = |relation: Option<&str>| {
+            let mut src = ScriptedSource::over(
+                ScriptedCatalog::default()
+                    .key_with(|table| Ok(CatalogAnswer::Known(vec![format!("{table}_id")]))),
+            )
+            .exports_nothing();
+            let unit = super::ReportUnit {
+                table: None,
+                query: "q".into(),
+                relation: relation.map(str::to_string),
+            };
+            super::captured_unit(
+                &mut src,
+                false,
+                &config.exports[0],
+                &ColumnOverrides::new(),
+                unit,
+            )
+            .unwrap()
+            .primary_key
+        };
+        assert_eq!(capture(Some("T")), Some(vec!["T_id".to_string()]));
+        assert_eq!(capture(None), None);
     }
 
     /// A CDC unit asks the source whether its change stream captures the table; a batch unit never does.
