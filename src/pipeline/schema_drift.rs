@@ -796,4 +796,29 @@ mod tests {
             .expect("a run with no rows is not schema drift and must not abort");
         assert_eq!(s.schema_changed, Some(false));
     }
+
+    /// The chunked gate reads the catalog's mappings and refuses a retyped column under `fail`; a stored baseline equal to the read passes.
+    #[test]
+    fn the_chunked_gate_judges_the_catalog_mappings_against_the_stored_baseline() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.schema_drift_policy = SchemaDriftPolicy::Fail;
+        let st = StateStore::open_in_memory().unwrap();
+        st.store_schema("orders", &[col("id", "Int64")]).unwrap();
+
+        let retyped = vec![mapping("id", "text", crate::types::RivetType::String)];
+        let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(retyped));
+        let mut s = summary();
+        let err = check_from_type_mappings(&mut src, &st, &plan, &mut s)
+            .expect_err("a column retyped since the baseline aborts under fail");
+        assert!(err.downcast_ref::<SchemaDriftError>().is_some(), "{err:#}");
+        assert_eq!(src.catalog.seen_queries, vec![plan.base_query.clone()]);
+
+        let same = vec![mapping("id", "bigint", crate::types::RivetType::Int64)];
+        let mut src = ScriptedSource::over(ScriptedCatalog::default().mapping(same));
+        let mut s = summary();
+        check_from_type_mappings(&mut src, &st, &plan, &mut s)
+            .expect("the baseline's own columns are not drift");
+        assert_eq!(s.schema_changed, Some(false));
+    }
 }
