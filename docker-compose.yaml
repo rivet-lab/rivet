@@ -1,3 +1,6 @@
+x-stand:
+  project: rivet
+
 x-images:
   postgres12: &img-postgres12 postgres:12.22@sha256:2f2a8c2a7d10862e7fba2602e304523554f9df8244c632dafe2628ccb398fb5c
   postgres13: &img-postgres13 postgres:13.23@sha256:4689940c683801b4ab839ab3b0a0a3555a5fe425371422310944e89eca7d8068
@@ -50,6 +53,11 @@ x-proxysql-healthcheck: &proxysql-healthcheck
 services:
   postgres:
     image: *img-postgres16
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "postgres"
+      io.rivet.stand.dsn: "postgresql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.live.Postgres: "5432"
     environment:
       POSTGRES_USER: rivet
       POSTGRES_PASSWORD: rivet
@@ -162,6 +170,11 @@ services:
 
   mysql:
     image: *img-mysql80
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.live.Mysql: "3306"
     # `mysql_native_password` is required so the `pool` profile's ProxySQL
     # service can authenticate to MySQL as `rivet`. ProxySQL 2.5 talks to
     # backend MySQL over plain TCP, where MySQL 8's default
@@ -193,6 +206,11 @@ services:
   # (`make seed-mssql` / the live-test harness pipes it through sqlcmd).
   mssql:
     image: *img-mssql2022
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mssql"
+      io.rivet.stand.dsn: "sqlserver://sa:Rivet_Passw0rd!@{addr}/rivet"
+      io.rivet.stand.live.Mssql: "1433"
     <<: *mssql-limits
     environment:
       <<: *mssql-env
@@ -218,6 +236,11 @@ services:
   # `make seed-oracle` (seeds/common/oracle.sql).
   oracle:
     image: *img-oracle-free
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "oracle"
+      io.rivet.stand.dsn: "oracle://rivet:rivet@{addr}/FREEPDB1"
+      io.rivet.stand.live.Oracle: "1521"
     environment:
       ORACLE_PASSWORD: rivet
       APP_USER: rivet
@@ -251,6 +274,10 @@ services:
   # with `docker compose --profile cdc up -d postgres-cdc mysql-cdc mssql-cdc`.
   postgres-cdc:
     image: *img-postgres-cdc
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "postgres"
+      io.rivet.stand.dsn: "postgresql://rivet:rivet@{addr}/rivet"
     profiles: ["cdc"]
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
     environment:
@@ -326,6 +353,10 @@ services:
 
   mysql-cdc:
     image: *img-mysql-cdc
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://rivet:rivet@{addr}/rivet"
     profiles: ["cdc"]
     # binlog is ON by default in MySQL 8 (ROW format); set a server id and grant
     # the REPLICATION privileges the binlog dump (`COM_BINLOG_DUMP`) needs.
@@ -358,6 +389,12 @@ services:
 
   mysql-reset:
     image: *img-mysql80
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://root:rivet@{addr}"
+      io.rivet.stand.gate: "mysql-reset"
+      io.rivet.stand.live.MysqlReset: "3306"
     profiles: ["cdc"]
     command:
       - "--default-authentication-plugin=mysql_native_password"
@@ -382,6 +419,10 @@ services:
 
   mssql-cdc:
     image: *img-mssql2022
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "mssql"
+      io.rivet.stand.dsn: "sqlserver://sa:Rivet_Passw0rd!@{addr}/rivet"
     profiles: ["cdc"]
     <<: *mssql-limits
     environment:
@@ -456,6 +497,13 @@ services:
   # more thing moving the log.
   mssql-governor:
     image: *img-mssql2022
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mssql"
+      io.rivet.stand.dsn: "sqlserver://sa:Rivet_Passw0rd!@{addr}/rivet"
+      io.rivet.stand.gate: "governor"
+      io.rivet.stand.seed_sql: "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+      io.rivet.stand.live.MssqlGovernor: "1433"
     profiles: ["governor"]
     <<: *mssql-limits
     environment:
@@ -593,6 +641,13 @@ services:
 
   minio:
     image: *img-minio
+    labels:
+      io.rivet.stand.role: "store"
+      io.rivet.stand.destination: "s3"
+      io.rivet.stand.port: "9000"
+      io.rivet.stand.dsn: "http://{addr}"
+      io.rivet.stand.gate: "minio"
+      io.rivet.stand.live.Minio: "9000"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
@@ -604,6 +659,12 @@ services:
   # GCS JSON API emulator (OpenDAL uses /storage/v1/... under this base URL).
   fake-gcs:
     image: *img-fake-gcs
+    labels:
+      io.rivet.stand.role: "store"
+      io.rivet.stand.destination: "gcs"
+      io.rivet.stand.dsn: "http://{addr}"
+      io.rivet.stand.gate: "fake-gcs"
+      io.rivet.stand.live.FakeGcs: "4443"
     ports:
       - "127.0.0.1:4443:4443"
     command:
@@ -620,6 +681,12 @@ services:
   # tolerant of the OpenDAL/azure REST version rivet sends.
   azurite:
     image: *img-azurite
+    labels:
+      io.rivet.stand.role: "store"
+      io.rivet.stand.destination: "azure"
+      io.rivet.stand.dsn: "http://{addr}"
+      io.rivet.stand.gate: "azurite"
+      io.rivet.stand.live.Azurite: "10000"
     command:
       - "azurite-blob"
       - "--blobHost"
@@ -678,6 +745,13 @@ services:
   # Opt in: docker compose --profile pool up -d pgbouncer
   pgbouncer:
     image: *img-pgbouncer
+    labels:
+      io.rivet.stand.role: "pooler"
+      io.rivet.stand.engine: "postgres"
+      io.rivet.stand.port: "6432"
+      io.rivet.stand.dsn: "postgresql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.gate: "pgbouncer"
+      io.rivet.stand.live.PgBouncer: "6432"
     profiles: ["pool"]
     environment:
       DATABASE_URL: "postgres://rivet:rivet@postgres:5432/rivet"
@@ -737,6 +811,13 @@ services:
   # default profile, started by `docker compose up -d mysql`).
   proxysql:
     image: *img-proxysql
+    labels:
+      io.rivet.stand.role: "pooler"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.port: "6033"
+      io.rivet.stand.dsn: "mysql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.gate: "proxysql"
+      io.rivet.stand.live.ProxySql: "6033"
     profiles: ["pool"]
     ports:
       # 6033: client-facing MySQL protocol port; 6032: ProxySQL admin SQL.
@@ -757,6 +838,12 @@ services:
   # TIMESTAMP landed 3 h off as UTC. Opt in: `docker compose --profile tz up -d proxysql-tz`.
   mysql-tz:
     image: *img-mysql80
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.gate: "mysql-tz"
+      io.rivet.stand.live.MysqlTz: "3306"
     profiles: ["tz"]
     command:
       - "--default-authentication-plugin=mysql_native_password"
@@ -776,6 +863,12 @@ services:
 
   proxysql-tz:
     image: *img-proxysql
+    labels:
+      io.rivet.stand.role: "pooler"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.gate: "proxysql-tz"
+      io.rivet.stand.live.ProxySqlTz: "6033"
     profiles: ["tz"]
     ports:
       - "127.0.0.1:6097:6033"
@@ -788,6 +881,13 @@ services:
 
   toxiproxy:
     image: *img-toxiproxy
+    labels:
+      io.rivet.stand.role: "proxy"
+      io.rivet.stand.port: "8474"
+      io.rivet.stand.live.Toxiproxy: "8474"
+      io.rivet.stand.live.PostgresToxi: "15432"
+      io.rivet.stand.live.PostgresStateToxi: "15433"
+      io.rivet.stand.live.MysqlToxi: "13306"
     ports:
       - "127.0.0.1:8474:8474"   # HTTP API
       - "127.0.0.1:15432:15432"  # proxied Postgres
@@ -816,6 +916,9 @@ services:
   # container at the same path under `/work`.
   duckdb:
     image: *img-python-duckdb
+    labels:
+      io.rivet.stand.role: "validator"
+      io.rivet.stand.live.DuckDb: "health"
     # Holds a `duckdb` Python install — talked to via `docker exec rivet-duckdb
     # python -c "..."`. No port is published; tests reach it through `docker
     # exec`, not over TCP.
@@ -853,6 +956,13 @@ services:
 
   clickhouse:
     image: *img-clickhouse
+    labels:
+      io.rivet.stand.role: "warehouse"
+      io.rivet.stand.warehouse: "clickhouse"
+      io.rivet.stand.port: "8123"
+      io.rivet.stand.dsn: "http://{addr}"
+      io.rivet.stand.gate: "clickhouse"
+      io.rivet.stand.live.ClickHouse: "8123"
     container_name: rivet-clickhouse
     # `ulimits` are required by the official image at runtime.
     ulimits:
@@ -890,6 +1000,12 @@ services:
 
   clickhouse-tz:
     image: *img-clickhouse-tz
+    labels:
+      io.rivet.stand.role: "warehouse"
+      io.rivet.stand.warehouse: "clickhouse"
+      io.rivet.stand.dsn: "http://{addr}"
+      io.rivet.stand.gate: "tz"
+      io.rivet.stand.live.ClickHouseTz: "8123"
     profiles: ["tz"]
     ulimits:
       nofile:
@@ -916,6 +1032,11 @@ services:
   # batch read path; change-stream CDC needs the replica set below.
   mongo:
     image: *img-mongo
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mongo"
+      io.rivet.stand.dsn: "mongodb://{addr}"
+      io.rivet.stand.live.Mongo: "27017"
     ports:
       - "127.0.0.1:27017:27017"
     healthcheck:
@@ -931,6 +1052,14 @@ services:
   # host, which a port-mapped host client can't re-resolve.
   mongo-rs:
     image: *img-mongo
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "mongo"
+      io.rivet.stand.dsn: "mongodb://{addr}/?directConnection=true"
+      io.rivet.stand.port_env: "RIVET_TEST_MONGO_RS_PORT"
+      io.rivet.stand.gate: "mongo-rs"
+      io.rivet.stand.stacks: "lean,full,mongo"
+      io.rivet.stand.live.MongoRs: "27017"
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "127.0.0.1:${MONGO_RS_HOST_PORT:-27018}:27017"
@@ -984,6 +1113,13 @@ services:
   # to absent rather than fail the export.
   mongo-auth:
     image: *img-mongo
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mongo"
+      io.rivet.stand.dsn: "mongodb://root:rootpass@{addr}/?authSource=admin"
+      io.rivet.stand.gate: "mongo-auth"
+      io.rivet.stand.stacks: "lean,full,mongo"
+      io.rivet.stand.live.MongoAuth: "27017"
     ports:
       - "127.0.0.1:27020:27017"
     environment:
@@ -1000,6 +1136,13 @@ services:
   # Auth-enabled single-node replica set (keyFile) for `columns_from: grants` change streams.
   mongo-auth-rs:
     image: *img-mongo
+    labels:
+      io.rivet.stand.role: "cdc"
+      io.rivet.stand.engine: "mongo"
+      io.rivet.stand.dsn: "mongodb://root:rootpass@{addr}/?authSource=admin&directConnection=true"
+      io.rivet.stand.gate: "mongo-auth-rs"
+      io.rivet.stand.stacks: "lean,full,mongo"
+      io.rivet.stand.live.MongoAuthRs: "27017"
     entrypoint: ["bash", "-c", "openssl rand -base64 756 > /tmp/kf && chmod 400 /tmp/kf && chown mongodb:mongodb /tmp/kf && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/kf --bind_ip_all"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: root
@@ -1052,6 +1195,14 @@ services:
 
   mongos:
     image: *img-mongo
+    labels:
+      io.rivet.stand.role: "shard-router"
+      io.rivet.stand.engine: "mongo"
+      io.rivet.stand.dsn: "mongodb://{addr}/?directConnection=true"
+      io.rivet.stand.port_env: "RIVET_TEST_MONGO_SHARD_PORT"
+      io.rivet.stand.gate: "shard"
+      io.rivet.stand.stacks: "lean,full"
+      io.rivet.stand.live.MongoShard: "27017"
     profiles: ["shard"]
     command: ["mongos", "--configdb", "shardcfg/mongo-shard-cfg:27017", "--bind_ip_all"]
     ports:
@@ -1096,6 +1247,11 @@ services:
   mysql-stmt-84-lctn1:
     <<: *mysql-stmt
     image: *img-mysql84
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "mysql"
+      io.rivet.stand.dsn: "mysql://root@{addr}"
+      io.rivet.stand.gate: "mysql-stmt"
     command: ["--lower-case-table-names=1"]
     ports:
       - "127.0.0.1:3333:3306"

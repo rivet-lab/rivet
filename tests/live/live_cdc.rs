@@ -6,7 +6,7 @@ use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -38,7 +38,8 @@ fn rig_renders_the_exact_legacy_cdc_template() {
         .dest_path("/tmp/o".into())
         .yaml();
     let legacy = format!(
-        "source: {{ type: mysql, url: \"{MYSQL_CDC_URL}\" }}\nexports:\n  - name: t1\n    table: t1\n    mode: cdc\n    format: parquet\n    cdc: {{ until_current: true, checkpoint: \"/tmp/ck\", server_id: {} }}\n    destination: {{ type: local, path: \"/tmp/o\" }}\n",
+        "source: {{ type: mysql, url: \"{}\" }}\nexports:\n  - name: t1\n    table: t1\n    mode: cdc\n    format: parquet\n    cdc: {{ until_current: true, checkpoint: \"/tmp/ck\", server_id: {} }}\n    destination: {{ type: local, path: \"/tmp/o\" }}\n",
+        mysql_cdc_url(),
         server_id_for("t1"),
     );
     assert_eq!(
@@ -101,7 +102,7 @@ fn pg_full_rig(tbl: &str, url: &str, out: &std::path::Path) -> Rig {
 fn full_rig(tbl: &str, out: &std::path::Path, format: &'static str) -> Rig {
     Rig::mysql_batch(&format!("{tbl}_batch"))
         .query(&format!("SELECT * FROM {tbl}"))
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .with_format(format)
         .dest_path(out.to_path_buf())
 }
@@ -445,12 +446,12 @@ fn pg_cdc_resume_captures_only_new_changes() {
     let tbl = unique_name("rivet_cdc_pg");
     let slot = unique_name("rivet_regr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -485,7 +486,7 @@ fn pg_cdc_resume_captures_only_new_changes() {
 #[test]
 #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
 fn pg_cdc_steady_state_run_opens_at_most_two_source_connections() {
-    let (forward, via) = respelled_source(POSTGRES_CDC_URL);
+    let (forward, via) = respelled_source(postgres_cdc_url());
     let mut scn = CdcScenario::pg_with("conns_pg", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -500,7 +501,7 @@ fn pg_cdc_steady_state_run_opens_at_most_two_source_connections() {
 #[test]
 #[ignore = "live: requires docker compose mysql-cdc"]
 fn mysql_cdc_steady_state_run_opens_at_most_two_source_connections() {
-    let (forward, via) = respelled_source(MYSQL_CDC_URL);
+    let (forward, via) = respelled_source(mysql_cdc_url());
     let mut scn = CdcScenario::mysql_with("conns_my", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -516,7 +517,7 @@ fn mysql_cdc_steady_state_run_opens_at_most_two_source_connections() {
 #[ignore = "live: requires docker compose mssql-cdc"]
 fn mssql_cdc_steady_state_run_opens_at_most_two_source_connections() {
     let _serial = cross_process_serial("mssql_cdc");
-    let (forward, via) = respelled_source(MSSQL_CDC_URL);
+    let (forward, via) = respelled_source(mssql_cdc_url());
     let mut scn = CdcScenario::mssql_with("conns_ms", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| {
         r.source_url(&via)
     });
@@ -549,13 +550,13 @@ fn pg_cdc_intra_transaction_updates_get_distinct_seq() {
     let tbl = unique_name("rivet_cdc_pg_seq");
     let slot = unique_name("rivet_seq_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, counter BIGINT); \
          ALTER TABLE {tbl} REPLICA IDENTITY FULL; INSERT INTO {tbl} VALUES (1, 0)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -582,13 +583,13 @@ fn pg_cdc_sum_reconciles_across_intra_txn_updates() {
     let tbl = unique_name("rivet_cdc_pg_sum");
     let slot = unique_name("rivet_sum_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT NOT NULL); \
          ALTER TABLE {tbl} REPLICA IDENTITY FULL"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -714,7 +715,7 @@ fn cdc_csv_rendering_matches_batch_csv() {
 fn cdc_non_utc_server_timezone_matches_batch_and_utc_instant() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_tz_my");
-    let root_url = MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
     let mut admin = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     use mysql::prelude::Queryable as _;
     let old_tz: String = admin
@@ -850,7 +851,7 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
     let tbl = unique_name("cdc_toast_full");
     let slot = unique_name("rivet_toast_full_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, small TEXT, big TEXT); \
@@ -863,7 +864,7 @@ fn pg_cdc_unchanged_toast_recovers_from_replica_identity_full() {
         &[&slot],
     )
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
            (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
@@ -913,7 +914,7 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
     let tbl = unique_name("cdc_toast_default");
     let slot = unique_name("rivet_toast_default_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, small TEXT, big TEXT); \
@@ -925,7 +926,7 @@ fn pg_cdc_unchanged_toast_without_full_identity_fails_loud() {
         &[&slot],
     )
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.batch_execute(&format!(
         "INSERT INTO {tbl} (id, small, big) VALUES \
            (1, 'a', (SELECT string_agg(md5(g::text || random()::text), '') \
@@ -1148,14 +1149,14 @@ fn pg_cdc_update_and_delete_carry_full_types() {
     let tbl = unique_name("cdc_updel_pg");
     let slot = unique_name("rivet_updel_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (
            id BIGINT PRIMARY KEY, amount NUMERIC(18,2), ts TIMESTAMPTZ, u UUID,
            tags TEXT[], nums INTEGER[], iv INTERVAL, note TEXT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -1183,7 +1184,7 @@ fn pg_cdc_update_and_delete_carry_full_types() {
     std::fs::create_dir_all(&upd_out).unwrap();
     std::fs::create_dir_all(&batch_out).unwrap();
     run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &upd_out));
-    let batch_rig = pg_full_rig(&tbl, POSTGRES_CDC_URL, &batch_out);
+    let batch_rig = pg_full_rig(&tbl, postgres_cdc_url(), &batch_out);
     run_rivet_ok(&batch_rig.config_path());
     let upd = read_one_batch(&upd_out);
     assert_eq!(upd.num_rows(), 1, "exactly the update event");
@@ -1225,13 +1226,13 @@ fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
     let tbl = unique_name("cdc_hostile_pg");
     let slot = unique_name("rivet_hostile_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (
            id INT PRIMARY KEY, f8 FLOAT8, f4 REAL, n NUMERIC(18,2))"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -1251,7 +1252,7 @@ fn pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly() {
     std::fs::create_dir_all(&cdc_out).unwrap();
     std::fs::create_dir_all(&batch_out).unwrap();
     run_rivet_ok(&pg_cdc_config(&d, &tbl, &slot, &cdc_out));
-    let batch_rig = pg_full_rig(&tbl, POSTGRES_CDC_URL, &batch_out);
+    let batch_rig = pg_full_rig(&tbl, postgres_cdc_url(), &batch_out);
     run_rivet_ok(&batch_rig.config_path());
     assert_cdc_matches_batch(&cdc_out, &batch_out);
 
@@ -1660,13 +1661,13 @@ fn pg_initial_snapshot_vanished_slot_fails_loudly_not_recreates() {
     let tbl = unique_name("cdc_init_vslot");
     let slot = unique_name("rivet_initv_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1,10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -1709,12 +1710,12 @@ fn pg_slot_created_warning_remedy_recovers_the_row_written_while_the_slot_was_go
     let tbl = unique_name("cdc_slotgap");
     let slot = unique_name("rivet_slotgap");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot);
     rig.run_ok();
     c.batch_execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"))
@@ -1751,13 +1752,13 @@ fn pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_go
     let tbl = unique_name("cdc_slotref");
     let slot = unique_name("rivet_slotref");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1, 10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot).cdc_line("initial: snapshot");
     rig.run_ok();
     c.execute("SELECT pg_drop_replication_slot($1)", &[&slot])
@@ -1786,7 +1787,7 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
     let (ta, tb) = (unique_name("cdc_mrb_a"), unique_name("cdc_mrb_b"));
     let slot = unique_name("rivet_mrb_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
@@ -1795,8 +1796,8 @@ fn pg_multi_table_missing_slot_refusal_remedy_re_reads_every_table() {
         .unwrap();
     }
     let _guards = (
-        PgTable::adopt_on(POSTGRES_CDC_URL, ta.clone()),
-        PgTable::adopt_on(POSTGRES_CDC_URL, tb.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), ta.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), tb.clone()),
     );
     let mut rig = Rig::pg_cdc(&ta, &slot)
         .tables(&[&ta, &tb])
@@ -1832,12 +1833,12 @@ fn pg_truncate_refusal_remedy_leaves_no_removed_row_live_in_the_prefix() {
     let tbl = unique_name("cdc_trrb");
     let slot = unique_name("rivet_trrb");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let mut rig = Rig::pg_cdc(&tbl, &slot);
     rig.run_ok();
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
@@ -1883,7 +1884,7 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
     let (ta, tb) = (unique_name("cdc_mtr_a"), unique_name("cdc_mtr_b"));
     let slot = unique_name("rivet_mtr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for t in [&ta, &tb] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT); \
@@ -1892,8 +1893,8 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
         .unwrap();
     }
     let _guards = (
-        PgTable::adopt_on(POSTGRES_CDC_URL, ta.clone()),
-        PgTable::adopt_on(POSTGRES_CDC_URL, tb.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), ta.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), tb.clone()),
     );
     let mut rig = Rig::pg_cdc(&ta, &slot)
         .tables(&[&ta, &tb])
@@ -1943,7 +1944,7 @@ fn pg_multi_table_truncate_remedy_recovers_the_other_tables_row_the_advance_skip
 fn pg_trio(label: &str) -> ([String; 3], Vec<PgTable>, postgres::Client) {
     let names = ["a", "b", "c"].map(|x| unique_name(&format!("{label}_{x}")));
     let mut c =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres");
+        postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("connect postgres");
     for t in &names {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"
@@ -1952,7 +1953,7 @@ fn pg_trio(label: &str) -> ([String; 3], Vec<PgTable>, postgres::Client) {
     }
     let guards = names
         .iter()
-        .map(|t| PgTable::adopt_on(POSTGRES_CDC_URL, t.clone()))
+        .map(|t| PgTable::adopt_on(postgres_cdc_url(), t.clone()))
         .collect();
     (names, guards, c)
 }
@@ -2198,7 +2199,7 @@ fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
     let audit = unique_name("cdc_mixp_a");
     let slot = unique_name("rivet_mixp_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {orders}; DROP TABLE IF EXISTS {audit}; \
          CREATE TABLE {orders} (id INT PRIMARY KEY, v INT); \
@@ -2206,8 +2207,8 @@ fn pg_cdc_mixed_transaction_ending_on_uncaptured_table_advances_checkpoint() {
     ))
     .unwrap();
     let (_t1, _t2) = (
-        PgTable::adopt_on(POSTGRES_CDC_URL, orders.clone()),
-        PgTable::adopt_on(POSTGRES_CDC_URL, audit.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), orders.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), audit.clone()),
     );
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -2271,12 +2272,12 @@ fn pg_cdc_schema_qualified_table_config_captures_events() {
     let tbl = unique_name("cdc_qual_pg");
     let slot = unique_name("rivet_qual_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -2344,13 +2345,13 @@ fn pg_cdc_initial_snapshot_covers_preexisting_rows_then_streams() {
     let tbl = unique_name("cdc_init_pg");
     let slot = unique_name("rivet_init_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); \
          INSERT INTO {tbl} VALUES (1,10),(2,20)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -2413,7 +2414,7 @@ fn cdc_column_overrides_apply_like_batch() {
         .dest_path(cdc_out.clone());
     let batch_rig = Rig::mysql_batch(&tbl)
         .export_named(&format!("{tbl}_batch"))
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .export_line("columns: { bigu: \"decimal(20,0)\" }")
         .dest_path(batch_out.clone());
     run_rivet_ok(&cdc_rig.config_path());
@@ -2466,7 +2467,7 @@ fn mysql_cdc_float_override_on_a_decimal_matches_the_servers_double_and_batch() 
         .run_ok();
     Rig::mysql_batch(&tbl)
         .export_named(&format!("{tbl}_batch"))
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .export_line("columns: { amount: float64 }")
         .dest_path(batch_out.clone())
         .run_ok();
@@ -2510,12 +2511,12 @@ fn pg_cdc_bare_numeric_is_delivered_as_labelled_server_text() {
     let tbl = unique_name("cdc_bare_num");
     let slot = unique_name("rivet_bare_num_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -2587,13 +2588,13 @@ fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream()
     let tbl = unique_name("cdc_num_text");
     let slot = unique_name("rivet_num_text_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, n NUMERIC(18,2)); \
          INSERT INTO {tbl} VALUES (1, 1.50), (2, 0), (3, 10)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = Rig::pg_cdc(&tbl, &slot)
@@ -2636,7 +2637,7 @@ fn pg_cdc_multi_table_stream_uses_one_slot_and_resumes() {
     let t2 = unique_name("rivet_cdc_mb");
     let slot = unique_name("rivet_multi_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for t in [&t1, &t2] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"
@@ -2644,8 +2645,8 @@ fn pg_cdc_multi_table_stream_uses_one_slot_and_resumes() {
         .unwrap();
     }
     let (_g1, _g2) = (
-        PgTable::adopt_on(POSTGRES_CDC_URL, t1.clone()),
-        PgTable::adopt_on(POSTGRES_CDC_URL, t2.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), t1.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), t2.clone()),
     );
 
     let out = d.path().join("out");
@@ -2697,7 +2698,7 @@ fn pg_cdc_multi_table_check_target_emits_one_resolver_document_per_table() {
     let t2 = unique_name("rivet_cdc_tr_b");
     let slot = unique_name("rivet_tr_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for t in [&t1, &t2] {
         c.batch_execute(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"
@@ -2705,8 +2706,8 @@ fn pg_cdc_multi_table_check_target_emits_one_resolver_document_per_table() {
         .unwrap();
     }
     let (_g1, _g2) = (
-        PgTable::adopt_on(POSTGRES_CDC_URL, t1.clone()),
-        PgTable::adopt_on(POSTGRES_CDC_URL, t2.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), t1.clone()),
+        PgTable::adopt_on(postgres_cdc_url(), t2.clone()),
     );
 
     let rig = Rig::pg_cdc(&t1, &slot)
@@ -2978,12 +2979,12 @@ fn pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates() {
     let tbl = unique_name("rivet_cdc_gone");
     let slot = unique_name("rivet_gone_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
@@ -3037,12 +3038,12 @@ fn pg_cdc_corrupt_checkpoint_fails_loud_not_silently_absent() {
     let tbl = unique_name("rivet_cdc_pgcorrupt");
     let slot = unique_name("rivet_corrupt_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let ckpt = d.path().join("cdc.ckpt");
     let rig_for = |out: &std::path::Path| {
@@ -3102,12 +3103,12 @@ fn doctor_reports_cdc_slot_health_and_flags_foreign_inactive_slots() {
     let _own_slot = Slot::new(own_slot.clone());
     let foreign_slot = unique_name("abandoned_tool_slot");
     let _foreign = Slot::new(foreign_slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&foreign_slot],
@@ -3158,12 +3159,12 @@ fn pg_cdc_idle_first_run_then_change_is_captured_not_skipped() {
     let tbl = unique_name("rivet_cdc_pgidle");
     let slot = unique_name("rivet_idle_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     let out1 = d.path().join("out1");
     std::fs::create_dir_all(&out1).unwrap();
@@ -3196,12 +3197,12 @@ fn pg_cdc_crash_after_flush_before_ack_does_not_advance_the_slot() {
     let tbl = unique_name("rivet_cdc_pgcrash");
     let slot = unique_name("rivet_crash_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3249,15 +3250,15 @@ fn roast_pg_cdc_crash_in_a_re_drain_pass_stays_at_least_once() {
     let b = unique_name("rivet_cdc_rdforgn");
     let slot = unique_name("rivet_rd_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {a}; DROP TABLE IF EXISTS {b}; \
          CREATE TABLE {a} (id BIGINT PRIMARY KEY, v INT); \
          CREATE TABLE {b} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _ta = PgTable::adopt_on(POSTGRES_CDC_URL, a.clone());
-    let _tb = PgTable::adopt_on(POSTGRES_CDC_URL, b.clone());
+    let _ta = PgTable::adopt_on(postgres_cdc_url(), a.clone());
+    let _tb = PgTable::adopt_on(postgres_cdc_url(), b.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3313,12 +3314,12 @@ fn roast_pg_cdc_large_transaction_is_atomic_across_a_mid_flush_crash() {
     let tbl = unique_name("rivet_cdc_pgatomic");
     let slot = unique_name("rivet_atomic_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3450,12 +3451,12 @@ fn roast_pg_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
     let tbl = unique_name("cdc_spillcrash_pg");
     let slot = unique_name("rivet_spillcrash_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3525,7 +3526,7 @@ fn roast_mysql_cdc_a_crash_mid_spilled_tail_loses_no_transaction_on_resume() {
 fn pg_full_config(d: &tempfile::TempDir, tbl: &str, out: &std::path::Path) -> std::path::PathBuf {
     Rig::pg_batch(&format!("{tbl}_batch"))
         .query(&format!("SELECT * FROM {tbl}"))
-        .source_url(POSTGRES_CDC_URL)
+        .source_url(postgres_cdc_url())
         .dest_path(out.to_path_buf())
         .config_in(d.path())
 }
@@ -3538,13 +3539,13 @@ fn pg_cdc_column_types_match_batch_export() {
     let tbl = unique_name("rivet_cdc_pgtypes");
     let slot = unique_name("rivet_types_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id int, amount numeric(10,2), \
          meta jsonb, label text, ts timestamp, tstz timestamptz, u uuid)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3689,12 +3690,12 @@ fn pg_cdc_column_added_mid_stream_is_captured() {
     let tbl = unique_name("rivet_cdc_pgdrift");
     let slot = unique_name("rivet_drift_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3734,12 +3735,12 @@ fn pg_cdc_until_current_terminates_under_sustained_writes() {
     let tbl = unique_name("rivet_cdc_pghb");
     let slot = unique_name("rivet_hb_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3753,7 +3754,7 @@ fn pg_cdc_until_current_terminates_under_sustained_writes() {
 
     let tbl_bg = tbl.clone();
     let _bg = BgWriter::spawn(move |stop| {
-        let mut w = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = w.execute(&format!("INSERT INTO {tbl_bg} VALUES ({i},{i})"), &[]);
@@ -3843,12 +3844,12 @@ fn roast_pg_until_current_open_bound_two_runs_lose_nothing() {
     let tbl = unique_name("rivet_cdc_pgob");
     let slot = unique_name("rivet_ob_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -3862,7 +3863,7 @@ fn roast_pg_until_current_open_bound_two_runs_lose_nothing() {
 
     let tbl_bg = tbl.clone();
     let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
             let vals: Vec<String> = (i..i + 10).map(|k| format!("({k},{k})")).collect();
@@ -4154,7 +4155,7 @@ fn roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table() {
     struct ViewGuard(String);
     impl Drop for ViewGuard {
         fn drop(&mut self) {
-            if let Ok(mut c) = mysql::Conn::new(mysql::Opts::from_url(MYSQL_CDC_URL).unwrap()) {
+            if let Ok(mut c) = mysql::Conn::new(mysql::Opts::from_url(mysql_cdc_url()).unwrap()) {
                 use mysql::prelude::Queryable as _;
                 let _ = c.query_drop(format!("DROP VIEW IF EXISTS {}", self.0));
             }
@@ -4579,12 +4580,12 @@ struct CdcDb {
 impl CdcDb {
     fn new(label: &str) -> Self {
         let name = unique_name(label).to_lowercase();
-        let mut admin = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        let mut admin = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect cdc admin");
         admin
             .batch_execute(&format!("CREATE DATABASE {name}"))
             .expect("create dedicated cdc db");
-        let base = POSTGRES_CDC_URL
+        let base = postgres_cdc_url()
             .rsplit_once('/')
             .expect("cdc url has a /db path")
             .0;
@@ -4605,7 +4606,7 @@ impl CdcDb {
 }
 impl Drop for CdcDb {
     fn drop(&mut self) {
-        if let Ok(mut admin) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut admin) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = admin.batch_execute(&format!(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
                  WHERE datname = '{}' AND pid <> pg_backend_pid()",
@@ -4749,7 +4750,7 @@ fn roast_mysql_cdc_cli_max_events_below_a_transaction_still_advances_the_checkpo
             &[
                 "cdc",
                 "--source",
-                MYSQL_CDC_URL,
+                mysql_cdc_url(),
                 "--server-id",
                 &sid,
                 "--table",
@@ -4788,12 +4789,12 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
     let tbl = unique_name("rivet_cdc_pgnd");
     let slot = unique_name("rivet_nd_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -4807,7 +4808,7 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
 
     let tbl_bg = tbl.clone();
     let mut bg = BgWriter::spawn(move |stop_bg| {
-        let mut w = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("bg connect");
+        let mut w = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("bg connect");
         let mut i = 10_000i64;
         while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
             let vals: Vec<String> = (i..i + 10).map(|k| format!("({k},{k})")).collect();
@@ -4821,7 +4822,7 @@ fn roast_pg_cdc_ndjson_until_current_terminates_and_emits_backlog() {
         &[
             "cdc",
             "--source",
-            POSTGRES_CDC_URL,
+            postgres_cdc_url(),
             "--slot",
             &slot,
             "--table",
@@ -4974,13 +4975,13 @@ fn roast_pg_cdc_captures_a_silent_update_a_watermark_sync_would_miss() {
     let tbl = unique_name("rivet_cdc_silent");
     let slot = unique_name("rivet_silent_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id bigint primary key, v bigint, updated_at timestamptz)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -5034,12 +5035,12 @@ fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
     let tbl = unique_name("rivet_cdc_bigtx");
     let slot = unique_name("rivet_bigtx_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id bigint primary key, v bigint)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -5351,7 +5352,7 @@ fn cdc_cross_database_enum_enriches_from_the_tables_own_schema() {
     let dbname = unique_name("rivet_xdb").to_lowercase();
     let qualified = format!("{dbname}.orders");
 
-    let root_url = MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
     let mut admin = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     admin
         .query_drop(format!("CREATE DATABASE {dbname}"))
@@ -5499,11 +5500,11 @@ fn both_legs_of_an_initial_snapshot_export_claim_one_source_identity() {
     std::fs::create_dir_all(&out).unwrap();
     let ckpt = d.path().join("cdc.ckpt");
     let rig = Rig::mysql_cdc(&tbl)
-        .source_url_env("MYSQL_CDC_URL")
+        .source_url_env("mysql_cdc_url()")
         .cdc_line("initial: snapshot")
         .checkpoint_path(ckpt.clone())
         .dest_path(out.clone());
-    let out_run = rig.run_args_env(&[], &[("MYSQL_CDC_URL", MYSQL_CDC_URL)]);
+    let out_run = rig.run_args_env(&[], &[("mysql_cdc_url()", mysql_cdc_url())]);
     assert!(
         out_run.status.success(),
         "the snapshot+cdc run must succeed; stderr:\n{}",
@@ -5550,7 +5551,7 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     let tbl = unique_name("cdc_placeholder");
     let slot = unique_name("rivet_placeholder_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; \
          CREATE TABLE {tbl} (id INT PRIMARY KEY, v TEXT);"
@@ -5564,7 +5565,7 @@ fn roast_pg_cdc_destination_placeholders_resolve_like_the_batch_path() {
     struct SlotGuard(String);
     impl Drop for SlotGuard {
         fn drop(&mut self) {
-            if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+            if let Ok(mut c) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
                 let _ = c.execute(
                     &format!("SELECT pg_drop_replication_slot('{}')", self.0),
                     &[],
@@ -5866,7 +5867,7 @@ fn roast_mysql_cdc_cli_rollover_keeps_transactions_whole_and_two_runs_do_not_clo
             &[
                 "cdc",
                 "--source",
-                MYSQL_CDC_URL,
+                mysql_cdc_url(),
                 "--server-id",
                 &sid,
                 "--table",
@@ -5956,7 +5957,7 @@ fn mysql_cdc_cli_csv_output_is_wired_and_readable() {
         &[
             "cdc",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--server-id",
             &sid,
             "--table",
@@ -6015,7 +6016,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -6044,7 +6045,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -6064,7 +6065,7 @@ fn mysql_cdc_cli_stream_with_a_cap_terminates_and_accepts_a_server_id() {
         &[
             "cdc",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--table",
             &tbl,
             "--checkpoint",
@@ -6091,16 +6092,16 @@ fn pg_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let tbl = unique_name("rivet_cdc_pgdefer");
     let slot = unique_name("rivet_defer_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let out = tempfile::tempdir().unwrap();
     let dir = out.path().to_str().unwrap().to_string();
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", POSTGRES_CDC_URL, "--slot", &slot];
+        let mut args = vec!["cdc", "--source", postgres_cdc_url(), "--slot", &slot];
         args.extend(["--table", &tbl, "--output", &dir]);
         args.extend(cap);
         run_rivet_args_bounded(&args, std::time::Duration::from_secs(60))
@@ -6132,7 +6133,7 @@ fn mysql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let d = tempfile::tempdir().unwrap();
     let ckpt = d.path().join("ck").to_str().unwrap().to_string();
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", MYSQL_CDC_URL, "--table", &tbl];
+        let mut args = vec!["cdc", "--source", mysql_cdc_url(), "--table", &tbl];
         args.extend(["--checkpoint", &ckpt]);
         args.extend(cap);
         run_rivet_args_bounded(&args, std::time::Duration::from_secs(60))
@@ -6163,7 +6164,7 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
 
     let d = tempfile::tempdir().unwrap();
     let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, MYSQL_CDC_URL).expect("write url file");
+    std::fs::write(&url_file, mysql_cdc_url()).expect("write url file");
 
     let capture = |form: &[&str], envs: &[(&str, &str)]| -> std::collections::BTreeSet<i64> {
         let ckpt = d
@@ -6187,14 +6188,14 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
         ndjson_after_ids(&out, &tbl)
     };
 
-    let inline = capture(&["--source", MYSQL_CDC_URL], &[]);
+    let inline = capture(&["--source", mysql_cdc_url()], &[]);
     assert!(
         inline.contains(&7),
         "the inline form must capture the seeded change — the fixture is inert otherwise: {inline:?}"
     );
     let from_env = capture(
         &["--source-env", "RIVET_TEST_CDC_URL"],
-        &[("RIVET_TEST_CDC_URL", MYSQL_CDC_URL)],
+        &[("RIVET_TEST_CDC_URL", mysql_cdc_url())],
     );
     assert_eq!(
         from_env, inline,
@@ -6211,13 +6212,13 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
         &[
             "cdc",
             "--source",
-            MYSQL_CDC_URL,
+            mysql_cdc_url(),
             "--source-env",
             "RIVET_TEST_CDC_URL",
             "--table",
             &tbl,
         ],
-        &[("RIVET_TEST_CDC_URL", MYSQL_CDC_URL)],
+        &[("RIVET_TEST_CDC_URL", mysql_cdc_url())],
     );
     assert!(
         !both.status.success(),
@@ -6231,7 +6232,7 @@ fn mysql_cdc_cli_resolves_the_source_from_env_and_file_alike() {
 fn mysql_cdc_refuses_a_partial_json_binlog_instead_of_dropping_the_update() {
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("cdc_pj");
-    let root_url = MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@");
+    let root_url = mysql_cdc_url().replace("rivet:rivet@", "root:rivet@");
     let mut writer = mysql::Conn::new(mysql::Opts::from_url(&root_url).unwrap()).unwrap();
     use mysql::prelude::Queryable as _;
     writer
@@ -6600,12 +6601,12 @@ fn roast_pg_cdc_crash_between_checkpoint_and_ack_re_reads_and_releases_the_slot(
     let tbl = unique_name("rivet_cdc_pgckpt");
     let slot = unique_name("rivet_ckpt_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -6695,12 +6696,12 @@ fn roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal() {
     let _slot = Slot::new(slot.clone());
     let orphan = unique_name("rivet_orphan_slot").to_lowercase();
     let _orphan_guard = Slot::new(orphan.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     for s in [&slot, &orphan] {
         c.execute(
             "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -6761,15 +6762,15 @@ fn roast_pg_cdc_truncate_refusal_delivers_the_rows_it_already_read() {
     let tb = unique_name("rivet_cdc_trkb").to_lowercase();
     let slot = unique_name("rivet_trk_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {ta}; DROP TABLE IF EXISTS {tb}; \
          CREATE TABLE {ta}(id int PRIMARY KEY, v text); \
          CREATE TABLE {tb}(id int PRIMARY KEY, v text)"
     ))
     .unwrap();
-    let _ta = PgTable::adopt_on(POSTGRES_CDC_URL, ta.clone());
-    let _tb = PgTable::adopt_on(POSTGRES_CDC_URL, tb.clone());
+    let _ta = PgTable::adopt_on(postgres_cdc_url(), ta.clone());
+    let _tb = PgTable::adopt_on(postgres_cdc_url(), tb.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -7064,7 +7065,7 @@ fn mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table() {
     let other = OtherDb::with(&format!("amb_init_{}", std::process::id()), &table, &[101]);
     let d = tempfile::tempdir().unwrap();
     let cfg = d.path().join("cdc.yaml");
-    let env = [("RIVET_AMB_URL", MYSQL_CDC_URL)];
+    let env = [("RIVET_AMB_URL", mysql_cdc_url())];
     let init = run_rivet_env(
         &[
             "init",
@@ -7203,12 +7204,12 @@ fn roast_pg_cdc_truncate_inside_a_transaction_with_rows_still_refuses() {
     let tbl = unique_name("rivet_cdc_wedge").to_lowercase();
     let slot = unique_name("rivet_wedge_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl}(id int PRIMARY KEY, v text)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
         &[&slot],
@@ -7546,12 +7547,12 @@ fn a_bounded_run_emits_a_distinct_barrier_per_cycle() {
     let tbl = unique_name("rivet_barrier").to_lowercase();
     let slot = unique_name("rivet_barrier_slot").to_lowercase();
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .expect("create table");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
 
     c.execute(
         "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -7767,7 +7768,7 @@ fn regenerate_the_pgoutput_fixture_from_the_rig_scenarios() {
         return;
     }
 
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     let tbl = "rivet_pgout_fx";
     let slot = unique_name("rivet_pgout_fx_slot");
     let _slot = Slot::new(slot.clone());
@@ -7778,7 +7779,7 @@ fn regenerate_the_pgoutput_fixture_from_the_rig_scenarios() {
 
     c.batch_execute(&pg_hard_types_ddl(tbl))
         .expect("create the hard-types table");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.to_string());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.to_string());
     c.batch_execute(&format!("CREATE PUBLICATION {pubn} FOR TABLE {tbl}"))
         .expect("publication");
     c.execute(
@@ -7882,12 +7883,12 @@ fn a_rolled_back_prepared_transaction_is_never_published_postgres() {
 
     let tbl = unique_name("rivet_2pcsym").to_lowercase();
     let slot = unique_name("rivet_2pcsym_slot").to_lowercase();
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .expect("create table");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let _slot = Slot::new(slot.clone());
 
     let out = tempfile::tempdir().expect("out dir");
@@ -7943,12 +7944,12 @@ fn the_pg_slot_is_not_two_phase_so_a_prepared_transaction_cannot_be_published_ea
     let d = tempfile::tempdir().unwrap();
     let tbl = unique_name("rivet_2pc").to_lowercase();
     let slot = unique_name("rivet_2pc_slot").to_lowercase();
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"
     ))
     .expect("create table");
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let _slot = Slot::new(slot.clone());
 
     let out = tempfile::tempdir().expect("out dir");
@@ -8476,12 +8477,12 @@ fn pg_cdc_a_transaction_past_the_memory_cap_spills_rather_than_failing() {
     let _slot_spill = Slot::new(slot_spill.clone());
     let slot_plain = unique_name("rivet_plain_slot");
     let _slot_plain = Slot::new(slot_plain.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {tbl}; CREATE TABLE {tbl} {ONE_TRANSACTION_DDL}"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     for slot in [&slot_spill, &slot_plain] {
         c.execute(
             "SELECT pg_create_logical_replication_slot($1, 'test_decoding')",
@@ -9095,7 +9096,7 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
         std::fs::create_dir_all(&out).unwrap();
         leg(
             Rig::mysql_batch(&t)
-                .source_url(MYSQL_CDC_URL)
+                .source_url(mysql_cdc_url())
                 .dest_path(out.clone()),
             &out,
         )
@@ -9186,7 +9187,7 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
         Rig::mysql_batch(&t)
-            .source_url(MYSQL_CDC_URL)
+            .source_url(mysql_cdc_url())
             .dest_path(batch.clone())
             .no_oracle(
                 "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",

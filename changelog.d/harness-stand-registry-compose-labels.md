@@ -1,0 +1,1 @@
+Harness only, no product change: the stand's containers, ports and DSNs are read from typed `io.rivet.stand.*` labels in the compose files (ADR-0043 H1, PR 1). The first `docker compose up` after this recreates the labelled containers once; data volumes survive. **What to do:** nothing.

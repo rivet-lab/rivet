@@ -23,6 +23,9 @@
 # Local object stores (MinIO 9000, fake-gcs 4443, azurite 10000) live in the
 # canonical rivet compose project — not duplicated here.
 
+x-stand:
+  project: stand
+
 x-images:
   postgres14: &img-postgres14 postgres:14.23@sha256:caf49e3b10d377aa2cfee478591d623808527beb27125d38797b418013f72d81
   postgres18: &img-postgres18 postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a
@@ -116,6 +119,12 @@ services:
 
   pg18-batch:
     image: *img-postgres18
+    labels:
+      io.rivet.stand.role: "batch"
+      io.rivet.stand.engine: "postgres"
+      io.rivet.stand.dsn: "postgresql://rivet:rivet@{addr}/rivet"
+      io.rivet.stand.gate: "pg18-batch"
+      io.rivet.stand.half: "devbox"
     profiles: ["batch"]
     restart: unless-stopped
     environment: *pg-env

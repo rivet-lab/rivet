@@ -25,7 +25,7 @@ use crate::common::MysqlCdcTable as Table;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -110,7 +110,7 @@ fn gremlin_cdc_sigkill_mid_drain_recovers_without_gap() {
     let out = d.path().join("out");
     let ckpt = d.path().join("cdc.ckpt");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(MYSQL_CDC_URL, &tbl, &ckpt, &out);
+    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out);
 
     // Pin, then a 5k-row backlog (25 parts at rollover: 200).
     let st = rig.run_args(&[]).status;
@@ -268,7 +268,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     let ckpt = ro_dir.join("cdc.ckpt");
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
-    let rig = cdc_rig(MYSQL_CDC_URL, &tbl, &ckpt, &out).a_failed_run_may_leave(
+    let rig = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out).a_failed_run_may_leave(
         &[Leftover::OrphanPart, Leftover::FileLog, Leftover::CdcFlush],
         "the flush is committed before its checkpoint is written, so a checkpoint that cannot be written leaves the flush for the next run to re-read",
     );
@@ -297,7 +297,7 @@ fn gremlin_cdc_checkpoint_write_failure_is_loud_and_lossless() {
     // The ack never ran, so the retry must re-deliver both rows.
     let out2 = d.path().join("out2");
     std::fs::create_dir_all(&out2).unwrap();
-    let rig2 = cdc_rig(MYSQL_CDC_URL, &tbl, &ckpt, &out2);
+    let rig2 = cdc_rig(mysql_cdc_url(), &tbl, &ckpt, &out2);
     let st = rig2.run_args(&[]).status;
     assert!(st.success());
     let ids: std::collections::HashSet<i64> = distinct_ids(&out)

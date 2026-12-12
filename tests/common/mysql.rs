@@ -105,7 +105,7 @@ pub struct MysqlCdcTable(pub String);
 impl Drop for MysqlCdcTable {
     fn drop(&mut self) {
         use mysql::prelude::Queryable as _;
-        if let Ok(pool) = mysql::Pool::new(super::env::MYSQL_CDC_URL)
+        if let Ok(pool) = mysql::Pool::new(super::env::mysql_cdc_url())
             && let Ok(mut c) = pool.get_conn()
         {
             let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.0));

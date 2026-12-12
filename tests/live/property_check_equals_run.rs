@@ -1772,7 +1772,7 @@ fn slot_of(rig: &Rig) -> String {
 fn lose_checkpoint(e: SourceType, rig: &Rig) {
     match e {
         SourceType::Postgres => {
-            let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                 .expect("connect postgres-cdc");
             c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
                 .expect("drop the slot");

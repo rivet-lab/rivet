@@ -8,7 +8,7 @@ use mysql::prelude::Queryable as _;
 const SECRET: &str = "SECRET-";
 
 fn root_url() -> String {
-    MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")
+    mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")
 }
 
 fn root() -> mysql::Conn {
@@ -103,7 +103,7 @@ impl GrantUser {
     }
 
     fn url(&self) -> String {
-        MYSQL_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
+        mysql_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
 

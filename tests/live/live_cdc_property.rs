@@ -47,7 +47,7 @@ fn setup_and_apply(
     table: &str,
     ops: &[Op],
 ) -> (tempfile::TempDir, std::path::PathBuf, HashMap<u32, i32>) {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");

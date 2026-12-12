@@ -597,7 +597,7 @@ fn init_mssql_schema_wide_leaves_out_the_tables_sql_server_ships() {
         table: table.clone(),
         ci: String::new(),
     };
-    let yaml = scaffold_that_runs(MSSQL_CDC_URL, &table).yaml();
+    let yaml = scaffold_that_runs(mssql_cdc_url(), &table).yaml();
     assert!(
         yaml.contains(&format!("  - name: {table}")),
         "the user table is scaffolded:\n{yaml}"

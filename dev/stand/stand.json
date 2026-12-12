@@ -1,0 +1,451 @@
+{
+  "entries": {
+    "postgres": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "host_port": 5432,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mysql": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 3306,
+      "url": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mssql": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "host_port": 1433,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "oracle": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-oracle-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "oracle"
+      },
+      "host_port": 1521,
+      "url": "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "postgres-cdc": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "host_port": 5434,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mysql-cdc": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 3307,
+      "url": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mysql-reset": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-reset-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 3317,
+      "url": "mysql://root:rivet@127.0.0.1:3317",
+      "gate": "mysql-reset",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mssql-cdc": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "host_port": 1434,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mssql-governor": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-governor-1",
+      "profile": "governor",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "host_port": 1435,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1435/rivet",
+      "gate": "governor",
+      "stacks": [],
+      "half": null,
+      "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+    },
+    "minio": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-minio-1",
+      "profile": "",
+      "role": "store",
+      "subject": {
+        "destination": "s3"
+      },
+      "host_port": 9000,
+      "url": "http://127.0.0.1:9000",
+      "gate": "minio",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "fake-gcs": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-fake-gcs-1",
+      "profile": "",
+      "role": "store",
+      "subject": {
+        "destination": "gcs"
+      },
+      "host_port": 4443,
+      "url": "http://127.0.0.1:4443",
+      "gate": "fake-gcs",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "azurite": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-azurite-1",
+      "profile": "",
+      "role": "store",
+      "subject": {
+        "destination": "azure"
+      },
+      "host_port": 10000,
+      "url": "http://127.0.0.1:10000",
+      "gate": "azurite",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "pgbouncer": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pgbouncer-1",
+      "profile": "pool",
+      "role": "pooler",
+      "subject": {
+        "engine": "postgres"
+      },
+      "host_port": 6432,
+      "url": "postgresql://rivet:rivet@127.0.0.1:6432/rivet",
+      "gate": "pgbouncer",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "proxysql": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-proxysql-1",
+      "profile": "pool",
+      "role": "pooler",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 6033,
+      "url": "mysql://rivet:rivet@127.0.0.1:6033/rivet",
+      "gate": "proxysql",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mysql-tz": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-tz-1",
+      "profile": "tz",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 3397,
+      "url": "mysql://rivet:rivet@127.0.0.1:3397/rivet",
+      "gate": "mysql-tz",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "proxysql-tz": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-proxysql-tz-1",
+      "profile": "tz",
+      "role": "pooler",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 6097,
+      "url": "mysql://rivet:rivet@127.0.0.1:6097/rivet",
+      "gate": "proxysql-tz",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "toxiproxy": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-toxiproxy-1",
+      "profile": "",
+      "role": "proxy",
+      "subject": {
+        "infra": ""
+      },
+      "host_port": 8474,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "duckdb": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-duckdb",
+      "profile": "",
+      "role": "validator",
+      "subject": {
+        "infra": ""
+      },
+      "host_port": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "clickhouse": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-clickhouse",
+      "profile": "",
+      "role": "warehouse",
+      "subject": {
+        "warehouse": "clickhouse"
+      },
+      "host_port": 8123,
+      "url": "http://127.0.0.1:8123",
+      "gate": "clickhouse",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "clickhouse-tz": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-clickhouse-tz-1",
+      "profile": "tz",
+      "role": "warehouse",
+      "subject": {
+        "warehouse": "clickhouse"
+      },
+      "host_port": 8125,
+      "url": "http://127.0.0.1:8125",
+      "gate": "tz",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mongo": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "host_port": 27017,
+      "url": "mongodb://127.0.0.1:27017",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "mongo-rs": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-rs-1",
+      "profile": "",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "host_port": 27018,
+      "url": "mongodb://127.0.0.1:27018/?directConnection=true",
+      "gate": "mongo-rs",
+      "stacks": [
+        "lean",
+        "full",
+        "mongo"
+      ],
+      "half": null,
+      "seed_sql": null
+    },
+    "mongo-auth": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-auth-1",
+      "profile": "",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "host_port": 27020,
+      "url": "mongodb://root:rootpass@127.0.0.1:27020/?authSource=admin",
+      "gate": "mongo-auth",
+      "stacks": [
+        "lean",
+        "full",
+        "mongo"
+      ],
+      "half": null,
+      "seed_sql": null
+    },
+    "mongo-auth-rs": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-auth-rs-1",
+      "profile": "",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "host_port": 27021,
+      "url": "mongodb://root:rootpass@127.0.0.1:27021/?authSource=admin&directConnection=true",
+      "gate": "mongo-auth-rs",
+      "stacks": [
+        "lean",
+        "full",
+        "mongo"
+      ],
+      "half": null,
+      "seed_sql": null
+    },
+    "mongos": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongos-1",
+      "profile": "shard",
+      "role": "shard-router",
+      "subject": {
+        "engine": "mongo"
+      },
+      "host_port": 27991,
+      "url": "mongodb://127.0.0.1:27991/?directConnection=true",
+      "gate": "shard",
+      "stacks": [
+        "lean",
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null
+    },
+    "mysql-stmt-84-lctn1": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-84-lctn1-1",
+      "profile": "mysql-stmt",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "host_port": 3333,
+      "url": "mysql://root@127.0.0.1:3333",
+      "gate": "mysql-stmt",
+      "stacks": [],
+      "half": null,
+      "seed_sql": null
+    },
+    "pg18-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-pg18-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "host_port": 5518,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5518/rivet",
+      "gate": "pg18-batch",
+      "stacks": [],
+      "half": "devbox",
+      "seed_sql": null
+    }
+  }
+}

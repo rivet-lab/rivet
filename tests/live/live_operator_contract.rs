@@ -1387,7 +1387,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
     let slot = unique_name("oc_noslot");
     let _guard = Slot::new(slot.clone());
     let table = unique_name("oc_absent");
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let mut rig = Rig::pg_cdc(&table, &slot);
     if baseline {
         rig = rig.cdc("initial: snapshot");
@@ -1406,7 +1406,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
             "Create the table",
             Then::DeliversTheSource,
             |_| {
-                let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+                let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                     .expect("connect postgres-cdc");
                 let left: i64 = pg
                     .query_one(
@@ -1807,8 +1807,8 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     let slot = unique_name("oc_slotgone_slot");
     let _slot = Slot::new(slot.clone());
     let table = unique_name("oc_slotgone");
-    let mut pg =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     pg.batch_execute(&format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO {table} VALUES (1, 1), (2, 2)"))
         .unwrap();
     let _table = PgCdcTable(table.clone());
@@ -1847,7 +1847,7 @@ fn slot_of(rig: &Rig) -> String {
 /// Move the slot named in the rig's config to the server's current WAL position.
 fn advance_the_slot(rig: &mut Rig) {
     let slot = slot_of(rig);
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
             "SELECT pg_replication_slot_advance($1, pg_current_wal_lsn())",
@@ -1861,7 +1861,7 @@ struct PgCdcTable(String);
 
 impl Drop for PgCdcTable {
     fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.0));
         }
     }
@@ -3204,9 +3204,9 @@ fn pg_cdc_first_run_refused_after_the_anchor_releases_it() {
     let slot = unique_name("oc_relslot");
     let _guard = Slot::new(slot.clone());
     let table = unique_name("oc_rel");
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
-    let mut pg =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
+    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     pg.batch_execute(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts TIMESTAMP); \
          INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
@@ -3257,7 +3257,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_mysql() {
     use mysql::prelude::Queryable as _;
     let table = unique_name("oc_rel");
     let _table = MysqlCdcTable(table.clone());
-    mysql::Conn::new(MYSQL_CDC_URL)
+    mysql::Conn::new(mysql_cdc_url())
         .expect("connect mysql-cdc")
         .query_drop(format!(
             "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts DATETIME(6)); \
@@ -3408,7 +3408,7 @@ fn a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql() {
             "Create the table",
             Then::DeliversTheSource,
             |_| {
-                mysql::Conn::new(MYSQL_CDC_URL)
+                mysql::Conn::new(mysql_cdc_url())
                     .expect("connect mysql-cdc")
                     .query_drop(format!(
                         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT)"
@@ -4387,7 +4387,7 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                 "leave the column out of the capture",
                 Then::DeliversTheSource,
                 move |r| {
-                    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+                    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                         .expect("connect postgres-cdc")
                         .batch_execute(&format!("ALTER TABLE {table} DROP COLUMN n"))
                         .expect("leave the column out at the source");
@@ -4403,7 +4403,7 @@ struct PgDomains(Vec<String>);
 
 impl Drop for PgDomains {
     fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = c.batch_execute(&format!(
                 "DROP DOMAIN IF EXISTS {} CASCADE",
                 self.0.join(", ")
@@ -4425,7 +4425,7 @@ fn move_the_destination_out_and_clear_the_snapshot_rows(rig: &Rig, tag: &str) ->
 }
 
 fn drop_the_slot(slot: &str) {
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .expect("drop the cell's own slot");
@@ -4813,7 +4813,7 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
     let ckpt = s.rig.checkpoint();
     assert!(ckpt.exists(), "the anchor wrote a checkpoint");
     let mut writer = mysql::Conn::new(
-        mysql::Opts::from_url(&MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")).unwrap(),
+        mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
     .expect("connect as root");
     writer
@@ -4960,7 +4960,7 @@ fn cdc_files_refuse_a_partial_image_mysql(
     let ckpt = s.rig.checkpoint();
     assert!(ckpt.exists(), "{what}: the anchor wrote a checkpoint");
     let mut writer = mysql::Conn::new(
-        mysql::Opts::from_url(&MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")).unwrap(),
+        mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
     .expect("connect as root");
     writer
@@ -5231,7 +5231,7 @@ fn the_config_init_writes_runs_full_mongo() {
 fn the_config_init_writes_runs_cdc_postgres() {
     let mut s = CdcScenario::pg_with("oc_initc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
     s.insert(1);
-    let cfg = init_config(POSTGRES_CDC_URL, &s.table, "cdc");
+    let cfg = init_config(postgres_cdc_url(), &s.table, "cdc");
     let _slot = cfg.field("slot").map(Slot::new);
     generated_config_runs(&cfg);
 }
@@ -5241,7 +5241,7 @@ fn the_config_init_writes_runs_cdc_postgres() {
 fn the_config_init_writes_runs_cdc_mysql() {
     let mut s = CdcScenario::mysql_with("oc_initc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
     s.insert(1);
-    init_config_runs(MYSQL_CDC_URL, &s.table, "cdc");
+    init_config_runs(mysql_cdc_url(), &s.table, "cdc");
 }
 
 #[test]
@@ -5260,7 +5260,7 @@ fn init_cdc_writes_the_capture_instance_the_catalog_holds_mssql() {
     enable_cdc(&table, &ci);
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 1)"));
     wait_for_capture(&ci, 1);
-    let cfg = init_config(MSSQL_CDC_URL, &format!("dbo.{table}"), "cdc");
+    let cfg = init_config(mssql_cdc_url(), &format!("dbo.{table}"), "cdc");
     assert_eq!(
         cfg.field("capture_instance").as_deref(),
         Some(ci.as_str()),

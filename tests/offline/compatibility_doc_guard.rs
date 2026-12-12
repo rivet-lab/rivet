@@ -6,9 +6,19 @@ use std::path::PathBuf;
 use regex::Regex;
 
 const DOC: &str = "docs/reference/compatibility.md";
-const COMPOSE: &str = "docker-compose.yaml";
-const STAND: &str = "dev/stand/docker-compose.yaml";
+const COMPOSE_PROJECT: &str = "rivet";
+const STAND_PROJECT: &str = "stand";
 const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
+
+/// The compose file of a stand project, from the one reader.
+fn file_of(project: &str) -> String {
+    super::stand::stand()
+        .entries()
+        .iter()
+        .find(|e| e.project == project)
+        .map(|e| e.file.clone())
+        .unwrap_or_else(|| panic!("no compose file declares x-stand project `{project}`"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Claim {
@@ -182,7 +192,7 @@ fn lies(doc: &str, compose: &str, stand: &str, nightly: &str) -> Vec<String> {
                 "{name}: claims the nightly matrix, but {NIGHTLY} `mongo_version` does not list it"
             )),
             Claim::Manual if !any => out.push(format!(
-                "{name}: claims a manual matrix, but neither {COMPOSE} nor {STAND} pins an image for it"
+                "{name}: claims a manual matrix, but neither the {COMPOSE_PROJECT} nor the {STAND_PROJECT} compose file pins an image for it"
             )),
             Claim::NotExercised if any || nightly_ok => out.push(format!(
                 "{name}: says Not exercised, but a compose file or the nightly matrix starts it; name what runs it"
@@ -195,7 +205,12 @@ fn lies(doc: &str, compose: &str, stand: &str, nightly: &str) -> Vec<String> {
 
 #[test]
 fn every_version_claim_is_backed_by_what_the_stand_starts() {
-    let l = lies(&read(DOC), &read(COMPOSE), &read(STAND), &read(NIGHTLY));
+    let l = lies(
+        &read(DOC),
+        &read(&file_of(COMPOSE_PROJECT)),
+        &read(&file_of(STAND_PROJECT)),
+        &read(NIGHTLY),
+    );
     assert_eq!(
         l,
         Vec::<String>::new(),
@@ -205,7 +220,12 @@ fn every_version_claim_is_backed_by_what_the_stand_starts() {
 
 #[test]
 fn a_claim_the_stand_does_not_back_is_named() {
-    let (doc, compose, stand, nightly) = (read(DOC), read(COMPOSE), read(STAND), read(NIGHTLY));
+    let (doc, compose, stand, nightly) = (
+        read(DOC),
+        read(&file_of(COMPOSE_PROJECT)),
+        read(&file_of(STAND_PROJECT)),
+        read(NIGHTLY),
+    );
     let gated = doc.replace(
         "| PostgreSQL |       18 | Manual (`dev/stand`) |",
         "| PostgreSQL |       18 | Release gate |",

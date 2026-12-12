@@ -61,7 +61,7 @@ fn put(scn: &mut CdcScenario, literal: &str) {
 }
 
 fn oracle() -> postgres::Client {
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
     c.batch_execute("SET TimeZone = 'UTC'").unwrap();
     c
 }

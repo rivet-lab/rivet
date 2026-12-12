@@ -289,8 +289,8 @@ fn partner_shape_three_tables_one_stream_postgres() {
     let Some(bq) = BqLive::from_env("multi_pg") else {
         return;
     };
-    let mut client =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..3)
         .map(|i| unique_name(&format!("multi_pg{i}")))
         .collect();
@@ -299,7 +299,7 @@ fn partner_shape_three_tables_one_stream_postgres() {
         client.exec(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, v INT)"
         ));
-        guards.push(Box::new(PgTable::adopt_on(POSTGRES_CDC_URL, t.clone())));
+        guards.push(Box::new(PgTable::adopt_on(postgres_cdc_url(), t.clone())));
     }
     // The product creates the slot at the first run's anchor step (after the seed,
     // so the baseline — not the stream — carries the seed); the guard drops it.
@@ -476,8 +476,8 @@ fn a_table_empty_at_baseline_takes_its_first_changes_postgres() {
     let Some(bq) = BqLive::from_env("empty_pg") else {
         return;
     };
-    let mut client =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut client = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     let tables: Vec<String> = (0..2)
         .map(|i| unique_name(&format!("empty_pg{i}")))
         .collect();
@@ -486,7 +486,7 @@ fn a_table_empty_at_baseline_takes_its_first_changes_postgres() {
         client.exec(&format!(
             "DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, v INT)"
         ));
-        guards.push(Box::new(PgTable::adopt_on(POSTGRES_CDC_URL, t.clone())));
+        guards.push(Box::new(PgTable::adopt_on(postgres_cdc_url(), t.clone())));
     }
     let slot = unique_name("empty_pg_slot");
     guards.push(Box::new(Slot::new(slot.clone())));
