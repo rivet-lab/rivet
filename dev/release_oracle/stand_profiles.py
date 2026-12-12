@@ -37,7 +37,6 @@ AG_QUERY = ("SET NOCOUNT ON; SELECT r.replica_server_name, s.role_desc + ' ' + s
             "FROM sys.dm_hadr_availability_replica_states s JOIN sys.availability_replicas r ON r.replica_id = s.replica_id")
 AG_START = "dev/mssql-ag/setup.sh"
 SA_PASSWORD = "Rivet_Passw0rd!"
-ENV_HINT = re.compile(r"--profile (\w+) up -d(?: --wait)? ([\w-]+)")
 
 
 def is_up(url: str) -> bool:
@@ -529,8 +528,8 @@ def self_test() -> None:
         for svc in p["services"]:
             assert p.get("profile", name) in (compose_file[svc].get("profiles") or [""]), f"gate profile {name}: compose service {svc} is not in it"
     owned = {(p.get("profile", n), s) for n, p in registry.gate_profiles().items() for s in p["services"]}
-    hints = set(ENV_HINT.findall((ROOT / "tests/common/env.rs").read_text()))
-    assert hints, "tests/common/env.rs names no `--profile P up -d SERVICE` hint to compare with the gate profiles"
+    hints = {(profile, service) for service, profile in registry.live_services().items() if profile}
+    assert len(hints) >= 5, "the stand registry names no profiled live service to compare with the gate profiles"
     missing = sorted(h for h in hints if h not in owned)
     assert not missing, f"a live cell hints a stand the gate never starts (add it to dev/stand/registry.yaml gate_profiles): {missing}"
     no_docker.stop()

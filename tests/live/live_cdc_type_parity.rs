@@ -1970,7 +1970,8 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         !lists.is_empty(),
         "the postgres ledger must hold list rows ClickHouse refuses a NULL of"
     );
-    let connect = || postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let connect =
+        || postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for s in &lg.setup {
         connect().batch_execute(s).unwrap();
     }
@@ -1988,7 +1989,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         ));
         let wslot = unique_name(&format!("{label}_ch_slot"));
         let guards = (
-            PgTable::adopt_on(POSTGRES_CDC_URL, table.clone()),
+            PgTable::adopt_on(postgres_cdc_url(), table.clone()),
             Slot::new(slot.clone()),
             Slot::new(wslot.clone()),
         );
@@ -1996,7 +1997,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         if snapshot {
             cdc = cdc.cdc_line("initial: snapshot");
         }
-        let batch = batch_named(Rig::pg_batch(&table), &table).source_url(POSTGRES_CDC_URL);
+        let batch = batch_named(Rig::pg_batch(&table), &table).source_url(postgres_cdc_url());
         let wh = snapshot.then(|| warehouse(Rig::pg_cdc(&table, &wslot), &table));
         let st = Stand {
             engine: "postgres",
@@ -2063,7 +2064,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         let bad = duckdb_refused_verdict(&refused, &st, n, &|col| {
             Rig::pg_batch(&t)
                 .export_named(&format!("{t}_{col}"))
-                .source_url(POSTGRES_CDC_URL)
+                .source_url(postgres_cdc_url())
                 .query(&format!("SELECT id, {col} FROM {t}"))
         });
         assert!(
@@ -2094,7 +2095,7 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
             .unwrap_or_else(|e| panic!("{q}: {e}"))
     };
     let cdc = Rig::mysql_cdc(&table).cdc_line("initial: snapshot");
-    let batch = batch_named(Rig::mysql_batch(&table), &table).source_url(MYSQL_CDC_URL);
+    let batch = batch_named(Rig::mysql_batch(&table), &table).source_url(mysql_cdc_url());
     let st = Stand {
         engine: "mysql",
         bare: table.clone(),
@@ -2142,7 +2143,7 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
     };
     enable_cdc(&table, &ci);
     let cdc = Rig::mssql_cdc(&table, &ci).cdc_line("initial: snapshot");
-    let batch = batch_named(Rig::mssql_batch(&table), &table).source_url(MSSQL_CDC_URL);
+    let batch = batch_named(Rig::mssql_batch(&table), &table).source_url(mssql_cdc_url());
     let st = Stand {
         engine: "mssql",
         bare: table.clone(),

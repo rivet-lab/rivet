@@ -17,7 +17,7 @@ use mysql::prelude::Queryable;
 #[test]
 #[ignore = "live+loaders: requires mysql-cdc + duckdb + clickhouse; reads the CDC parquet through both"]
 fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -154,7 +154,7 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
 #[test]
 #[ignore = "live+loaders: cdc + loaders profiles (nightly); full-surface via_duckdb + clickhouse"]
 fn cdc_full_surface_cross_oracle_matches_literals() {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -206,7 +206,7 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
     let batch_rig = Rig::mysql_batch(&format!("{table}_batch"))
         .no_oracle("query export over YEAR/BIT: a query exposes no catalog type, and the scanner reads YEAR as INTEGER and BIT as BLOB")
         .query(&format!("SELECT * FROM {table}"))
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .dest_path(batch_dir.clone());
     let res = batch_rig.run_args(&[]);
     assert!(

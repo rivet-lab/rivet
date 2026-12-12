@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-const COMPOSE_FILES: &[&str] = &["docker-compose.yaml", "dev/stand/docker-compose.yaml"];
 const MATRIX: &str = "dev/release-oracle/matrix.yaml";
 
 /// Repos pinned by digest alone: `YYYY-MM-DD: why no version tag names the digest; closes when ...`.
@@ -223,9 +222,21 @@ fn problems(images: &[(String, String)], ledger: &[(&str, &str)]) -> Vec<String>
     bad
 }
 
+/// The stand's compose files, as the one reader found them.
+fn compose_files() -> Vec<String> {
+    let mut files: Vec<String> = super::stand::stand()
+        .entries()
+        .iter()
+        .map(|e| e.file.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
 fn all_images() -> Vec<(String, String)> {
     let mut all = Vec::new();
-    for f in COMPOSE_FILES {
+    for f in &compose_files() {
         let found = compose_images(f);
         assert!(
             !found.is_empty(),

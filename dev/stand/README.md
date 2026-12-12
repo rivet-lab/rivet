@@ -32,6 +32,10 @@ docker compose --profile batch --profile cdc down   # stop (volumes survive)
 | Mongo 5.0     | 27105                          | 27205 (rs0)                    |
 | Mongo 8.0     | 27108                          | 27208 (rs0)                    |
 
+## Ports and credentials are compose variables
+
+Every published host port and every credential in a stand DSN is a compose variable whose default is the value in the tables above (`${RIVET_POSTGRES_PORT:-5432}`, `${RIVET_MYSQL_PASSWORD:-rivet}`). The test registry (`tests/common/stand.rs`) resolves them as compose does: the process environment, then a `.env` beside the compose file, then the default. Set a variable in either place to move a port or a password, and the containers follow. Today the CDC URLs, `LiveService::addr` and the Mongo ports in the live cells follow an override too; the batch consts in `tests/common/env.rs` and the `dev/stand/registry.yaml` urls follow in H1 PR 2. `dev/stand/stand.json` records each variable (`host_port_var`) at its default. The meaning of each service (engine, role, DSN template, gate profile, stacks) sits in the file's top-level `x-stand:` block, which compose does not hash.
+
 ## Mongo version and topology for the live cells
 
 The live cells read the Mongo replica set at `RIVET_TEST_MONGO_RS_PORT` (default 27018, the
