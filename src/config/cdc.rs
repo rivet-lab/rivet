@@ -1301,6 +1301,22 @@ mod tests {
                 .why;
             assert!(why.contains("cdc.checkpoint"), "{why}");
         }
+        let lead = |e: &ExportConfig, engine| {
+            baseline_checkpoint_refusal(e, engine)
+                .expect("must refuse")
+                .why
+                .split(" — ")
+                .next()
+                .map(str::to_string)
+        };
+        assert_eq!(
+            lead(&with(snap, None, false), SourceType::Mysql).as_deref(),
+            Some("`cdc.initial:` on Mysql requires `cdc.checkpoint:`")
+        );
+        assert_eq!(
+            lead(&with(None, auto.clone(), false), SourceType::Oracle).as_deref(),
+            Some("`cdc.backfill:` on Oracle requires `cdc.checkpoint:`")
+        );
         assert!(
             baseline_checkpoint_refusal(&with(snap, None, false), SourceType::Postgres).is_none()
         );

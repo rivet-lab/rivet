@@ -4,10 +4,25 @@ use super::ExportMode;
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
 
-/// What an engine can be asked to do; a variant added without an answer below fails to compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Capability {
-    Mode(ExportMode),
+/// Declares `Capability`: each export mode, then the standalone capabilities, whose list (`Capability::STANDALONE`) is read from this declaration.
+macro_rules! capabilities {
+    ($($(#[$vmeta:meta])* $variant:ident),+ $(,)?) => {
+        /// What an engine can be asked to do; a variant added without an answer below fails to compile.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Capability {
+            Mode(ExportMode),
+            $($(#[$vmeta])* $variant),+
+        }
+
+        #[cfg(test)]
+        impl Capability {
+            /// Every standalone capability, in declaration order.
+            const STANDALONE: [Capability; [$(stringify!($variant)),+].len()] = [$(Capability::$variant),+];
+        }
+    };
+}
+
+capabilities! {
     RangeSplit,
     CdcLoad,
     ContinuousCdc,
@@ -70,39 +85,6 @@ impl Answer {
 
 #[cfg(test)]
 impl Capability {
-    const STANDALONE: [Capability; 7] = {
-        const fn slot(c: Capability) -> Option<usize> {
-            match c {
-                Capability::Mode(_) => None,
-                Capability::RangeSplit => Some(0),
-                Capability::CdcLoad => Some(1),
-                Capability::ContinuousCdc => Some(2),
-                Capability::CdcResumeWithoutCheckpoint => Some(3),
-                Capability::BaselineWithoutCheckpoint => Some(4),
-                Capability::CdcPublication => Some(5),
-                Capability::CdcMultiTable => Some(6),
-            }
-        }
-        let all = [
-            Capability::RangeSplit,
-            Capability::CdcLoad,
-            Capability::ContinuousCdc,
-            Capability::CdcResumeWithoutCheckpoint,
-            Capability::BaselineWithoutCheckpoint,
-            Capability::CdcPublication,
-            Capability::CdcMultiTable,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            match slot(all[i]) {
-                Some(s) => assert!(s == i),
-                None => panic!("a mode is not a standalone capability"),
-            }
-            i += 1;
-        }
-        all
-    };
-
     /// Every capability once: each export mode, then each standalone one.
     pub(crate) fn every() -> Vec<Capability> {
         ExportMode::ALL
@@ -131,17 +113,6 @@ impl SourceType {
     /// This engine's refusal of `capability`, or `None` when it supports it.
     pub(crate) fn refusal(self, capability: Capability) -> Option<Refusal> {
         self.answer(capability).refusal()
-    }
-
-    /// The coded stop for a capability this engine refuses; an engine that supports it is a bug at the caller.
-    pub(crate) fn refusal_error(self, capability: Capability) -> anyhow::Error {
-        match self.refusal(capability) {
-            Some(r) => r.raise(),
-            None => crate::error::coded(
-                codes::INTERNAL_LOAD_INVARIANT,
-                format!("{self:?} supports {capability:?} but a caller raised its refusal"),
-            ),
-        }
     }
 
     /// The refusal for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
@@ -370,12 +341,5 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
-    }
-
-    /// A caller that raises a refusal the engine does not hold gets an internal stop, not a silent pass.
-    #[test]
-    fn raising_a_supported_capability_is_an_internal_stop() {
-        let err = SourceType::Postgres.refusal_error(Capability::CdcLoad);
-        crate::error::assert_coded(&err, "RIVET_INTERNAL_LOAD_INVARIANT", 6);
     }
 }

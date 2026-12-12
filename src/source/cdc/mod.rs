@@ -1055,6 +1055,14 @@ pub(crate) fn create_change_stream(
     if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
     }
+    if !cfg.drain.is_bounded()
+        && let Some(refusal) = cfg
+            .engine
+            .engine()
+            .refusal(crate::config::capability::Capability::ContinuousCdc)
+    {
+        return Err(refusal.raise());
+    }
     match &cfg.engine {
         CdcEngineOpts::Mysql {
             server_id,
@@ -1143,10 +1151,6 @@ pub(crate) fn create_change_stream(
             configured_tables,
             resolved_grants,
         } => {
-            if !cfg.drain.is_bounded() {
-                return Err(crate::config::SourceType::Oracle
-                    .refusal_error(crate::config::capability::Capability::ContinuousCdc));
-            }
             if let Some(p) = cfg.checkpoint.as_deref() {
                 Position::load(p)?;
             }

@@ -853,29 +853,22 @@ fn default_time_column_type() -> TimeColumnType {
     TimeColumnType::Timestamp
 }
 
-#[derive(Debug, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ExportMode {
-    Full,
-    Incremental,
-    Chunked,
-    TimeWindow,
-    /// Log-based change data capture (see [`CdcExportConfig`]): stream
-    /// INSERT/UPDATE/DELETE from the source's transaction log instead of querying
-    /// the table. Reuses the export's `table` / `destination` / `format`.
-    Cdc,
+crate::engine::enum_with_all! {
+    #[derive(Debug, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ExportMode {
+        Full,
+        Incremental,
+        Chunked,
+        TimeWindow,
+        /// Log-based change data capture (see [`CdcExportConfig`]): stream
+        /// INSERT/UPDATE/DELETE from the source's transaction log instead of querying
+        /// the table. Reuses the export's `table` / `destination` / `format`.
+        Cdc,
+    }
 }
 
 impl ExportMode {
-    /// Every mode, in declaration order.
-    pub const ALL: [ExportMode; 5] = [
-        Self::Full,
-        Self::Incremental,
-        Self::Chunked,
-        Self::TimeWindow,
-        Self::Cdc,
-    ];
-
     /// The mode a `mode:` spelling names, or `None` for a spelling no mode has.
     pub fn from_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.as_str() == label)

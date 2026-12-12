@@ -183,10 +183,27 @@ fn product_asts() -> Vec<(String, syn::File)> {
         .into_iter()
         .map(|(path, text)| {
             let r = rel(&path);
-            let ast = parse_product(&r, &text);
+            let ast = expand_enum_declarations(parse_product(&r, &text));
             (r, ast)
         })
         .collect()
+}
+
+/// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
+fn expand_enum_declarations(mut ast: syn::File) -> syn::File {
+    for item in &mut ast.items {
+        if let Item::Macro(m) = item
+            && m.mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "enum_with_all")
+            && let Ok(declared) = syn::parse2::<ItemEnum>(m.mac.tokens.clone())
+        {
+            *item = Item::Enum(declared);
+        }
+    }
+    ast
 }
 
 /// The engine enums, their variants read from the files that define them.

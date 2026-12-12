@@ -222,7 +222,6 @@ src/source/cdc/mod.rs::CdcEngineOpts::engine: arm CdcEngineOpts::Mssql	2026-12-0
 src/source/cdc/mod.rs::CdcEngineOpts::engine: arm CdcEngineOpts::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/mod.rs::CdcEngineOpts::engine: arm CdcEngineOpts::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/mod.rs::CdcEngineOpts::engine: arm CdcEngineOpts::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/source/cdc/mod.rs::create_change_stream: arg SourceType::Oracle	2026-12-12 the Oracle opts arm raises the continuous-CDC capability answer; leaves when CdcEngineOpts carries its SourceType
 src/source/cdc/mod.rs::create_change_stream: arm CdcEngineOpts::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/mod.rs::create_change_stream: arm CdcEngineOpts::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/source/cdc/mod.rs::create_change_stream: arm CdcEngineOpts::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -340,14 +339,4 @@ src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql	2026-1
 src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql|SourceType::Postgres|SourceType::Mysql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/types/override_table.rs::two_spellings_message: arm SourceType::Postgres|SourceType::Mysql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/engine.rs::SourceType::ALL: arg SourceType::Mongo	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mongo	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Mssql	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mssql	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Mysql	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mysql	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Oracle	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Oracle	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Postgres	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Postgres	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
 src/source/cdc/mod.rs::refuse_stream_text_declaration: arm SourceType::Postgres|SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
