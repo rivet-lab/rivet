@@ -1903,7 +1903,7 @@ mod event_cost {
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
             return 0;
         }
-        (ru.ru_maxrss.max(0) as u64) * 1024
+        u64::try_from(ru.ru_maxrss.max(0)).unwrap_or(0) * 1024
     }
 
     fn narrow(i: u64, names: &std::sync::Arc<[String]>, pos: &Position) -> ChangeEvent {
