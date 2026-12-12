@@ -409,7 +409,6 @@ mod tests {
         PartStatus,
     };
 
-    #[expect(clippy::as_conversions)]
     fn manifest(status: ManifestStatus, parts: &[(&str, u64)]) -> RunManifest {
         RunManifest {
             split_window: None,
@@ -437,12 +436,12 @@ mod tests {
             compression: "zstd".into(),
             schema_fingerprint: "xxh3:0000000000000001".into(),
             row_count: 0,
-            part_count: parts.len() as u32,
+            part_count: u32::try_from(parts.len()).unwrap(),
             parts: parts
                 .iter()
                 .enumerate()
                 .map(|(i, (path, size))| ManifestPart {
-                    part_id: i as u32 + 1,
+                    part_id: u32::try_from(i).unwrap() + 1,
                     path: (*path).into(),
                     rows: 10,
                     size_bytes: *size,

@@ -1,0 +1,182 @@
+# ADR-0044: Layered Crates in One Workspace
+
+- **Status:** Accepted (owner 2026-12-12). Nothing in this ADR is implemented at its date; the steps in *Steps* are the target state, and step 0 waits for the ADR-0042 steps.
+- **Date:** 2026-12-12
+- **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
+  - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
+  - **Layer direction and engine isolation are held by review and by a source-text guard.** Any module reaches any other through `crate::`, so the rule of design rule 6 (config -> plan -> source -> format -> destination/load -> state; shared code imports no engine module; engines do not import each other) is checked by the text guard `tests/offline/module_layer_guard.rs` and by the rows of `tests/offline/ledgers/engine-branches.txt`. The compiler checks neither.
+  - **Cyclic module pairs, two measures.** For each ordered pair (a, b), the count is the number of `.rs` files under `src/<a>/` that contain the path `crate::<b>` (a `use` or an inline path). Command, run from the repo root:
+
+    ```
+    /usr/bin/grep -rlE "crate::<b>\b" src/<a> | wc -l
+    ```
+
+    Measure 1, all lines: 20 cyclic pairs. It counts doc links (`//!`, `///`) as edges, so it overstates the code.
+
+    Measure 2, code only: the same count over the lines that are not doc comments (`^\s*(//!|///)` removed), done with a script (`python3 -I`, one pass per file). 15 pairs by the path form, 8 by the use-statement form. The step work is sized from this measure. The doc-link-only pairs (5 of the 20) are listed after the table.
+
+    The pairs of the owner's first count (pipeline <-> plan 43/1, pipeline <-> source 34/1, error <-> source 1/36, source <-> types 27/1, config <-> source 2/37) reproduce on measure 1. Top-level files (`src/error.rs`, `src/engine.rs`, `src/scalar.rs`, `src/secret.rs`, ...) are outside the directory count.
+
+    Code-only path form (measure 2). Rank of the layer order (Decision): core 0, config and state 1, source and engine crates 2, load 3, plan 4, pipeline 5, bin 6. The last column is the edge that goes against that order, which is the edge to cut:
+
+    | Pair | a -> b (files) | b -> a (files) | Edge against the order | Test-only? |
+    |---|---|---|---|---|
+    | pipeline <-> plan | pipeline -> plan 43 | plan -> pipeline 1 | plan -> pipeline | no |
+    | pipeline <-> source | pipeline -> source 34 | source -> pipeline 1 | source -> pipeline | no |
+    | error <-> source | error -> source 1 | source -> error 36 | error -> source | no |
+    | config <-> source | config -> source 2 | source -> config 37 | config -> source | no |
+    | connect <-> error | connect -> error 3 | error -> connect 1 | error -> connect | yes (`src/error/retry.rs` tests) |
+    | connect <-> pipeline | connect -> pipeline 1 | pipeline -> connect 3 | connect -> pipeline | yes (`src/connect/mod.rs` test blocks) |
+    | pipeline <-> destination | pipeline -> destination 28 | destination -> pipeline 1 | destination -> pipeline | no |
+    | config <-> load | config -> load 2 | load -> config 13 | config -> load | no |
+    | init <-> load | init -> load 1 | load -> init 1 | load -> init | no |
+    | load <-> pipeline | load -> pipeline 2 | pipeline -> load 4 | load -> pipeline | no |
+    | load <-> preflight | load -> preflight 1 | preflight -> load 1 | load -> preflight | no |
+    | pipeline <-> preflight | pipeline -> preflight 7 | preflight -> pipeline 1 | preflight -> pipeline | no |
+    | plan <-> preflight | plan -> preflight 1 | preflight -> plan 6 | plan -> preflight | no |
+    | plan <-> source | plan -> source 3 | source -> plan 5 | source -> plan | no |
+    | preflight <-> source | preflight -> source 9 | source -> preflight 2 | source -> preflight | no |
+
+    Code-only use-statement form (measure 2, `use crate::<b>` lines, grouped `use` included): 8 pairs, `pipeline -> plan` 33 / `plan -> pipeline` 1; `config -> source` 1 / `source -> config` 27; `destination -> pipeline` 1 / `pipeline -> destination` 16; `error -> source` 1 / `source -> error` 32; `config -> load` 2 / `load -> config` 6; `plan -> preflight` 1 / `preflight -> plan` 3; `plan -> source` 2 / `source -> plan` 2; `preflight -> source` 1 / `source -> preflight` 4. Command: `/usr/bin/grep -rlE "use crate::<b>\b|use crate::\{[^}]*\b<b>\b" src/<a> | wc -l`, checked against the script on the pairs above.
+
+    Doc-link-only pairs (on measure 1, gone on measure 2): `source <-> types` (`types -> source` 1, a doc link), `config <-> plan` (`config -> plan` 1), `pipeline <-> tuning` (`tuning -> pipeline` 1), `plan <-> tuning` (`tuning -> plan` 1), `source <-> tuning` (`tuning -> source` 1). The tuning edges are the four doc links listed under *Left to the owner*.
+
+  - **Engine identity is spelled per site.** Four enums name the engines: `SourceType` (`src/config/source.rs:558`), `CdcEngine` (`src/source/cdc/mod.rs:765`), `types::override_table::Engine` (`src/types/override_table.rs:9`) and `load::cdc::SourceEngine` (`src/load/cdc.rs:34`). ADR-0042 D3 derives the views from one type. A crate split makes each view's owner explicit: the engine identity has to sit in the lowest crate that names it.
+  - **Persisted keys are built from the engine's `Debug` text.** `source_state_key` (`src/config/source.rs:611-619`). A crate move changes no key by itself, but a rename does; ADR-0042 D3 pins the key bytes before any move.
+  - **Compile time is measured only as a whole.** The package is one Rust crate, so an edit in any module recompiles that whole crate. The incremental `cargo check` and `cargo test` times per edit are not measured yet; step 1 measures them.
+  - **The release profile is whole-program.** `[profile.release]` sets `lto = "fat"` and `codegen-units = 1` (`Cargo.toml:242-245`). Codegen already crosses module boundaries; a crate boundary changes the inlining only where the crate is compiled separately, which fat LTO removes.
+  - **The workspace already has two members.** `Cargo.toml:170-172`: `members = [".", "tests/scenarios"]`, `default-members` the same.
+
+---
+
+## Decision
+
+The product is split into layered crates in the same repository, the same Cargo workspace and one `cargo build` that produces one `rivet` binary. No new repository and no separate build process. The crate graph is the layer guard: a backward import is a compile error, not a review item.
+
+Target crates, lowest first:
+
+| Crate | Holds | Depends on |
+|---|---|---|
+| `rivet-core` | `error` (with its verdicts, including `categorize_source_error` and `source_error_hint` from preflight), `Secret`, `types` (without `ExportDiagnostic` and `HealthVerdict`, which go to `rivet-plan`), the SQL dialect (`sql`), `engine` (`SourceType` and its pure methods), `scalar` | no internal crate |
+| `rivet-config` | `config`, `tuning` (profiles and the resolved `SourceTuning`) | `rivet-core` |
+| `rivet-state` | `state` | `rivet-core` |
+| `rivet-source` | the `Source` trait and the shared source code (`source` without the engine modules), and `connect` | `rivet-core`, `rivet-config` |
+| `rivet-source-pg`, `-mysql`, `-mssql`, `-oracle`, `-mongo` | one crate per engine: its driver, row loop, decoders, CDC reader and catalog SQL text (ADR-0042 D7), and its preflight probe (`mongo.rs`, `mssql.rs`, `mysql.rs`, `oracle.rs`, `postgres.rs`, answered through the ADR-0042 step 7 capabilities) | `rivet-source` only, never another engine crate |
+| `rivet-load` | `format`, `destination` and `manifest` | `rivet-core`, `rivet-config`, `rivet-state` |
+| `rivet-plan` | `plan`, and the preflight pieces that belong to the column plan: `type_report` (`probe_mappings`, `capture_load_units`, `refuse_override_wire_mismatch_on`, `is_stream`, `finer_than_microsecond_of`), `chunk_sparsity_from_counts`, `overlay_measured_rows`, and the types `ExportDiagnostic` and `HealthVerdict` | `rivet-core`, `rivet-config`, `rivet-source`, `rivet-load` |
+| `rivet-pipeline` | `pipeline` | `rivet-plan` and the crates below it |
+| `rivet` (the bin) | `cli`, `init`, `main`, `doctor` and the check report assembly (what remains of `preflight` after the split) | every crate above |
+
+Rules:
+
+1. Dependencies point only downward in this table. A backward import fails to compile.
+2. A seam's internals are closed by crate visibility: an item used across a crate boundary is `pub`, and everything else stays `pub(crate)` (Rust rule 5). `pub` is for a crate's real interface only.
+3. An engine crate depends on `rivet-source` and on nothing else engine-specific, so the engine-isolation rule (design rule 6) is a property of the manifest.
+4. The `rivet` binary is the only crate with `main`. `anyhow` stays at the CLI top (Rust rule 4).
+5. Feature flags are declared per crate (`jemalloc`, `seeded`, the test hooks). The binary's features forward to the crates that own them, so `cargo build --no-default-features --features jemalloc` keeps its meaning.
+
+Each crate is a separate delivery (Steps). The module boundary a crate creates is the one the design rules already name; this ADR adds no new seam.
+
+**Why `preflight` is split, not made a crate.** A separate `rivet-preflight` crate would cycle with `rivet-plan` (`preflight -> plan` 6 files, `plan -> preflight` 1). ADR-0042 step 3 (one catalog read for check and run) already moves in this direction. Each piece goes to the owner of its concern.
+
+---
+
+## Consequences
+
+**Gains**
+
+- Layer direction and engine isolation are enforced by the compiler. These manual checks are removed by the step that moves their module: the engine-branches ledger rows in `tests/offline/ledgers/engine-branches.txt` that the move makes impossible, and design rule 6's review item.
+- Faster incremental `cargo check` and `cargo test` after an edit in a lower crate. **Not measured yet**; step 1 measures it and decides whether to continue.
+- Tests and mutants per crate: `cargo test -p rivet-load` and `cargo mutants -p rivet-load` run on one layer. Mutant scope follows the crate in `.cargo/mutants.toml`.
+
+**Runtime**
+
+- No change expected. `lto = "fat"` and `codegen-units = 1` keep codegen across crates as it is today. Each crate PR is benchmarked against the downloaded previous-release binary (`docs/bench/`), per the rule that a hot-path change carries a benchmark (Rust rule 6).
+
+**Release build time**
+
+- About the same, because fat LTO and the single codegen unit dominate the release build. Not measured yet; each step records the release build time next to its benchmark.
+
+**Costs**
+
+- Break the cycles first. The code-only table in Context lists 15 pairs; each step cuts the edges against the order of its layer before the crate moves, so the move is a compile, not a rewrite.
+- `pub(crate)` becomes `pub` on the interfaces that cross a crate boundary. Each crossing item is named in the step PR.
+- Path updates in the ledgers that name file paths (`tests/offline/ledgers/*.txt`, `.cargo/mutants.toml`, the census in `tests/offline/stand_census_ratchet.rs`, and `dev/pytools/pr_ready.py`).
+- Feature flags are declared per crate (see Decision 5).
+- The orphan rule for trait impls: an impl of a `rivet-core` trait for a type in another crate needs the type or the trait local to the impl's crate. The `Source` trait lives in `rivet-source`, so each engine crate implements it locally, and no engine implements a foreign trait for a foreign type.
+
+---
+
+## Steps
+
+Each step is one crate, one PR, behaviour-preserving, and proven by an old-versus-new binary oracle: the built `rivet` binary of `origin/main` and the binary of the PR run the same config on every engine the step touches, and the manifest, the parts and the state are byte-identical. Every step also runs a perf check against the previous release, removes the manual guard rows the compiler now enforces, and adds a seam-map row in `docs/dev/design-rules.md` if a seam moves.
+
+| Step | Scope | Cut before the move (code-only pairs) | Done check |
+|---|---|---|---|
+| 0 | Precondition: the ADR-0042 steps are done (ADR-0042 *Migration order*). | none | Step 0 is not started before the ADR-0042 steps are done. |
+| 1 | Extract `rivet-core` (`error`, `Secret`, `types` minus the two plan types, `sql`, `engine`, `scalar`). Measure `cargo check` and `cargo test` after an edit in `load`, before and after the extraction. | `error -> source`; `error -> connect` (the test in `error/retry.rs` that calls `connect::describe_connect_error` is rewritten: the error is described at the connect site, and retry receives the coded error, per the process rule "A store's typed verdict decides a retry before any word of its text") | The measurement decides whether to continue. The table of times is in the PR body. If the incremental gain is not material, the series stops after step 1 and this ADR is amended. |
+| 2 | `rivet-config` (`config`, `tuning`) and `rivet-state`. The persisted state key is pinned first (ADR-0042 D3). | `config -> source`; `config -> load`; `config -> plan` (the doc links of `tuning` stay doc links) | Golden key test; byte-identical state. |
+| 3 | `rivet-source` (`source`, `connect`) and the five engine crates, with each engine's preflight probe. | `source -> pipeline`; `source -> plan`; `source -> preflight`; `connect -> pipeline` (test code moves with the test or is placed above the crate) | Byte-identical oracle per engine; no engine crate depends on another (manifest check). |
+| 4 | `rivet-load` (`format`, `destination`, `manifest`). | `destination -> pipeline`; `load -> pipeline`; `load -> init`; `load -> preflight` | Byte-identical oracle per target; `pipeline -> destination` goes through the crate interface. |
+| 5 | `rivet-plan`, with the preflight pieces that belong to it. | `plan -> pipeline`; `plan -> preflight`; `preflight -> pipeline` | Byte-identical oracle; no `plan` module imports `pipeline` or the bin. |
+| 6 | `rivet-pipeline`. | none left (checked by the manifest) | Byte-identical oracle on every runner; the `rivet` bin only depends on the crates it names. |
+
+Each step's PR states the crate's dependency list before and after, and names the `pub` items it added.
+
+---
+
+## Decided 2026-12-12 (owner)
+
+The owner decided the open placements. They are in the Decision table above; this section records what was checked.
+
+- **`preflight`**: split across its owners, not made a crate (see *Decision*). Its pieces go to `rivet-plan`, `rivet-core` (`categorize_source_error`, `source_error_hint`), the engine crates (the five per-engine probes, through ADR-0042 step 7) and the bin (`doctor` and the check report assembly).
+- **`tuning` -> `rivet-config`.** It holds the profiles and the resolved `SourceTuning`. Its upward references are doc links only; none is code. Verified by `grep -rn "crate::" src/tuning` with the doc lines included, and the non-doc result is 0 outside `tuning`:
+  - `src/tuning/profile.rs:6` (`//!`): `[crate::plan::build]`;
+  - `src/tuning/profile.rs:150` (`///`): `[crate::plan::build]`;
+  - `src/tuning/adaptive.rs:302` (`///`): `Box<dyn crate::source::Source>`;
+  - `src/tuning/adaptive.rs:322` (`///`): `[crate::pipeline::chunked::exec::run_chunked_parallel]`.
+- **`connect` -> `rivet-source`.** Its product code uses `config`, `error`, `unreachable` and `url_text`. Its only upward edges are test code: `src/connect/mod.rs` `#[cfg(test)]` blocks (from line 102 and 516) call `crate::pipeline::retry` and `crate::test_stub`. The real cycle is `src/error/retry.rs` (in its `#[cfg(test)] mod tests`, from line 685) calling `crate::connect::describe_connect_error` at lines 780, 784 and 1602. It is broken at step 1 as described in the table. `src/connect/postgres.rs:34` mentions `crate::init::postgres::connect` in a doc line only.
+- **`manifest` -> `rivet-load`.** Its product code uses `config`, `destination`, `enrich`, `error`, `manifest` (itself), `state`. Its one `crate::pipeline` reference is a doc link at `src/manifest.rs:605` (`///`, `[crate::pipeline::validate_manifest::read_capped]`), so no code edge goes up.
+
+**Top-level modules that no decision names yet**: `unreachable.rs` and `url_text.rs` (used by `connect`), `enrich.rs` (used by `manifest`), `redact.rs`, `resource.rs`, `workers.rs`, `quality.rs`, `journal.rs`, `notify.rs`, `mcp.rs`, `gcp_auth.rs`, `seeded.rs`, `fuzz.rs` and the `test_*.rs` files. Each goes to the crate of its first user at the step that moves it; `unreachable.rs` and `url_text.rs` need a decision before step 3, and `enrich.rs` before step 4.
+
+## Placements of the undecided modules (owner, 2026-12-12)
+
+Each row is the lowest crate that holds the module's code dependencies and that its users reach without an upward edge, except `mcp.rs`, which the owner placed in the binary crate (its reason is in its row). Edges are code only (`//!` and `///` excluded); a test edge is listed where it changes the placement. The census was run on `origin/main` at 8394e6c8 with `crate::` paths and `crate::{...}` groups.
+
+| Module | Recommended crate | Split or condition | Evidence (decides the crate) | Moves at step |
+|---|---|---|---|---|
+| `unreachable.rs` | `rivet-core` | none | `unreachable.rs:3` (`error`), `:4` (`url_text`); user `config/gcp_secret.rs:122` is layer 2 | 1 |
+| `url_text.rs` | `rivet-core` | the tests at `url_text.rs:237` onward that call `config` (`:241`, `:243`, `:250`, `:353`) and `redact` (`:244`) move to the `rivet-config` tests. `config::SourceType` at `:205-206` becomes `engine::SourceType` | no code edge in `url_text.rs:1-172`; users `config/source.rs:10` (layer 2), `secret.rs:40` (core) | 1 |
+| `redact.rs` | `rivet-core` | `logger_tests` (`redact.rs:729-855`) use `cli` (`:775`) and `pipeline` (`:782-827`): they move to `rivet-pipeline` tests. Its `test_budget` uses go to the testkit | code edges `error` (`:626`), `url_text` (`:66`, `:116`, `:385`); `secret.rs:19`, `:42` (core) and `config/source.rs:313` (layer 2) need it below config | 1 (`Secret` needs it) |
+| `seeded.rs` | `rivet-core` | the `seeded!` macro is `macro_rules!` without `#[macro_export]` (`seeded.rs:18`, `:29`): it needs the export to reach the engine crates | code edge `error` only (`seeded.rs:39-40`); users in every layer (`preflight/doctor.rs:519`, `source/mssql/arrow_convert.rs:1009`) | 1 |
+| `gcp_auth.rs` | `rivet-core` | the test at `gcp_auth.rs:2103` uses `destination` and moves to `rivet-load` tests | code edge `error` only (`gcp_auth.rs:44`); user `config/gcp_secret.rs:11` (layer 2) | 1 |
+| `workers.rs` | `rivet-core` | none | code edge `error` (`workers.rs:153-154`); users `load/pool.rs:3` (layer 5), `pipeline/run.rs:75` (layer 7) | 1 |
+| `resource.rs` | `rivet-core` | none | no code edge in `resource.rs`; user `pipeline/job.rs:1409`; public path `rivet::resource` used by `tests/offline/resource_smoke.rs` | 1 |
+| `test_hook.rs` | `rivet-core` | none. It is not `cfg(test)`: `lib.rs` declares `pub(crate) mod test_hook;` without a gate | code edge `error` (`test_hook.rs:54`, `:60`); product callers `pipeline/commit.rs:287`, `pipeline/keyset.rs:1266` | 1 |
+| `test_arrow.rs`, `test_budget.rs`, `test_env.rs`, `test_num.rs`, `test_stub.rs` | `rivet-core`, through a `testkit` feature: `#[cfg(any(test, feature = "testkit"))] pub mod testkit` | a `cfg(test)` module is compiled only for its own crate's tests, and the users are in several crates: `enrich.rs:1175` (layer 2), `load/clickhouse.rs:1876` (layer 5), `pipeline/sink/tests.rs:915` (layer 7). Each crate's dev-dependencies enable `rivet-core/testkit`. `test_budget.rs:51` uses `test_num` | no code edge in any of the five (`test_num` and `test_stub` have none); `lib.rs` declares each `#[cfg(test)]` | 1 (the testkit seam) |
+| `enrich.rs` | `rivet-config` | the tests at `enrich.rs:577` onward that call `load` (`:599`, `:636`) move to `rivet-load` tests | code edges `config` (`enrich.rs:7`, `MetaColumns` and `RowHash`) and `error` (`:8`); users `source/cdc/mod.rs:1280` (layer 4), `manifest.rs:335` (layer 5) | 2 (before step 4) |
+| `quality.rs` | `rivet-config` | the core test `error/retry.rs:1208` calls `quality::failure_message`; that test moves to `rivet-pipeline` or is cut before step 1 | code edges `config` (`quality.rs:11`), `enrich` (`:12`), `error` (`:13`); users `pipeline/commit.rs:51`, `pipeline/finalize.rs:77` (layer 7) | 2 |
+| `journal.rs` | `rivet-config` | none | code edge `enrich` only (`journal.rs:67`); users `state/journal_store.rs:2` (layer 3), pipeline (layer 7) | 2 |
+| `notify.rs` | `rivet-pipeline` | `RunSummary` (`pipeline/summary.rs:42`) stays in `rivet-pipeline`; it does not move down | `notify.rs:2` (`use crate::pipeline::RunSummary`), used in `notify.rs:70`, `:103`; users `cli/dispatch.rs:93` (bin), `pipeline/job.rs:1572` (layer 7) | 6 |
+| `mcp.rs` | the `rivet` binary crate (not `rivet-pipeline`, the lowest crate that could hold it) | none | engine edges `mcp.rs:10` (`connect::postgres::read_pinned`, see the corrections below), `mcp.rs:249` (`source::postgres::connect_client`), `mcp.rs:435` (`source::mysql::connect_pool`); the owner keeps these engine connects out of `rivet-pipeline`; user `src/bin/rivet-mcp.rs` | 6 |
+| `fuzz.rs` | `rivet-pipeline`, behind feature `fuzzing` | none | engine items `fuzz.rs:31` (`source::postgres::cdc`), `:39` (`source::mongo::cdc`), `:63` (`preflight::table_from_simple_query`, `preflight/postgres.rs:247`); `:76` (`pipeline::strip_chunked_recovery_hint`); `lib.rs` gates it with `#[cfg(feature = "fuzzing")]` | 6 |
+
+**Corrections found while placing (the ADR text above needs them).**
+
+- **`rivet-state` depends on `rivet-config`.** `state/mod.rs:116` and `state/checkpoint.rs`, `state/cursor.rs`, `state/run_status_store.rs` use `crate::config`, so the crate table is wrong to list `rivet-core` alone. The layer order is unchanged.
+- **`connect/postgres.rs` is engine code in the shared crate.** It uses the `postgres` driver directly (`connect/postgres.rs:3`), but the table puts `connect` into `rivet-source`. It belongs to `rivet-source-pg` (its `read_pinned` is the one `mcp.rs:10` calls).
+- **Step 1 cut list grows.** Before `rivet-core` is extracted, three core tests must be moved or rewritten: `error -> quality` (`error/retry.rs:1208`), `redact -> cli/pipeline` (`redact.rs:729-855`) and `gcp_auth -> destination` (`gcp_auth.rs:2103`). Step 2 adds `enrich -> load` (`enrich.rs:599`, `:636`) and `url_text -> config` tests (`url_text.rs:241-353`).
+- **Cross-crate macro and test helpers need a seam.** `seeded!` needs `#[macro_export]`, and the `testkit` feature needs a dev-dependency line in each crate. Both are per-crate feature declarations under ADR Decision 5.
+
+## Relation to other ADRs
+
+- **ADR-0042** (engine interface and derived matrices): this ADR starts after its steps (step 0). Its D3 pins the persisted key before the identity moves; its D5 dialect module is the `rivet-core` `sql` part; its D7 keeps the driver and decoders per engine, which is the content of each engine crate.
+- **ADR-0043** (stand registry and derived harness): the crate split changes the paths of the harness's ledgers and mutant patterns, so each step updates them in the same PR. The harness steps H1-H13 do not depend on this ADR.
+- **ADR-0040** (invariants by construction): the layer guard it relies on becomes the compiler for the crate edges.
+- **ADR-0025** (CDC refill loop inlined per adapter): the CDC reader stays in its engine crate.
+- **ADR-0026** (first-party extension seam): no external crate implements the `Source` trait, so moving it into `rivet-source` does not change a public seam.
+
+## Consequences of not doing it
+
+- The layer and isolation rules stay a review item. The 15 code-only cyclic module pairs (20 with doc links) stay, and a new `crate::` import between them is found in review, not by the build.

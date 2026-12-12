@@ -46,7 +46,7 @@ impl Stand {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("credentials"), credentials).unwrap();
         std::fs::write(dir.path().join("config"), config).unwrap();
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: the ENV lock this Stand holds serialises every environment change in this binary.
         unsafe {
             for k in AWS_ENV {
                 std::env::remove_var(k);
@@ -70,7 +70,7 @@ impl Stand {
 
 impl Drop for Stand {
     fn drop(&mut self) {
-        #[expect(clippy::undocumented_unsafe_blocks)]
+        // SAFETY: the ENV lock this Stand still holds serialises every environment change in this binary.
         unsafe {
             for (k, v) in &self.saved {
                 match v {

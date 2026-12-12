@@ -867,6 +867,20 @@ pub enum ExportMode {
 }
 
 impl ExportMode {
+    /// Every mode, in declaration order.
+    pub const ALL: [ExportMode; 5] = [
+        Self::Full,
+        Self::Incremental,
+        Self::Chunked,
+        Self::TimeWindow,
+        Self::Cdc,
+    ];
+
+    /// The mode a `mode:` spelling names, or `None` for a spelling no mode has.
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == label)
+    }
+
     /// The `mode:` spelling in a config.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -980,6 +994,26 @@ pub(crate) fn sample_export(name: &str) -> ExportConfig {
 mod tests {
     use super::*;
 
+    /// `ExportMode::ALL` lists every mode once, in declaration order, and `from_label` reads back what `as_str` spells.
+    #[test]
+    fn every_export_mode_is_listed_once_and_reads_back_from_its_label() {
+        fn position(mode: ExportMode) -> usize {
+            match mode {
+                ExportMode::Full => 0,
+                ExportMode::Incremental => 1,
+                ExportMode::Chunked => 2,
+                ExportMode::TimeWindow => 3,
+                ExportMode::Cdc => 4,
+            }
+        }
+        for (i, mode) in ExportMode::ALL.into_iter().enumerate() {
+            assert_eq!(position(mode), i, "{mode:?}");
+            assert_eq!(ExportMode::from_label(mode.as_str()), Some(mode));
+        }
+        assert_eq!(ExportMode::from_label("bogus"), None);
+        assert_eq!(ExportMode::from_label("Full"), None);
+    }
+
     /// The config schema accepts chunk_by_key as a column name or a non-empty list of names.
     #[test]
     fn chunk_key_schema_is_a_string_or_a_non_empty_list() {
@@ -1008,14 +1042,13 @@ mod tests {
     /// A settle age is a whole number with one of four units, positive and at most `i32::MAX` seconds.
     #[test]
     fn a_settle_age_is_whole_seconds_minutes_hours_or_days() {
-        #[expect(clippy::as_conversions)]
         for (raw, seconds) in [
             ("90s", 90),
             ("30m", 1_800),
             ("1h", 3_600),
             ("2d", 172_800),
             (" 5m ", 300),
-            ("2147483647s", i32::MAX as u64),
+            ("2147483647s", u64::try_from(i32::MAX).unwrap()),
         ] {
             assert_eq!(parse_settle_after(raw).ok(), Some(seconds), "{raw:?}");
         }
@@ -1197,8 +1230,7 @@ mod tests {
 
     #[test]
     fn resolve_query_inline_missing_var_returns_error() {
-        // SAFETY: test-only; this binary is single-threaded in the test runner context.
-        unsafe { std::env::remove_var("UNSET_RIVET_TEST_VAR") };
+        crate::test_env::remove("UNSET_RIVET_TEST_VAR");
         let exp = make_export_direct(Some("SELECT ${UNSET_RIVET_TEST_VAR}"), None);
         let p = params(&[]);
         let result = exp.resolve_query(Path::new("/tmp"), Some(&p));

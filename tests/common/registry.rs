@@ -1,4 +1,4 @@
-//! The stand registry (`dev/stand/registry.yaml`): every name the tests and the gate use.
+//! The cloud and warehouse names of `dev/stand/registry.yaml`, and the compose registry's container, URL and port lookups.
 #![allow(dead_code)]
 
 use std::sync::OnceLock;
@@ -20,21 +20,29 @@ fn text(path: &[&str]) -> &'static str {
         .unwrap_or_else(|| panic!("dev/stand/registry.yaml has no string at {path:?}"))
 }
 
-/// Container name of a stand source (`postgres`, `mongo_rs`, …).
-pub fn stand_container(source: &str) -> &'static str {
+/// The compose registry's entry of a stand service (`postgres`, `mongo-rs`, ...).
+fn entry(service: &str) -> &'static super::stand::Entry {
+    match super::stand::stand().entry(service) {
+        Ok(entry) => entry,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Container name of a stand service, the running one when compose renumbered it.
+pub fn stand_container(service: &str) -> &'static str {
     static FOUND: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, name)) = found.iter().find(|(s, _)| s == source) {
+    if let Some((_, name)) = found.iter().find(|(s, _)| s == service) {
         return name;
     }
-    let name = running_container(source).unwrap_or_else(|| text(&["sources", source, "container"]));
-    found.push((source.to_string(), name));
+    let name = running_container(service).unwrap_or_else(|| entry(service).container.as_str());
+    found.push((service.to_string(), name));
     name
 }
 
-/// The running container that publishes the source's host port: compose numbers a recreated container, so the registry's name is only the default.
-fn running_container(source: &str) -> Option<&'static str> {
-    let port = stand_host_port(source).rsplit(':').next()?;
+/// The running container that publishes the service's host port: compose numbers a recreated container, so the registry's name is only the default.
+fn running_container(service: &str) -> Option<&'static str> {
+    let port = stand_host_port(service).rsplit(':').next()?.to_string();
     let out = std::process::Command::new("docker")
         .args([
             "ps",
@@ -52,23 +60,33 @@ fn running_container(source: &str) -> Option<&'static str> {
         .then(|| &*Box::leak(one.to_string().into_boxed_str()))
 }
 
-/// Connection URL of a stand source.
-pub fn stand_url(source: &str) -> &'static str {
-    text(&["sources", source, "url"])
+/// Connection URL of a stand service, from its stand registry `dsn`.
+pub fn stand_url(service: &str) -> String {
+    match entry(service).url() {
+        Some(url) => url,
+        None => panic!("{service}: the stand entry carries no dsn"),
+    }
 }
 
 /// URL that says a gate-started compose profile (`shard`, `tz`) is up.
-pub fn gate_profile_url(profile: &str) -> &'static str {
-    text(&["gate_profiles", profile, "url"])
+pub fn gate_profile_url(profile: &str) -> String {
+    let found = super::stand::stand()
+        .entries()
+        .iter()
+        .find(|e| e.gate.as_deref() == Some(profile));
+    match found.and_then(|e| e.url()) {
+        Some(url) => url,
+        None => panic!("no stand entry carries gate label `{profile}` with a dsn"),
+    }
 }
 
-/// `host:port` of a stand source, parsed from its URL.
-pub fn stand_host_port(source: &str) -> &'static str {
-    let url = stand_url(source);
-    let rest = url.split("://").nth(1).expect("registry url has a scheme");
-    let rest = rest.rsplit('@').next().unwrap_or(rest);
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    &rest[..end]
+/// `host:port` of a stand service, from its compose primary port.
+pub fn stand_host_port(service: &str) -> String {
+    let e = entry(service);
+    match (&e.primary, e.host_port()) {
+        (Some(p), Some(port)) => format!("{}:{port}", p.host_ip),
+        _ => panic!("{service}: the compose service publishes no port"),
+    }
 }
 
 /// The one permanent BigQuery dataset (live tests and the harness).

@@ -89,8 +89,7 @@ fn run_soak_case(fault: &str) {
         missing.len(),
         &missing.iter().take(20).collect::<Vec<_>>()
     );
-    #[expect(clippy::as_conversions)]
-    let physical = duckdb_total_parquet_rows(out.path()) as i64;
+    let physical = i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap();
     assert!(
         physical >= N,
         "[{fault}] at-least-once: physical destination rows ({physical}) must be >= source ({N})"

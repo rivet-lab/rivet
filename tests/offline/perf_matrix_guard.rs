@@ -29,11 +29,14 @@ fn load() -> Value {
 }
 
 fn scalar(v: &Value) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
-        other => format!("{other:?}"),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Sequence(_)
+        | Value::Mapping(_)
+        | Value::Tagged(_)) => format!("{other:?}"),
     }
 }
 

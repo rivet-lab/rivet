@@ -331,10 +331,8 @@ mod renderer_twins {
             .map(|c| std::str::from_utf8(c).unwrap().parse().unwrap())
             .collect();
         let mut out = Vec::new();
-        #[expect(clippy::as_conversions)]
-        out.extend_from_slice(&(limbs.len() as u16).to_be_bytes());
-        #[expect(clippy::as_conversions)]
-        out.extend_from_slice(&((int.len() / 4) as i16 - 1).to_be_bytes());
+        out.extend_from_slice(&u16::try_from(limbs.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&(i16::try_from(int.len() / 4).unwrap() - 1).to_be_bytes());
         out.extend_from_slice(&(if unscaled < 0 { 0x4000u16 } else { 0 }).to_be_bytes());
         out.extend_from_slice(&scale.to_be_bytes());
         for l in limbs {
@@ -345,7 +343,6 @@ mod renderer_twins {
 
     #[test]
     fn plain_at_display_scale_matches_decimal_plain_without_trailing_zeros() {
-        #[expect(clippy::as_conversions)]
         for (u, s) in [
             (12345, 2),
             (-12345, 2),
@@ -360,7 +357,7 @@ mod renderer_twins {
         ] {
             assert_eq!(
                 numeric_wire_plain_at_display_scale(&wire(u, s)).as_deref(),
-                Some(decimal_plain(u, s as i8).as_str()),
+                Some(decimal_plain(u, i8::try_from(s).unwrap()).as_str()),
                 "({u}, {s})"
             );
         }
@@ -369,11 +366,10 @@ mod renderer_twins {
     #[test]
     fn plain_at_display_scale_keeps_every_scale_like_decimal_plain() {
         for s in 0..=24u16 {
-            #[expect(clippy::as_conversions)]
             for u in [0i128, 1, -1, 150, -1_000, 123_456_789, i128::from(i64::MAX)] {
                 assert_eq!(
                     numeric_wire_plain_at_display_scale(&wire(u, s)).as_deref(),
-                    Some(decimal_plain(u, s as i8).as_str()),
+                    Some(decimal_plain(u, i8::try_from(s).unwrap()).as_str()),
                     "({u}, {s})"
                 );
             }
@@ -382,11 +378,10 @@ mod renderer_twins {
 
     #[test]
     fn plain_at_display_scale_keeps_the_scale_like_decimal_plain() {
-        #[expect(clippy::as_conversions)]
         for (u, s) in [(150, 2), (0, 3), (-1_000, 3)] {
             assert_eq!(
                 numeric_wire_plain_at_display_scale(&wire(u, s)).as_deref(),
-                Some(decimal_plain(u, s as i8).as_str()),
+                Some(decimal_plain(u, i8::try_from(s).unwrap()).as_str()),
                 "({u}, {s})"
             );
         }

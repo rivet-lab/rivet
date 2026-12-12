@@ -15,7 +15,7 @@ fn base_url(folding: bool) -> String {
         if folding {
             gate_profile_url("mysql-stmt").to_string()
         } else {
-            MYSQL_CDC_URL
+            mysql_cdc_url()
                 .replace("rivet:rivet@", "root:rivet@")
                 .replace("/rivet", "")
         }

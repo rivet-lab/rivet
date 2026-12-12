@@ -133,8 +133,7 @@ mod tests {
             Field::new("id", DataType::Int64, false),
             Field::new("name", DataType::Utf8, false),
         ]));
-        #[expect(clippy::as_conversions)]
-        let ids: Vec<i64> = (0..n_rows as i64).collect();
+        let ids: Vec<i64> = (0..i64::try_from(n_rows).unwrap()).collect();
         let names: Vec<&str> = (0..n_rows).map(|_| "test").collect();
         let batch = RecordBatch::try_new(
             schema.clone(),

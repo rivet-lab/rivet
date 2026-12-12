@@ -37,23 +37,17 @@ pub struct Held(i32);
 impl Held {
     /// Stop the child `pid` this test started.
     pub fn stop(pid: u32) -> Self {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as i32, libc::SIGSTOP)
-        };
+        // SAFETY: the pid is a child this test spawned and has not reaped.
+        let rc = unsafe { libc::kill(i32::try_from(pid).unwrap(), libc::SIGSTOP) };
         assert_eq!(rc, 0, "SIGSTOP was not delivered to {pid}");
-        #[expect(clippy::as_conversions)]
-        Self(pid as i32)
+        Self(i32::try_from(pid).unwrap())
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            libc::kill(self.0, libc::SIGCONT)
-        };
+        // SAFETY: the pid is the child Held stopped and it is still alive.
+        unsafe { libc::kill(self.0, libc::SIGCONT) };
     }
 }
 
@@ -114,14 +108,17 @@ pub fn graceful_is_worse(graceful: &StoppedRun, killed: &StoppedRun) -> Option<S
     let more = |what: &str, g: i64, k: i64| {
         (g > k).then(|| format!("left {g} {what}, the SIGKILL left {k}"))
     };
-    #[expect(clippy::as_conversions)]
-    more("staged `.tmp` file(s)", g.staged as i64, k.staged as i64)
-        .or_else(|| more("`running` run_status row(s)", g.running, k.running))
-        .or_else(|| more("run lease row(s)", g.leases, k.leases))
-        .or_else(|| {
-            (killed.next == Survived::Delivered && graceful.next != Survived::Delivered)
-                .then(|| "the next run was refused, after the SIGKILL it delivered".to_string())
-        })
+    more(
+        "staged `.tmp` file(s)",
+        i64::try_from(g.staged).unwrap(),
+        i64::try_from(k.staged).unwrap(),
+    )
+    .or_else(|| more("`running` run_status row(s)", g.running, k.running))
+    .or_else(|| more("run lease row(s)", g.leases, k.leases))
+    .or_else(|| {
+        (killed.next == Survived::Delivered && graceful.next != Survived::Delivered)
+            .then(|| "the next run was refused, after the SIGKILL it delivered".to_string())
+    })
 }
 
 /// The count of `running` run_status rows of the export that the process `pid` opened (a run id ends in `_<pid>`).
@@ -136,12 +133,11 @@ pub(crate) fn its_running_rows(pid: u32) -> String {
 
 /// Why a run seen with `parts` committed and `staged` staged files is not parked at `at` yet, else `None`.
 pub(crate) fn not_parked(at: Parked, parts: usize, staged: usize) -> Option<&'static str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match at {
         Parked::FirstPartStaged if parts > 0 => Some("a part is committed already"),
         Parked::APartCommitted if parts == 0 => Some("no part is committed"),
         _ if staged == 0 => Some("no part is staged"),
-        _ => None,
+        Parked::FirstPartStaged | Parked::APartCommitted => None,
     }
 }
 
@@ -179,11 +175,8 @@ impl Rig {
             "stop: the run ended before the signal"
         );
         let pid = run.id();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as i32, how.signal())
-        };
+        // SAFETY: the pid is a child this test spawned and has not reaped.
+        let rc = unsafe { libc::kill(i32::try_from(pid).unwrap(), how.signal()) };
         assert_eq!(rc, 0, "stop: the signal was not delivered");
         assert!(
             seen.elapsed().as_millis() < u128::from(WINDOW_MS / 2),

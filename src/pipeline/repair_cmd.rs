@@ -403,7 +403,7 @@ fn superseded_parts(
     let chunk_of = |path: &str| -> Option<i64> {
         let base = path.rsplit('/').next().unwrap_or(path);
         base.strip_prefix(&own_prefix)?;
-        super::chunked::chunk_index_of(base)?.parse().ok()
+        super::commit::chunk_index_of(base)?.parse().ok()
     };
     let committed = || {
         manifest
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 3);
     }
 
-    use crate::pipeline::chunked::chunk_part_filename;
+    use crate::pipeline::commit::chunk_part_filename;
 
     /// Write an `(id BIGINT, v TEXT)` parquet part at `dir/name` and return its write-side keyed checksums.
     fn write_part(

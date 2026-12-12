@@ -101,7 +101,6 @@ fn pg_checkpoints_req() -> Option<i64> {
 ///   - adaptive batch sizing was active (batch sizes vary)
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (content_items pre-seeded by seeds/fixture)"]
-#[expect(clippy::as_conversions)]
 fn pg_content_export_under_update_pressure() {
     require_alive(LiveService::Postgres);
 
@@ -246,9 +245,11 @@ fn pg_content_export_under_update_pressure() {
     // MVCC isolation: row count must match exactly what was in the table at
     // cursor-open time. Concurrent inserts (id >= 10_000_000) must be invisible.
     assert_eq!(
-        sink.total_rows as i64, export_limit,
+        i64::try_from(sink.total_rows).unwrap(),
+        export_limit,
         "MVCC violation: exported {} rows, expected exactly {}",
-        sink.total_rows, export_limit
+        sink.total_rows,
+        export_limit
     );
 
     // Adaptive mode must have been active: min and max batch sizes should differ
@@ -256,10 +257,10 @@ fn pg_content_export_under_update_pressure() {
     // assertion might flake — but with 200+ update batches of 200 rows each it
     // virtually never stays at a single size.
     assert!(
-        sink.batch_count >= (export_limit as usize / 5_000),
+        sink.batch_count >= (usize::try_from(export_limit).unwrap() / 5_000),
         "too few batches: {} (expected ≥ {})",
         sink.batch_count,
-        export_limit as usize / 5_000
+        usize::try_from(export_limit).unwrap() / 5_000
     );
 }
 
@@ -376,8 +377,7 @@ fn pg_full_content_export_max_pressure() {
             .expect("count after")
             .get(0)
     };
-    #[expect(clippy::as_conversions)]
-    let exported = sink.total_rows as i64;
+    let exported = i64::try_from(sink.total_rows).unwrap();
     assert!(
         exported >= count,
         "MVCC: exported {exported} but the table held at least {count} before the \

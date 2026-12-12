@@ -48,10 +48,9 @@ impl Eng {
     }
 
     fn col(self) -> &'static str {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Eng::Oracle => "V",
-            _ => "v",
+            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
         }
     }
 
@@ -90,7 +89,6 @@ impl Eng {
         let table = unique_name("bso_x");
         let ddl = format!("CREATE TABLE {table} (id INT PRIMARY KEY, v {ty} NULL)");
         let dml = format!("INSERT INTO {table} (id, v) VALUES (1, {value}), (2, NULL)");
-        #[expect(clippy::wildcard_enum_match_arm)]
         let guard: Box<dyn std::any::Any> = match self {
             Eng::Mysql => {
                 use mysql::prelude::Queryable;
@@ -107,7 +105,7 @@ impl Eng {
                 c.batch_execute(&dml).unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec(&ddl);
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec(&dml);

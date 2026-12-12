@@ -74,7 +74,7 @@ fn missing_env_var_error_names_var_but_does_not_leak_surrounding_context() {
     // parser sees any input.  A missing env var must be named (actionable)
     // but the resolver must not echo the full surrounding context — a secret
     // downstream of the placeholder would leak.
-    #[expect(clippy::undocumented_unsafe_blocks)]
+    // SAFETY: std serialises its own environment access and no test thread reads the environment through C.
     unsafe {
         std::env::remove_var("RIVET_QA_MISSING_VAR_5_4");
     }
@@ -220,7 +220,6 @@ fn holds_a_credential(name: &str) -> bool {
 
 /// Every property under `node` named as a credential, with whether its schema is write-only.
 fn credential_properties(node: &serde_json::Value, path: &str, out: &mut Vec<(String, bool)>) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match node {
         serde_json::Value::Object(map) => {
             if let Some(serde_json::Value::Object(props)) = map.get("properties") {
@@ -239,7 +238,10 @@ fn credential_properties(node: &serde_json::Value, path: &str, out: &mut Vec<(St
                 credential_properties(sub, &format!("{path}[{i}]"), out);
             }
         }
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 

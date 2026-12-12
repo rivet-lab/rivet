@@ -1212,7 +1212,6 @@ fn matrix_oracle_strength_ratchet() {
         let matrix = load_matrix(path);
         let mut weak = 0usize;
         for sc in &matrix.scenarios {
-            #[expect(clippy::as_conversions)]
             for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
                 // Typo-guard any declared strength.
                 if let Some(o) = cell.oracle.as_deref() {
@@ -1230,7 +1229,7 @@ fn matrix_oracle_strength_ratchet() {
                         eng
                     );
                 }
-                weak += cell.is_weak_oracle() as usize;
+                weak += usize::from(cell.is_weak_oracle());
             }
         }
         assert_eq!(
@@ -1357,6 +1356,8 @@ const COMMIT_DRAIN: &str = "commit::record_part(";
 const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
 /// A sequential runner commits each unit inline through the same module.
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
+/// A chunked runner is a planner that hands every chunk to the unit driver.
+const CHUNK_DRIVE: &str = "drive_chunk(";
 /// The CDC drain's commit call: `mode: cdc` returns from job.rs before the batch
 /// tail and commits through its own per-table sinks under `src/source/cdc`.
 const CDC_DRAIN: &str = "].record_part(";
@@ -1378,6 +1379,7 @@ const CDC_ROOT: &str = "src/pipeline/cdc";
 /// family), never the SET — the set comes from the code every time.
 const COMMIT_LOOP_COLUMN: &[(&str, &str)] = &[
     ("drive_unit", "single"),
+    ("commit_chunk", "chunked"),
     ("run_chunked_sequential", "chunked"),
     ("run_chunked_parallel", "chunked"),
     ("run_chunked_sequential_checkpoint", "chunked_checkpoint"),
@@ -1468,7 +1470,6 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
     // `Some(d)` while inside a `#[cfg(test)]` item whose body opened at depth d.
     let mut skip_below: Option<i64> = None;
     let mut pending_cfg_test = false;
-    #[expect(clippy::as_conversions)]
     for (i, line) in text.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
         let before = depth;
@@ -1485,7 +1486,8 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
                     .or_insert_with(|| format!("{rel}:{}", i + 1));
             }
         }
-        depth += code.matches('{').count() as i64 - code.matches('}').count() as i64;
+        depth += i64::try_from(code.matches('{').count()).unwrap()
+            - i64::try_from(code.matches('}').count()).unwrap();
         depth = depth.max(0);
         if pending_cfg_test {
             if depth > before {
@@ -1564,6 +1566,7 @@ fn runner_matrix_columns_are_derived_from_the_commit_loops() {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
     loops.extend(top_level_callers_of(INLINE_DRAIN));
+    loops.extend(top_level_callers_of(CHUNK_DRIVE));
     super::nonvacuity::require_needle(
         &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
         "src/pipeline/cdc/sink.rs",

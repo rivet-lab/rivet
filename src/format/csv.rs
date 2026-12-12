@@ -528,7 +528,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn write_batch_layout_and_byte_accounting_are_exact() {
         use arrow::array::Int64Array;
         use std::sync::{Arc as SArc, Mutex};
@@ -571,7 +570,7 @@ mod tests {
         );
         assert_eq!(
             w.bytes_written(),
-            text.len() as u64,
+            u64::try_from(text.len()).unwrap(),
             "byte accounting must equal the physical output"
         );
     }
@@ -899,8 +898,9 @@ mod tests {
 
     #[test]
     fn binary_hex_spans_chunk_boundary() {
-        #[expect(clippy::as_conversions)]
-        let big: Vec<u8> = (0..2000u32).map(|i| (i % 256) as u8).collect();
+        let big: Vec<u8> = (0..2000u32)
+            .map(|i| u8::try_from(i % 256).unwrap())
+            .collect();
         let expected: String = big.iter().map(|b| format!("{b:02x}")).collect();
         let got = cell(BinaryArray::from_vec(vec![&big[..]]), 0);
         assert_eq!(got, expected);
@@ -918,8 +918,7 @@ mod tests {
         for micros in cases {
             let got = cell(TimestampMicrosecondArray::from(vec![micros]), 0);
             let secs = micros.div_euclid(1_000_000);
-            #[expect(clippy::as_conversions)]
-            let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
+            let nsecs = u32::try_from(micros.rem_euclid(1_000_000) * 1_000).unwrap();
             let expected = chrono::DateTime::from_timestamp(secs, nsecs)
                 .expect("every case is inside chrono's range")
                 .format("%Y-%m-%dT%H:%M:%S%.6f")
@@ -1231,10 +1230,9 @@ mod out_of_range_tests {
     use arrow::datatypes::{Field, Schema};
     use std::sync::Arc;
 
-    #[expect(clippy::as_conversions)]
     fn natural_days(date: chrono::NaiveDate) -> i32 {
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-        (date - epoch).num_days() as i32
+        i32::try_from((date - epoch).num_days()).unwrap()
     }
 
     fn natural_micros(dt: chrono::NaiveDateTime) -> i64 {

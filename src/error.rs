@@ -2660,11 +2660,16 @@ mod tests {
     fn a_fixed_environment_code_exits_by_its_declaration_whatever_its_message_holds() {
         let mut walked = 0;
         for code in codes::ALL {
-            #[expect(clippy::wildcard_enum_match_arm)]
             let want = match code.kind {
                 ErrorKind::Environment(Retry::Never) => 1,
                 ErrorKind::Environment(Retry::Always) => 2,
-                _ => continue,
+                ErrorKind::Usage
+                | ErrorKind::Environment(_)
+                | ErrorKind::Refusal
+                | ErrorKind::Busy
+                | ErrorKind::Transient
+                | ErrorKind::Integrity
+                | ErrorKind::Internal => continue,
             };
             walked += 1;
             for text in WORDS_OF_A_FAILURE {

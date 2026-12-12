@@ -132,7 +132,7 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 #
 # `applies` keeps a scenario off a table it cannot run rather than letting it
 # fail as if the product were broken: date windows need a timestamp column, and
-# Mongo refuses `mode: chunked` (validate_non_sql_source_modes, src/config/mod.rs).
+# Mongo refuses `mode: chunked` (validate_source_modes, src/config/mod.rs).
 # Mongo's keyset is `source.mongo.page_size`: sequential with `resume` (a
 # continued-key export) and the `_id`-range reader with `parallel`.
 SCENARIOS: dict[str, dict] = {

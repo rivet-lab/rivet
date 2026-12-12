@@ -2070,22 +2070,20 @@ mod type_map_tests {
     /// The two timestamp arms differ ONLY in the timezone field, which is the whole point (roadmap §13.
     #[test]
     fn timestamptz_carries_utc_and_timestamp_does_not() {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match pg_type_to_rivet(&Type::TIMESTAMP) {
-            RivetType::Timestamp { timezone, .. } => {
-                assert_eq!(timezone, None, "naive TIMESTAMP must carry NO timezone")
-            }
-            other => panic!("TIMESTAMP mapped to {other:?}"),
-        }
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match pg_type_to_rivet(&Type::TIMESTAMPTZ) {
-            RivetType::Timestamp { timezone, .. } => assert_eq!(
-                timezone.as_deref(),
-                Some("UTC"),
-                "TIMESTAMPTZ must carry UTC, or the instant loses its meaning downstream"
-            ),
-            other => panic!("TIMESTAMPTZ mapped to {other:?}"),
-        }
+        let other = pg_type_to_rivet(&Type::TIMESTAMP);
+        let RivetType::Timestamp { timezone, .. } = other else {
+            panic!("TIMESTAMP mapped to {other:?}");
+        };
+        assert_eq!(timezone, None, "naive TIMESTAMP must carry NO timezone");
+        let other = pg_type_to_rivet(&Type::TIMESTAMPTZ);
+        let RivetType::Timestamp { timezone, .. } = other else {
+            panic!("TIMESTAMPTZ mapped to {other:?}");
+        };
+        assert_eq!(
+            timezone.as_deref(),
+            Some("UTC"),
+            "TIMESTAMPTZ must carry UTC, or the instant loses its meaning downstream"
+        );
     }
 
     /// A refused column names the mapping's own reason, not the generic unmapped one; a mapping without a reason takes the generic one.
@@ -2114,17 +2112,15 @@ mod type_map_tests {
     /// NUMERIC without declared precision is Unsupported ON PURPOSE, and the reason must stay actionable.
     #[test]
     fn bare_numeric_is_unsupported_with_an_actionable_reason() {
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match pg_type_to_rivet(&Type::NUMERIC) {
-            RivetType::Unsupported { reason, .. } => {
-                for needle in ["override", "decimal("] {
-                    assert!(
-                        reason.contains(needle),
-                        "the NUMERIC reason must mention {needle:?}, got: {reason}"
-                    );
-                }
-            }
-            other => panic!("bare NUMERIC mapped to {other:?} — it has no precision to use"),
+        let other = pg_type_to_rivet(&Type::NUMERIC);
+        let RivetType::Unsupported { reason, .. } = other else {
+            panic!("bare NUMERIC mapped to {other:?} — it has no precision to use");
+        };
+        for needle in ["override", "decimal("] {
+            assert!(
+                reason.contains(needle),
+                "the NUMERIC reason must mention {needle:?}, got: {reason}"
+            );
         }
     }
 }

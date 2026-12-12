@@ -39,9 +39,8 @@ const MYSQL_ENUM: &str =
     "ENUM('m09','m01','m10','m02','m11','m03','m12','m04','m05','m06','m07','m08')";
 
 /// The member of `ENUM_MEMBERS` that row `i` holds, quoted.
-#[expect(clippy::as_conversions)]
 fn enum_member(i: i64) -> String {
-    format!("'{}'", ENUM_MEMBERS[(i - 1) as usize])
+    format!("'{}'", ENUM_MEMBERS[usize::try_from(i - 1).unwrap()])
 }
 
 const MYSQL_BINARY16: Case = Case {
@@ -374,25 +373,29 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match column.data_type() {
-            DataType::Int32 => ids.extend(
-                column
-                    .as_primitive::<Int32Type>()
-                    .iter()
-                    .flatten()
-                    .map(i64::from),
-            ),
-            DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
-            #[expect(clippy::as_conversions)]
-            DataType::Decimal128(_, 0) => ids.extend(
-                column
-                    .as_primitive::<Decimal128Type>()
-                    .iter()
-                    .flatten()
-                    .map(|v| v as i64),
-            ),
-            other => panic!("the id column is {other:?}"),
+        {
+            let other = column.data_type();
+            if let DataType::Int32 = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Int32Type>()
+                        .iter()
+                        .flatten()
+                        .map(i64::from),
+                )
+            } else if let DataType::Int64 = other {
+                ids.extend(column.as_primitive::<Int64Type>().iter().flatten())
+            } else if let DataType::Decimal128(_, 0) = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Decimal128Type>()
+                        .iter()
+                        .flatten()
+                        .map(|v| i64::try_from(v).unwrap()),
+                )
+            } else {
+                panic!("the id column is {other:?}")
+            }
         }
     }
     ids.sort();
@@ -408,7 +411,6 @@ struct AliasType {
 impl AliasType {
     /// Create `name` over `base`, replacing a leftover of the same name.
     fn create(engine: SqlEngine, name: &str, base: &str) -> Self {
-        #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
         let (drop_sql, create_sql) = match engine {
             SqlEngine::Mssql => (
                 format!("DROP TYPE IF EXISTS dbo.{name}"),
@@ -418,7 +420,9 @@ impl AliasType {
                 format!("DROP DOMAIN IF EXISTS {name}"),
                 format!("CREATE DOMAIN {name} AS {base}"),
             ),
-            _ => panic!("this engine has no column type alias"),
+            SqlEngine::Mysql => panic!("this engine has no column type alias"),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => panic!("this engine has no column type alias"),
         };
         engine.exec(&drop_sql);
         engine.exec(&create_sql);
@@ -947,18 +951,18 @@ fn the_delivered_bc_keys_are_the_sources(table: &str, dir: &std::path::Path) {
         let ids = batch.column(at("id")).as_primitive::<Int64Type>();
         let keys = batch.column(at("k"));
         for row in 0..batch.num_rows() {
-            #[expect(clippy::wildcard_enum_match_arm)]
-            let micros = match keys.data_type() {
-                DataType::Date32 => {
+            let micros = {
+                let other = keys.data_type();
+                if let DataType::Date32 = other {
                     i64::from(
                         keys.as_primitive::<arrow::datatypes::Date32Type>()
                             .value(row),
                     ) * 86_400_000_000
-                }
-                DataType::Timestamp(..) => {
+                } else if let DataType::Timestamp(..) = other {
                     keys.as_primitive::<TimestampMicrosecondType>().value(row)
+                } else {
+                    panic!("the key column is {other:?}")
                 }
-                other => panic!("the key column is {other:?}"),
             };
             delivered.insert(ids.value(row), micros);
         }

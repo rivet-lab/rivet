@@ -666,12 +666,17 @@ fn state_changes(
             Role::Rows(kind) => kind,
             Role::Telemetry | Role::Journal => Leftover::ResumePoint,
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let table_kind = |row: &str| match row_kind {
-            Leftover::ChunkCheckpoint => Leftover::ChunkCheckpoint,
-            _ if gone.contains(&field(row, "export_name")) => Leftover::ResumePoint,
-            _ if owner_pointer(t, row) => Leftover::ChunkCheckpoint,
-            kind => kind,
+        let table_kind = |row: &str| {
+            let kind = row_kind;
+            if let Leftover::ChunkCheckpoint = kind {
+                Leftover::ChunkCheckpoint
+            } else if gone.contains(&field(row, "export_name")) {
+                Leftover::ResumePoint
+            } else if owner_pointer(t, row) {
+                Leftover::ChunkCheckpoint
+            } else {
+                kind
+            }
         };
         for row in a.difference(b) {
             let status = field(row, "status");

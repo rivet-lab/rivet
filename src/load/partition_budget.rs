@@ -607,8 +607,10 @@ mod tests {
     #[test]
     fn a_date_past_either_end_of_a_range_is_named_by_its_day() {
         let (lo, hi) = (at(1900, 1, 1, 0), at(2299, 12, 31, 23));
-        #[expect(clippy::as_conversions)]
-        let (first, last) = ((lo / DAY) as i32, (hi / DAY) as i32);
+        let (first, last) = (
+            i32::try_from(lo / DAY).unwrap(),
+            i32::try_from(hi / DAY).unwrap(),
+        );
         assert_eq!(
             date_outside(&date_meta(&[first, 0, last], None, true), lo, hi),
             None
@@ -666,8 +668,7 @@ mod tests {
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let size = store.stat_size("p.parquet").unwrap();
         let tail = store.read_range("p.parquet", size - 8, 8).unwrap();
-        #[expect(clippy::as_conversions)]
-        let len = u32::from_le_bytes(tail[..4].try_into().unwrap()) as u64;
+        let len = u64::from(u32::from_le_bytes(tail[..4].try_into().unwrap()));
         let whole = read_footer(&store, "p.parquet").unwrap();
         assert_eq!(whole.file_metadata().num_rows(), 2);
         for guess in [0, 8, len + 7, len + 8, len + 9, size, size + 1] {

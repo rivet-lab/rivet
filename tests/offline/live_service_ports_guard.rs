@@ -1,8 +1,7 @@
-//! Stand port guards: every published port binds loopback, and every `LiveService` port is a compose mapping.
+//! Stand port guards: every published port binds loopback and the compose discovery is whole.
 
-use super::compose_stand::{Publish, read_services, repo_files};
+use super::stand::{Publish, read_services, repo_files};
 use regex::Regex;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const LOOPBACK: &str = "127.0.0.1";
@@ -19,7 +18,7 @@ fn compose_publishes(path: &Path) -> Vec<Publish> {
 
 /// The compose files in the repo, found by name so a new one is graded without a list.
 fn compose_files() -> Vec<PathBuf> {
-    super::compose_stand::compose_files(Path::new("."))
+    super::stand::compose_files(Path::new("."))
 }
 
 /// Spellings of a `docker run` publish that do not name the loopback host IP.
@@ -124,77 +123,5 @@ fn the_runtime_publish_scan_reads_every_spelling() {
     ];
     for text in good {
         assert!(unbound_runtime_publishes(text).is_empty(), "{text}");
-    }
-}
-
-/// Host ports mapped by every compose file.
-fn compose_host_ports() -> BTreeSet<u16> {
-    compose_files()
-        .iter()
-        .flat_map(|f| compose_publishes(f))
-        .filter_map(|p| p.host_port)
-        .collect()
-}
-
-/// Every `(name, port)` the `LiveService` enum claims, parsed from the source of `tests/common/env.rs`.
-fn live_service_ports() -> Vec<(String, u16)> {
-    let text = std::fs::read_to_string("tests/common/env.rs").expect("read tests/common/env.rs");
-    let addr_fn = text
-        .split("fn addr(self)")
-        .nth(1)
-        .expect("env.rs must contain LiveService::addr");
-    let mut out = Vec::new();
-    for arm in addr_fn.split("LiveService::").skip(1) {
-        let Some(name) = arm.split(|c: char| !c.is_alphanumeric()).next() else {
-            continue;
-        };
-        if let Some(rest) = arm.split("\"127.0.0.1\",").nth(1)
-            && let Some(port) = rest
-                .split(|c: char| !c.is_ascii_digit())
-                .find(|s| !s.is_empty())
-                .and_then(|s| s.parse::<u16>().ok())
-        {
-            out.push((name.to_string(), port));
-        }
-        if arm.contains("\n    }\n") {
-            break;
-        }
-    }
-    out
-}
-
-#[test]
-fn every_live_service_port_is_mapped_by_a_compose_file() {
-    let mapped = compose_host_ports();
-    let services = live_service_ports();
-    let orphans: Vec<&(String, u16)> = services
-        .iter()
-        .filter(|(_, p)| *p != 0 && !mapped.contains(p))
-        .collect();
-    assert_eq!(
-        orphans,
-        Vec::<&(String, u16)>::new(),
-        "LiveService arms claim ports no compose file maps: {orphans:?}. Either the \
-         service moved in docker-compose.yaml and env.rs was not updated (every \
-         require_alive for it now probes a dead port and reports the service down), or \
-         the arm was added ahead of the compose service (its tests can never run). \
-         Hand-drifted twins here have produced false 'verified' claims before."
-    );
-}
-
-#[test]
-fn the_port_parse_is_not_truncated() {
-    let services = live_service_ports();
-    assert!(
-        services.len() >= 15,
-        "parsed only {} LiveService port arms from env.rs — the guard above is grading a \
-         truncated list: {services:?}",
-        services.len()
-    );
-    for known in ["Postgres", "Mysql", "MssqlGovernor", "Minio"] {
-        assert!(
-            services.iter().any(|(n, _)| n == known),
-            "parser lost `{known}`; parsed: {services:?}"
-        );
     }
 }

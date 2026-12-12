@@ -1182,11 +1182,8 @@ mod partition_budget_tests {
             delivery: crate::types::Delivery::Native,
             refusal: None,
         };
-        #[expect(clippy::as_conversions)]
         let arrays: Vec<ArrayRef> = (0..5i64)
-            .map(|k| {
-                std::sync::Arc::new(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])) as ArrayRef
-            })
+            .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
             .collect();
         let batch = arrow::record_batch::RecordBatch::try_from_iter(
             ["m0", "m1", "m2", "a", "b"].into_iter().zip(arrays.clone()),
@@ -1643,8 +1640,10 @@ mod tests {
             "fixture is inert — nothing was acked, so there is no durable work to forget"
         );
         let rows: i64 = manifests.iter().map(|m| m.row_count).sum();
-        #[expect(clippy::as_conversions)]
-        let parts: usize = manifests.iter().map(|m| m.part_count as usize).sum();
+        let parts: usize = manifests
+            .iter()
+            .map(|m| usize::try_from(m.part_count).unwrap())
+            .sum();
         assert!(
             rows > 0 && parts > 0,
             "a failed drain reported {rows} rows / {parts} parts — the durable work was \
@@ -4065,10 +4064,14 @@ mod tests {
         let dest = local_dest(&d);
         let cols = int_col();
         let events: Vec<ChangeEvent> = (1..=4).map(insert).collect();
-        #[expect(clippy::as_conversions)]
-        let payload: u64 = events.iter().map(|e| e.payload_bytes() as u64).sum();
-        #[expect(clippy::as_conversions)]
-        let resident: u64 = events.iter().map(|e| e.estimated_bytes() as u64).sum();
+        let payload: u64 = events
+            .iter()
+            .map(|e| u64::try_from(e.payload_bytes()).unwrap())
+            .sum();
+        let resident: u64 = events
+            .iter()
+            .map(|e| u64::try_from(e.estimated_bytes()).unwrap())
+            .sum();
         assert!(
             resident > payload * 2,
             "the fixture is inert unless the two units DIFFER visibly — if they \
@@ -4648,12 +4651,19 @@ mod tests {
     ) -> (Vec<i64>, Vec<i64>, Option<String>, Vec<String>) {
         let (dir, ck_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (dest, cols, ck) = (local_dest(&dir), int_col(), ck_dir.path().join("ck.json"));
-        #[expect(clippy::wildcard_enum_match_arm)]
         let source: Vec<i64> = events
             .iter()
             .map(|e| match &e.after.as_ref().unwrap()[0] {
                 RivetValue::Int(i) => *i,
-                other => panic!("{other:?}"),
+                other @ (RivetValue::Null
+                | RivetValue::Bool(_)
+                | RivetValue::UInt(_)
+                | RivetValue::Float(_)
+                | RivetValue::DateTime(_)
+                | RivetValue::TimeMicros(_)
+                | RivetValue::TimeNanos(_)
+                | RivetValue::Bytes(_)
+                | RivetValue::Array(_)) => panic!("{other:?}"),
             })
             .collect();
         let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, rollover);

@@ -2156,12 +2156,9 @@ mod tests {
             let on = scaffolds.iter().filter(|s| f(&s.decisions)).count();
             on > 0 && on < scaffolds.len()
         };
-        #[expect(clippy::as_conversions)]
-        for (field, f) in [
-            (
-                "has_baseline",
-                (|d| d.has_baseline) as fn(&ScaffoldDecisions) -> bool,
-            ),
+        type Flag = fn(&ScaffoldDecisions) -> bool;
+        let fields: [(&str, Flag); 10] = [
+            ("has_baseline", |d| d.has_baseline),
             ("has_load", |d| d.has_load),
             ("compacts", |d| d.compacts),
             ("has_delta", |d| d.has_delta),
@@ -2171,7 +2168,8 @@ mod tests {
             ("needs_cursor", |d| !d.needs_cursor.is_empty()),
             ("insert_only", |d| !d.insert_only.is_empty()),
             ("no_chunk_key", |d| !d.no_chunk_key.is_empty()),
-        ] {
+        ];
+        for (field, f) in fields {
             assert!(flips(f), "the matrix never flips `{field}`");
         }
     }

@@ -13,7 +13,7 @@ scenarios:
     postgres: { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_postgres }
     mysql:    { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mysql }
     mssql:    { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_oracle }
 
   - id: run_validate_exit
@@ -85,7 +85,7 @@ scenarios:
     postgres: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres }
     mysql:    { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql }
     mssql:    { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor to store" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor to store" }
     oracle:   { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle }
 
   - id: cursor_column_case_code
@@ -93,7 +93,7 @@ scenarios:
     postgres: { test: a_cursor_column_in_another_case_is_refused_by_code_postgres }
     mysql:    { test: a_cursor_column_in_another_case_is_refused_by_code_mysql }
     mssql:    { test: a_cursor_column_in_another_case_is_refused_by_code_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no cursor column" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no cursor column" }
     oracle:   { test: a_cursor_column_in_another_case_is_refused_by_code_oracle }
 
   - id: run_lease_per_source
@@ -149,7 +149,7 @@ scenarios:
     postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres }
     mysql:    { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql }
     mssql:    { test: a_run_that_failed_after_a_part_withdraws_the_marker_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
     oracle:   { test: a_run_that_failed_after_a_part_withdraws_the_marker_oracle }
 
   - id: resume_failed_before_first_write
@@ -157,7 +157,7 @@ scenarios:
     postgres: { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_postgres }
     mysql:    { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mysql }
     mssql:    { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
     oracle:   { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_oracle }
 
   - id: forced_resume_beside
@@ -173,7 +173,7 @@ scenarios:
     postgres: { test: a_forced_resume_keeps_the_marker_until_it_writes_postgres }
     mysql:    { test: a_forced_resume_keeps_the_marker_until_it_writes_mysql }
     mssql:    { test: a_forced_resume_keeps_the_marker_until_it_writes_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk run to fail at its second chunk or to resume" }
     oracle:   { test: a_forced_resume_keeps_the_marker_until_it_writes_oracle }
 
   - id: wave_retry_after_failed_before_first_write
@@ -533,7 +533,7 @@ scenarios:
     postgres: { test: the_config_init_writes_runs_incremental_postgres }
     mysql:    { test: the_config_init_writes_runs_incremental_mysql }
     mssql:    { test: the_config_init_writes_runs_incremental_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
     oracle:   { test: the_config_init_writes_runs_incremental_oracle }
 
   - id: init_config_runs_chunked
@@ -541,7 +541,7 @@ scenarios:
     postgres: { test: the_config_init_writes_runs_chunked_postgres }
     mysql:    { test: the_config_init_writes_runs_chunked_mysql }
     mssql:    { test: the_config_init_writes_runs_chunked_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
     oracle:   { test: the_config_init_writes_runs_chunked_oracle }
 
   - id: init_config_runs_cdc
@@ -565,7 +565,7 @@ scenarios:
     postgres: { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_postgres }
     mysql:    { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql }
     mssql:    { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; any other mode is refused when the config is read (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED)" }
     oracle:   { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle }
 
   - id: standby_refusal_leaves_nothing

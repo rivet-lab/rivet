@@ -31,8 +31,7 @@ impl std::io::Write for Shared {
 }
 
 fn wide(lo: i64, n: usize, nullable: bool, nulls: bool) -> RecordBatch {
-    #[expect(clippy::as_conversions)]
-    let ids = lo..lo + n as i64;
+    let ids = lo..lo + i64::try_from(n).unwrap();
     let schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, nullable),
         Field::new("v", DataType::Int64, nullable),
@@ -60,19 +59,19 @@ fn wide(lo: i64, n: usize, nullable: bool, nulls: bool) -> RecordBatch {
 }
 
 fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
-    #[expect(clippy::as_conversions)]
-    let ids = || (lo..lo + n as i64).map(i128::from);
+    let ids = || (lo..lo + i64::try_from(n).unwrap()).map(i128::from);
     let schema = Arc::new(Schema::new(vec![
         Field::new("id", DataType::Int64, false),
         Field::new("d19", DataType::Decimal128(19, 0), true),
         Field::new("d38", DataType::Decimal128(38, 2), true),
         Field::new("u", DataType::FixedSizeBinary(16), true),
     ]));
-    #[expect(clippy::as_conversions)]
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(Int64Array::from_iter_values(lo..lo + n as i64)),
+            Arc::new(Int64Array::from_iter_values(
+                lo..lo + i64::try_from(n).unwrap(),
+            )),
             Arc::new(
                 Decimal128Array::from_iter(ids().map(Some))
                     .with_precision_and_scale(19, 0)
@@ -86,9 +85,11 @@ fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
                 .unwrap(),
             ),
             Arc::new(
-                FixedSizeBinaryArray::try_from_iter(
-                    ids().map(|i| (i.wrapping_mul(0x9E37_79B9) as u128).to_le_bytes()),
-                )
+                FixedSizeBinaryArray::try_from_iter(ids().map(|i| {
+                    u128::try_from(i.wrapping_mul(0x9E37_79B9))
+                        .unwrap()
+                        .to_le_bytes()
+                }))
                 .unwrap(),
             ),
         ],
@@ -98,12 +99,11 @@ fn fixed(lo: i64, n: usize, nulls: bool) -> RecordBatch {
 
 fn series(sizes: &[usize], make: &dyn Fn(i64, usize) -> RecordBatch) -> Vec<RecordBatch> {
     let mut lo = 1i64;
-    #[expect(clippy::as_conversions)]
     sizes
         .iter()
         .map(|&n| {
             let batch = make(lo, n);
-            lo += n as i64;
+            lo += i64::try_from(n).unwrap();
             batch
         })
         .collect()

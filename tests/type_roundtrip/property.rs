@@ -60,7 +60,6 @@ fn row_strategy() -> impl Strategy<Value = GenRow> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
 
-    #[expect(clippy::as_conversions)]
     #[test]
     #[ignore = "live: requires docker compose up -d mysql"]
     fn mysql_value_roundtrip(rows in proptest::collection::vec(row_strategy(), 1..16)) {
@@ -91,13 +90,13 @@ proptest! {
                      VALUES (?,?,?,?,?,?,?)"
                 ),
                 (
-                    i as i32,
-                    r.tinyint_u as u32,
+                    i32::try_from(i).unwrap(),
+                    u32::from(r.tinyint_u),
                     r.c_int,
                     r.c_bigint,
                     r.c_bigint_u,
                     r.c_text.as_str(),
-                    r.c_bool as i32,
+                    i32::from(r.c_bool),
                 ),
             )
             .unwrap();
@@ -139,7 +138,7 @@ proptest! {
             let cbool = b.column_by_name("c_bool").unwrap().as_any().downcast_ref::<BooleanArray>().unwrap();
             for j in 0..b.num_rows() {
                 let r = &rows[idx];
-                prop_assert_eq!(tu.value(j), r.tinyint_u as i16, "c_tinyint_u row {}", idx);
+                prop_assert_eq!(tu.value(j), i16::from(r.tinyint_u), "c_tinyint_u row {}", idx);
                 prop_assert_eq!(ci.value(j), r.c_int, "c_int row {}", idx);
                 prop_assert_eq!(cb.value(j), r.c_bigint, "c_bigint row {}", idx);
                 prop_assert_eq!(cbu.value(j), r.c_bigint_u, "c_bigint_u row {} (the UNSIGNED class)", idx);

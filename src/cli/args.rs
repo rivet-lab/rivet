@@ -1266,16 +1266,14 @@ mod tests {
             "bench_*",
         ])
         .expect("repeatable --include/--exclude must parse");
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match cli.command {
-            Commands::Init {
-                include, exclude, ..
-            } => {
-                assert_eq!(include, vec!["orders", "users"]);
-                assert_eq!(exclude, vec!["bench_*"]);
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include, exclude, ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert_eq!(include, vec!["orders", "users"]);
+        assert_eq!(exclude, vec!["bench_*"]);
     }
 
     #[test]
@@ -1296,40 +1294,36 @@ mod tests {
             "rivet.yaml",
         ])
         .expect("space-separated globs after one flag must parse");
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match cli.command {
-            Commands::Init {
-                include,
-                exclude,
-                output,
-                ..
-            } => {
-                assert_eq!(include, vec!["orders", "users", "log_*"]);
-                assert_eq!(exclude, vec!["bench_*", "tmp_*"]);
-                assert_eq!(
-                    output.as_deref(),
-                    Some("rivet.yaml"),
-                    "the next flag ends the list"
-                );
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include,
+            exclude,
+            output,
+            ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert_eq!(include, vec!["orders", "users", "log_*"]);
+        assert_eq!(exclude, vec!["bench_*", "tmp_*"]);
+        assert_eq!(
+            output.as_deref(),
+            Some("rivet.yaml"),
+            "the next flag ends the list"
+        );
     }
 
     #[test]
     fn init_clap_include_exclude_default_empty() {
         let cli = Cli::try_parse_from(["rivet", "init", "--source", "postgresql://localhost/db"])
             .expect("init without globs must parse");
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match cli.command {
-            Commands::Init {
-                include, exclude, ..
-            } => {
-                assert!(include.is_empty(), "include defaults to empty");
-                assert!(exclude.is_empty(), "exclude defaults to empty");
-            }
-            _ => panic!("expected Init command"),
-        }
+        let Commands::Init {
+            include, exclude, ..
+        } = cli.command
+        else {
+            panic!("expected Init command");
+        };
+        assert!(include.is_empty(), "include defaults to empty");
+        assert!(exclude.is_empty(), "exclude defaults to empty");
     }
 
     #[test]
@@ -1380,11 +1374,10 @@ mod tests {
             Ok(cli) => cli,
             Err(e) => panic!("validate should parse, got: {e}"),
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match cli.command {
-            Commands::Validate(a) => a.depth,
-            _ => panic!("expected the Validate subcommand"),
-        }
+        let Commands::Validate(a) = cli.command else {
+            panic!("expected the Validate subcommand");
+        };
+        a.depth
     }
 
     #[test]

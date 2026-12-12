@@ -1703,8 +1703,7 @@ pub(crate) mod tests {
         }
         fn column_overlap(&self, _table: &str, names: &[&str]) -> Result<(u64, u64)> {
             self.overlap_asked.borrow_mut().push(names.join(","));
-            #[expect(clippy::as_conversions)]
-            let n = names.len() as u64;
+            let n = u64::try_from(names.len()).unwrap();
             Ok(self.overlap.unwrap_or((n, n)))
         }
         fn row_count(&self, table: &str) -> Result<u64> {
@@ -3941,10 +3940,7 @@ pub(crate) mod tests {
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (Result<()>, Vec<String>) {
         use bq_rest::stand::Stand;
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var("RIVET_CH_PROBE_TEST_PASSWORD", "x")
-        };
+        crate::test_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
         let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \

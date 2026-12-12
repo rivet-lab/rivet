@@ -325,30 +325,45 @@ fn rivet_type_of(forms: &BTreeSet<String>, d: &str) -> RivetType {
             inner: Box::new(rivet_type_of(forms, inner)),
         };
     }
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let t = match d
+    let parsed = d
         .parse::<DataType>()
-        .unwrap_or_else(|e| panic!("delivery `{d}`: {e}"))
-    {
-        DataType::Boolean => RivetType::Bool,
-        DataType::Int16 => RivetType::Int16,
-        DataType::Int32 => RivetType::Int32,
-        DataType::Int64 => RivetType::Int64,
-        DataType::UInt64 => RivetType::UInt64,
-        DataType::Float32 => RivetType::Float32,
-        DataType::Float64 => RivetType::Float64,
-        DataType::Decimal128(precision, scale) | DataType::Decimal256(precision, scale) => {
+        .unwrap_or_else(|e| panic!("delivery `{d}`: {e}"));
+    let t = {
+        let other = parsed;
+        if let DataType::Boolean = other {
+            RivetType::Bool
+        } else if let DataType::Int16 = other {
+            RivetType::Int16
+        } else if let DataType::Int32 = other {
+            RivetType::Int32
+        } else if let DataType::Int64 = other {
+            RivetType::Int64
+        } else if let DataType::UInt64 = other {
+            RivetType::UInt64
+        } else if let DataType::Float32 = other {
+            RivetType::Float32
+        } else if let DataType::Float64 = other {
+            RivetType::Float64
+        } else if let DataType::Decimal128(precision, scale)
+        | DataType::Decimal256(precision, scale) = other
+        {
             RivetType::Decimal { precision, scale }
+        } else if let DataType::Date32 = other {
+            RivetType::Date
+        } else if let DataType::Time64(u) = other {
+            RivetType::Time { unit: unit(&u) }
+        } else if let DataType::Timestamp(u, tz) = other {
+            RivetType::Timestamp {
+                unit: unit(&u),
+                timezone: tz.map(|z| z.to_string()),
+            }
+        } else if let DataType::Utf8 = other {
+            RivetType::String
+        } else if let DataType::Binary = other {
+            RivetType::Binary
+        } else {
+            panic!("delivery `{d}` ({other}) has no RivetType")
         }
-        DataType::Date32 => RivetType::Date,
-        DataType::Time64(u) => RivetType::Time { unit: unit(&u) },
-        DataType::Timestamp(u, tz) => RivetType::Timestamp {
-            unit: unit(&u),
-            timezone: tz.map(|z| z.to_string()),
-        },
-        DataType::Utf8 => RivetType::String,
-        DataType::Binary => RivetType::Binary,
-        other => panic!("delivery `{d}` ({other}) has no RivetType"),
     };
     assert_eq!(
         rivet_type_to_arrow(&t).map(|a| a.to_string()).as_deref(),
@@ -575,7 +590,6 @@ fn edge_violations(at: &str, r: &Value) -> Vec<String> {
     };
     let mut seen = BTreeSet::new();
     for (i, e) in list.iter().enumerate() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         let lit = match e {
             Value::String(s) => Some(s.as_str()),
             Value::Mapping(m) => {
@@ -589,7 +603,11 @@ fn edge_violations(at: &str, r: &Value) -> Vec<String> {
                 }
                 e["v"].as_str()
             }
-            _ => None,
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Sequence(_)
+            | Value::Tagged(_) => None,
         };
         match lit {
             Some(l) if !l.trim().is_empty() => {

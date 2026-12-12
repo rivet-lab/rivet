@@ -819,12 +819,14 @@ mod logger_tests {
         ));
         lg.log(&record(log::Level::Info, format_args!("chatter")));
         crate::pipeline::ipc::clear_in_process_tx();
-        #[expect(clippy::wildcard_enum_match_arm)]
         let routed: Vec<String> = rx
             .try_iter()
             .map(|m| match m {
                 crate::pipeline::parent_ui::UiMessage::Log(l) => l,
-                other => panic!("not a log line: {other:?}"),
+                other @ (crate::pipeline::parent_ui::UiMessage::Event(_)
+                | crate::pipeline::parent_ui::UiMessage::ChildClosed { .. }) => {
+                    panic!("not a log line: {other:?}")
+                }
             })
             .collect();
         assert_eq!(
@@ -2515,12 +2517,11 @@ mod tests {
     struct Xorshift(u64);
 
     impl Xorshift {
-        #[expect(clippy::as_conversions)]
         fn below(&mut self, n: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
-            (self.0 % n as u64) as usize
+            usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
         }
 
         fn token<'a>(&mut self, tokens: &[&'a str]) -> &'a str {

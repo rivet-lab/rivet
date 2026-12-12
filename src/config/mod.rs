@@ -483,7 +483,7 @@ impl Config {
     fn validate(&self) -> crate::error::Result<()> {
         self.validate_exports_list()?;
         self.validate_source_connection()?;
-        self.validate_non_sql_source_modes()?;
+        self.validate_source_modes()?;
         for export in &self.exports {
             self.validate_export(export)?;
         }
@@ -669,19 +669,18 @@ impl Config {
         Ok(())
     }
 
-    /// Non-SQL sources (MongoDB) support only `mode: full` and `mode: cdc`.
-    fn validate_non_sql_source_modes(&self) -> crate::error::Result<()> {
-        if self.source.source_type.is_sql() {
-            return Ok(());
-        }
+    /// Every export's mode must be one its engine supports; a non-SQL source carries further source rules.
+    fn validate_source_modes(&self) -> crate::error::Result<()> {
         for e in &self.exports {
-            if !matches!(e.mode, ExportMode::Full | ExportMode::Cdc) {
+            if let Some(why) = self.source.source_type.mode_refusal(e.mode) {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': {}",
-                    e.name,
-                    non_sql_mode_refusal(self.source.source_type, e.mode.as_str())
+                    "export '{}': {why}",
+                    e.name
                 );
+            }
+            if self.source.source_type.is_sql() {
+                continue;
             }
             if e.partition_by.is_some() {
                 crate::config_bail!(
@@ -704,6 +703,9 @@ impl Config {
                     e.parallel
                 );
             }
+        }
+        if self.source.source_type.is_sql() {
+            return Ok(());
         }
         if let Some(page) = self.source.mongo.as_ref().and_then(|m| m.page_size) {
             Knob::PAGE_SIZE.validate_source(page)?;
@@ -1496,15 +1498,6 @@ fn is_filename_safe_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
-/// Why a non-SQL source refuses a mode other than `full` / `cdc` — shared by the loader and `rivet init`.
-pub(crate) fn non_sql_mode_refusal(source: SourceType, mode: &str) -> String {
-    format!(
-        "source type '{source:?}' supports `mode: full` (batch) and `mode: cdc` (change streams) \
-         (got `mode: {mode}`). MongoDB has no SQL, so chunked / incremental / keyset / \
-         time-window are not available; every document exports as `_id` + a `document` JSON \
-         column."
-    )
-}
 #[cfg(test)]
 mod tests;
 

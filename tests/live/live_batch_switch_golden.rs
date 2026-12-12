@@ -20,7 +20,7 @@ use crate::common::MysqlCdcTable as Table;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -41,10 +41,9 @@ fn stage_metrics(dir: &std::path::Path) -> (i64, i128, HashSet<i64>) {
             .unwrap()
             .build()
             .unwrap();
-        #[expect(clippy::as_conversions)]
         for b in r {
             let b = b.unwrap();
-            rows += b.num_rows() as i64;
+            rows += i64::try_from(b.num_rows()).unwrap();
             let a = b
                 .column(b.schema().index_of("amount").unwrap())
                 .as_any()
@@ -105,7 +104,7 @@ fn batch_full_to_incremental_switch_golden_math() {
     let dest = Stages::fresh();
     let stage_cfg = |mode: &'static str| -> std::path::PathBuf {
         let mut rig = Rig::mysql_batch(&tbl)
-            .source_url(MYSQL_CDC_URL)
+            .source_url(mysql_cdc_url())
             .mode(mode)
             .dest_path(dest.path().to_path_buf());
         if mode == "incremental" {
@@ -171,7 +170,7 @@ fn batch_incremental_datetime_cursor_captures_updates_golden_math() {
 
     let dest = Stages::fresh();
     let cfg = Rig::mysql_batch(&tbl)
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .mode("incremental")
         .export_line("cursor_column: updated_at")
         .dest_path(dest.path().to_path_buf())

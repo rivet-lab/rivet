@@ -8,7 +8,7 @@ use mysql::prelude::Queryable as _;
 const SECRET: &str = "SECRET-";
 
 fn root_url() -> String {
-    MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")
+    mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")
 }
 
 fn root() -> mysql::Conn {
@@ -103,7 +103,7 @@ impl GrantUser {
     }
 
     fn url(&self) -> String {
-        MYSQL_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
+        mysql_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
 
@@ -531,12 +531,11 @@ fn an_open_run_through<'a>(
         ))
         .unwrap();
     rig.replace_cdc_line("until_current", "until_current: false");
-    #[expect(clippy::as_conversions)]
     let during: Vec<Box<dyn FnOnce() + '_>> = acts
         .into_iter()
-        .map(|act| {
+        .map(|act| -> Box<dyn FnOnce() + '_> {
             let (table, user) = (&table, &user);
-            Box::new(move || act(table, user)) as Box<dyn FnOnce() + '_>
+            Box::new(move || act(table, user))
         })
         .collect();
     let out = run_parked_through(&rig, "cdc_after_parts_before_ack", 8000, during);

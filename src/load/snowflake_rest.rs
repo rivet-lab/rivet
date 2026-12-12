@@ -1213,12 +1213,14 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn transient_failures_end_unavailable_after_the_retry_budget() {
         let stand = Stand::start(|_, _| (503, "upstream down".into()));
         let e = stand.api().run("SELECT 1").unwrap_err();
         assert_eq!(code_of(&e), Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"));
-        assert_eq!(stand.statements().len(), MAX_TRANSIENT_RETRIES as usize + 1);
+        assert_eq!(
+            stand.statements().len(),
+            usize::try_from(MAX_TRANSIENT_RETRIES).unwrap() + 1
+        );
         assert!(
             format!("{e:#}").contains("HTTP 503: upstream down"),
             "{e:#}"

@@ -264,6 +264,9 @@ src/
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
+  test_env.rs             Test-only process env set and remove, the one unsafe seam
+  test_num.rs             Test-only integer to float conversions
+  test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
 
   cli/                    Clap surface, validation, dispatch (split from a 1000-line main.rs)
