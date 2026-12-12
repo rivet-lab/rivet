@@ -84,6 +84,8 @@ struct Ways {
     pressure_sql: &'static [&'static str],
     /// The schemas a sink is handed for a result with no row: the query's columns (`true`) or none (`false`), in order.
     empty_result_schemas: &'static [bool],
+    /// A table body holding one timestamp finer than a microsecond and one coarser, with the finer one's name; none where the engine has no such type.
+    finer_ddl: Option<(&'static str, &'static str)>,
 }
 
 fn ways(engine: SqlEngine) -> Ways {
@@ -100,6 +102,7 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: true,
             empty_result_schemas: &[false],
+            finer_ddl: None,
         },
         SqlEngine::Mysql => Ways {
             source_type: SourceType::Mysql,
@@ -112,6 +115,7 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: true,
             int_is_integer: true,
             empty_result_schemas: &[true, false],
+            finer_ddl: None,
         },
         SqlEngine::Mssql => Ways {
             source_type: SourceType::Mssql,
@@ -124,6 +128,10 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: true,
             empty_result_schemas: &[true],
+            finer_ddl: Some((
+                "id INT PRIMARY KEY, t7 DATETIME2(7) NULL, t6 DATETIME2(6) NULL",
+                "t7",
+            )),
         },
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => Ways {
@@ -135,6 +143,10 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: false,
             empty_result_schemas: &[true],
+            finer_ddl: Some((
+                "id INT PRIMARY KEY, t9 TIMESTAMP(9) NULL, t6 TIMESTAMP(6) NULL",
+                "t9",
+            )),
         },
     }
 }
@@ -281,6 +293,51 @@ fn conforms(engine: SqlEngine) {
         false => assert_eq!(native, vec![]),
     }
 
+    // readable_columns: every column of the table for an account with no column grants, with a SELECT naming them.
+    let readable = s
+        .catalog()
+        .readable_columns(&table)
+        .expect("readable_columns")
+        .expect("the engine says which columns are readable");
+    assert_eq!(readable.columns, cols(&COLUMNS));
+    assert!(
+        readable.select.contains(&col("label")) && readable.select.contains(&table),
+        "{}",
+        readable.select
+    );
+
+    // column_nullable: the server's NOT NULL flag of a described column; none for a column the query lacks.
+    let probe = format!("SELECT * FROM {table}");
+    let nullable =
+        |s: &mut dyn Source, name: &str| s.catalog().column_nullable(&probe, &col(name)).unwrap();
+    assert_eq!(nullable(s, "id"), Some(false));
+    assert_eq!(nullable(s, "server_time"), Some(false));
+    assert_eq!(nullable(s, "updated_at"), Some(true));
+    assert_eq!(nullable(s, "no_such_column"), None);
+
+    // finer_than_microsecond_*: none of the standard table's columns, and the finer one of a table that holds it.
+    assert_eq!(
+        s.catalog().finer_than_microsecond_columns(&table).unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        s.catalog().finer_than_microsecond_in_query(&probe).unwrap(),
+        Some(vec![])
+    );
+    if let Some((ddl, wide)) = way.finer_ddl {
+        let (finer, _finer_guard) = engine.create("conf_ns", ddl);
+        assert_eq!(
+            s.catalog().finer_than_microsecond_columns(&finer).unwrap(),
+            Some(cols(&[wide]))
+        );
+        assert_eq!(
+            s.catalog()
+                .finer_than_microsecond_in_query(&format!("SELECT * FROM {finer}"))
+                .unwrap(),
+            Some(cols(&[wide]))
+        );
+    }
+
     context_names_the_engine(s, way.label);
     counters_are_the_engines_own(s, way.counters);
     // sample_governor_pressure: the server's own counter, read between two direct reads of it.
@@ -400,6 +457,26 @@ fn a_source_answers_every_method_mongo() {
             .unwrap()
             .unwrap_or_default(),
         vec![]
+    );
+    let unreadable = s
+        .catalog()
+        .readable_columns("t")
+        .expect_err("a collection with no column-grant view is refused");
+    assert_eq!(
+        rivet::error::error_code(&unreadable),
+        Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
+        "{unreadable:#}"
+    );
+    assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
+    assert_eq!(
+        s.catalog().finer_than_microsecond_columns("t").unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        s.catalog()
+            .finer_than_microsecond_in_query("SELECT * FROM t")
+            .unwrap(),
+        Some(vec![])
     );
     context_names_the_engine(s, "mongodb");
     counters_are_the_engines_own(s, "mongo_");
