@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -89,8 +90,7 @@ FIGURE = re.compile(r"(\d+)\s*(?:->|\u2192)\s*(\d+)|(?<![\w.])\+(\d+)\b")
 DECLARED = re.compile(r"[\s:=|]*(?:" + FIGURE.pattern + ")")
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 ANSWERED = re.compile(r"\bI([1-5])\b(.*)")
-ADR_LIKE = re.compile(r"(?<![\w-])adrs?(?:['\u2019]s)?[\s_.:/#(\[-]*(?P<num>\d+)")
-ADR_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+ADR_LIKE = re.compile(r"(?<![\w-])(?P<word>adrs?(?:['\u2019]s)?)(?P<sep>[\s_.:/#(\[-]*)(?P<num>\d+)", re.I)
 SEAM_MAP_UNCHANGED = re.compile(r"^Seam map: unchanged \((?P<why>.+)\)\s*$")
 SEAM_MAP_DOC = seam_map.MAP_PATH
 SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
@@ -654,28 +654,42 @@ def seam_map_paths(rows: tuple[seam_map.Row, ...]) -> tuple[set[str], tuple[str,
 
 
 class AdrTitleError(ValueError):
-    """A PR title holds an ADR-like token that is not `ADR-NNNN` with a number of one to four digits above zero."""
+    """A PR title holds an `ADR-` token whose number is not four digits above zero."""
 
 
-def adr_step(title: str) -> str | None:
-    """`ADR-00NN` when the title names an ADR in any spelling (case, dash kinds, `#`, `.`, `:`, `/`, `(`, `[`, space or underscore, plural or possessive, invisible or combining marks), None when it names none; an ADR-like token with no valid number is an AdrTitleError."""
+def adr_step(title: str, held: Callable[[str], bool] | None = None) -> str | None:
+    """`ADR-00NN` when the title names an ADR `held` confirms (default: a file in docs/adr): upper-case `ADR` in any spelling (dash kinds, `#`, `.`, `:`, `/`, `(`, `[`, space or underscore, plural or possessive, invisible or combining marks), or `adr-NNNN` in four digits; None otherwise; an `ADR-` token with no four-digit number above zero is an AdrTitleError."""
+    held = held or repo_holds
     kept = "".join(c for c in unicodedata.normalize("NFKD", title) if unicodedata.category(c) not in ("Cf", "Mn"))
-    flat = "".join("-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in kept).casefold()
+    flat = "".join("-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in kept)
     for m in ADR_LIKE.finditer(flat):
-        if ADR_DATE.match(flat, m.start("num")):
+        digits, upper = m.group("num"), m.group("word")[:3] == "ADR"
+        explicit = m.group("word").lower() == "adr" and m.group("sep") == "-"
+        if not (upper or (explicit and len(digits) == seam_map.ADR_DIGITS)):
             continue
-        digits = m.group("num")
         if len(digits) > seam_map.ADR_DIGITS or int(digits) == 0 or re.match(r"[^\W_]", flat[m.end():m.end() + 1]):
-            raise AdrTitleError(f"`{m.group(0)}` in the title looks like an ADR but is not `ADR-NNNN` with one to {seam_map.ADR_DIGITS} digits above zero")
-        return f"ADR-{int(digits):04d}"
+            if explicit:
+                raise AdrTitleError(f"`{m.group(0)}` in the title is not `ADR-NNNN` with a number of {seam_map.ADR_DIGITS} digits above zero: retitle it as `ADR-NNNN` for a file of docs/adr, or drop the token")
+            continue
+        step = f"ADR-{int(digits):04d}"
+        if held(step):
+            return step
     return None
 
 
-def repo_holds(ref: str) -> bool:
-    """Whether the repository holds the path `ref`, or for `ADR-NNNN` a file of that number in docs/adr."""
+@functools.cache
+def tracked(root: Path) -> frozenset[str]:
+    """Every path `git ls-files` lists under `root` and each directory holding one."""
+    files = git("ls-files", "-z", cwd=root).split("\0")
+    return frozenset(p for f in files if f for p in (f, *(str(d) for d in Path(f).parents if str(d) != ".")))
+
+
+def repo_holds(ref: str, root: Path = ROOT) -> bool:
+    """Whether git tracks the path `ref` (or a directory of tracked files), or for `ADR-NNNN` a tracked file of that number in docs/adr; an untracked or ignored path is not held."""
+    held = tracked(root)
     if m := re.fullmatch(r"ADR-(\d{4})", ref):
-        return any((ROOT / "docs/adr").glob(f"{m.group(1)}-*"))
-    return ".." not in ref.split("/") and (ROOT / ref.rstrip("/")).exists()
+        return any(f.startswith(f"docs/adr/{m.group(1)}-") for f in held)
+    return ".." not in ref.split("/") and ref.rstrip("/") in held
 
 
 def reason_refers(reason: str, held: Callable[[str], bool]) -> bool:
@@ -729,7 +743,7 @@ def removal_declared(body: str, concern: str, held: Callable[[str], bool]) -> bo
 
 
 def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds) -> tuple[str, str]:
-    """(verdict, line): the Seam map only grows; a row gone from the base map is declared with `Seam map: removed <concern> (<reason>)` unless a new row names its items."""
+    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items is declared with `Seam map: removed <concern> (<reason>)`."""
     base = map_rows(base_doc)
     try:
         head = seam_map.parse(head_doc)
@@ -755,7 +769,7 @@ def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: 
 def seam_map_verdict(changed: list[str], title: str, base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds) -> tuple[str, str]:
     """(verdict, line): a PR titled for an ADR step that changes a path the Seam map names or sits beside (or an ADR doc or a suite root) changes the map, or says `Seam map: unchanged (<reason>)`."""
     try:
-        step = adr_step(title)
+        step = adr_step(title, held)
     except AdrTitleError as why:
         return "FAIL", str(why)
     if not step:
@@ -1709,7 +1723,7 @@ def self_test() -> int:
     docs = f"# D\n\n## Seam map\n{head}{row}\n## Enforcement\nx\n"
     more = docs.replace(row, row + "| b concern | `src/engine.rs`: `SourceType` | a copy | ADR-0042 |\n")
     step, code = "harness: one dialect (ADR-0042 D5)", ["src/sql/dialect.rs", "tests/a.rs"]
-    here = {"src/sql/dialect.rs", "src/load/mod.rs", "ADR-0042"}.__contains__
+    here = {"src/sql/dialect.rs", "src/load/mod.rs", "ADR-0003", "ADR-0007", "ADR-0042", "ADR-0043", "ADR-0044"}.__contains__
 
     def sm(title: str, base: str, now: str, body: str | None = "") -> str:
         return seam_map_verdict(code, title, base, now, body, here)[0]
@@ -1724,15 +1738,20 @@ def self_test() -> int:
         assert adr_step(spelled), f"{spelled!r} names an ADR step"
         assert sm(spelled, docs, docs) == "FAIL", f"{spelled!r} must be graded"
     assert adr_step("ADR-0044 x") == "ADR-0044" and adr_step("ADR #7") == "ADR-0007", "any ADR number is a step"
-    for other in ("MADR-0042", "x-adr-1", "my_adr 1", "caf\u00e9adr 1", "notes adr 2026-12-12", "adrenaline 5", "ADR", "an adr is a record", "fix: a bug"):
-        assert adr_step(other) is None and sm(other, docs, docs) == "N/A", f"{other!r} names no ADR step"
-    for refused in ("ADR-0000 x", "ADR-00042 x", "ADR-00420 x", "ADR 12345", "ADR-0042x", "ADR #0"):
+    for other in ("MADR-0042", "x-adr-1", "my_adr 1", "caf\u00e9adr 1", "notes adr 2026-12-12", "adrenaline 5", "ADR", "an adr is a record", "fix: a bug", "bump adr 3 deps",
+                  "bump adr-3 deps", "adr_0042 note", "ADR-2026 plan", "ADR 2026-12", "ADR 2026-12-12", "ADR-0099 x", "adr 1st", "ADR 1st", "ADR 12345", "ADR #0", "adr-00042 x"):
+        assert adr_step(other, here) is None and sm(other, docs, docs) == "N/A", f"{other!r} names no ADR step"
+    for ungraded in ("ADR=42", "ADR+42", "ADR\u00b70042", "ADR*42", "ADR~42", "ADR|42", "\u0410DR-0042", "AD\u0420-0042", "\u0391DR-0042", "ADR\u200b\u00b70042"):
+        assert adr_step(ungraded, here) is None, f"{ungraded!r} is an escape the title rule accepts as not graded"
+    assert adr_step("adr-0042 x", here) == "ADR-0042", "a lower-case token counts in the explicit four-digit form"
+    for refused in ("ADR-0000 x", "ADR-00042 x", "ADR-00420 x", "ADR-0042x", "ADR-3rd"):
         try:
-            adr_step(refused)
-        except AdrTitleError:
+            adr_step(refused, here)
+        except AdrTitleError as why:
+            assert "retitle" in str(why), f"{refused!r} is refused with its remedy"
             assert sm(refused, docs, docs) == "FAIL", f"{refused!r} is refused, never passed"
             continue
-        raise AssertionError(f"{refused!r} looks like an ADR with no valid number and must be refused")
+        raise AssertionError(f"{refused!r} claims to be an ADR number that is not one and must be refused")
     assert seam_map_verdict(["docs/a.md", "tests/offline/z.rs"], step, docs, docs, "", here)[0] == "N/A", "a path the map neither names nor sits beside is not graded"
     for graded in ("tests/live/other.rs", "docs/seams.yaml", "src/sql/other.rs", "docs/adr/0044-x.md", "tests/offline_suite.rs"):
         assert seam_map_verdict([graded], step, docs, docs, "", here)[0] == "FAIL", f"{graded} is a path the map names, sits beside or grades"
@@ -1763,6 +1782,25 @@ def self_test() -> int:
                    f"<div hidden>\n{unchanged}\n</div>\n", f"<code>\n{unchanged}\n</code>\n", f"<sub>x\n{unchanged}\n</sub>\n", f"<div hidden>\n\n{unchanged}\n\n</div>\n",
                    f"<span\nstyle='display:none'>\n\n{unchanged}\n"):
         assert sm(step, docs, docs, hidden) == "FAIL", f"{hidden!r} is not a top-level paragraph line of the author"
+    for hidden_html in (f"<?php\n{unchanged}\n?>\n", f"<![CDATA[\n{unchanged}\n]]>\n", f"<!DOCTYPE x\n{unchanged}\n>\n", f"<?x\n\n{unchanged}\n",
+                        f"<?php\n\n{unchanged}\n\n?>\n", f"<![CDATA[\n\n{unchanged}\n\n]]>\n", f"<!DOCTYPE x\n\n{unchanged}\n\n>\n"):
+        assert sm(step, docs, docs, hidden_html) == "FAIL", f"{hidden_html!r} shows as nothing"
+    assert sm(step, docs, docs, f"<?php ?>\n\n{unchanged}\n") == "PASS", "a closed processing instruction hides only itself"
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+            git(*cmd, cwd=root)
+        (root / "docs/adr").mkdir(parents=True)
+        (root / "docs/adr/0042-x.md").write_text("x\n")
+        (root / "src").mkdir()
+        (root / "src/a.rs").write_text("x\n")
+        (root / "target/debug").mkdir(parents=True)
+        (root / "ignored.rs").write_text("x\n")
+        git("add", "docs", "src", cwd=root)
+        for ref in ("src/a.rs", "src", "src/", "docs/adr", "ADR-0042"):
+            assert repo_holds(ref, root), f"{ref} is tracked"
+        for ref in ("target", "target/debug", "ignored.rs", "src/b.rs", "ADR-0043", "../src/a.rs"):
+            assert not repo_holds(ref, root), f"{ref} is not tracked, though it may exist on this disk"
     for shown in (f"<pre>x</pre>\n\n{unchanged}\n", f"## Seam map\n{unchanged}\n", f"a paragraph\n\n{unchanged}\nmore of the paragraph\n", f"<br>\n\n{unchanged}\n", f"use `<div>` here\n\n{unchanged}\n",
                   f"<b>x</b>\n\n{unchanged}\n", f"<img src='x'/>\n\n{unchanged}\n"):
         assert sm(step, docs, docs, shown) == "PASS", f"{shown!r} is a top-level paragraph line of the author"
@@ -1786,7 +1824,12 @@ def self_test() -> int:
     assert kept(keep, without, f"<div hidden>\n{gone}\n</div>") == "FAIL", "a hidden element is not the author's own line"
     assert kept(keep, without, f"    {gone}") == "FAIL", "an indented code block is not the author's own line"
     assert kept(keep, without, "Seam map: removed load (the load (and run) seam moved to ADR-0042)") == "PASS", "a reason may hold parentheses"
-    assert kept(keep, keep.replace("| load |", "| load a warehouse target |")) == "PASS", "a row rewritten under a new concern that keeps its pairs is not removed"
+    assert kept(keep, keep.replace("| load |", "| load a warehouse target |")) == "FAIL", "a reworded concern is a removal"
+    assert kept(keep, keep.replace("`src/load/mod.rs`", "`src/load/moved.rs`")) == "PASS", "a row whose items moved to another path is kept"
+    elsewhere = keep.replace("`src/load/mod.rs`: `TargetLoader`, `run_load`", "`src/error.rs`: `ExitClass`, `ExitClass::stop_rank`")
+    assert kept(keep, elsewhere) == "FAIL", "a concern kept over another seam is a removal"
+    absorbed = without.replace(row, row.replace("`seams`", "`seams`; `src/load/mod.rs`: `TargetLoader`, `run_load`"))
+    assert kept(keep, absorbed) == "FAIL", "a row absorbed into an unrelated row is a removal"
     shrunk = keep.replace("`TargetLoader`, `run_load`", "`run_load`")
     assert kept(keep, shrunk) == "FAIL", "a row that lost an item is a removal"
     assert kept(keep, without.replace(f"{row}\n## Enforcement", f"{row}| other | `src/load/mod.rs`: `run_load` | a loop | ADR-0035 |\n\n## Enforcement")) == "FAIL", "a new row taking one item does not stand in for a removed row"

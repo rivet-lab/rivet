@@ -207,10 +207,6 @@ const PRODUCT_READS_IN_HARNESS_ENV: &[(&str, &str)] = &[
         "2026-11-10: a mode flag an operator sets on purpose to rewrite the CDC spill fixtures; the gate forces no value",
     ),
     (
-        "RIVET_SKIP_LOG",
-        "2026-11-10: the path skips are written to; core.nextest_live sets it per leg and the gate reads it back",
-    ),
-    (
         "RIVET_SNOWFLAKE_ACCOUNT",
         "2026-11-10: a Snowflake credential the loader reads by name; the operator's shell is its only source",
     ),
@@ -428,8 +424,6 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/state/mod.rs env::var \"RIVET_STATE_URL\"",
     "src/state/row.rs env::var \"RIVET_TEST_STATE_URL\"",
     "src/state/run_status_store.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "src/test_hook.rs env::var \"CARGO_TARGET_DIR\"",
-    "src/test_hook.rs env::var \"RIVET_SKIP_LOG\"",
     "src/test_hook.rs env::var \"RIVET_TEST_BLOCK_AT\"",
     "src/test_hook.rs env::var \"RIVET_TEST_BLOCK_MS\"",
     "src/test_hook.rs env::var \"RIVET_TEST_ERROR_AT\"",

@@ -36,7 +36,8 @@ QUALIFIERS = frozenset({"unsafe", "async", "default", "safe"})
 CONST_QUALIFIED = frozenset({"fn", "unsafe", "async", "extern"})
 TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
 FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
-CODE_OR_COMMENT = re.compile(r"`[^`\n]*`|<!--")
+CODE_OR_HIDDEN = re.compile(r"`[^`\n]*`|<!--|<\?|<!\[CDATA\[|<![A-Za-z]")
+HIDDEN_END = {"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}
 CFG_PREDICATES = frozenset({
     "test", "unix", "windows", "debug_assertions", "miri", "doc", "doctest", "proc_macro", "overflow_checks", "ub_checks", "feature", "target_os", "target_family",
     "target_arch", "target_env", "target_pointer_width", "target_endian", "target_vendor", "target_has_atomic", "target_feature", "panic", "sanitize", "fmt_debug",
@@ -61,9 +62,9 @@ class Row:
     instead: str
     adr: str
 
-    def pairs(self) -> frozenset[tuple[str, str]]:
-        """Every (path, item) the row names."""
-        return frozenset((path, item) for path, items in self.seams for item in items)
+    def items(self) -> frozenset[str]:
+        """Every item name the row names, whatever path holds it."""
+        return frozenset(item for _, items in self.seams for item in items)
 
 
 def squash(cell: str) -> str:
@@ -106,35 +107,35 @@ def row_of(line: str) -> Row:
 
 
 def visible(text: str) -> str:
-    """The text a renderer shows, read once in order: a fenced code block and an HTML comment are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
+    """The text a renderer shows, read once in order: a fenced code block and the HTML a renderer shows as nothing (a comment, `<?..?>`, `<![CDATA[..]]>`, `<!X ..>`) are dropped whole, and each hides the other's markers (a fence holding `<!--` opens no comment)."""
     kept: list[str] = []
     mark: str | None = None
-    in_comment = False
+    end: str | None = None
     for line in text.splitlines():
         if mark is not None:
             if re.match(rf"^ {{0,3}}{re.escape(mark[0])}{{{len(mark)},}}\s*$", line):
                 mark = None
             continue
-        if not in_comment and (m := FENCE_OPEN.match(line)) and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
+        if end is None and (m := FENCE_OPEN.match(line)) and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
             mark = m.group(1)
             continue
         out, at = [], 0
         while at <= len(line):
-            if in_comment:
-                end = line.find("-->", at)
-                if end < 0:
+            if end is not None:
+                stop = line.find(end, at)
+                if stop < 0:
                     break
-                in_comment, at = False, end + 3
+                end, at = None, stop + len(end)
                 continue
-            m = CODE_OR_COMMENT.search(line, at)
-            if m is None or m.group(0) != "<!--":
+            m = CODE_OR_HIDDEN.search(line, at)
+            if m is None or m.group(0).startswith("`"):
                 out.append(line[at:] if m is None else line[at : m.end()])
                 if m is None:
                     break
                 at = m.end()
                 continue
             out.append(line[at : m.start()])
-            in_comment, at = True, m.end()
+            end, at = HIDDEN_END.get(m.group(0), ">"), m.end()
         kept.append("".join(out))
     return "\n".join(kept)
 
@@ -178,10 +179,9 @@ def parse(doc: str) -> tuple[Row, ...]:
 
 
 def dropped(base: tuple[Row, ...], head: tuple[Row, ...]) -> tuple[Row, ...]:
-    """The base rows that shrank away: a row stays when every (path, item) it names is still named by the head, or its concern stays with no fewer pairs."""
-    now = frozenset().union(*(r.pairs() for r in head))
-    same = {r.concern: len(r.pairs()) for r in head}
-    return tuple(r for r in base if not r.pairs() <= now and same.get(r.concern, -1) < len(r.pairs()))
+    """The base rows that shrank away: a row stays only when the head row of the same concern still names every one of its items (the path may move)."""
+    named = {r.concern: r.items() for r in head}
+    return tuple(r for r in base if not r.items() <= named.get(r.concern, frozenset()))
 
 
 class Scan:
@@ -696,7 +696,7 @@ def self_test_tree() -> None:
 
 
 def self_test_shrink() -> None:
-    """A base row is dropped unless every (path, item) it names is still named, or its concern stays with no fewer pairs."""
+    """A base row is dropped unless the head row of the same concern still names every one of its items."""
     load = "| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |"
     mode = "| mode | `src/a.rs`: `old_name` | x | none |"
     keep = "| keep | `src/k.rs`: `K` | x | none |"
@@ -707,15 +707,15 @@ def self_test_shrink() -> None:
 
     assert lost(load, mode, keep) == []
     assert lost(mode, keep) == ["load"], "a deleted row is dropped"
-    assert lost("| load driver | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == [], "a row reworded under a new concern with every pair is not dropped"
-    assert lost("| load | `src/load/other.rs`: `Other`, `Second` | x | none |", mode, keep) == [], "a row whose concern stays with as many pairs is rewritten, not dropped"
+    assert lost("| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == [], "a row whose items moved to another path stays"
+    assert lost("| load | `src/load/mod.rs`: `TargetLoader`, `run_load`, `More` | x | none |", mode, keep) == [], "a row that gained an item stays"
+    assert lost("| load driver | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |", mode, keep) == ["load"], "a reworded concern is a removal until declared"
+    assert lost("| load | `src/error.rs`: `ExitClass`, `ExitClass::stop_rank` | x | none |", mode, keep) == ["load"], "a concern kept over another seam loses the old seam"
     assert lost("| load | `src/load/mod.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a row whose concern stays but shrinks is dropped"
-    assert lost("| load driver | `src/load/driver.rs`: `run_load` | x | none |", mode, keep) == ["load"], "a new row with one of two items does not stand in for the old row"
-    assert lost(mode, keep, "| other | `src/load/mod.rs`: `Different` | x | none |") == ["load"], "a new row at the same path with other items does not stand in"
-    assert lost(mode, keep, "| other | `src/load/mod.rs`: `run_load` | x | none |") == ["load"], "an unrelated row taking one item does not keep the row"
+    assert lost(mode, keep, "| other | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |") == ["load"], "an unrelated row absorbing the pairs does not keep the concern"
     shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none |", "| manifest | `src/m.rs`: `Delivery` | x | none |"))
     head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none |"))
-    assert [r.concern for r in dropped(shared, head)] == ["src"], "a bare item name shared by two rows keeps neither"
+    assert [r.concern for r in dropped(shared, head)] == ["src", "manifest"], "a bare item name shared by two rows keeps neither"
 
 
 def self_test_visible() -> None:
@@ -731,6 +731,14 @@ def self_test_visible() -> None:
     assert "no `## Seam map` section" in refused(f"<!--\n{doc}\n-->\n"), "a map wrapped in a comment is no map"
     assert "no `## Seam map` section" in refused(f"```\n{doc}\n```\n"), "a map inside a fence is no map"
     assert len(parse(f"```\n<!--\n```\n{doc}")) == 1, "a map after a fence holding a comment opener is read"
+    assert visible("a <?php\nx ?> b") == "a \n b", "a processing instruction shows as nothing"
+    assert visible("a<![CDATA[ x\ny ]]>b") == "a\nb", "a CDATA section shows as nothing"
+    assert visible("a <!DOCTYPE x\ny> b") == "a \n b", "a declaration shows as nothing"
+    assert visible("<?never closed\nb") == "\n", "an unclosed processing instruction runs to the end"
+    assert visible("keep `<?` and `<!X` here") == "keep `<?` and `<!X` here", "a code span holds a literal opener"
+    assert visible("a <!-- <? --> b ?> c") == "a  b ?> c", "each opener closes on its own marker"
+    for hidden in ("<?php\n", "<![CDATA[\n", "<!DOCTYPE x\n"):
+        assert "no `## Seam map` section" in refused(f"{hidden}{doc}\n"), "a map inside a hidden HTML block is no map"
 
 
 def self_test() -> None:
