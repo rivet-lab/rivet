@@ -29,8 +29,8 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SqlEngine", "src/sql/dialect.rs"),
 ];
 
-/// The dialect module: the one shared file whose engine matches are the engine interface itself, not a decision in shared code.
-const DIALECT_HOME: &str = "src/sql/dialect.rs";
+/// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+const ENGINE_INTERFACE_HOMES: &[&str] = &["src/sql/dialect.rs", "src/config/capability.rs"];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
@@ -866,7 +866,10 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
     number(
         files
             .iter()
-            .filter(|(f, _)| f != DIALECT_HOME && !dirs.iter().any(|d| f.starts_with(d)))
+            .filter(|(f, _)| {
+                !ENGINE_INTERFACE_HOMES.contains(&f.as_str())
+                    && !dirs.iter().any(|d| f.starts_with(d))
+            })
             .flat_map(|(f, ast)| read_engine_sites(f, ast, enums))
             .collect(),
     )

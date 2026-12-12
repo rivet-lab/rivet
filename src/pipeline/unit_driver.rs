@@ -137,7 +137,9 @@ impl BatchRunner {
 
     /// Whether the engine has this runner: the config check accepts the runner's mode on it.
     pub fn runs_on(self, source: SourceType) -> bool {
-        source.supports_mode(self.mode())
+        source
+            .refusal(crate::config::capability::Capability::Mode(self.mode()))
+            .is_none()
     }
 
     /// The name a cell module and a ledger key carry for this runner.

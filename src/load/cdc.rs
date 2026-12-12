@@ -48,16 +48,13 @@ impl TryFrom<crate::config::SourceType> for SourceEngine {
     /// The change log an engine's stream loads from; Oracle's preview stream is refused, coded.
     fn try_from(t: crate::config::SourceType) -> anyhow::Result<Self> {
         use crate::config::SourceType;
+        use crate::config::capability::Capability;
         match t {
             SourceType::Postgres => Ok(Self::Postgres),
             SourceType::Mysql => Ok(Self::MySql),
             SourceType::Mssql => Ok(Self::SqlServer),
             SourceType::Mongo => Ok(Self::Mongo),
-            SourceType::Oracle => crate::rivet_bail!(
-                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "{}",
-                crate::config::load::ORACLE_CDC_NOT_LOADABLE
-            ),
+            SourceType::Oracle => Err(t.refusal_error(Capability::CdcLoad)),
         }
     }
 }
@@ -816,7 +813,10 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
         assert_eq!(
             err.to_string(),
-            crate::config::load::ORACLE_CDC_NOT_LOADABLE
+            S::Oracle
+                .refusal(crate::config::capability::Capability::CdcLoad)
+                .expect("Oracle refuses a CDC load")
+                .why
         );
     }
 

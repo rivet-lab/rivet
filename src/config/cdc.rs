@@ -4,12 +4,10 @@ use super::quantity::Knob;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::capability::{Capability, Refusal};
 use super::{
     Config, DestinationType, ExportConfig, ExportMode, SourceType, overlapping_table_pair,
 };
-
-/// Why Oracle refuses `until_current: false` / `--stream`: LogMiner here only drains to the open-time SCN.
-pub(crate) const ORACLE_CONTINUOUS_REFUSAL: &str = "Oracle CDC is always a bounded drain to the SCN current at open, so `until_current: false` (`rivet cdc --stream`) would still exit on catch-up — omit it (or set `until_current: true`) and run on a schedule";
 
 /// `until_current` defaults to `true` — the OSS model is the BOUNDED, scheduler- driven drain ("read to the log end and exit").
 fn default_true() -> bool {
@@ -204,10 +202,10 @@ impl CdcExportConfig {
 }
 
 /// Why a baseline on this engine needs `cdc.checkpoint:`, or `None` when it does not.
-pub fn baseline_checkpoint_refusal(
+pub(crate) fn baseline_checkpoint_refusal(
     export: &ExportConfig,
     source_type: crate::config::SourceType,
-) -> Option<String> {
+) -> Option<Refusal> {
     let cdc = export.cdc.as_ref()?;
     let declared = if cdc.backfill.is_some() {
         "`cdc.backfill:`"
@@ -216,16 +214,16 @@ pub fn baseline_checkpoint_refusal(
     } else {
         return None;
     };
-    if source_type == crate::config::SourceType::Postgres || cdc.checkpoint.is_some() {
+    if cdc.checkpoint.is_some() {
         return None;
     }
-    Some(format!(
-        "export '{}': {declared} on {source_type:?} requires `cdc.checkpoint:` — this engine has \
-         no server-side anchor, so the checkpoint file is the anchor: the baseline is only safe \
-         because the anchor precedes it, and without it each run re-anchors at the current log \
-         position and silently skips every change since the last one",
-        export.name
-    ))
+    source_type
+        .refusal(Capability::BaselineWithoutCheckpoint)
+        .map(|r| {
+            r.prefixed(&format!(
+                "{declared} on {source_type:?} requires `cdc.checkpoint:` — "
+            ))
+        })
 }
 
 /// The `columns:` a `mode: cdc` export resolves types with.
@@ -716,14 +714,8 @@ impl Config {
                         ts.len()
                     );
                 }
-                if self.source.source_type == SourceType::Mssql {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
-                        "export '{}': `tables:` is not yet supported for SQL Server — \
-                         its capture instances are per-table; use one cdc export per \
-                         table (capture_instance each)",
-                        export.name
-                    );
+                if let Some(r) = self.source.source_type.refusal(Capability::CdcMultiTable) {
+                    return Err(r.raise_in_export(&export.name));
                 }
             }
             (Some(_), _) => {}
@@ -752,13 +744,8 @@ impl Config {
         export: &ExportConfig,
     ) -> crate::error::Result<()> {
         if let Some(name) = export.cdc.as_ref().and_then(|c| c.publication.as_deref()) {
-            if self.source.source_type != SourceType::Postgres {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
-                    "export '{}': `cdc.publication` names a PostgreSQL publication, and this \
-                     source is not PostgreSQL — remove the key",
-                    export.name
-                );
+            if let Some(r) = self.source.source_type.refusal(Capability::CdcPublication) {
+                return Err(r.raise_in_export(&export.name));
             }
             if name.is_empty() || name.len() > 63 || name.contains('\0') {
                 crate::config_bail!(
@@ -793,19 +780,14 @@ impl Config {
             }
         }
 
-        if let Some(why) = baseline_checkpoint_refusal(export, self.source.source_type) {
-            crate::config_bail!(crate::error::codes::CONFIG_MODE_SETTING_INVALID, "{why}");
+        if let Some(r) = baseline_checkpoint_refusal(export, self.source.source_type) {
+            return Err(r.raise_in_export(&export.name));
         }
 
-        if self.source.source_type == SourceType::Oracle
-            && export.cdc.as_ref().is_some_and(|c| c.runs_until_stopped())
+        if export.cdc.as_ref().is_some_and(|c| c.runs_until_stopped())
+            && let Some(r) = self.source.source_type.refusal(Capability::ContinuousCdc)
         {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_CDC_CONTINUOUS_UNSUPPORTED,
-                "export '{}': {}",
-                export.name,
-                ORACLE_CONTINUOUS_REFUSAL
-            );
+            return Err(r.raise_in_export(&export.name));
         }
 
         if let Some(cdc) = &export.cdc
@@ -866,25 +848,22 @@ impl Config {
         }
 
         if export.mode == ExportMode::Cdc
-            && matches!(
-                self.source.source_type,
-                SourceType::Mongo | SourceType::Mysql | SourceType::Oracle
-            )
             && export
                 .cdc
                 .as_ref()
                 .and_then(|c| c.checkpoint.as_ref())
                 .is_none()
+            && let Some(r) = self
+                .source
+                .source_type
+                .refusal(Capability::CdcResumeWithoutCheckpoint)
         {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                "export '{}': {:?} `mode: cdc` requires `cdc.checkpoint:` — this engine has \
-                 no server-side resume anchor, so without the checkpoint file each run \
-                 re-anchors at the current position and silently loses every change \
-                 between runs.",
-                export.name,
-                self.source.source_type
-            );
+            let engine = self.source.source_type;
+            return Err(r
+                .prefixed(&format!(
+                    "{engine:?} `mode: cdc` requires `cdc.checkpoint:` — "
+                ))
+                .raise_in_export(&export.name));
         }
 
         Ok(())
@@ -1317,7 +1296,9 @@ mod tests {
             (with(snap, None, false), SourceType::Mssql),
             (with(None, auto.clone(), false), SourceType::Mongo),
         ] {
-            let why = baseline_checkpoint_refusal(&e, engine).expect("must refuse");
+            let why = baseline_checkpoint_refusal(&e, engine)
+                .expect("must refuse")
+                .why;
             assert!(why.contains("cdc.checkpoint"), "{why}");
         }
         assert!(

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::sql::dialect::SqlEngine;
@@ -776,12 +777,12 @@ fn resolve_chunked_strategy(
         );
     };
 
-    if let Some(why) = config.source.source_type.mode_refusal(ExportMode::Chunked) {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "export '{}': {why}",
-            export.name
-        );
+    if let Some(r) = config
+        .source
+        .source_type
+        .refusal(Capability::Mode(ExportMode::Chunked))
+    {
+        return Err(r.raise_in_export(&export.name));
     }
     let url = config.source.resolve_url().map_err(|e| {
         crate::error::recoded(
