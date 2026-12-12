@@ -37,14 +37,14 @@ const NOT_STAND: [&str; 5] = [
 /// The hand nextest names live in this file.
 const NEXTEST: &str = ".config/nextest.toml";
 
-// 812 -> 786 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the compose labels; each further migration lowers it.
-const PORT_LITERAL_PIN: usize = 786; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
+const PORT_LITERAL_PIN: usize = 785; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 const CONTAINER_LITERAL_PIN: usize = 229; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
-// 450 -> 446 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts are the compose dsn labels; each DSN a cell takes from its need lowers it.
-const DSN_LITERAL_PIN: usize = 446; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
+const DSN_LITERAL_PIN: usize = 445; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 const REQUIRE_ALIVE_PIN: usize = 1225; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)

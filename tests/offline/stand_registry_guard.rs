@@ -321,6 +321,66 @@ fn no_published_port_is_a_literal() {
     );
 }
 
+/// Published-port variables that predate the naming rule: (service, variable, why, what closes it).
+const LEGACY_PORT_VARS: &[(&str, &str)] = &[
+    ("mongo-rs", "MONGO_RS_HOST_PORT"), // 2026-12-12: pre-ADR-0043 name, other tooling sets it; closes when H1 PR 2 renames it with its readers
+    ("mongo-auth-rs", "MONGO_AUTH_RS_HOST_PORT"), // 2026-12-12: pre-ADR-0043 name, other tooling sets it; closes when H1 PR 2 renames it with its readers
+];
+
+/// True when `var` is `RIVET_<SERVICE>_PORT`, optionally followed by `_<container port>`, for `service`.
+fn port_var_names_its_service(service: &str, var: &str) -> bool {
+    let stem = format!("RIVET_{}_PORT", service.to_uppercase().replace('-', "_"));
+    match var.strip_prefix(&stem) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('_')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
+#[test]
+fn every_published_port_variable_is_named_after_its_own_service() {
+    let mut wrong = Vec::new();
+    for file in ["docker-compose.yaml", "dev/stand/docker-compose.yaml"] {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file))
+            .expect("compose file reads");
+        for service in stand::read_services(&text, file) {
+            for publish in &service.publishes {
+                let Some(var) = publish.host_port_var.as_deref() else {
+                    continue;
+                };
+                let legacy = LEGACY_PORT_VARS.contains(&(service.name.as_str(), var));
+                if !legacy && !port_var_names_its_service(&service.name, var) {
+                    wrong.push(format!("{file}: {} publishes under {var}", service.name));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "name a published port variable RIVET_<SERVICE>_PORT after its own service"
+    );
+}
+
+#[test]
+fn a_port_variable_of_another_service_is_refused() {
+    assert!(port_var_names_its_service(
+        "mysql-stmt-80",
+        "RIVET_MYSQL_STMT_80_PORT"
+    ));
+    assert!(port_var_names_its_service(
+        "mongos",
+        "RIVET_MONGOS_PORT_27017"
+    ));
+    assert!(!port_var_names_its_service(
+        "mysql-stmt-80",
+        "RIVET_MONGOS_PORT_3306"
+    ));
+    assert!(!port_var_names_its_service("mongo", "RIVET_MONGOS_PORT"));
+}
+
 #[test]
 fn no_dsn_password_is_a_literal() {
     for file in ["docker-compose.yaml", "dev/stand/docker-compose.yaml"] {
