@@ -981,7 +981,7 @@ fn commit_range_checkpoint(
     sref: &crate::state::StateRef,
     run_id: &str,
     plan: &ResolvedRunPlan,
-    ridx: usize,
+    ridx: i64,
     max_key: Option<&str>,
     parts: &[crate::state::KeysetRangePart],
 ) -> Result<()> {
@@ -993,11 +993,10 @@ fn commit_range_checkpoint(
         )
     };
     let st = crate::state::StateStore::open_at_ref(sref).map_err(state_err)?;
-    #[expect(clippy::as_conversions)]
     st.commit_keyset_range(
         run_id,
         &plan.export_name,
-        (ridx as i64, max_key),
+        (ridx, max_key),
         parts,
         plan.format.label(),
         Some(plan.compression.label()),
@@ -1188,7 +1187,8 @@ pub(crate) fn run_keyset_parallel(
             let (sref_r, rid_r) = (&state_ref, run_id.as_str());
             let (sem_r, slots_r) = (&semaphore, &slots);
             #[expect(clippy::as_conversions)]
-            let unit = super::commit::UnitId::Range(ridx as i64);
+            let ridx_i64 = ridx as i64;
+            let unit = super::commit::UnitId::Range(ridx_i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
                 let mut wsrc = source::create_source(&plan_r.source)
@@ -1271,7 +1271,7 @@ pub(crate) fn run_keyset_parallel(
                         sref,
                         rid_r,
                         plan_r,
-                        ridx,
+                        ridx_i64,
                         rmax.as_deref(),
                         &range_parts,
                     )?;
