@@ -113,6 +113,8 @@ pub struct Rig {
     bin: Option<PathBuf>,
     /// The most files an invocation of this rig may hold open (`RLIMIT_NOFILE`).
     open_files: Option<u64>,
+    /// The reports of this rig's invocations run under `time` (see `Rig::measure_peak_memory`).
+    peak_memory: Option<std::sync::Arc<crate::common::child_process::PeakMemory>>,
     /// The state this rig's invocations use instead of the backend under test (see `Rig::on_state`).
     state: Option<String>,
     oracle_off: Option<String>,
@@ -195,6 +197,7 @@ impl Rig {
             census_key: None,
             bin: None,
             open_files: None,
+            peak_memory: None,
             state: None,
             oracle_off: None,
             oracle_xfail: None,
@@ -521,6 +524,22 @@ impl Rig {
     pub fn open_files(mut self, most: u64) -> Self {
         self.open_files = Some(most);
         self
+    }
+
+    /// Run each invocation of this rig under `time`, so its peak resident memory can be read back.
+    pub fn measure_peak_memory(mut self) -> Self {
+        self.peak_memory = Some(std::sync::Arc::new(
+            crate::common::child_process::PeakMemory::new(),
+        ));
+        self
+    }
+
+    /// The largest resident bytes any invocation of this rig held, with every process it reaped; panics when the rig was not asked to measure or never ran.
+    pub fn peak_child_rss_bytes(&self) -> u64 {
+        self.peak_memory
+            .as_ref()
+            .expect("this rig was not built with measure_peak_memory")
+            .peak_bytes()
     }
 
     /// Keep this rig's state at `url` (empty pins SQLite beside the config) whatever backend the gate grades: one cell, one state.

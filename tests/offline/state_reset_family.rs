@@ -4,8 +4,8 @@ use rivet::state::StateStore;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "../common/open_file_cap.rs"]
-pub(crate) mod open_file_cap;
+#[path = "../common/child_process.rs"]
+pub(crate) mod child_process;
 
 const RIVET_BIN: &str = env!("CARGO_BIN_EXE_rivet");
 
@@ -63,7 +63,7 @@ fn rivet(cfg: &Path, args: &[&str], open_files: Option<u64>) -> Output {
     let mut cmd = Command::new(RIVET_BIN);
     cmd.args(args).arg("-c").arg(cfg);
     if let Some(most) = open_files {
-        cmd = open_file_cap::with_open_file_cap(&cmd, most);
+        cmd = child_process::with_open_file_cap(&cmd, most);
     }
     cmd.output().expect("spawn rivet")
 }

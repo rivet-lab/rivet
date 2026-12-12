@@ -38,8 +38,17 @@ fn thread_cpu() -> Duration {
     )
 }
 
-/// Resident bytes of this process now, read from `ps`.
+/// The largest resident size of this process any call has read from `ps`; it only rises, like a peak, but a spike between two calls is not seen.
 pub(crate) fn rss_bytes() -> u64 {
+    static LARGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = resident_now();
+    LARGEST
+        .fetch_max(now, std::sync::atomic::Ordering::Relaxed)
+        .max(now)
+}
+
+/// Resident bytes of this process now, read from `ps`.
+fn resident_now() -> u64 {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()

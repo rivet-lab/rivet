@@ -116,6 +116,9 @@ fn rss_ceiling() -> u64 {
     u64::try_from(env_usize("RIVET_SOAK_RSS_MB", 256)).unwrap() * 1024 * 1024
 }
 
+/// Less than any rivet run holds resident: a reading under it measured something other than rivet.
+const RIVET_RUN_FLOOR: u64 = 16 * 1024 * 1024;
+
 /// Rows per TRANSACTION — the knob that separates "a big transaction is expensive"
 /// from "CDC is expensive".
 ///
@@ -178,7 +181,7 @@ const SMALL: usize = 3;
 ///
 /// A free function rather than three copies, because the *questions* are the same on
 /// every engine and only the seeding differs. Copies drift; this is the seam.
-fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u64) {
+fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize) {
     let census = rig.row_census();
     assert_eq!(
         census.source,
@@ -194,18 +197,9 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
          part declares — lands here: {census:?}"
     );
 
-    // The DELTA, not the absolute. `peak_child_rss_bytes` is
-    // `getrusage(RUSAGE_CHILDREN).ru_maxrss` — a monotonic high-water mark over
-    // EVERY child this test binary has reaped, so the absolute value is the largest
-    // rivet any sibling test ever spawned. Asserting on it graded other tests; under
-    // the documented `-E test(...)` invocation the four engine soaks also run
-    // concurrently. This is the same `ru_maxrss` trap the event-cost measurement
-    // hit, one file over, in the stand whose whole purpose is the memory claim.
-    let peak = peak_child_rss_bytes().saturating_sub(rss_before);
+    let peak = rig.peak_child_rss_bytes();
     println!(
-        "soak/{engine}[{}]: {expected} rows over {} cycles, cap {}, tx {} | peak \
-         child RSS \
-         {:.1} MB (was {:.1} MB before) | census {census:?}",
+        "soak/{engine}[{}]: {expected} rows over {} cycles, cap {}, tx {} | peak child RSS {:.1} MB | census {census:?}",
         rivet_bin_label(),
         soak_cycles(),
         cap(),
@@ -215,38 +209,19 @@ fn assert_soak_is_sound(rig: &Rig, engine: &str, expected: usize, rss_before: u6
             tx_rows().to_string()
         },
         f64_of(peak) / 1e6,
-        f64_of(rss_before) / 1e6,
     );
-    // The ceiling is attributable ONLY process-per-test: RUSAGE_CHILDREN is a
-    // process-wide high-water mark, so under plain `cargo test` (threads in one
-    // process) a heavier sibling reaped before `rss_before` inflates the
-    // baseline to where this soak's own regression moves the delta by ZERO —
-    // false-green on the one claim this soak exists for (harness audit,
-    // 2026-08-29: nightly ran exactly that shape). nextest sets NEXTEST=1 per
-    // test process; without it, say the measurement is unattributable instead
-    // of asserting a number that grades the wrong test.
-    if std::env::var_os("NEXTEST").is_some() {
-        assert!(
-            peak > 0,
-            "{engine}: the sampler saw no rivet child, so the ceiling below would pass on nothing"
-        );
-        assert!(
-            peak <= rss_ceiling(),
-            "{engine}: a rivet child peaked at {:.1} MB, past the {:.1} MB ceiling. The \
-             spill exists to BOUND memory — growth here with RIVET_SOAK_ROWS is a spill \
-             that is quietly still buffering, which delivers identical rows and no \
-             ceiling at all.",
-            f64_of(peak) / 1e6,
-            f64_of(rss_ceiling()) / 1e6,
-        );
-    } else {
-        eprintln!(
-            "soak/{engine}: RSS ceiling NOT asserted — not under nextest, so \
-             RUSAGE_CHILDREN mixes sibling tests' children and the delta grades \
-             the wrong process. Run under `cargo nextest` (make test-live) for \
-             the memory claim."
-        );
-    }
+    assert!(
+        peak >= RIVET_RUN_FLOOR,
+        "{engine}: the measured peak {:.1} MB is under what any rivet run holds ({:.1} MB), so the ceiling below would pass on a wrapper, not on rivet",
+        f64_of(peak) / 1e6,
+        f64_of(RIVET_RUN_FLOOR) / 1e6,
+    );
+    assert!(
+        peak <= rss_ceiling(),
+        "{engine}: a rivet child peaked at {:.1} MB, past the {:.1} MB ceiling. The spill exists to BOUND memory: growth here with RIVET_SOAK_ROWS is a spill that is quietly still buffering, which delivers identical rows and no ceiling at all.",
+        f64_of(peak) / 1e6,
+        f64_of(rss_ceiling()) / 1e6,
+    );
 
     // BOTH places a spill can land, because `spill_dir_for` picks by whether the
     // config has a checkpoint: beside it (`<ckpt dir>/.rivet-spill`) when there is
@@ -343,7 +318,6 @@ fn assert_cycle_spilled(engine: &str, cycle: usize, stderr: &str, own: Option<Ow
 fn soak_spill_postgres() {
     use postgres::NoTls;
     let (cycles, rows) = (soak_cycles(), soak_rows());
-    let rss_before = peak_child_rss_bytes();
 
     let tbl = unique_name("soak_spill_pg");
     let slot = unique_name("soak_spill_slot");
@@ -375,7 +349,7 @@ fn soak_spill_postgres() {
     if let Ok(m) = std::env::var("RIVET_SOAK_ROLLOVER_MB") {
         rig = rig.cdc_line(&format!("rollover_memory_mb: {m}"));
     }
-    let rig = rig.census_oracle();
+    let rig = rig.census_oracle().measure_peak_memory();
     let mut seeded = 0usize;
     for cycle in 1..=cycles {
         // Split into transactions of `tx_rows` (default: one transaction for the
@@ -410,7 +384,7 @@ fn soak_spill_postgres() {
         let log = String::from_utf8_lossy(&out.stderr);
         assert_cycle_spilled("postgres", cycle, &log, Some(own));
     }
-    assert_soak_is_sound(&rig, "postgres", seeded, rss_before);
+    assert_soak_is_sound(&rig, "postgres", seeded);
 }
 
 // ─── MySQL ───────────────────────────────────────────────────────────────────
@@ -420,7 +394,6 @@ fn soak_spill_postgres() {
 fn soak_spill_mysql() {
     use mysql::prelude::Queryable;
     let (cycles, rows) = (soak_cycles(), soak_rows());
-    let rss_before = peak_child_rss_bytes();
 
     let tbl = unique_name("soak_spill_my");
     let mut c = mysql::Pool::new(MYSQL_CDC_URL)
@@ -432,7 +405,7 @@ fn soak_spill_mysql() {
         .unwrap();
     let _t = MysqlCdcTable(tbl.clone());
 
-    let rig = Rig::mysql_cdc(&tbl).census_oracle();
+    let rig = Rig::mysql_cdc(&tbl).census_oracle().measure_peak_memory();
     // Anchor BEFORE any data, so the stream starts here and every cycle is captured.
     // MySQL has no server-side anchor: its checkpoint is client-side coordinates.
     rig.pin_binlog_here();
@@ -454,7 +427,7 @@ fn soak_spill_mysql() {
         let log = String::from_utf8_lossy(&out.stderr);
         assert_cycle_spilled("mysql", cycle, &log, Some(own));
     }
-    assert_soak_is_sound(&rig, "mysql", seeded, rss_before);
+    assert_soak_is_sound(&rig, "mysql", seeded);
 }
 
 // ─── SQL Server ──────────────────────────────────────────────────────────────
@@ -463,7 +436,6 @@ fn soak_spill_mysql() {
 #[ignore = "soak: requires docker compose mssql with SQL Server Agent + CDC"]
 fn soak_spill_mssql() {
     let (cycles, rows) = (soak_cycles(), soak_rows());
-    let rss_before = peak_child_rss_bytes();
 
     let _serial = cross_process_serial("mssql_cdc");
     let table = unique_name("soak_spill_ms");
@@ -476,7 +448,9 @@ fn soak_spill_mssql() {
         ci: ci.clone(),
     };
 
-    let rig = Rig::mssql_cdc(&table, &ci).census_oracle();
+    let rig = Rig::mssql_cdc(&table, &ci)
+        .census_oracle()
+        .measure_peak_memory();
     let mut seeded = 0usize;
     for cycle in 1..=cycles {
         mssql_seed_one_transaction_wide(&table, seeded + 1..=seeded + rows, soak_pad());
@@ -497,7 +471,7 @@ fn soak_spill_mssql() {
         let log = String::from_utf8_lossy(&out.stderr);
         assert_cycle_spilled("mssql", cycle, &log, Some(OwnSpill::Batch));
     }
-    assert_soak_is_sound(&rig, "mssql", seeded, rss_before);
+    assert_soak_is_sound(&rig, "mssql", seeded);
 }
 
 // ─── MongoDB — the control ───────────────────────────────────────────────────
@@ -515,7 +489,6 @@ fn soak_spill_mongo() {
     require_alive(LiveService::MongoRs);
     require_alive(LiveService::DuckDb);
     let (cycles, rows) = (soak_cycles(), soak_rows());
-    let rss_before = peak_child_rss_bytes();
 
     let db = unique_name("soak_spill_mg");
     let m = MongoTest::connect(mongo_rs_port(), &db);
@@ -523,7 +496,8 @@ fn soak_spill_mongo() {
 
     let rig = Rig::mongo_cdc("t")
         .source_url(&MongoTest::url(mongo_rs_port(), &db))
-        .census_oracle();
+        .census_oracle()
+        .measure_peak_memory();
     // Pin the anchor over the empty collection first: Mongo resumes from a token,
     // and a cycle seeded before the anchor exists is a cycle the stream never sees.
     rig.run_ok();
@@ -544,5 +518,5 @@ fn soak_spill_mongo() {
         let log = String::from_utf8_lossy(&out.stderr);
         assert_cycle_spilled("mongo", cycle, &log, None);
     }
-    assert_soak_is_sound(&rig, "mongo", seeded, rss_before);
+    assert_soak_is_sound(&rig, "mongo", seeded);
 }

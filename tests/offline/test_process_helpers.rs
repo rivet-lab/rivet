@@ -3,12 +3,9 @@
 use std::fs::OpenOptions;
 use std::process::{Command, Stdio};
 
-#[allow(dead_code)]
-#[path = "../common/child_rss.rs"]
-mod child_rss;
 #[path = "../common/held_lock.rs"]
 mod held_lock;
-use crate::state_reset_family::open_file_cap;
+use crate::state_reset_family::child_process;
 
 /// A released lock is free at once although a spawned process still holds a copy of its descriptor.
 #[test]
@@ -45,17 +42,77 @@ fn a_capped_command_keeps_its_args_dir_and_env_and_runs_under_the_cap() {
     .current_dir("/")
     .env("KEPT", "yes")
     .env_remove("DROPPED");
-    let out = open_file_cap::with_open_file_cap(&cmd, 64)
+    let out = child_process::with_open_file_cap(&cmd, 64)
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "64|/|yes|unset");
 }
 
-/// The largest direct child of one parent is read, whatever its siblings and strangers hold.
+/// Both `time` report shapes read as bytes, and a report without the line reads as none.
 #[test]
-fn the_child_sampler_reads_the_largest_child_of_its_parent_only() {
-    let listing = "  10  2048\n  10  9000\n  11 99999\n  10   100\n   1 77777\n";
-    assert_eq!(child_rss::largest_child_in(listing, 10), 9000 * 1024);
-    assert_eq!(child_rss::largest_child_in(listing, 12), 0);
-    assert_eq!(child_rss::largest_child_in("", 10), 0);
+fn a_time_report_reads_as_bytes_in_either_shape() {
+    let bsd = "        0.04 real         0.00 user         0.03 sys\n   315965440  maximum resident set size\n             0  average shared memory size\n";
+    let gnu = "\tCommand being timed: \"true\"\n\tMaximum resident set size (kbytes): 2048\n\tAverage shared text size (kbytes): 0\n";
+    assert_eq!(child_process::max_rss_bytes_in(bsd), Some(315_965_440));
+    assert_eq!(child_process::max_rss_bytes_in(gnu), Some(2048 * 1024));
+    assert_eq!(child_process::max_rss_bytes_in("0.04 real\n"), None);
+    assert_eq!(child_process::max_rss_bytes_in(""), None);
+}
+
+/// `dd` reads into a buffer of `bytes`, so its resident size passes that many bytes before it exits.
+fn resident_for_an_instant(bytes: u64, tail: &str) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        &format!("dd if=/dev/zero of=/dev/null bs={bytes} count=1 2>/dev/null{tail}"),
+    ]);
+    cmd
+}
+
+/// A measured run reports the peak of a grandchild and of a spike that has already exited, and keeps the exit status.
+#[test]
+fn a_measured_run_reports_the_peak_of_a_grandchild_and_of_a_spike_that_exits() {
+    let run = |cmd: Command| {
+        let memory = child_process::PeakMemory::new();
+        let status = memory.wrap(&cmd).status().unwrap();
+        assert!(status.success(), "{status}");
+        memory.peak_bytes()
+    };
+    let grandchild = run(resident_for_an_instant(300 << 20, "; true"));
+    let spike = run(resident_for_an_instant(600 << 20, ""));
+    assert!(
+        grandchild >= 250 << 20,
+        "a 300 MB grandchild under sh measured {grandchild} B"
+    );
+    assert!(
+        spike >= 500 << 20,
+        "a 600 MB spike that exited measured {spike} B"
+    );
+    let memory = child_process::PeakMemory::new();
+    for cmd in [
+        resident_for_an_instant(1 << 20, ""),
+        resident_for_an_instant(300 << 20, ""),
+        resident_for_an_instant(1 << 20, ""),
+    ] {
+        assert!(memory.wrap(&cmd).status().unwrap().success());
+    }
+    assert!(
+        memory.peak_bytes() >= 250 << 20,
+        "the largest of three runs must be the one reported"
+    );
+    let memory = child_process::PeakMemory::new();
+    let mut failing = Command::new("sh");
+    failing.args(["-c", "exit 7"]);
+    assert_eq!(
+        memory.wrap(&failing).status().unwrap().code(),
+        Some(7),
+        "the wrapper must pass the child's exit status through"
+    );
+}
+
+/// A rig that never ran a measured child has no peak to report, and says so.
+#[test]
+#[should_panic(expected = "no measured run left a report")]
+fn a_peak_with_no_measured_run_is_refused_not_read_as_zero() {
+    child_process::PeakMemory::new().peak_bytes();
 }

@@ -228,10 +228,10 @@ const PRODUCT_READS_IN_HARNESS_ENV: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every `RIVET_*` the product reads: an `env::var` literal, a clap `env = "..."`, or an `ENV_*` const naming one.
+/// Every `RIVET_*` the product reads: an `env::var` or `host_env::var` literal, a clap `env = "..."`, or an `ENV_*` const naming one.
 fn product_env_names() -> BTreeSet<String> {
     let re = regex::Regex::new(
-        r#"\benv::var(?:_os)?\(\s*"(RIVET_[A-Z0-9_]+)"|\benv\s*=\s*"(RIVET_[A-Z0-9_]+)"|\bconst\s+ENV_\w+\s*:\s*&str\s*=\s*"(RIVET_[A-Z0-9_]+)""#,
+        r#"\b(?:host_)?env::var(?:_os)?\(\s*"(RIVET_[A-Z0-9_]+)"|\benv\s*=\s*"(RIVET_[A-Z0-9_]+)"|\bconst\s+ENV_\w+\s*:\s*&str\s*=\s*"(RIVET_[A-Z0-9_]+)""#,
     )
     .unwrap();
     rust_files(&root().join("src"))
@@ -297,7 +297,7 @@ fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(hooks.len() >= 5, "found only {hooks:?} in src/test_hook.rs");
     let env = regex::Regex::new(
-        r#"\benv::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+std::env::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
+        r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+(?:std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
     )
     .unwrap();
     let hook = regex::Regex::new(&format!(r"\b({})\s*\(\s*([^,)]*)", hooks.join("|"))).unwrap();
@@ -343,9 +343,14 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/cli/args.rs clap env RIVET_LOCK_WAIT",
     "src/cli/args.rs clap env RIVET_RUN_ID",
     "src/cli/params.rs env::var &var",
+    "src/config/resolve.rs env::var var_name",
+    "src/config/source.rs env::var env",
+    "src/destination/azure.rs env::var env_name",
     "src/destination/local.rs maybe_block_at \"before_commit_rename\"",
     "src/destination/s3.rs env::var \"AWS_PROFILE\"",
+    "src/destination/s3.rs env::var env_name",
     "src/gcp_auth.rs env::var \"APPDATA\"",
+    "src/gcp_auth.rs env::var \"GOOGLE_APPLICATION_CREDENTIALS\"",
     "src/gcp_auth.rs env::var \"HOME\"",
     "src/gcp_auth.rs env::var \"XDG_CONFIG_HOME\"",
     "src/host_env.rs env::var name",
@@ -353,6 +358,9 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/load/bigquery/mod.rs maybe_panic_at \"compact_before_merge\"",
     "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_LOCATION\"",
     "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_PROJECT\"",
+    "src/load/bq_rest.rs env::var \"RIVET_BQ_ACCESS_TOKEN\"",
+    "src/load/bq_rest.rs env::var \"RIVET_BQ_API_ENDPOINT\"",
+    "src/load/clickhouse.rs env::var &self.password_env",
     "src/load/orchestrate.rs env::var \"RIVET_TEST_STATE_URL\"",
     "src/load/bigquery/tests.rs env::var \"RIVET_BQ_TEST_DATASET\"",
     "src/load/bq_rest.rs env::var \"RIVET_BQ_LOCATION\"",
@@ -409,6 +417,8 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/seeded.rs env::var \"RIVET_SEED\"",
     "src/source/cdc/mod.rs env::var \"RIVET_CDC_MAX_TX_BYTES\"",
     "src/source/cdc/mod.rs env::var \"RIVET_CDC_MAX_TX_ROWS\"",
+    "src/source/cdc/mod.rs env::var \"RIVET_CDC_SPILL_DIR\"",
+    "src/source/cdc/mod.rs env::var key",
     "src/source/cdc/spill.rs env::var \"RIVET_MEASURE\"",
     "src/source/cdc/spill.rs env::var \"RIVET_REGENERATE_FIXTURES\"",
     "src/source/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",

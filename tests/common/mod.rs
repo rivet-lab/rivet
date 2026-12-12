@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod bigquery;
 mod canon;
 mod cells;
-pub mod child_rss;
+pub mod child_process;
 mod clickhouse;
 mod destination;
 mod duckdb;
@@ -20,7 +20,6 @@ mod mssql;
 mod mysql;
 #[path = "../../src/test_num.rs"]
 mod num;
-pub mod open_file_cap;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -585,8 +584,6 @@ impl Drop for BgWriter {
 pub fn quiet_window_guard() -> held_lock::HeldLock {
     held_lock::HeldLock::take("rivet_qa_quiet_window.lock")
 }
-
-pub use child_rss::peak_child_rss_bytes;
 
 #[cfg(test)]
 mod unique_name_tests {
