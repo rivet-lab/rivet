@@ -680,7 +680,7 @@ exclude_re = [
     "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
     # information_schema query; the empty/non-empty decision is `split_key_list`.
     # Live: a_wide_composite_key_is_recorded_whole_mysql (the GROUP_CONCAT case).
-    "replace <impl Catalog for MysqlSource>::primary_key -> Result<CatalogAnswer<Vec<String>>>",
+    "replace <impl Catalog for MysqlSource>::primary_key -> Result<Option<Vec<String>>>",
     # Binlog framing inside the live-only `MysqlChangeStream::fill` (already
     # excluded above): the commit-marker close and the rows-event arm. `true`
     # never defers a past-bound commit (until_current open-bound tests), `false`

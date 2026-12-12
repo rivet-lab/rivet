@@ -25,7 +25,7 @@ pub(crate) use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
-use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::sql::dialect::SqlEngine;
@@ -611,46 +611,31 @@ impl Catalog for PostgresSource {
         type_mappings_on(&mut self.client, query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
-        Ok(CatalogAnswer::known_or(
-            crate::source::split_key_list(joined),
-            Unknown::NotInCatalog,
-        ))
+        Ok(crate::source::split_key_list(joined))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
-        CatalogAnswer::read(
-            column_grants::readable_columns(&mut self.client, table).map(|(_, _, r)| r),
-        )
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns(&mut self.client, table)
+            .map(|(_, _, r)| r)
+            .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
-        Ok(CatalogAnswer::known_or(
-            column_nullable_on(&mut self.client, query, column)?,
-            Unknown::NotInCatalog,
-        ))
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        column_nullable_on(&mut self.client, query, column)
     }
 
-    fn finer_than_microsecond_columns(
-        &mut self,
-        _table: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
-        Ok(CatalogAnswer::Known(Vec::new()))
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(Vec::new()))
     }
 
-    fn finer_than_microsecond_in_query(
-        &mut self,
-        _query: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
-        Ok(CatalogAnswer::Known(Vec::new()))
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(Vec::new()))
     }
 
-    fn native_column_types(
-        &mut self,
-        _table: &str,
-    ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
-        Ok(CatalogAnswer::Unknown(Unknown::NoSuchCatalog))
+    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
+        Ok(None)
     }
 }
 

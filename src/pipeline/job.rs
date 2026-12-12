@@ -4234,11 +4234,11 @@ mod tests {
         count: std::result::Result<Option<String>, String>,
         mappings: Vec<crate::types::TypeMapping>,
     ) -> crate::source::catalog::scripted::ScriptedSource {
-        use crate::source::catalog::{CatalogAnswer, scripted::*};
+        use crate::source::catalog::scripted::*;
         ScriptedSource::over(
             ScriptedCatalog::default()
                 .mapping(mappings)
-                .key_with(|table| Ok(CatalogAnswer::Known(vec![format!("pk_of_{table}")]))),
+                .key_with(|table| Ok(Some(vec![format!("pk_of_{table}")]))),
         )
         .exports_nothing()
         .scalar_with(move |_| count.clone().map_err(|e| anyhow::anyhow!(e)))

@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::config::{Config, ExportConfig, FormatType, SourceType};
 use crate::error::Result;
 use crate::source;
-use crate::source::catalog::{CatalogAnswer, primary_key_of};
+use crate::source::catalog::primary_key_of;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 use crate::types::{
     ColumnOverrides, TypeFidelity,
@@ -287,7 +287,7 @@ fn readable_through_source(
 ) -> Result<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>> {
     let mut by_table = std::collections::HashMap::new();
     for t in tables {
-        if let Some(r) = src.catalog().readable_columns(t)?.settle()? {
+        if let Some(r) = src.catalog().readable_columns(t)? {
             by_table.insert(t.clone(), r);
         }
     }
@@ -450,7 +450,7 @@ pub(crate) fn finer_than_microsecond_of(
         Some(relation) => (
             src.catalog()
                 .finer_than_microsecond_columns(relation)
-                .and_then(CatalogAnswer::settle_or_default),
+                .map(Option::unwrap_or_default),
             relation,
         ),
         None => (
@@ -459,7 +459,7 @@ pub(crate) fn finer_than_microsecond_of(
                 Ok(Vec::new()),
                 src.catalog()
                     .finer_than_microsecond_in_query(query)
-                    .and_then(CatalogAnswer::settle_or_default)
+                    .map(Option::unwrap_or_default)
             ),
             "the export query",
         ),
@@ -627,8 +627,8 @@ pub(crate) fn probe_mappings(
         || {
             src.borrow_mut()
                 .catalog()
-                .finer_than_microsecond_in_query(query)?
-                .settle_or_default()
+                .finer_than_microsecond_in_query(query)
+                .map(Option::unwrap_or_default)
         },
     )?;
     if !stream && seeded!("check-run-refusal-split", false, true) {
@@ -1006,13 +1006,11 @@ mod tests {
     /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
     #[test]
     fn the_load_capture_records_the_catalog_key_of_the_units_relation() {
-        use crate::source::catalog::CatalogAnswer;
         use crate::types::ColumnOverrides;
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let capture = |relation: Option<&str>| {
             let mut src = ScriptedSource::over(
-                ScriptedCatalog::default()
-                    .key_with(|table| Ok(CatalogAnswer::Known(vec![format!("{table}_id")]))),
+                ScriptedCatalog::default().key_with(|table| Ok(Some(vec![format!("{table}_id")]))),
             )
             .exports_nothing();
             let unit = super::ReportUnit {

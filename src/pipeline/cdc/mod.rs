@@ -156,7 +156,7 @@ pub(crate) fn run_capture(
                 .source()
                 .catalog()
                 .primary_key(&probe)
-                .and_then(crate::source::catalog::CatalogAnswer::settle_or_default)
+                .map(Option::unwrap_or_default)
             {
                 Ok(k) => k,
                 Err(e) => return (Vec::new(), Err(e)),

@@ -158,11 +158,8 @@ pub(crate) fn project_table_read(
         return Ok(None);
     };
     let readable = match probe {
-        Some(src) => src.catalog().readable_columns(table)?.settle()?,
-        None => connect_source(source)?
-            .catalog()
-            .readable_columns(table)?
-            .settle()?,
+        Some(src) => src.catalog().readable_columns(table)?,
+        None => connect_source(source)?.catalog().readable_columns(table)?,
     };
     if let Some(readable) = &readable {
         refuse_hidden_read_columns(table, export, &readable.columns)?;

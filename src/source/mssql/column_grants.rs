@@ -263,7 +263,9 @@ impl KeyCatalog for MssqlKeys<'_> {
     }
 
     fn primary_key(&mut self, configured: &str) -> Result<Vec<String>> {
-        self.src.primary_key(configured)?.settle_or_default()
+        self.src
+            .primary_key(configured)
+            .map(Option::unwrap_or_default)
     }
 
     fn denies(&mut self, configured: &str, column: &str) -> Result<bool> {

@@ -141,7 +141,7 @@ impl TableIntrospection {
         base: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<()> {
-        self.primary_key = src.catalog().primary_key(table)?.settle_or_default()?;
+        self.primary_key = src.catalog().primary_key(table)?.unwrap_or_default();
         let mappings = src.catalog().type_mappings(base, column_overrides)?;
         self.tuple_cursor_columns = mappings
             .iter()

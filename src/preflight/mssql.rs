@@ -50,11 +50,7 @@ fn grants_projection(
     let Some(table) = export.table.as_ref().filter(|_| grants) else {
         return Ok(None);
     };
-    Ok(conn
-        .catalog()
-        .readable_columns(table)?
-        .settle()?
-        .map(|r| r.select))
+    Ok(conn.catalog().readable_columns(table)?.map(|r| r.select))
 }
 
 fn diagnose_mssql(

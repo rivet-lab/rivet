@@ -215,17 +215,14 @@ fn conforms(engine: SqlEngine) {
 
     // primary_key: the key columns in KEY order, none for a table without a key.
     assert_eq!(
-        s.catalog().primary_key(&table).unwrap().settle().unwrap(),
+        s.catalog().primary_key(&table).unwrap(),
         Some(cols(&["id"]))
     );
     assert_eq!(
-        s.catalog().primary_key(&two_key).unwrap().settle().unwrap(),
+        s.catalog().primary_key(&two_key).unwrap(),
         Some(cols(&["b", "a"]))
     );
-    assert_eq!(
-        s.catalog().primary_key(&keyless).unwrap().settle().unwrap(),
-        None
-    );
+    assert_eq!(s.catalog().primary_key(&keyless).unwrap(), None);
 
     // introspect_for_chunking: the integer key, the keyset keys with the primary key first, the row count.
     let seen = s.introspect_for_chunking(&table).expect("introspect");
@@ -273,7 +270,7 @@ fn conforms(engine: SqlEngine) {
     let native = s
         .catalog()
         .native_column_types(&table)
-        .and_then(|answer| answer.settle_or_default())
+        .map(Option::unwrap_or_default)
         .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
@@ -382,7 +379,7 @@ fn a_source_answers_every_method_mongo() {
     assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
     assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
     assert_eq!(
-        s.catalog().primary_key("t").unwrap().settle().unwrap(),
+        s.catalog().primary_key("t").unwrap(),
         Some(vec!["_id".to_string()])
     );
     let refused = s.introspect_for_chunking("t").expect_err("no chunked mode");
@@ -401,8 +398,7 @@ fn a_source_answers_every_method_mongo() {
         s.catalog()
             .native_column_types("t")
             .unwrap()
-            .settle_or_default()
-            .unwrap(),
+            .unwrap_or_default(),
         vec![]
     );
     context_names_the_engine(s, "mongodb");

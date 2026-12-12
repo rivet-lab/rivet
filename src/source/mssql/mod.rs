@@ -21,7 +21,7 @@ use proxy::{detect_mssql_proxy_kind, warn_proxy_kind};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
-use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
@@ -560,7 +560,7 @@ impl Catalog for MssqlSource {
         })
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let sql = format!(
             "SELECT STRING_AGG(c.name, CHAR(31)) WITHIN GROUP (ORDER BY ic.key_ordinal) \
              FROM sys.indexes i \
@@ -569,29 +569,22 @@ impl Catalog for MssqlSource {
              WHERE i.is_primary_key = 1 AND i.object_id = OBJECT_ID(N'{}')",
             table.replace('\'', "''")
         );
-        Ok(CatalogAnswer::known_or(
-            crate::source::split_key_list(self.query_scalar(&sql)?),
-            Unknown::NotInCatalog,
-        ))
+        Ok(crate::source::split_key_list(self.query_scalar(&sql)?))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
-        CatalogAnswer::read(column_grants::readable_relation(self, table).map(|(_, _, r)| r))
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_relation(self, table)
+            .map(|(_, _, r)| r)
+            .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
-        Ok(CatalogAnswer::known_or(
-            self.described_nullable(query, column)?,
-            Unknown::NotInCatalog,
-        ))
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let (schema, table) = table.split_once('.').unwrap_or(("dbo", table));
-        Ok(CatalogAnswer::Known(
+        Ok(Some(
             finer_than_microsecond_columns(self, schema, table)?
                 .into_iter()
                 .map(|(column, _)| column)
@@ -599,23 +592,17 @@ impl Catalog for MssqlSource {
         ))
     }
 
-    fn finer_than_microsecond_in_query(
-        &mut self,
-        query: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>> {
         describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
-        Ok(CatalogAnswer::Known(
+        Ok(Some(
             self.query_scalar(&finer_than_microsecond_in_query_sql(query))?
                 .map(|s| split_char31(&s))
                 .unwrap_or_default(),
         ))
     }
 
-    fn native_column_types(
-        &mut self,
-        _table: &str,
-    ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
-        Ok(CatalogAnswer::Unknown(Unknown::NoSuchCatalog))
+    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
+        Ok(None)
     }
 }
 

@@ -15,7 +15,7 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
-use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
@@ -787,10 +787,11 @@ fn sub_micro_cursor_refusal(
 fn described_columns<M>(metas: &[M], native: usize) -> Result<&[M]> {
     metas.get(..native).ok_or_else(|| {
         crate::error::coded(
-            crate::error::codes::SOURCE_QUERY_FAILED,
+            crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
             format!(
                 "oracle: describing the re-projected statement returned {} columns where the \
-                 original statement has {native}",
+                 original statement has {native}: a column left the table between the two. \
+                 This read wrote nothing.",
                 metas.len()
             ),
         )
@@ -827,7 +828,7 @@ impl Catalog for OracleSource {
         )
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let (owner, name) = crate::sql::oracle_catalog_preds(table);
         let sql = format!(
             "SELECT cc.column_name \
@@ -836,29 +837,22 @@ impl Catalog for OracleSource {
              WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
              ORDER BY cc.position"
         );
-        Ok(CatalogAnswer::known_or(
-            crate::source::non_empty_keys(self.query_list(&sql)?),
-            Unknown::NotInCatalog,
-        ))
+        Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
-        CatalogAnswer::read(column_grants::readable_relation(self, table).map(|(_, _, r)| r))
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_relation(self, table)
+            .map(|(_, _, r)| r)
+            .map(Some)
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
-        Ok(CatalogAnswer::known_or(
-            self.described_nullable(query, column)?,
-            Unknown::NotInCatalog,
-        ))
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let (owner, table) = crate::sql::oracle_catalog_preds(table);
-        Ok(CatalogAnswer::Known(
+        Ok(Some(
             declared_wider_columns(self, &owner, &table)?
                 .into_iter()
                 .filter(|(_, wider)| *wider == crate::source::keyset_key::Wider::FinerTimestamp)
@@ -867,11 +861,8 @@ impl Catalog for OracleSource {
         ))
     }
 
-    fn finer_than_microsecond_in_query(
-        &mut self,
-        query: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
-        Ok(CatalogAnswer::Known(
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(
             self.describe(query)?
                 .iter()
                 .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
@@ -880,11 +871,8 @@ impl Catalog for OracleSource {
         ))
     }
 
-    fn native_column_types(
-        &mut self,
-        _table: &str,
-    ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
-        Ok(CatalogAnswer::Unknown(Unknown::NoSuchCatalog))
+    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
+        Ok(None)
     }
 }
 
@@ -1155,7 +1143,7 @@ mod tests {
         let e = described_columns(&[1], 2).unwrap_err();
         assert_eq!(
             crate::error::code_of(&e).map(|c| c.id),
-            Some(crate::error::codes::SOURCE_QUERY_FAILED.id)
+            Some(crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ.id)
         );
         assert!(e.to_string().contains("returned 1 columns"));
     }

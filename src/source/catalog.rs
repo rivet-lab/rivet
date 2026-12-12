@@ -1,77 +1,10 @@
 use super::cdc::ReadableColumns;
-use crate::error::{ErrorKind, Result, code_of};
+use crate::error::Result;
 use crate::types::{ColumnOverrides, TypeMapping};
 
-/// Why an engine does not answer a catalog question.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unknown {
-    /// The catalog holds no entry for the question: a table without a key, a statement the server does not describe, a table the grants hide.
-    NotInCatalog,
-    /// The engine keeps no catalog of this kind.
-    NoSuchCatalog,
-}
-
-/// What an engine says about one catalog question.
-#[derive(Debug)]
-pub enum CatalogAnswer<T> {
-    /// The engine answered.
-    Known(T),
-    /// The engine does not say, and says why.
-    Unknown(Unknown),
-    /// The engine stopped on purpose; the error carries its coded refusal.
-    Refused(anyhow::Error),
-}
-
-impl<T> CatalogAnswer<T> {
-    /// The answer of a catalog read: a coded refusal is `Refused`, any other failure stays the read's error.
-    pub fn read(read: Result<T>) -> Result<Self> {
-        match read {
-            Ok(value) => Ok(Self::Known(value)),
-            Err(e) => Self::of_failure(e),
-        }
-    }
-
-    /// [`CatalogAnswer::read`] of a read that may find no entry: `None` is `Unknown` for `reason`.
-    pub fn read_present(read: Result<Option<T>>, reason: Unknown) -> Result<Self> {
-        match read {
-            Ok(value) => Ok(Self::known_or(value, reason)),
-            Err(e) => Self::of_failure(e),
-        }
-    }
-
-    /// A failed read: `Refused` when the engine stopped by a coded refusal, else the failure itself.
-    fn of_failure(e: anyhow::Error) -> Result<Self> {
-        if code_of(&e).is_some_and(|c| c.kind == ErrorKind::Refusal) {
-            Ok(Self::Refused(e))
-        } else {
-            Err(e)
-        }
-    }
-
-    /// `Known` for a present value, else `Unknown` for `reason`.
-    pub fn known_or(value: Option<T>, reason: Unknown) -> Self {
-        value.map_or(Self::Unknown(reason), Self::Known)
-    }
-
-    /// The value when the engine answered, `None` when it does not say, the refusal as the error.
-    pub fn settle(self) -> Result<Option<T>> {
-        match self {
-            Self::Known(value) => Ok(Some(value)),
-            Self::Unknown(_) => Ok(None),
-            Self::Refused(e) => Err(e),
-        }
-    }
-
-    /// [`CatalogAnswer::settle`], with the type's default for an answer the engine does not give.
-    pub fn settle_or_default(self) -> Result<T>
-    where
-        T: Default,
-    {
-        self.settle().map(Option::unwrap_or_default)
-    }
-}
-
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
+///
+/// `Ok(Some(v))` is an answer, `Ok(None)` is an engine that does not say (no entry, or no catalog of the kind), and an `Err` is a stop: a coded refusal or a failed read.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
     fn type_mappings(
@@ -81,26 +14,22 @@ pub trait Catalog {
     ) -> Result<Vec<TypeMapping>>;
 
     /// The primary key columns of `table` in key order.
-    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>>;
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>>;
 
     /// The columns of `table` this account may read and the `SELECT` naming only them.
-    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>>;
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>>;
 
     /// Whether `column` of `query` may hold NULL, as the server describes the statement.
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>>;
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
 
     /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
-    fn finer_than_microsecond_columns(&mut self, table: &str)
-    -> Result<CatalogAnswer<Vec<String>>>;
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>>;
 
     /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
-    fn finer_than_microsecond_in_query(
-        &mut self,
-        query: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>>;
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>>;
 
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
-    fn native_column_types(&mut self, table: &str) -> Result<CatalogAnswer<Vec<(String, String)>>>;
+    fn native_column_types(&mut self, table: &str) -> Result<Option<Vec<(String, String)>>>;
 }
 
 /// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).
@@ -109,10 +38,7 @@ pub(crate) fn primary_key_of(
     export_name: &str,
     relation: &str,
 ) -> Option<Vec<String>> {
-    match catalog
-        .primary_key(relation)
-        .and_then(CatalogAnswer::settle)
-    {
+    match catalog.primary_key(relation) {
         Ok(key) => key,
         Err(e) => {
             log::warn!(
@@ -131,10 +57,10 @@ pub(crate) mod scripted {
     use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
     use std::collections::HashMap;
 
-    type KeyFn = Box<dyn FnMut(&str) -> Result<CatalogAnswer<Vec<String>>> + Send>;
+    type KeyFn = Box<dyn FnMut(&str) -> Result<Option<Vec<String>>> + Send>;
     type Mappings = Box<dyn FnMut(&str, &ColumnOverrides) -> Result<Vec<TypeMapping>> + Send>;
 
-    /// A catalog that answers from its fields; what is not set is `Unknown(NoSuchCatalog)`.
+    /// A catalog that answers from its fields. Unset: `type_mappings` gives no columns; `primary_key`, `readable_columns` and `column_nullable` do not say (`None`); `finer_than_microsecond_columns`, `finer_than_microsecond_in_query` and `native_column_types` give an empty list.
     pub(crate) struct ScriptedCatalog {
         mappings: Mappings,
         key_with: Option<KeyFn>,
@@ -192,7 +118,7 @@ pub(crate) mod scripted {
         /// Answer every `primary_key` with `f`.
         pub(crate) fn key_with(
             mut self,
-            f: impl FnMut(&str) -> Result<CatalogAnswer<Vec<String>>> + Send + 'static,
+            f: impl FnMut(&str) -> Result<Option<Vec<String>>> + Send + 'static,
         ) -> Self {
             self.key_with = Some(Box::new(f));
             self
@@ -247,9 +173,9 @@ pub(crate) mod scripted {
             .map_or(Ok(()), |m| Err(anyhow::anyhow!("{m}")))
     }
 
-    fn known_vec(values: &[String], error: &Option<String>) -> Result<CatalogAnswer<Vec<String>>> {
+    fn known_vec(values: &[String], error: &Option<String>) -> Result<Option<Vec<String>>> {
         failure(error)?;
-        Ok(CatalogAnswer::Known(values.to_vec()))
+        Ok(Some(values.to_vec()))
     }
 
     impl Catalog for ScriptedCatalog {
@@ -262,49 +188,34 @@ pub(crate) mod scripted {
             (self.mappings)(query, column_overrides)
         }
 
-        fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+        fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
             if let Some(f) = self.key_with.as_mut() {
                 return f(table);
             }
-            Ok(CatalogAnswer::Unknown(Unknown::NotInCatalog))
+            Ok(None)
         }
 
-        fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
+        fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
             failure(&self.readable_error)?;
-            Ok(CatalogAnswer::known_or(
-                self.readable.get(table).cloned(),
-                Unknown::NotInCatalog,
-            ))
+            Ok(self.readable.get(table).cloned())
         }
 
-        fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<CatalogAnswer<bool>> {
+        fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
             failure(&self.nullable_error)?;
-            Ok(CatalogAnswer::known_or(
-                self.nullable,
-                Unknown::NotInCatalog,
-            ))
+            Ok(self.nullable)
         }
 
-        fn finer_than_microsecond_columns(
-            &mut self,
-            _table: &str,
-        ) -> Result<CatalogAnswer<Vec<String>>> {
+        fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
             known_vec(&self.finer_columns, &None)
         }
 
-        fn finer_than_microsecond_in_query(
-            &mut self,
-            _query: &str,
-        ) -> Result<CatalogAnswer<Vec<String>>> {
+        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
             self.finer_in_query_reads += 1;
             known_vec(&self.finer_in_query, &self.finer_in_query_error)
         }
 
-        fn native_column_types(
-            &mut self,
-            _table: &str,
-        ) -> Result<CatalogAnswer<Vec<(String, String)>>> {
-            Ok(CatalogAnswer::Known(Vec::new()))
+        fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
+            Ok(Some(Vec::new()))
         }
     }
     type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;
@@ -526,113 +437,40 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_returned_is_known() {
-        let answer = CatalogAnswer::read(Ok(vec!["id".to_string()])).unwrap();
-        assert!(matches!(answer, CatalogAnswer::Known(v) if v == ["id"]));
-    }
-
-    #[test]
-    fn a_coded_refusal_is_the_refused_answer_and_keeps_its_code_and_text() {
-        let answer = CatalogAnswer::<u8>::read(Err(refusal())).unwrap();
-        let CatalogAnswer::Refused(e) = answer else {
-            panic!("a refusal is the Refused answer");
-        };
-        assert_eq!(
-            code_of(&e).map(|c| c.id),
-            Some(codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED.id)
-        );
-        assert!(format!("{e:#}").contains("refused by the server"));
-    }
-
-    #[test]
-    fn a_failure_that_is_not_a_refusal_stays_the_reads_error() {
-        let err = CatalogAnswer::<u8>::read(Err(plain_failure())).unwrap_err();
-        assert!(format!("{err:#}").contains("connection reset"));
-        let err = CatalogAnswer::<u8>::read_present(Err(plain_failure()), Unknown::NotInCatalog)
-            .unwrap_err();
-        assert!(format!("{err:#}").contains("connection reset"));
-    }
-
-    #[test]
-    fn a_failure_with_a_code_that_is_not_a_refusal_stays_the_reads_error() {
-        let coded = anyhow::Error::new(crate::error::CodedError::new(
-            codes::SOURCE_STATEMENT_TIMEOUT,
-            "too slow".to_string(),
-        ));
-        assert!(CatalogAnswer::<u8>::read(Err(coded)).is_err());
-    }
-
-    #[test]
-    fn a_present_value_is_known_and_an_absent_one_is_unknown_for_its_reason() {
-        assert!(matches!(
-            CatalogAnswer::read_present(Ok(Some(1_u8)), Unknown::NotInCatalog).unwrap(),
-            CatalogAnswer::Known(1)
-        ));
-        assert!(matches!(
-            CatalogAnswer::<u8>::read_present(Ok(None), Unknown::NoSuchCatalog).unwrap(),
-            CatalogAnswer::Unknown(Unknown::NoSuchCatalog)
-        ));
-        assert!(matches!(
-            CatalogAnswer::<u8>::known_or(None, Unknown::NotInCatalog),
-            CatalogAnswer::Unknown(Unknown::NotInCatalog)
-        ));
-        assert!(matches!(
-            CatalogAnswer::<u8>::read_present(Err(refusal()), Unknown::NotInCatalog).unwrap(),
-            CatalogAnswer::Refused(_)
-        ));
-    }
-
-    #[test]
-    fn settle_gives_the_value_none_or_the_refusal() {
-        assert_eq!(CatalogAnswer::Known(7_u8).settle().unwrap(), Some(7));
-        assert_eq!(
-            CatalogAnswer::<u8>::Unknown(Unknown::NotInCatalog)
-                .settle()
-                .unwrap(),
-            None
-        );
-        let err = CatalogAnswer::<u8>::Refused(refusal())
-            .settle()
-            .unwrap_err();
-        assert!(code_of(&err).is_some());
-    }
-
-    #[test]
-    fn settle_or_default_gives_the_default_for_an_unknown_answer_and_the_value_for_a_known_one() {
-        assert_eq!(
-            CatalogAnswer::<Vec<u8>>::Unknown(Unknown::NoSuchCatalog)
-                .settle_or_default()
-                .unwrap(),
-            Vec::<u8>::new()
-        );
-        assert_eq!(
-            CatalogAnswer::Known(vec![1_u8])
-                .settle_or_default()
-                .unwrap(),
-            vec![1]
-        );
-        assert!(
-            CatalogAnswer::<Vec<u8>>::Refused(refusal())
-                .settle_or_default()
-                .is_err()
-        );
-    }
-
-    #[test]
     fn the_primary_key_judge_gives_the_key_and_none_for_everything_else() {
-        let mut keyed = ScriptedCatalog::default()
-            .key_with(|_| Ok(CatalogAnswer::Known(vec!["id".to_string()])));
+        let mut keyed = ScriptedCatalog::default().key_with(|_| Ok(Some(vec!["id".to_string()])));
         assert_eq!(
             primary_key_of(&mut keyed, "e", "t"),
             Some(vec!["id".to_string()])
         );
-        let mut unknown = ScriptedCatalog::default()
-            .key_with(|_| Ok(CatalogAnswer::Unknown(Unknown::NotInCatalog)));
+        let mut unknown = ScriptedCatalog::default().key_with(|_| Ok(None));
         assert_eq!(primary_key_of(&mut unknown, "e", "t"), None);
-        let mut refused =
-            ScriptedCatalog::default().key_with(|_| Ok(CatalogAnswer::Refused(refusal())));
+        let mut refused = ScriptedCatalog::default().key_with(|_| Err(refusal()));
         assert_eq!(primary_key_of(&mut refused, "e", "t"), None);
         let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
         assert_eq!(primary_key_of(&mut failing, "e", "t"), None);
+    }
+
+    #[test]
+    fn an_unset_scripted_catalog_answers_what_its_docstring_says() {
+        let mut c = ScriptedCatalog::default();
+        let no_overrides = ColumnOverrides::default();
+        assert!(
+            c.type_mappings("select 1", &no_overrides)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(c.primary_key("t").unwrap(), None);
+        assert!(c.readable_columns("t").unwrap().is_none());
+        assert_eq!(c.column_nullable("select 1", "a").unwrap(), None);
+        assert_eq!(
+            c.finer_than_microsecond_columns("t").unwrap(),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            c.finer_than_microsecond_in_query("select 1").unwrap(),
+            Some(Vec::new())
+        );
+        assert_eq!(c.native_column_types("t").unwrap(), Some(Vec::new()));
     }
 }

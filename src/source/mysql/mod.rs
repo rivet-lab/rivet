@@ -25,7 +25,7 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
-use crate::source::catalog::{Catalog, CatalogAnswer, Unknown};
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::sql::dialect::SqlEngine;
@@ -816,7 +816,7 @@ impl Catalog for MysqlSource {
         type_mappings_on(&mut conn, query, column_overrides)
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<CatalogAnswer<Vec<String>>> {
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
         let bare = table.replace('`', "");
         let (schema, name) = match bare.split_once('.') {
             Some((s, t)) => (format!("'{}'", s.replace('\'', "''")), t.to_string()),
@@ -831,45 +831,30 @@ impl Catalog for MysqlSource {
         let mut conn = self.pool.get_conn()?;
         let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
         let cols: Vec<String> = guard.conn().query(sql)?;
-        Ok(CatalogAnswer::known_or(
-            crate::source::split_key_list(Some(cols.join("\u{1f}"))),
-            Unknown::NotInCatalog,
-        ))
+        Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
     }
 
-    fn readable_columns(&mut self, table: &str) -> Result<CatalogAnswer<ReadableColumns>> {
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
         let tables = [table.to_string()];
         let mut conn = self.pool.get_conn()?;
-        CatalogAnswer::read_present(
-            cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
-                .map(|mut readable| readable.remove(table)),
-            Unknown::NotInCatalog,
-        )
+        cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
+            .map(|mut readable| readable.remove(table))
     }
 
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<CatalogAnswer<bool>> {
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let mut conn = self.pool.get_conn()?;
-        Ok(CatalogAnswer::known_or(
-            column_nullable_on(&mut conn, query, column)?,
-            Unknown::NotInCatalog,
-        ))
+        column_nullable_on(&mut conn, query, column)
     }
 
-    fn finer_than_microsecond_columns(
-        &mut self,
-        _table: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
-        Ok(CatalogAnswer::Known(Vec::new()))
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(Vec::new()))
     }
 
-    fn finer_than_microsecond_in_query(
-        &mut self,
-        _query: &str,
-    ) -> Result<CatalogAnswer<Vec<String>>> {
-        Ok(CatalogAnswer::Known(Vec::new()))
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(Vec::new()))
     }
 
-    fn native_column_types(&mut self, table: &str) -> Result<CatalogAnswer<Vec<(String, String)>>> {
+    fn native_column_types(&mut self, table: &str) -> Result<Option<Vec<(String, String)>>> {
         let mut conn = self.pool.get_conn()?;
         let default_db: Option<String> = if table.contains('.') {
             None
@@ -878,7 +863,7 @@ impl Catalog for MysqlSource {
         };
         let (schema, bare) =
             crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
-        Ok(CatalogAnswer::Known(conn.exec(
+        Ok(Some(conn.exec(
             "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, &bare),

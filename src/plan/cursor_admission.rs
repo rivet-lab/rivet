@@ -153,11 +153,7 @@ pub(crate) fn admission(
         return Ok(Admission::Admitted);
     };
     refuse_text_declared_temporal(src, config, export, query, column, &overrides)?;
-    let nullable = match src
-        .catalog()
-        .column_nullable(query, column)
-        .and_then(|answer| answer.settle())
-    {
+    let nullable = match src.catalog().column_nullable(query, column) {
         Ok(n) => n,
         Err(e) => return Ok(unverified(export, column, &e)),
     };

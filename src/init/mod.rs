@@ -1687,11 +1687,7 @@ fn record_primary_keys(
     let mut failed: Vec<&str> = Vec::new();
     for s in snapshots {
         let relation = relation_for_key(&kind, s.source_schema.as_deref(), &s.source_table);
-        match src
-            .catalog()
-            .primary_key(&relation)
-            .and_then(crate::source::catalog::CatalogAnswer::settle)
-        {
+        match src.catalog().primary_key(&relation) {
             Ok(Some(pk)) => {
                 if let Err(e) = store.record_primary_key(&s.export_name, None, &source_key, &pk) {
                     log::debug!(
@@ -1803,7 +1799,6 @@ fn read_source_keys(
         let schema = (!info.schema.is_empty()).then_some(info.schema.as_str());
         src.catalog()
             .primary_key(&relation_for_key(&kind, schema, &info.table))
-            .and_then(crate::source::catalog::CatalogAnswer::settle)
     });
     if let Some(notice) = unread_keys_notice(&unread) {
         log::warn!("{notice}");
@@ -1829,10 +1824,10 @@ mod tests {
     fn key_source(
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     ) -> crate::source::catalog::scripted::ScriptedSource {
-        use crate::source::catalog::{CatalogAnswer, scripted::*};
+        use crate::source::catalog::scripted::*;
         ScriptedSource::over(ScriptedCatalog::default().key_with(move |table| {
             asked.lock().unwrap().push(table.to_string());
-            Ok(CatalogAnswer::Known(vec!["b".into()]))
+            Ok(Some(vec!["b".into()]))
         }))
     }
 

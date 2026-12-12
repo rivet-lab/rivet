@@ -1297,7 +1297,7 @@ impl<'s> CdcSchemaResolver<'s> {
             .source()
             .catalog()
             .native_column_types(table)?
-            .settle_or_default()?;
+            .unwrap_or_default();
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1320,8 +1320,8 @@ impl<'s> CdcSchemaResolver<'s> {
             || {
                 self.source()
                     .catalog()
-                    .finer_than_microsecond_in_query(&select)?
-                    .settle_or_default()
+                    .finer_than_microsecond_in_query(&select)
+                    .map(Option::unwrap_or_default)
             },
         )?;
         Ok(planned)
@@ -1516,11 +1516,7 @@ fn grants_moved_under_a_failed_read(
     {
         return err;
     }
-    let Ok(Some(now)) = src
-        .catalog()
-        .readable_columns(table)
-        .and_then(crate::source::catalog::CatalogAnswer::settle)
-    else {
+    let Ok(Some(now)) = src.catalog().readable_columns(table) else {
         return err;
     };
     let named =
