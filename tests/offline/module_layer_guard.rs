@@ -892,69 +892,33 @@ fn leading_inner_end(t: &[(Tok, usize)]) -> usize {
     i
 }
 
-/// Whether a token of this kind before `i` leaves `i` where an element (item, statement, field, variant, argument, parameter) starts.
-fn starts_element(t: &[(Tok, usize)], i: usize, chain_end: usize) -> bool {
-    match i.checked_sub(1).and_then(|k| tok(t, k)) {
-        None | Some(Tok::Punct('(' | '[' | '{' | '<' | ',' | ';' | '}')) => true,
-        Some(Tok::Punct(']')) => i - 1 == chain_end,
-        Some(Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_)) => false,
-    }
-}
-
-/// Whether a `|` opens closure parameters: it is an operator only after a token that ends an operand.
-fn opens_closure(t: &[(Tok, usize)], i: usize) -> bool {
-    let value_keyword = |w: &str| {
-        matches!(
-            w,
-            "self" | "Self" | "super" | "crate" | "true" | "false" | "await"
-        )
-    };
-    !match i.checked_sub(1).and_then(|k| tok(t, k)) {
-        Some(Tok::Ident(w)) => value_keyword(w) || !KEYWORDS.contains(&w.as_str()),
-        Some(Tok::Raw(_) | Tok::Lit(_) | Tok::Punct(')' | ']' | '}' | '?')) => true,
-        None | Some(Tok::Sep | Tok::Punct(_)) => false,
-    }
-}
-
-/// The index of the `|` that closes the closure parameters opened at `open`.
-fn closure_params_end(t: &[(Tok, usize)], open: usize) -> usize {
-    let mut depth = 0usize;
-    for k in open + 1..t.len() {
-        match tok(t, k) {
-            Some(Tok::Punct('(' | '[' | '{')) => depth += 1,
-            Some(Tok::Punct(')' | ']' | '}')) => depth = depth.saturating_sub(1),
-            Some(Tok::Punct('|')) if depth == 0 => return k,
-            _ => {}
-        }
-    }
-    open
-}
-
-/// Why a test gate at `i` cannot be bounded where it stands; None when it can.
+/// Why a test gate in the attribute chain that starts at `head` cannot be bounded where it stands; None when it can.
 fn unbounded_gate(
     t: &[(Tok, usize)],
-    i: usize,
+    head: usize,
     inner: bool,
-    ends: (usize, usize, usize),
+    lead: usize,
     in_macro: bool,
 ) -> Option<&'static str> {
-    let (lead, closure_end, chain_end) = ends;
+    let before = head.checked_sub(1).and_then(|k| tok(t, k));
     if in_macro {
         Some(
             "a `cfg(test)` inside a macro call or `macro_rules!` body: this guard cannot tell what the macro does with it",
         )
-    } else if i < closure_end {
-        Some("a `cfg(test)` inside closure parameters: this guard cannot tell what it gates")
     } else if inner {
-        (i >= lead).then_some(
+        (head >= lead).then_some(
             "an inner `#![cfg(test)]` that is not the first thing in a file: gate the item instead",
         )
-    } else if starts_element(t, i, chain_end) {
-        None
     } else {
-        Some(
-            "a `cfg(test)` that does not start an item, statement, field, variant, argument or parameter: this guard cannot tell what it gates",
-        )
+        match before {
+            None | Some(Tok::Punct('[' | '{' | '<' | ';' | '}')) => None,
+            Some(Tok::Punct('(' | ',' | '|')) => Some(
+                "a `cfg(test)` inside a parameter or argument list: this guard cannot tell what it gates",
+            ),
+            Some(Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_)) => Some(
+                "a `cfg(test)` that does not start an item, statement, field, variant or element: this guard cannot tell what it gates",
+            ),
+        }
     }
 }
 
@@ -963,7 +927,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
     let mut out = FileScan::default();
     let (mut i, mut depth, mut unbalanced) = (0, 0usize, false);
     let lead = leading_inner_end(t);
-    let (mut closure_end, mut chain_end) = (0, usize::MAX);
+    let (mut chain_head, mut chain_end) = (0, usize::MAX);
     let (mut groups, mut macro_open): (Vec<bool>, Option<usize>) = (Vec::new(), None);
     let mut mods: Vec<(String, usize)> = Vec::new();
     let ctx = |mods: &[(String, usize)]| -> Vec<String> {
@@ -982,7 +946,12 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 }
                 let close = closer_of(t, open);
                 let attr = &t[(open + 1).min(close)..close.min(t.len())];
-                let chain_before = std::mem::replace(&mut chain_end, close);
+                let head = if i > 0 && i - 1 == chain_end {
+                    chain_head
+                } else {
+                    i
+                };
+                (chain_head, chain_end) = (head, close);
                 if let Some(why) = unreadable_attribute(attr) {
                     out.unread.push(format!("{line}: {why}"));
                 }
@@ -996,9 +965,9 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     pending.macro_use = true;
                 }
                 let gate = test_gate(attr);
-                let ends = (lead, closure_end, chain_before);
                 let in_macro = groups.last().copied().unwrap_or(false);
-                if let (Some(true), Some(why)) = (gate, unbounded_gate(t, i, inner, ends, in_macro))
+                if let (Some(true), Some(why)) =
+                    (gate, unbounded_gate(t, head, inner, lead, in_macro))
                 {
                     out.unread.push(format!("{line}: {why}"));
                     i = close + 1;
@@ -1049,10 +1018,6 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         mods.pop();
                     }
                 }
-                i += 1;
-            }
-            Tok::Punct('|') if opens_closure(t, i) => {
-                closure_end = closure_params_end(t, i);
                 i += 1;
             }
             Tok::Ident(w) if w == "mod" => {
@@ -1131,6 +1096,11 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 let variable_after = tok(t, j) == Some(&Tok::Sep)
                     && tok(t, j + 1) == Some(&Tok::Punct('$'))
                     && matches!(segs[0].as_str(), "crate" | "super" | "self");
+                if bang && segs.last().is_some_and(|s| s == "include") {
+                    out.unread.push(format!(
+                        "{line}: `include!` is not followed by this guard: write the code in the file"
+                    ));
+                }
                 if variable_after {
                     out.unread.push(format!(
                         "{line}: a `$` path segment after `{}::`: this guard cannot tell which module it names",
@@ -2012,10 +1982,9 @@ fn after() { crate::high::after(); }
 fn a_gated_field_ends_at_its_comma_whatever_follows_pub() {
     let low = "\
 pub struct Named { #[cfg(test)] pub a: u8, pub b: crate::high::Named }
-pub struct Tuple(#[cfg(test)] pub u8, pub crate::high::Tuple);
 pub struct Raw { #[cfg(test)] pub r#type: u8, pub c: crate::high::Raw }
 pub struct Scoped { #[cfg(test)] pub(crate) d: u8, pub(in crate) e: crate::high::Scoped }
-pub struct Pair(#[cfg(test)] pub (u8, crate::high::Gated), pub crate::high::Pair);
+pub struct Pair { #[cfg(test)] pub p: (u8, crate::high::Gated), pub q: crate::high::Pair }
 ";
     let found = found_in(&[
         ("lib.rs", "pub mod low;\npub mod high;\n"),
@@ -2029,7 +1998,6 @@ pub struct Pair(#[cfg(test)] pub (u8, crate::high::Gated), pub crate::high::Pair
             "low -> high::Pair",
             "low -> high::Raw",
             "low -> high::Scoped",
-            "low -> high::Tuple",
         ]
     );
 }
@@ -2071,13 +2039,10 @@ fn a_keyword_opens_an_item_only_with_an_item_shape() {
 #[test]
 fn a_gated_element_whose_first_word_is_a_keyword_ends_at_its_comma() {
     let low = "\
-pub struct FnPtr(#[cfg(test)] pub fn() -> u8, pub crate::high::FnPtr);
-pub struct Ext(#[cfg(test)] pub unsafe extern \"C\" fn(), pub crate::high::Ext);
 pub struct Weak { #[cfg(test)] union: u8, b: crate::high::Weak }
 pub struct Pub { #[cfg(test)] pub union: u8, b: crate::high::Pub }
 pub struct Mac { #[cfg(test)] macro_rules: u8, b: crate::high::Mac }
 pub enum Var { #[cfg(test)] union, B(crate::high::Var) }
-fn param(#[cfg(test)] union: u8, b: crate::high::Param) {}
 fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
 ";
     let found = found_in(&[
@@ -2088,10 +2053,7 @@ fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
     assert_eq!(
         found,
         vec![
-            "low -> high::Ext",
-            "low -> high::FnPtr",
             "low -> high::Mac",
-            "low -> high::Param",
             "low -> high::Pub",
             "low -> high::Shorthand",
             "low -> high::Var",
@@ -2252,9 +2214,13 @@ fn a_generic_parameter_list_is_read_whole_before_its_attributes_are_refused() {
             ("secret.rs", "\n"),
         ]);
         let (_, unread) = all_references(&files);
-        assert_eq!(unread.len(), 1, "{list}: {unread:?}");
         assert!(
-            unread[0].contains("generic parameter list"),
+            unread.iter().any(|u| u.contains("generic parameter list")),
+            "{list}: {unread:?}"
+        );
+        assert!(
+            unread.iter().all(|u| u.contains("generic parameter list")
+                || u.contains("parameter or argument list")),
             "{list}: {unread:?}"
         );
     }
@@ -2325,32 +2291,102 @@ fn a_test_gate_counts_only_where_its_end_can_be_found() {
         refusal_flaw(
             "pub fn g() -> u8 { let c = |a: u8, #[cfg(test)] _b: u8| crate::high::f(); c(1) }\n",
             &[],
-            "a `cfg(test)` inside closure parameters",
+            "a `cfg(test)` inside a parameter or argument list",
         ),
         refusal_flaw(
             "pub fn g(x: u8) -> u8 { let c = match x { _ => |a: u8, #[cfg(test)] _b: u8| crate::high::f() }; c(1) }\n",
             &[],
-            "a `cfg(test)` inside closure parameters",
+            "a `cfg(test)` inside a parameter or argument list",
         ),
         refusal_flaw(
             "pub fn g() -> u8 { let c = |_a: u8| |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c(1)(2) }\n",
             &[],
-            "a `cfg(test)` inside closure parameters",
+            "a `cfg(test)` inside a parameter or argument list",
         ),
         refusal_flaw(
             "pub fn g() -> u8 { let c = || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c()(1) }\n",
             &[],
-            "a `cfg(test)` inside closure parameters",
+            "a `cfg(test)` inside a parameter or argument list",
         ),
         refusal_flaw(
             "pub fn g(a: bool) -> u8 { let c = a || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside closure parameters",
+            "a `cfg(test)` inside a parameter or argument list",
         ),
         refusal_flaw(
-            "pub fn g(v: [u8; 1]) -> u8 { let _ = v[0] #[cfg(test)] 2; crate::high::f() }\n",
+            "pub fn g() -> u8 { if true {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` that does not start an item, statement, field, variant, argument or parameter",
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { #[allow(unused)] |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { unsafe {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { loop { break; } |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { let _c = |#[cfg(test)] _a: u8| crate::high::f(); 0 }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g(a: u8, #[cfg(test)] _b: u8) -> u8 { crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g(#[cfg(test)] _a: u8) -> u8 { crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { h(1, #[cfg(test)] 2); crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { h(#[cfg(test)] 1); crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub struct S(u8, #[cfg(test)] u8);\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub struct S { a: u8, #[cfg(test)] b: u8 }\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub enum E { A, #[cfg(test)] B }\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { #[allow(unused)] #[cfg(test)] let _w = 1; crate::high::f() }\n pub fn h(a: u8, #[allow(unused)] #[cfg(test)] _b: u8) {}\n",
+            &[],
+            "a `cfg(test)` inside a parameter or argument list",
+        ),
+        refusal_flaw(
+            "include!(\"more.rs\");\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            "`include!` is not followed by this guard",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { std::include!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            "`include!` is not followed by this guard",
         ),
         refusal_flaw(
             "pub fn g() -> u8 { crate::high::f(); #![cfg(test)] }\n",
@@ -2360,7 +2396,7 @@ fn a_test_gate_counts_only_where_its_end_can_be_found() {
         refusal_flaw(
             "pub fn g() -> u8 { h(1 #[cfg(test)] 2); crate::high::f() }\n",
             &[],
-            "a `cfg(test)` that does not start an item, statement, field, variant, argument or parameter",
+            "a `cfg(test)` that does not start an item, statement, field, variant or element",
         ),
     ]
     .into_iter()
@@ -2370,9 +2406,9 @@ fn a_test_gate_counts_only_where_its_end_can_be_found() {
 }
 
 #[test]
-fn a_pipe_after_an_operand_is_an_operator_and_hides_no_gate() {
+fn a_pipe_decides_nothing_about_a_test_gate() {
     let (refs, unread) = low_over_high(
-        "pub fn g(a: u8, b: u8, v: [u8; 2]) -> u8 {\n let z = a | b;\n #[cfg(test)]\n let w = 1;\n let y = a || b > 0;\n let m = match a { 1 | 2 => z, _ => 0 };\n let c1 = f(a) | 1;\n #[cfg(test)]\n let t1 = 1;\n let c2 = v[0] | 2;\n #[cfg(test)]\n let t2 = 1;\n let c3 = { a } | 3;\n #[cfg(test)]\n let t3 = 1;\n let c4 = h(a)? | 4;\n #[cfg(test)]\n let t4 = 1;\n let c5 = 5 | 6;\n #[cfg(test)]\n let t5 = 1;\n let c6 = true | false;\n #[cfg(test)]\n let t6 = 1;\n let c7 = r#type | 7;\n #[cfg(test)]\n let t7 = 1;\n z | m | crate::high::f()\n}\n",
+        "pub fn g(a: u8, b: u8, v: [u8; 2]) -> u8 {\n let z = a | b;\n #[cfg(test)]\n let w = 1;\n let y = a || b > 0;\n let m = match a { 1 | 2 => z, _ => 0 };\n let c1 = f(a) | 1;\n #[cfg(test)]\n let t1 = 1;\n let c2 = v[0] | 2;\n #[cfg(test)]\n let t2 = 1;\n let c3 = { a } | 3;\n #[cfg(test)]\n let t3 = 1;\n let c4 = h(a)? | 4;\n #[cfg(test)]\n let t4 = 1;\n let c5 = 5 | 6;\n #[cfg(test)]\n let t5 = 1;\n let c6 = true | false;\n #[cfg(test)]\n let t6 = 1;\n let c7 = r#type | 7;\n #[cfg(test)]\n let t7 = 1;\n let y2 = a || b;\n #[cfg(test)]\n let w2 = 1;\n let z2 = 1u8 | 2;\n let mv = move || 1u8;\n #[cfg(test)]\n let w3 = 1;\n let z3 = 1u8 | 2;\n z | m | crate::high::f()\n}\n",
         &[],
     );
     assert_eq!(unread, Vec::<String>::new());
@@ -2391,7 +2427,7 @@ fn a_test_gate_where_its_end_is_known_still_gates() {
     assert_eq!(unread, Vec::<String>::new());
     assert!(refs.iter().all(|r| r.test) && !refs.is_empty(), "{refs:?}");
     let (refs, unread) = low_over_high(
-        "pub fn g(a: u8, #[cfg(test)] b: u8) -> u8 { let v = [1, #[cfg(test)] crate::high::f()]; a }\n#[cfg(test)]\nmod t { fn h() { crate::high::f(); } }\nstruct S(#[cfg(test)] u8, u8);\n",
+        "#[cfg(test)]\nmod t { fn h() { crate::high::f(); } }\nstruct S { #[cfg(test)] a: u8 }\nfn k() { #[cfg(test)] let _w = crate::high::f(); }\n",
         &[],
     );
     assert_eq!(unread, Vec::<String>::new());
@@ -2550,7 +2586,6 @@ fn a_raw_identifier_is_a_name_and_never_a_keyword() {
     }
     let low = "\
 pub struct Field { #[cfg(test)] r#let: u8, b: crate::high::Field }
-pub fn param(#[cfg(test)] r#let: u8, b: crate::high::Param) {}
 pub enum Var { #[cfg(test)] r#let, B(crate::high::Var) }
 fn shorthand() { S { #[cfg(test)] r#let, b: crate::high::Shorthand }; }
 fn through() { crate::r#high::Raw::new(); }
@@ -2564,7 +2599,6 @@ fn through() { crate::r#high::Raw::new(); }
         found,
         vec![
             "low -> high::Field",
-            "low -> high::Param",
             "low -> high::Raw::new",
             "low -> high::Shorthand",
             "low -> high::Var",
@@ -2586,13 +2620,13 @@ impl<#[cfg(test)] const N: usize> Q<N> {}
         ("secret.rs", "\n"),
     ]);
     let (_, unread) = references(&files);
-    let lines: Vec<&str> = unread
+    let lines: BTreeSet<&str> = unread
         .iter()
-        .map(|u| u.split(':').next().unwrap_or(""))
+        .map(|u| u.split(':').nth(1).unwrap_or(""))
         .collect();
     assert_eq!(lines.len(), 4, "{unread:?}");
     assert!(
-        unread.iter().all(|u| u.contains("generic parameter list")),
+        unread.iter().any(|u| u.contains("generic parameter list")),
         "{unread:?}"
     );
 }
@@ -2600,8 +2634,8 @@ impl<#[cfg(test)] const N: usize> Q<N> {}
 #[test]
 fn an_attribute_outside_generics_is_not_a_generic_parameter_attribute() {
     let low = "\
-pub fn f<F: Fn() -> u8>(#[cfg(test)] a: u8, b: crate::high::Param) {}
-pub struct S { a: Vec<u8>, #[cfg(test)] x: Option<crate::high::Gated>, y: crate::high::Field }
+pub fn f<F: Fn() -> u8>() { #[cfg(test)] let a = crate::high::Gated; let b = crate::high::Param; }
+pub struct S { #[cfg(test)] x: Option<crate::high::Gated2>, y: crate::high::Field }
 fn g() { let ok = 1 < 2 && 3 > 2; }
 ";
     let found = found_in(&[
