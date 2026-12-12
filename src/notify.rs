@@ -260,11 +260,9 @@ mod tests {
         };
         crate::host_env::set("RIVET_TEST_SLACK_PRESENT", "https://hooks.example/T0/B0/X");
         crate::host_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
-        assert_eq!(
+        assert!(
             webhook_url(&slack("RIVET_TEST_SLACK_PRESENT"))
-                .unwrap()
-                .expose(),
-            "https://hooks.example/T0/B0/X"
+                .is_some_and(|url| url == "https://hooks.example/T0/B0/X")
         );
         assert!(webhook_url(&slack("RIVET_TEST_SLACK_NONEXISTENT")).is_none());
     }

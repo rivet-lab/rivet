@@ -46,6 +46,15 @@ pub fn max_rss_bytes_in(report: &str) -> Option<u64> {
     })
 }
 
+/// `cmd` unchanged, for a caller that signals the child or reads its pid; panics when `memory` runs the child under `time`, whose pid is not rivet's.
+pub fn with_rivet_pid(cmd: Command, memory: Option<&PeakMemory>) -> Command {
+    assert!(
+        memory.is_none(),
+        "a run measured under `time` cannot be signalled or have its pid read: the pid is `time`'s, not rivet's"
+    );
+    cmd
+}
+
 /// The reports of the runs measured through [`PeakMemory::wrap`]: each is what the kernel kept as the largest resident size of that child and every process it reaped.
 pub struct PeakMemory {
     dir: tempfile::TempDir,

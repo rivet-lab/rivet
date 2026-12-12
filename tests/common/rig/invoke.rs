@@ -29,21 +29,34 @@ impl Rig {
         v
     }
 
-    /// The single `Command` builder behind every runner wrapper.
-    fn invoke_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+    /// This rig's rivet command with its binary, state and open-file cap, not yet wrapped for measuring.
+    fn rivet_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
         let envs = &self.with_state(envs);
         let cmd = match &self.bin {
             Some(bin) => crate::common::runner::rivet_command_as(bin, argv, envs),
             None => crate::common::runner::rivet_command(argv, envs),
         };
-        let cmd = match self.open_files {
+        match self.open_files {
             Some(most) => crate::common::child_process::with_open_file_cap(&cmd, most),
             None => cmd,
-        };
+        }
+    }
+
+    /// The command for a run waited to its end, measured when the rig asks for it.
+    fn invoke_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+        let cmd = self.rivet_command(argv, envs);
         match &self.peak_memory {
             Some(memory) => memory.wrap(&cmd),
             None => cmd,
         }
+    }
+
+    /// The command for a run the test signals, kills or reads the pid of; refuses a rig that measures.
+    fn signalable_command(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Command {
+        crate::common::child_process::with_rivet_pid(
+            self.rivet_command(argv, envs),
+            self.peak_memory.as_deref(),
+        )
     }
 
     /// A second handle on this rig's export whose invocations run the previous release (`RIVET_PREV_RELEASE_BIN`); `None`, with the skip recorded, when it is unset.
@@ -328,7 +341,7 @@ impl Rig {
     ) -> Option<std::process::Output> {
         let out_path = self.dir.path().join("bounded.stdout");
         let err_path = self.dir.path().join("bounded.stderr");
-        let mut cmd = self.invoke_command(&self.run_argv(&[]), envs);
+        let mut cmd = self.signalable_command(&self.run_argv(&[]), envs);
         cmd.stdout(std::fs::File::create(&out_path).expect("bounded stdout file"))
             .stderr(std::fs::File::create(&err_path).expect("bounded stderr file"));
         let case = self.oracle_begin(&self.run_argv(&[]), envs, None);
@@ -374,7 +387,7 @@ impl Rig {
         let argv = self.run_argv(extra);
         let mut case = self.oracle_begin(&argv, envs, None);
         let child = self
-            .invoke_command(&argv, envs)
+            .signalable_command(&argv, envs)
             .stdout(std::fs::File::create(&said[0]).expect("spawned stdout file"))
             .stderr(std::fs::File::create(&said[1]).expect("spawned stderr file"))
             .spawn()
@@ -696,4 +709,25 @@ fn live_children<T>(f: impl FnOnce(&mut Vec<(PathBuf, u32)>) -> T) -> T {
 pub(super) fn has_live_child(cfg: &Path) -> bool {
     let cfg = canonical(cfg);
     live_children(|live| live.iter().any(|(c, _)| *c == cfg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rig that measures peak memory runs rivet under , so spawning a run the test would signal is refused.
+    #[test]
+    #[should_panic(expected = "cannot be signalled")]
+    fn a_measuring_rig_refuses_a_run_the_test_could_signal() {
+        let rig = Rig::mongo_cdc("t").measure_peak_memory();
+        let _ = rig.spawn_args_env(&[], &[]);
+    }
+
+    /// A rig that measures peak memory refuses a bounded run it would have to kill.
+    #[test]
+    #[should_panic(expected = "cannot be signalled")]
+    fn a_measuring_rig_refuses_a_bounded_run_it_would_kill() {
+        let rig = Rig::mongo_cdc("t").measure_peak_memory();
+        let _ = rig.run_with_envs_bounded(&[], std::time::Duration::from_secs(1));
+    }
 }

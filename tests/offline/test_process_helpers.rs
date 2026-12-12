@@ -110,6 +110,21 @@ fn a_measured_run_reports_the_peak_of_a_grandchild_and_of_a_spike_that_exits() {
     );
 }
 
+/// A run measured under `time` cannot be handed to a caller that signals it, and an unmeasured one passes through untouched.
+#[test]
+#[should_panic(expected = "cannot be signalled")]
+fn a_measured_run_is_refused_to_a_caller_that_signals_it() {
+    let memory = child_process::PeakMemory::new();
+    child_process::with_rivet_pid(Command::new("true"), Some(&memory));
+}
+
+/// With no measuring the command a signalling caller gets is the one it passed in.
+#[test]
+fn an_unmeasured_run_reaches_a_signalling_caller_unchanged() {
+    let cmd = child_process::with_rivet_pid(Command::new("true"), None);
+    assert_eq!(cmd.get_program(), "true");
+}
+
 /// A rig that never ran a measured child has no peak to report, and says so.
 #[test]
 #[should_panic(expected = "no measured run left a report")]
