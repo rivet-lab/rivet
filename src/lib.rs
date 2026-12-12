@@ -62,6 +62,13 @@ pub(crate) mod destination;
 pub mod destination_for_tests {
     pub use crate::destination::{Destination, ObjectMeta, create_destination};
 }
+/// The engine x capability cells of the capability seam, read by the docs-matrix guard and the generated binary cells.
+///
+/// Not part of any external API contract.
+#[doc(hidden)]
+pub mod capability_for_tests {
+    pub use crate::config::capability_cells::{CapabilityCell, CellRefusal, capability_cells};
+}
 // Public since §5h: the auditor recomputes `_rivet_row_hash` over re-extracted
 // sample rows, and it must do so with THIS function. A reimplementation on the
 // consumer side would be a second thing that can drift from the extractor —

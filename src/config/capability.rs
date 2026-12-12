@@ -68,7 +68,6 @@ impl Answer {
     }
 }
 
-#[cfg(test)]
 impl Capability {
     const STANDALONE: [Capability; 7] = {
         const fn slot(c: Capability) -> Option<usize> {
@@ -102,6 +101,20 @@ impl Capability {
         }
         all
     };
+
+    /// The capability's spelling in the docs matrices' `needs:` key and in the cell ledger.
+    pub(crate) fn id(self) -> String {
+        match self {
+            Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
+            Capability::RangeSplit => "range_split".into(),
+            Capability::CdcLoad => "cdc_load".into(),
+            Capability::ContinuousCdc => "continuous_cdc".into(),
+            Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
+            Capability::BaselineWithoutCheckpoint => "baseline_without_checkpoint".into(),
+            Capability::CdcPublication => "cdc_publication".into(),
+            Capability::CdcMultiTable => "cdc_multi_table".into(),
+        }
+    }
 
     /// Every capability once: each export mode, then each standalone one.
     pub(crate) fn every() -> Vec<Capability> {

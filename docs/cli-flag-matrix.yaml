@@ -36,10 +36,11 @@ scenarios:
 
   - id: noninteger_chunk_column_bails
     what: "GARBAGE + GOLDEN: an explicit `chunk_column` that is NOT integer-family (a text/decimal key — the #103 silent fractional-row-drop shape) must LOUDLY bail, never range-chunk. Tested on every SQL engine's introspection."
+    needs: [mode_chunked]
     postgres: { test: stand_non_integer_chunk_column_bail_postgres }
     mysql:    { test: stand_non_integer_chunk_column_bail_mysql }
     mssql:    { test: stand_non_integer_chunk_column_bail_mssql }
-    mongo:    { na: "Mongo pages _id; there is no user chunk_column / SQL range slice." }
+    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_non_integer_chunk_column_bail_oracle }
 
   - id: sparse_key_warns_or_bails
@@ -52,10 +53,11 @@ scenarios:
 
   - id: null_keyed_chunk_bails
     what: "GARBAGE: a chunk_column containing NULLs (a nullable non-PK key in the fleet) would silently drop the NULL rows from every BETWEEN window — the planner must bail. Every SQL engine."
+    needs: [mode_chunked]
     postgres: { test: stand_null_keyed_bail_postgres }
     mysql:    { test: stand_null_keyed_bail_mysql }
     mssql:    { test: stand_null_keyed_bail_mssql }
-    mongo:    { na: "Mongo _id is non-null by construction; no user chunk key." }
+    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_null_keyed_bail_oracle }
 
   - id: keyset_unsigned_key_completeness
@@ -84,26 +86,29 @@ scenarios:
 
   - id: chunk_by_days_date_windows
     what: "GOLDEN: `chunk_by_days` on a DATE column slices half-open date windows (type-safe, no fractional-row-drop) — the alternative rivet steers date-keyed fleet tables toward. Every SQL engine."
+    needs: [mode_chunked]
     postgres: { test: stand_chunk_by_days_postgres }
     mysql:    { test: stand_chunk_by_days_mysql }
     mssql:    { test: stand_chunk_by_days_mssql }
-    mongo:    { na: "no date-window chunking on the Mongo reader." }
+    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_chunk_by_days_oracle }
 
   - id: chunk_count_exact_parts
     what: "GOLDEN: `chunk_count: N` on a dense clean key emits EXACTLY N part files (the range is divided into N windows). Representative-engine coverage (MySQL + MSSQL); the PG range path shares the same generate_chunks seam, unit-tested in chunked/math.rs."
+    needs: [mode_chunked]
     postgres: { na: "PG shares the engine-agnostic generate_chunks seam (chunked/math.rs unit tests); the stand exercises it via chunk_by_days/sparse on PG instead of duplicating chunk_count." }
     mysql:    { test: stand_chunk_count_mysql }
     mssql:    { test: stand_chunk_count_mssql }
-    mongo:    { na: "no user chunk_count on the Mongo reader." }
+    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_chunk_count_oracle }
 
   - id: time_window_bounded_range
     what: "GOLDEN: `mode: time_window` pulls only a bounded time range (the field tool's time_based tier) — representative-engine coverage (MySQL + MSSQL)."
+    needs: [mode_time_window]
     postgres: { na: "time_window resolution is engine-agnostic (plan/contract.rs); the stand covers it on MySQL + MSSQL, and PG time-cursor handling is exercised by the incremental live suite." }
     mysql:    { test: stand_time_window_mysql }
     mssql:    { test: stand_time_window_mssql }
-    mongo:    { na: "no SQL time_window on the Mongo reader (it pages _id)." }
+    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: time_window_on_date_and_timestamp_reads_only_the_window }
 
   - id: keyset_key_type_extractable

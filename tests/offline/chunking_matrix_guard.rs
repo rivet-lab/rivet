@@ -452,6 +452,10 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers.
+    #[serde(default)]
+    #[allow(dead_code)]
+    needs: Vec<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -893,7 +897,7 @@ fn pool_split_shared_seam_scenarios_name_existing_regression_tests() {
         "select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
         "incremental_and_cdc_exports_are_not_splittable",
         "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
-        "mongo_source_is_not_range_split_capable",
+        "the_range_split_is_declined_exactly_where_the_seam_refuses",
     ];
     // Cross-check the list against the matrix text so a `what` that stops naming a test (or names a
     // new one) is caught — the list must not drift from the ledger it guards.

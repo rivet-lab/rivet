@@ -58,66 +58,74 @@ scenarios:
 
   - id: cycle_incremental_duckdb
     what: "cycle 1 takes everything and sets the cursor; cycle 2 (no change) exits 0 saying `no new rows`, writes no part, moves no cursor, loads nothing (a 0-row success in the ledger, warehouse metadata unchanged); cycle 3 delivers exactly the five new rows and the log holds 25, never 45. Target: LOCAL Parquet graded by DuckDB over the parts the manifests declare."
+    needs: [mode_incremental]
     postgres: { test: incremental_into_duckdb_three_cycles_postgres }
     mysql:   { test: incremental_into_duckdb_three_cycles_mysql }
     mssql:   { test: incremental_into_duckdb_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: incremental_into_duckdb_three_cycles_oracle }
 
   - id: cycle_incremental_clickhouse
     what: "cycle 1 takes everything and sets the cursor; cycle 2 (no change) exits 0 saying `no new rows`, writes no part, moves no cursor, loads nothing (a 0-row success in the ledger, warehouse metadata unchanged); cycle 3 delivers exactly the five new rows and the log holds 25, never 45. Target: ClickHouse on the stand, read back over HTTP."
+    needs: [mode_incremental]
     postgres: { test: incremental_into_clickhouse_three_cycles_postgres }
     mysql:   { test: incremental_into_clickhouse_three_cycles_mysql }
     mssql:   { test: incremental_into_clickhouse_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: incremental_into_clickhouse_three_cycles_oracle }
 
   - id: cycle_incremental_bigquery
     what: "cycle 1 takes everything and sets the cursor; cycle 2 (no change) exits 0 saying `no new rows`, writes no part, moves no cursor, loads nothing (a 0-row success in the ledger, warehouse metadata unchanged); cycle 3 delivers exactly the five new rows and the log holds 25, never 45. Target: BigQuery, read back through `bq`."
+    needs: [mode_incremental]
     postgres: { test: incremental_into_bigquery_three_cycles_postgres }
     mysql:   { test: incremental_into_bigquery_three_cycles_mysql }
     mssql:   { test: incremental_into_bigquery_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: incremental_into_bigquery_three_cycles_oracle }
 
   - id: cycle_incremental_snowflake
     what: "cycle 1 takes everything and sets the cursor; cycle 2 (no change) exits 0 saying `no new rows`, writes no part, moves no cursor, loads nothing (a 0-row success in the ledger, warehouse metadata unchanged); cycle 3 delivers exactly the five new rows and the log holds 25, never 45. Target: Snowflake, read back through DuckDB's ADBC reader (never `snow`)."
+    needs: [mode_incremental]
     postgres: { test: incremental_into_snowflake_three_cycles_postgres }
     mysql:   { test: incremental_into_snowflake_three_cycles_mysql }
     mssql:   { test: incremental_into_snowflake_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: incremental_into_snowflake_three_cycles_oracle }
 
   - id: cycle_chunked_duckdb
     what: "the chunked cycle that carries state is keyset_incremental (chunk_checkpoint + keyset_incremental); a plain chunked pass keeps no cursor and cycles like full. Cycle 2 (no change) writes no part, moves no anchor, loads nothing; cycle 3 delivers exactly the five keys past the anchor. Target: LOCAL Parquet graded by DuckDB over the parts the manifests declare."
+    needs: [mode_chunked]
     postgres: { test: keyset_incremental_into_duckdb_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_duckdb_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_duckdb_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: keyset_incremental_into_duckdb_three_cycles_oracle }
 
   - id: cycle_chunked_clickhouse
     what: "the chunked cycle that carries state is keyset_incremental (chunk_checkpoint + keyset_incremental); a plain chunked pass keeps no cursor and cycles like full. Cycle 2 (no change) writes no part, moves no anchor, loads nothing; cycle 3 delivers exactly the five keys past the anchor. Target: ClickHouse on the stand, read back over HTTP."
+    needs: [mode_chunked]
     postgres: { test: keyset_incremental_into_clickhouse_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_clickhouse_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_clickhouse_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: keyset_incremental_into_clickhouse_three_cycles_oracle }
 
   - id: cycle_chunked_bigquery
     what: "the chunked cycle that carries state is keyset_incremental (chunk_checkpoint + keyset_incremental); a plain chunked pass keeps no cursor and cycles like full. Cycle 2 (no change) writes no part, moves no anchor, loads nothing; cycle 3 delivers exactly the five keys past the anchor. Target: BigQuery, read back through `bq`."
+    needs: [mode_chunked]
     postgres: { test: keyset_incremental_into_bigquery_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_bigquery_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_bigquery_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: keyset_incremental_into_bigquery_three_cycles_oracle }
 
   - id: cycle_chunked_snowflake
     what: "the chunked cycle that carries state is keyset_incremental (chunk_checkpoint + keyset_incremental); a plain chunked pass keeps no cursor and cycles like full. Cycle 2 (no change) writes no part, moves no anchor, loads nothing; cycle 3 delivers exactly the five keys past the anchor. Target: Snowflake, read back through DuckDB's ADBC reader (never `snow`)."
+    needs: [mode_chunked]
     postgres: { test: keyset_incremental_into_snowflake_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_snowflake_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_snowflake_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
+    mongo:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:  { test: keyset_incremental_into_snowflake_three_cycles_oracle }
 
   - id: cycle_time_window_duckdb

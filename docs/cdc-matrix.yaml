@@ -84,9 +84,10 @@ scenarios:
 
   - id: cdc_whole_db_multiplex
     what: "one stream over many tables/collections, one anchor, resumes"
+    needs: [cdc_multi_table]
     postgres: { test: pg_cdc_multi_table_stream_uses_one_slot_and_resumes }
     mysql:    { test: cdc_multi_table_stream_one_binlog_connection_and_resumes }
-    mssql:    { na: "MSSQL CDC is one capture instance per stream; config validation rejects `tables:` — mixed-txn routing covered by mssql_cdc_mixed_transaction_and_qualified_table_conformance" }
+    mssql:    { na: "RIVET_CONFIG_CDC_SHAPE_INVALID (the engine capability seam, src/config/capability.rs); one capture instance per export; mixed-txn routing is covered by mssql_cdc_mixed_transaction_and_qualified_table_conformance" }
     mongo:    { na: "db.watch() is inherently a single whole-database stream; multi-collection routing is structural (mongo_cdc_mixed_transaction_ending_on_uncaptured_table)" }
     oracle:   { test: oracle_cdc_two_tables_share_one_window_and_resume }
 
@@ -236,9 +237,10 @@ scenarios:
 
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: the stream records the tables each run captures (the `export_state` row of the export and source, per destination), and a table outside the last run's set whose baseline is recorded done is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5, nothing read or written) on every run until its files are moved out and its `cdc_snapshot` row deleted; the next run then re-reads it and captures it again. Before, the changes made while it was out were lost with exit 0 (the rig oracle: 2 source rows not delivered, 2 delivered rows not in the source). Each green run is graded against the source by the default rig oracle"
+    needs: [cdc_multi_table]
     postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
     mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mssql:    { na: "`tables:` is refused at config load for SQL Server (one capture instance per export); the `table:` twin below covers it" }
+    mssql:    { na: "RIVET_CONFIG_CDC_SHAPE_INVALID (the engine capability seam, src/config/capability.rs); one capture instance per export; the `table:` twin below covers it" }
     mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined }
     oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
 

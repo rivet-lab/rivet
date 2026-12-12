@@ -864,21 +864,6 @@ exports:
 }
 
 #[test]
-fn cdc_tables_on_mssql_is_rejected_for_now() {
-    let yaml = r#"
-source: { type: mssql, url: "sqlserver://sa:x@localhost:1434/rivet" }
-exports:
-  - name: app_cdc
-    tables: [orders, users]
-    mode: cdc
-    format: parquet
-    destination: { type: local, path: ./out }
-"#;
-    let msg = format!("{:#}", Config::from_yaml(yaml).unwrap_err());
-    assert!(msg.contains("not yet supported for SQL Server"), "{msg}");
-}
-
-#[test]
 fn cdc_tables_multi_table_stream_validates_on_postgres_and_mysql() {
     for source in ["postgres", "mysql"] {
         let yaml = format!(
@@ -918,82 +903,13 @@ exports:
     );
 }
 
-#[test]
-fn mongo_non_full_or_cdc_mode_is_rejected() {
-    for (mode, extra) in [
-        ("incremental", ""),
-        ("incremental", "\n    cursor_column: updated_at"),
-        ("chunked", ""),
-        ("time_window", ""),
-    ] {
-        let yaml = format!(
-            r#"
-source: {{ type: mongo, url: "mongodb://localhost:27017/testdb" }}
-exports:
-  - name: t
-    table: t
-    mode: {mode}{extra}
-    format: parquet
-    destination: {{ type: local, path: ./out }}
-"#
-        );
-        let msg = format!("{:#}", Config::from_yaml(&yaml).unwrap_err());
-        assert!(
-            msg.contains(&format!(
-                "export 't': source type 'Mongo' supports `mode: full` (batch) and `mode: cdc` \
-                 (change streams) (got `mode: {mode}`). MongoDB has no SQL"
-            )),
-            "mongo mode:{mode} must be rejected with the mode-unsupported message, got: {msg}"
-        );
-    }
-}
-
-/// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
-fn capability_probe(engine: SourceType, capability: Capability) -> Option<String> {
-    let label = engine.label();
-    let build = |mode: &str, cdc: &str, load: &str| {
-        format!(
-            "source: {{ type: {label}, host: localhost, user: u, database: db }}\n{load}exports:\n  \
-             - name: t\n    table: t\n    mode: {mode}\n    format: parquet\n{cdc}    \
-             destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
-        )
-    };
-    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
-    match capability {
-        Capability::Mode(mode) => Some(build(mode.as_str(), "", "")),
-        Capability::RangeSplit => None,
-        Capability::CdcLoad => Some(build(
-            "cdc",
-            checkpointed,
-            "load: { target: bigquery, project: p, dataset: d }\n",
-        )),
-        Capability::ContinuousCdc => Some(build(
-            "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
-            "",
-        )),
-        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
-        Capability::BaselineWithoutCheckpoint => {
-            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
-        }
-        Capability::CdcPublication => Some(build(
-            "cdc",
-            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
-            "",
-        )),
-        Capability::CdcMultiTable => {
-            Some(build("cdc", checkpointed, "").replace("    table: t\n", "    tables: [a, b]\n"))
-        }
-    }
-}
-
 /// The engine x capability matrix, generated from `SourceType::ALL` and `Capability::every()`: the config check refuses a capability exactly where the seam does, with the seam's code and words.
 #[test]
 fn the_config_check_reads_the_capability_answer_on_every_engine() {
     let mut cells = 0;
     for engine in SourceType::ALL {
         for capability in Capability::every() {
-            let Some(yaml) = capability_probe(engine, capability) else {
+            let Some(yaml) = crate::config::capability_cells::probe(engine, capability) else {
                 continue;
             };
             cells += 1;

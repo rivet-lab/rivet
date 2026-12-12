@@ -1,5 +1,6 @@
 mod anchor;
 pub(crate) mod capability;
+pub(crate) mod capability_cells;
 mod cdc;
 pub(crate) mod credential_file;
 pub mod cursor;
