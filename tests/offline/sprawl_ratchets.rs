@@ -69,10 +69,9 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
         159,
     ),
-    ("src/pipeline/chunked/exec.rs::run_chunked_parallel#1", 188),
     (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        329,
+        272,
     ),
     (
         "src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -80,11 +79,11 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        196,
+        168,
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
-    ("src/pipeline/job.rs::execute_resolved_plan#1", 226),
+    ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
     ("src/pipeline/job.rs::run_export_job_inner#1", 204),
     ("src/pipeline/keyset.rs::run_keyset#1", 200),
     ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
