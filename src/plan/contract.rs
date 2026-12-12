@@ -71,6 +71,11 @@ pub struct KeysetPlan {
 }
 
 impl KeysetPlan {
+    /// Whether this export runs the range-worker runner instead of the single seek loop.
+    pub fn fans_out(&self) -> bool {
+        self.parallel > 1
+    }
+
     /// Every key column in seek order.
     pub fn columns(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.key_column.as_str()).chain(self.key_rest.iter().map(String::as_str))

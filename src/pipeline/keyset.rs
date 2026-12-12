@@ -19,16 +19,15 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
-use super::{RunSummary, key_space::Axis, sink::ExportSink};
+use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
+use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
-use crate::destination;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
-use crate::types::CursorState;
 
 /// Rehydrate a keyset resume's prior committed pages WITH a destination probe.
 fn rehydrate_keyset_pages_probed(
@@ -70,118 +69,22 @@ fn rehydrate_keyset_pages_probed(
     Ok(())
 }
 
-fn keyset_plan(plan: &ResolvedRunPlan) -> &KeysetPlan {
+/// The cursor plan a keyset page seeks by: the key column alone.
+pub(super) fn key_plan_of(kp: &KeysetPlan) -> IncrementalCursorPlan {
+    IncrementalCursorPlan {
+        primary_column: kp.key_column.clone(),
+        fallback_column: None,
+        mode: IncrementalCursorMode::SingleColumn,
+        settle: None,
+    }
+}
+
+pub(super) fn keyset_plan(plan: &ResolvedRunPlan) -> &KeysetPlan {
     #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(kp) => kp,
         _ => unreachable!("keyset runner called with non-keyset plan"),
     }
-}
-
-/// One keyset page produced by [`read_keyset_page`].
-pub(crate) struct KeysetPage {
-    pub(crate) rows: usize,
-    /// What this page's sink SAW: dest schema (run fingerprint) + column max bytes.
-    pub(crate) observed: super::commit::Observations,
-    pub(crate) next_cursor: Option<String>,
-    /// First observed key of this page (the run floor when it is page 1 of range 0).
-    pub(crate) first_cursor: Option<String>,
-    /// This page's sink's Form-B value checksums and their key column.
-    pub(crate) checksums: super::commit::UnitChecksums,
-}
-
-/// The parts a page read made durable, and the page (`None` when empty) or the error that stopped it.
-pub(crate) type PageRead = (Vec<super::commit::PartRecord>, Result<Option<KeysetPage>>);
-
-/// Read ONE seek page: `find`-and-seek from `cursor` (or the range floor), write its parts to `dest` named by `part_base`, and report the page + the typed high-water cursor.
-pub(crate) fn read_keyset_page(
-    src: &mut dyn Source,
-    plan: &ResolvedRunPlan,
-    key_plan: &IncrementalCursorPlan,
-    page_size: usize,
-    cursor: Option<&str>,
-    dest: &dyn destination::Destination,
-    part_base: &str,
-) -> PageRead {
-    read_keyset_page_bounded(
-        src, plan, key_plan, page_size, cursor, None, dest, part_base,
-    )
-}
-
-/// [`read_keyset_page`] with an optional INCLUSIVE upper bound on the key.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn read_keyset_page_bounded(
-    src: &mut dyn Source,
-    plan: &ResolvedRunPlan,
-    key_plan: &IncrementalCursorPlan,
-    page_size: usize,
-    cursor: Option<&str>,
-    upper: Option<&str>,
-    dest: &dyn destination::Destination,
-    part_base: &str,
-) -> PageRead {
-    let mut sink = match fill_keyset_page(src, plan, key_plan, page_size, cursor, upper) {
-        Ok(Some(sink)) => sink,
-        Ok(None) => return (Vec::new(), Ok(None)),
-        Err(e) => return (Vec::new(), Err(e)),
-    };
-    let rows = sink.total_rows;
-    let observed = sink.take_observations();
-    let (parts, wrote) = super::commit::write_sink_parts(
-        dest,
-        &mut sink,
-        plan.validate.then_some(plan.format),
-        |idx, count| super::commit::part_indexed_name(part_base, idx, count),
-    );
-    let page = wrote.map(|()| {
-        Some(KeysetPage {
-            rows,
-            observed,
-            next_cursor: sink.effective_cursor(),
-            first_cursor: sink.first_cursor_value.clone(),
-            checksums: sink.take_checksums(),
-        })
-    });
-    (parts, page)
-}
-
-/// Run one seek page's query into a fresh sink; `None` when the page is empty.
-fn fill_keyset_page(
-    src: &mut dyn Source,
-    plan: &ResolvedRunPlan,
-    key_plan: &IncrementalCursorPlan,
-    page_size: usize,
-    cursor: Option<&str>,
-    upper: Option<&str>,
-) -> Result<Option<ExportSink>> {
-    let cursor_state = cursor.map(|v| CursorState {
-        export_name: plan.export_name.clone(),
-        last_cursor_value: Some(v.to_string()),
-        last_run_at: None,
-        cursor_column: None,
-    });
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let (key_rest, key_range) = match &plan.strategy {
-        ExtractionStrategy::Keyset(k) => (k.key_rest.as_slice(), fans_out(k.parallel)),
-        _ => (&[][..], false),
-    };
-    let mut sink = ExportSink::new(plan)?;
-    src.export(
-        &source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
-            .with_catalog_hint_query(plan.catalog_query.as_deref())
-            .with_incremental(Some(key_plan))
-            .with_cursor(cursor_state.as_ref())
-            .with_upper_bound(upper)
-            .with_key_rest(key_rest)
-            .with_key_range(key_range)
-            .with_page_limit(page_size),
-        &mut sink,
-    )?;
-    sink.finish_writer()?;
-    if sink.total_rows == 0 {
-        return Ok(None);
-    }
-    Ok(Some(sink))
 }
 
 /// The run's `cursor_high` (forensics v18): the max key of the HIGHEST-index range that produced data.
@@ -202,11 +105,6 @@ fn seeded_range_max(total: usize, committed: Vec<(usize, Option<String>)>) -> Ve
         }
     }
     max
-}
-
-/// The page's high-water key rides only on its LAST part (v25): the point the whole page is committed.
-fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> Option<String> {
-    (pi + 1 == n_parts).then(|| high_water.clone()).flatten()
 }
 
 /// One sampler read, cancelled by the run's `tuning.statement_timeout_s` (0 = no limit).
@@ -1078,18 +976,60 @@ fn seek_tag(seek: Option<&str>) -> String {
     }
 }
 
-fn run_keyset_parallel(
+/// Commit one finished range's parts and cursor to the checkpoint state, then project the running aggregate.
+fn commit_range_checkpoint(
+    sref: &crate::state::StateRef,
+    run_id: &str,
+    plan: &ResolvedRunPlan,
+    ridx: usize,
+    max_key: Option<&str>,
+    parts: &[crate::state::KeysetRangePart],
+) -> Result<()> {
+    let state_err = |e: anyhow::Error| {
+        crate::error::recoded(
+            &e,
+            crate::error::codes::STATE_NOT_WRITABLE,
+            format!("checkpoint commit: {e:#}"),
+        )
+    };
+    let st = crate::state::StateStore::open_at_ref(sref).map_err(state_err)?;
+    #[expect(clippy::as_conversions)]
+    st.commit_keyset_range(
+        run_id,
+        &plan.export_name,
+        (ridx as i64, max_key),
+        parts,
+        plan.format.label(),
+        Some(plan.compression.label()),
+    )
+    .map_err(state_err)?;
+    if let Err(e) = st.project_running_aggregate(
+        run_id,
+        &plan.export_name,
+        plan.strategy.mode_label(),
+        plan.format.label(),
+    ) {
+        log::warn!(
+            "export '{}': running-aggregate projection failed for range {ridx} \
+             (checkpoint is durable; metrics row will catch up at finalize): {e:#}",
+            plan.export_name
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn run_keyset_parallel(
     src: &mut dyn Source,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    key_plan: IncrementalCursorPlan,
-    parallel: usize,
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
 ) -> Result<()> {
     use std::sync::Mutex;
 
     let kp = keyset_plan(plan);
+    let key_plan = key_plan_of(kp);
+    let parallel = kp.parallel;
     let scope = plan.source.state_key();
     let key = kp.cursor_identity();
     let page_size = kp.chunk_size;
@@ -1221,8 +1161,6 @@ fn run_keyset_parallel(
     } else {
         None
     };
-    let fmt_label = plan.format.label();
-    let cmp_label = plan.compression.label();
 
     let fan = super::fan_in::FanIn::default();
     let range_max: Mutex<Vec<Option<String>>> =
@@ -1247,7 +1185,7 @@ fn run_keyset_parallel(
             let (plan_r, key_plan_r, ext_r, tag_r, key_r) =
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
-            let (sref_r, rid_r, fmt_r, cmp_r) = (&state_ref, run_id.as_str(), fmt_label, cmp_label);
+            let (sref_r, rid_r) = (&state_ref, run_id.as_str());
             let (sem_r, slots_r) = (&semaphore, &slots);
             #[expect(clippy::as_conversions)]
             let unit = super::commit::UnitId::Range(ridx as i64);
@@ -1275,13 +1213,15 @@ fn run_keyset_parallel(
                         "{}_{}_pk_w{}_{}.{}",
                         plan_r.export_name, tag_r, ridx, pages, ext_r
                     );
-                    let (parts, page) = read_keyset_page_bounded(
+                    let (parts, page) = drive_page(
                         &mut *wsrc,
                         plan_r,
-                        key_plan_r,
-                        page_size,
-                        cursor.as_deref(),
-                        hi.as_deref(),
+                        PageSpec {
+                            key_plan: key_plan_r,
+                            size: page_size,
+                            cursor: cursor.as_deref(),
+                            upper: hi.as_deref(),
+                        },
                         &**dest,
                         &base,
                     );
@@ -1327,41 +1267,14 @@ fn run_keyset_parallel(
                     }
                 }
                 if let Some(sref) = sref_r {
-                    let st = crate::state::StateStore::open_at_ref(sref).map_err(|e| {
-                        crate::error::recoded(
-                            &e,
-                            crate::error::codes::STATE_NOT_WRITABLE,
-                            format!("checkpoint commit: {e:#}"),
-                        )
-                    })?;
-                    #[expect(clippy::as_conversions)]
-                    st.commit_keyset_range(
+                    commit_range_checkpoint(
+                        sref,
                         rid_r,
-                        &plan_r.export_name,
-                        (ridx as i64, rmax.as_deref()),
+                        plan_r,
+                        ridx,
+                        rmax.as_deref(),
                         &range_parts,
-                        fmt_r,
-                        Some(cmp_r),
-                    )
-                    .map_err(|e| {
-                        crate::error::recoded(
-                            &e,
-                            crate::error::codes::STATE_NOT_WRITABLE,
-                            format!("checkpoint commit: {e:#}"),
-                        )
-                    })?;
-                    if let Err(e) = st.project_running_aggregate(
-                        rid_r,
-                        &plan_r.export_name,
-                        plan_r.strategy.mode_label(),
-                        plan_r.format.label(),
-                    ) {
-                        log::warn!(
-                            "export '{}': running-aggregate projection failed for range {ridx} \
-                             (checkpoint is durable; metrics row will catch up at finalize): {e:#}",
-                            plan_r.export_name
-                        );
-                    }
+                    )?;
                 }
                 #[expect(clippy::as_conversions)]
                 crate::test_hook::maybe_exit_at_index(
@@ -1525,11 +1438,6 @@ fn resume_anchor(
     Ok(None)
 }
 
-/// Whether a keyset export with this `parallel:` runs the range-worker runner instead of the single seek loop.
-fn fans_out(parallel: usize) -> bool {
-    parallel > 1
-}
-
 /// Does a sequential keyset run seek from the persisted cursor (crash recovery, or `keyset_incremental`) rather than from the start of the key space?
 fn seeks_from_persisted_cursor(
     checkpoint: bool,
@@ -1568,16 +1476,7 @@ pub(crate) fn run_keyset(
 ) -> Result<()> {
     let kp = keyset_plan(plan);
     let scope = plan.source.state_key();
-    let key_plan = IncrementalCursorPlan {
-        primary_column: kp.key_column.clone(),
-        fallback_column: None,
-        mode: IncrementalCursorMode::SingleColumn,
-        settle: None,
-    };
-
-    if fans_out(kp.parallel) {
-        return run_keyset_parallel(src, plan, summary, key_plan, kp.parallel, state, progress);
-    }
+    let key_plan = key_plan_of(kp);
 
     log::info!(
         "export '{}': keyset (seek) pagination on '{}', page size {}",
@@ -1652,36 +1551,23 @@ pub(crate) fn run_keyset(
             seek_tag(last.as_deref()),
             ext
         );
-        let (parts, page) = read_keyset_page(
+        let (parts, page) = drive_page(
             src,
             plan,
-            &key_plan,
-            kp.chunk_size,
-            last.as_deref(),
+            PageSpec {
+                key_plan: &key_plan,
+                size: kp.chunk_size,
+                cursor: last.as_deref(),
+                upper: None,
+            },
             dest.as_ref(),
             &base,
         );
         #[expect(clippy::as_conversions)]
-        let unit = super::commit::UnitId::Page(pages as i64);
+        let index = pages as i64;
         let page = match page {
             Ok(page) => page,
-            Err(e) => {
-                #[expect(clippy::as_conversions)]
-                return super::fan_in::commit_unit(
-                    plan,
-                    summary,
-                    state,
-                    unit,
-                    parts,
-                    |_| super::commit::PartKind::Page {
-                        page_index: pages as i64,
-                        cursor_high: None,
-                    },
-                    Default::default(),
-                    Err(e),
-                    |_| Ok(()),
-                );
-            }
+            Err(e) => return commit_page_debris(plan, summary, state, index, parts, e),
         };
         let Some(mut page) = page else {
             summary.cursor_high = last.clone();
@@ -1692,30 +1578,15 @@ pub(crate) fn run_keyset(
             summary.cursor_low = page.first_cursor.clone();
         }
 
-        let n_parts = parts.len();
-        let high_water = page.next_cursor.clone();
-        #[expect(clippy::as_conversions)]
-        super::fan_in::commit_unit(
-            plan,
-            summary,
-            state,
-            unit,
-            parts,
-            |pi| super::commit::PartKind::Page {
-                page_index: pages as i64,
-                cursor_high: page_part_cursor(pi, n_parts, &high_water),
-            },
-            std::mem::take(&mut page.observed),
-            Ok(std::mem::take(&mut page.checksums)),
-            |_| {
-                if advances_cursor_per_page(kp.checkpoint, kp.incremental)
-                    && let (Some(st), Some(v)) = (state, page.next_cursor.as_ref())
-                {
-                    st.update_with_column(progress.key(), v)?;
-                }
-                Ok(())
-            },
-        )?;
+        let to_store = page.next_cursor.clone();
+        page.commit(plan, summary, state, (index, parts), |_| {
+            if advances_cursor_per_page(kp.checkpoint, kp.incremental)
+                && let (Some(st), Some(v)) = (state, to_store.as_ref())
+            {
+                st.update_with_column(progress.key(), v)?;
+            }
+            Ok(())
+        })?;
         crate::test_hook::maybe_panic_at(&format!("after_keyset_page:{pages}"));
         log::info!(
             "export '{}': keyset page {} — {} rows",
@@ -1821,11 +1692,6 @@ mod tests {
             resumable: true,
             shape: Default::default(),
         }
-    }
-
-    #[test]
-    fn only_parallel_two_or_more_fans_out() {
-        assert_eq!([0, 1, 2, 8].map(fans_out), [false, false, true, true]);
     }
 
     #[test]
@@ -1976,17 +1842,6 @@ mod tests {
             t.chars()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         );
-    }
-
-    /// Only the last part of a page carries the page's high-water key; earlier parts and an unkeyed page carry none.
-    #[test]
-    fn only_a_pages_last_part_carries_its_high_water() {
-        let hw = Some("42".to_string());
-        assert_eq!(page_part_cursor(0, 3, &hw), None);
-        assert_eq!(page_part_cursor(1, 3, &hw), None);
-        assert_eq!(page_part_cursor(2, 3, &hw), hw);
-        assert_eq!(page_part_cursor(0, 1, &hw), hw);
-        assert_eq!(page_part_cursor(0, 1, &None), None);
     }
 
     /// P-22: a resumed run's cursor is the highest key of the whole run, the ranges committed before the crash included.
@@ -2245,111 +2100,6 @@ mod tests {
             }
             prop_assert_eq!(ranges[ranges.len() - 1].2.as_deref(), ceil.as_deref());
         });
-    }
-
-    /// A source whose page is three rows over three distinct days of `d`.
-    struct ThreeDays;
-    impl Source for ThreeDays {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            use arrow::datatypes::{DataType, Field, Schema};
-            let schema =
-                std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
-            sink.on_schema(schema.clone())?;
-            let days = arrow::array::Date32Array::from(vec![0, 1, 2]);
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![std::sync::Arc::new(days)],
-            )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
-    }
-
-    struct CompositePage(Vec<String>, bool);
-    impl Source for CompositePage {
-        fn export(
-            &mut self,
-            request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            use arrow::datatypes::{DataType, Field, Schema};
-            self.0 = request.key_rest.to_vec();
-            self.1 = request.key_range;
-            let schema = std::sync::Arc::new(Schema::new(vec![
-                Field::new("id", DataType::Int64, false),
-                Field::new("kind", DataType::Utf8, false),
-            ]));
-            sink.on_schema(schema.clone())?;
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![
-                    std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
-                    std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
-                ],
-            )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
-    }
-
-    /// A composite-key page asks the source for the rest of the key and stores the last row's key tuple.
-    #[test]
-    fn a_composite_key_page_reads_by_the_whole_key_and_stores_its_tuple() {
-        let mut plan = crate::plan::test_support::test_plan();
-        plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
-            key_column: "id".into(),
-            chunk_size: 10,
-            checkpoint: true,
-            incremental: false,
-            parallel: 1,
-            key_rest: vec!["kind".into()],
-        });
-        let key = IncrementalCursorPlan {
-            primary_column: "id".into(),
-            fallback_column: None,
-            mode: IncrementalCursorMode::SingleColumn,
-            settle: None,
-        };
-        let mut src = CompositePage(Vec::new(), true);
-        let sink = fill_keyset_page(&mut src, &plan, &key, 10, None, None)
-            .unwrap()
-            .expect("a page with rows");
-        assert_eq!(src.0, vec!["kind".to_string()]);
-        assert!(!src.1, "a sequential page is not a range worker's");
-        assert_eq!(sink.effective_cursor().as_deref(), Some(r#"["2","z"]"#));
-        if let ExtractionStrategy::Keyset(k) = &mut plan.strategy {
-            k.parallel = 4;
-        }
-        fill_keyset_page(
-            &mut src,
-            &plan,
-            &key,
-            10,
-            Some(r#"["0"]"#),
-            Some(r#"["9"]"#),
-        )
-        .unwrap();
-        assert!(src.1, "a parallel worker's page reads a lead-bounded range");
     }
 
     /// An indexed key column that answers only first-row seeks, refusing a count or an offset skip.
@@ -3246,46 +2996,6 @@ mod tests {
             ]
         );
         assert_eq!(lead_bounds(sampled(), &[]), sampled());
-    }
-
-    /// A page the sink rotated hands back the part that landed before a later part failed.
-    #[test]
-    fn a_page_that_fails_part_way_still_hands_back_its_durable_part() {
-        let mut plan = crate::plan::test_support::test_plan();
-        plan.partition_rollover = Some(crate::plan::rollover::PartitionRollover {
-            column: "d".into(),
-            granularity: crate::config::load::Granularity::Day,
-            cap: 1,
-        });
-        let key = IncrementalCursorPlan {
-            primary_column: "d".into(),
-            fallback_column: None,
-            mode: IncrementalCursorMode::SingleColumn,
-            settle: None,
-        };
-        let dest = crate::pipeline::commit::tests::NthWriteFails::after(1);
-        let (parts, page) = read_keyset_page_bounded(
-            &mut ThreeDays,
-            &plan,
-            &key,
-            10,
-            None,
-            None,
-            &dest,
-            "k.parquet",
-        );
-        assert!(
-            page.is_err(),
-            "the refused second part is the page's outcome"
-        );
-        assert_eq!(
-            parts
-                .iter()
-                .map(|p| p.file_name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["k_p0.parquet"],
-            "the durable first part must survive the failure"
-        );
     }
 
     /// `next_seek` and the resume's gone-parts refusal carry their codes.
