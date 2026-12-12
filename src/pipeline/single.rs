@@ -8,7 +8,7 @@ use super::retry::{RetryClass, classify_error};
 use super::unit_driver::BatchRunner;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
-use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
+use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
@@ -195,15 +195,8 @@ pub(crate) fn run_export(
 ) -> Result<()> {
     summary.state_backed = true;
 
-    if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
-        if plan.source.source_type == crate::config::SourceType::Mongo && kp.parallel.max(1) > 1 {
-            return super::mongo_parallel::run_mongo_parallel(plan, summary, state, kp);
-        }
-        return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
-    }
-
-    match BatchRunner::of(&plan.strategy) {
-        Some(BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint) => {
+    match BatchRunner::of(plan) {
+        BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
                 src,
                 state,
@@ -214,10 +207,19 @@ pub(crate) fn run_export(
                 progress,
             );
         }
-        Some(BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel) => {
+        BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
-        Some(BatchRunner::Single) | None => {}
+        BatchRunner::MongoParallel => {
+            return super::mongo_parallel::run_mongo_parallel(plan, summary, state);
+        }
+        BatchRunner::KeysetParallel => {
+            return super::keyset::run_keyset_parallel(src, plan, summary, Some(state), progress);
+        }
+        BatchRunner::KeysetSequential => {
+            return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
+        }
+        BatchRunner::Single => {}
     }
 
     let cursor_state = if plan.strategy.needs_cursor_state() {

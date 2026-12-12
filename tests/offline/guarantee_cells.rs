@@ -387,12 +387,12 @@ fn source_types() -> Vec<SourceType> {
         .collect()
 }
 
-/// The runners the crash matrix grades: every runner of the dispatch that does not resume from a checkpoint.
+/// The runners the crash matrix grades: every runner of the dispatch that has crash cells.
 fn crash_runners() -> Vec<BatchRunner> {
     BatchRunner::ALL
         .iter()
         .copied()
-        .filter(|r| !r.resumes())
+        .filter(|r| r.has_crash_cells())
         .collect()
 }
 
@@ -403,7 +403,10 @@ fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
         BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedParallel
         | BatchRunner::ChunkedSequentialCheckpoint
-        | BatchRunner::ChunkedParallelCheckpoint => {
+        | BatchRunner::ChunkedParallelCheckpoint
+        | BatchRunner::KeysetSequential
+        | BatchRunner::KeysetParallel
+        | BatchRunner::MongoParallel => {
             &row["runners"][format!("{}_{}", kind.label(), runner.label())]
         }
     }

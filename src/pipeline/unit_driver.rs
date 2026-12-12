@@ -12,9 +12,10 @@ use super::sink::{ExportSink, PipelinedSink};
 use crate::config::{ExportMode, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
-use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
+use crate::plan::{ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, ResolvedRunPlan};
 use crate::source::{self, Source};
 use crate::state::StateStore;
+use crate::types::CursorState;
 
 /// The one table of crash points of the unit order, handed to `$callback` with `$carry` as `[$carry] <rows>`; the enum, its `ALL`, its hooks and the crash cells all unfold from it.
 #[doc(hidden)]
@@ -66,7 +67,7 @@ macro_rules! define_unit_phase {
 
 for_each_unit_phase!(define_unit_phase);
 
-/// A batch runner of the product: the arm the dispatch takes for a plan's strategy, and the axis the crash cells and the ledger read.
+/// A batch runner of the product: the arm the dispatch takes for a plan, and the axis the crash cells and the ledgers read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchRunner {
     /// One unit for the whole run: a full, incremental or time-window export.
@@ -79,27 +80,39 @@ pub enum BatchRunner {
     ChunkedSequentialCheckpoint,
     /// Key-range chunks across `parallel` workers, with a checkpoint a rerun resumes from.
     ChunkedParallelCheckpoint,
+    /// Keyset (seek) pages, one after another.
+    KeysetSequential,
+    /// Keyset pages across `parallel` key-range workers on a SQL engine.
+    KeysetParallel,
+    /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
+    MongoParallel,
 }
 
 impl BatchRunner {
-    /// The runner the dispatch takes for `strategy`; none for a strategy that has its own loop off the driver.
-    pub fn of(strategy: &ExtractionStrategy) -> Option<BatchRunner> {
-        match strategy {
+    /// The runner the dispatch takes for `plan`.
+    pub fn of(plan: &ResolvedRunPlan) -> BatchRunner {
+        match &plan.strategy {
             ExtractionStrategy::Snapshot
             | ExtractionStrategy::Incremental(_)
-            | ExtractionStrategy::TimeWindow { .. } => Some(BatchRunner::Single),
-            ExtractionStrategy::Chunked(_) => Some(
+            | ExtractionStrategy::TimeWindow { .. } => BatchRunner::Single,
+            ExtractionStrategy::Chunked(_) => {
                 match (
-                    strategy.requires_parallel_execution(),
-                    strategy.is_resumable(),
+                    plan.strategy.requires_parallel_execution(),
+                    plan.strategy.is_resumable(),
                 ) {
                     (false, false) => BatchRunner::ChunkedSequential,
                     (true, false) => BatchRunner::ChunkedParallel,
                     (false, true) => BatchRunner::ChunkedSequentialCheckpoint,
                     (true, true) => BatchRunner::ChunkedParallelCheckpoint,
-                },
-            ),
-            ExtractionStrategy::Keyset(_) => None,
+                }
+            }
+            ExtractionStrategy::Keyset(kp) => {
+                match (plan.source.source_type.is_sql(), kp.fans_out()) {
+                    (false, true) => BatchRunner::MongoParallel,
+                    (true, true) => BatchRunner::KeysetParallel,
+                    (_, false) => BatchRunner::KeysetSequential,
+                }
+            }
         }
     }
 
@@ -110,37 +123,41 @@ impl BatchRunner {
         BatchRunner::ChunkedParallel,
         BatchRunner::ChunkedSequentialCheckpoint,
         BatchRunner::ChunkedParallelCheckpoint,
+        BatchRunner::KeysetSequential,
+        BatchRunner::KeysetParallel,
+        BatchRunner::MongoParallel,
     ];
 
-    /// The `mode:` an export runs in to reach this runner.
-    pub const fn mode(self) -> ExportMode {
+    /// Whether the crash-point cells of `resilience_batch_crash` grade this runner; the others are graded by their own recovery cells.
+    pub const fn has_crash_cells(self) -> bool {
         match self {
-            BatchRunner::Single => ExportMode::Full,
+            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
+                true
+            }
+            BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint
+            | BatchRunner::KeysetSequential
+            | BatchRunner::KeysetParallel
+            | BatchRunner::MongoParallel => false,
+        }
+    }
+
+    /// Whether the engine has this runner: the config accepts the runner's mode on it.
+    pub fn runs_on(self, source: SourceType) -> bool {
+        match self {
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                source.supports_mode(ExportMode::Full)
+            }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => ExportMode::Chunked,
+            | BatchRunner::ChunkedParallelCheckpoint => source.supports_mode(ExportMode::Chunked),
+            BatchRunner::KeysetParallel => source.is_sql(),
+            BatchRunner::MongoParallel => !source.is_sql(),
         }
     }
 
-    /// Whether a rerun resumes this runner's stopped run from a checkpoint rather than restarting it.
-    pub const fn resumes(self) -> bool {
-        match self {
-            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
-                false
-            }
-            BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
-                true
-            }
-        }
-    }
-
-    /// Whether the engine has this runner: the config check accepts the runner's mode on it.
-    pub fn runs_on(self, source: SourceType) -> bool {
-        source.supports_mode(self.mode())
-    }
-
-    /// The name a cell module and a ledger key carry for this runner.
+    /// The name a cell module, a ledger key and a ledger column carry for this runner.
     pub const fn label(self) -> &'static str {
         match self {
             BatchRunner::Single => "single",
@@ -148,6 +165,9 @@ impl BatchRunner {
             BatchRunner::ChunkedParallel => "chunked_parallel",
             BatchRunner::ChunkedSequentialCheckpoint => "chunked_sequential_checkpoint",
             BatchRunner::ChunkedParallelCheckpoint => "chunked_parallel_checkpoint",
+            BatchRunner::KeysetSequential => "keyset_sequential",
+            BatchRunner::KeysetParallel => "keyset_parallel",
+            BatchRunner::MongoParallel => "mongo_parallel",
         }
     }
 }
@@ -231,10 +251,11 @@ pub(super) fn drive_unit(
     }))
 }
 
-/// How a unit's rows reach its sink: the pipelined writer a whole run may use, or a chunk's plain sink ticking the progress bar.
+/// How a unit's rows reach its sink: the pipelined writer a whole run may use, a chunk's plain sink ticking the progress bar, or a seek page's plain sink.
 enum Feed<'a> {
     Whole,
     Chunk(RowTicks<'a>),
+    Page,
 }
 
 /// The progress handle and the run-wide streamed-row counter a chunk's sink ticks.
@@ -284,6 +305,11 @@ fn read_into_sink(
                 ExportSink::new(plan)?.with_row_progress(handle.clone(), Arc::clone(streamed));
             let export_result = src.export(request, &mut sink);
             export_result.map_err(|e| refuse_a_cursor_case_miss(refuse(e), src, plan))?;
+            Ok(sink)
+        }
+        Feed::Page => {
+            let mut sink = ExportSink::new(plan)?;
+            src.export(request, &mut sink)?;
             Ok(sink)
         }
     }
@@ -494,6 +520,172 @@ pub(super) fn commit_debris(
         (debris, Observations::default(), Err(failure)),
         |_| Ok(()),
     )
+}
+
+/// One keyset page: the key it seeks from, the page size, and the optional inclusive upper bound of a range worker.
+#[derive(Clone, Copy)]
+pub(crate) struct PageSpec<'a> {
+    pub(crate) key_plan: &'a IncrementalCursorPlan,
+    pub(crate) size: usize,
+    pub(crate) cursor: Option<&'a str>,
+    pub(crate) upper: Option<&'a str>,
+}
+
+/// One keyset page a sink read and sealed, ready to commit.
+pub(crate) struct KeysetPage {
+    pub(crate) rows: usize,
+    pub(crate) observed: Observations,
+    pub(crate) next_cursor: Option<String>,
+    pub(crate) first_cursor: Option<String>,
+    pub(crate) checksums: UnitChecksums,
+}
+
+/// The parts a page read made durable, and the page (`None` when empty) or the error that stopped it.
+pub(crate) type PageRead = (Vec<PartRecord>, Result<Option<KeysetPage>>);
+
+/// A keyset page whose rows are all read through the source and its writer finished.
+pub(crate) struct ReadPage {
+    sink: ExportSink,
+}
+
+/// Read one seek page through `src` and write its parts to `dest` named by `part_base`.
+pub(crate) fn drive_page(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    spec: PageSpec<'_>,
+    dest: &dyn Destination,
+    part_base: &str,
+) -> PageRead {
+    match read_page(src, plan, spec) {
+        Ok(Some(read)) => read.seal(plan, dest, part_base),
+        Ok(None) => (Vec::new(), Ok(None)),
+        Err(e) => (Vec::new(), Err(e)),
+    }
+}
+
+/// Read one seek page's rows through `src`; `None` when the page is empty.
+pub(crate) fn read_page(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    spec: PageSpec<'_>,
+) -> Result<Option<ReadPage>> {
+    let cursor_state = spec.cursor.map(|v| CursorState {
+        export_name: plan.export_name.clone(),
+        last_cursor_value: Some(v.to_string()),
+        last_run_at: None,
+        cursor_column: None,
+    });
+    let (key_rest, key_range) = match &plan.strategy {
+        ExtractionStrategy::Keyset(k) => (k.key_rest.as_slice(), k.fans_out()),
+        ExtractionStrategy::Snapshot
+        | ExtractionStrategy::Incremental(_)
+        | ExtractionStrategy::Chunked(_)
+        | ExtractionStrategy::TimeWindow { .. } => (&[][..], false),
+    };
+    let request =
+        source::ExportRequest::unwrapped(&plan.base_query, &plan.tuning, &plan.column_overrides)
+            .with_catalog_hint_query(plan.catalog_query.as_deref())
+            .with_incremental(Some(spec.key_plan))
+            .with_cursor(cursor_state.as_ref())
+            .with_upper_bound(spec.upper)
+            .with_key_rest(key_rest)
+            .with_key_range(key_range)
+            .with_page_limit(spec.size);
+    let sink = read_into_sink(src, plan, &request, Feed::Page)?;
+    let sink = finish_read(sink)?;
+    if sink.total_rows == 0 {
+        return Ok(None);
+    }
+    Ok(Some(ReadPage { sink }))
+}
+
+impl ReadPage {
+    /// Write the page's parts to `dest`; a failed write still returns the parts that landed.
+    pub(crate) fn seal(
+        self,
+        plan: &ResolvedRunPlan,
+        dest: &dyn Destination,
+        part_base: &str,
+    ) -> PageRead {
+        let mut sink = self.sink;
+        let rows = sink.total_rows;
+        let observed = sink.take_observations();
+        let (parts, wrote) = super::commit::write_sink_parts(
+            dest,
+            &mut sink,
+            plan.validate.then_some(plan.format),
+            |idx, count| super::commit::part_indexed_name(part_base, idx, count),
+        );
+        let page = wrote.map(|()| {
+            Some(KeysetPage {
+                rows,
+                observed,
+                next_cursor: sink.effective_cursor(),
+                first_cursor: sink.first_cursor_value.clone(),
+                checksums: sink.take_checksums(),
+            })
+        });
+        (parts, page)
+    }
+}
+
+impl KeysetPage {
+    /// Commit this page as unit `index` over its `parts`, then run `checkpoint`; only the last part carries the page's high-water key.
+    pub(crate) fn commit(
+        &mut self,
+        plan: &ResolvedRunPlan,
+        summary: &mut RunSummary,
+        state: Option<&StateStore>,
+        (index, parts): (i64, Vec<PartRecord>),
+        checkpoint: impl FnOnce(&RunSummary) -> Result<()>,
+    ) -> Result<()> {
+        let n_parts = parts.len();
+        let high_water = self.next_cursor.clone();
+        fan_in::commit_unit(
+            plan,
+            summary,
+            state,
+            UnitId::Page(index),
+            parts,
+            |pi| PartKind::Page {
+                page_index: index,
+                cursor_high: page_part_cursor(pi, n_parts, &high_water),
+            },
+            std::mem::take(&mut self.observed),
+            Ok(std::mem::take(&mut self.checksums)),
+            checkpoint,
+        )
+    }
+}
+
+/// Record the parts a failed page left durable under unit `index` and return its failure.
+pub(crate) fn commit_page_debris(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    state: Option<&StateStore>,
+    index: i64,
+    debris: Vec<PartRecord>,
+    failure: anyhow::Error,
+) -> Result<()> {
+    fan_in::commit_unit(
+        plan,
+        summary,
+        state,
+        UnitId::Page(index),
+        debris,
+        |_| PartKind::Page {
+            page_index: index,
+            cursor_high: None,
+        },
+        Observations::default(),
+        Err(failure),
+        |_| Ok(()),
+    )
+}
+
+/// The page's high-water key rides only on its LAST part: the point the whole page is committed.
+fn page_part_cursor(pi: usize, n_parts: usize, high_water: &Option<String>) -> Option<String> {
+    (pi + 1 == n_parts).then(|| high_water.clone()).flatten()
 }
 
 /// The kind a drained part is journaled under; every chunked part belongs to a chunk unit.
@@ -783,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_runs_on_the_engines_that_accept_its_mode() {
+    fn a_runner_runs_on_the_engines_that_have_its_loop() {
         for kind in [
             SourceType::Postgres,
             SourceType::Mysql,
@@ -791,18 +983,19 @@ mod tests {
             SourceType::Oracle,
         ] {
             for &runner in BatchRunner::ALL {
-                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
+                assert_eq!(
+                    runner.runs_on(kind),
+                    runner != BatchRunner::MongoParallel,
+                    "{kind:?} {runner:?}"
+                );
             }
         }
         for &runner in BatchRunner::ALL {
-            let single = runner == BatchRunner::Single;
-            assert_eq!(runner.runs_on(SourceType::Mongo), single, "{runner:?}");
-            let mode = if single {
-                ExportMode::Full
-            } else {
-                ExportMode::Chunked
-            };
-            assert_eq!(runner.mode(), mode, "{runner:?}");
+            let on_mongo = matches!(
+                runner,
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+            );
+            assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
         }
     }
 
@@ -829,60 +1022,240 @@ mod tests {
         })
     }
 
+    fn keyset(parallel: usize) -> ExtractionStrategy {
+        ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: false,
+            incremental: false,
+            parallel,
+            key_rest: Vec::new(),
+        })
+    }
+
+    fn plan_of(strategy: ExtractionStrategy, engine: SourceType) -> ResolvedRunPlan {
+        let mut plan = test_plan();
+        plan.strategy = strategy;
+        plan.source.source_type = engine;
+        plan
+    }
+
     #[test]
-    fn the_dispatch_takes_the_runner_its_strategy_names() {
-        assert_eq!(
-            BatchRunner::of(&ExtractionStrategy::Snapshot),
-            Some(BatchRunner::Single)
-        );
-        assert_eq!(
-            BatchRunner::of(&chunked(1, false)),
-            Some(BatchRunner::ChunkedSequential)
-        );
-        assert_eq!(
-            BatchRunner::of(&chunked(2, false)),
-            Some(BatchRunner::ChunkedParallel)
-        );
-        assert_eq!(
-            BatchRunner::of(&chunked(1, true)),
-            Some(BatchRunner::ChunkedSequentialCheckpoint)
-        );
-        assert_eq!(
-            BatchRunner::of(&chunked(2, true)),
-            Some(BatchRunner::ChunkedParallelCheckpoint)
-        );
+    fn the_dispatch_takes_the_runner_its_plan_names() {
+        let sql = SourceType::Postgres;
+        let cases = [
+            (ExtractionStrategy::Snapshot, sql, BatchRunner::Single),
+            (chunked(1, false), sql, BatchRunner::ChunkedSequential),
+            (chunked(2, false), sql, BatchRunner::ChunkedParallel),
+            (
+                chunked(1, true),
+                sql,
+                BatchRunner::ChunkedSequentialCheckpoint,
+            ),
+            (
+                chunked(2, true),
+                sql,
+                BatchRunner::ChunkedParallelCheckpoint,
+            ),
+            (keyset(0), sql, BatchRunner::KeysetSequential),
+            (keyset(1), sql, BatchRunner::KeysetSequential),
+            (keyset(2), sql, BatchRunner::KeysetParallel),
+            (keyset(1), SourceType::Mongo, BatchRunner::KeysetSequential),
+            (keyset(2), SourceType::Mongo, BatchRunner::MongoParallel),
+        ];
+        for (strategy, engine, want) in cases {
+            assert_eq!(
+                BatchRunner::of(&plan_of(strategy, engine)),
+                want,
+                "{engine:?} {want:?}"
+            );
+        }
     }
 
     #[test]
     fn the_list_holds_exactly_the_runners_the_dispatch_reaches() {
-        let reached: Vec<Option<BatchRunner>> = [
-            ExtractionStrategy::Snapshot,
-            chunked(1, false),
-            chunked(2, false),
-            chunked(1, true),
-            chunked(2, true),
+        let reached: BTreeSet<&str> = [
+            (ExtractionStrategy::Snapshot, SourceType::Postgres),
+            (chunked(1, false), SourceType::Postgres),
+            (chunked(2, false), SourceType::Postgres),
+            (chunked(1, true), SourceType::Postgres),
+            (chunked(2, true), SourceType::Postgres),
+            (keyset(1), SourceType::Postgres),
+            (keyset(2), SourceType::Postgres),
+            (keyset(2), SourceType::Mongo),
         ]
-        .iter()
-        .map(BatchRunner::of)
+        .into_iter()
+        .map(|(strategy, engine)| BatchRunner::of(&plan_of(strategy, engine)).label())
         .collect();
-        let listed: Vec<Option<BatchRunner>> = BatchRunner::ALL.iter().copied().map(Some).collect();
+        let listed: BTreeSet<&str> = BatchRunner::ALL.iter().map(|r| r.label()).collect();
         assert_eq!(reached, listed);
     }
 
     #[test]
-    fn only_the_checkpoint_runners_resume() {
-        for &runner in BatchRunner::ALL {
-            assert_eq!(
-                runner.resumes(),
-                runner.label().ends_with("_checkpoint"),
-                "{runner:?}"
-            );
+    fn only_the_runners_the_crash_cells_drive_have_crash_cells() {
+        let with: Vec<&str> = BatchRunner::ALL
+            .iter()
+            .filter(|r| r.has_crash_cells())
+            .map(|r| r.label())
+            .collect();
+        assert_eq!(with, ["single", "chunked_sequential", "chunked_parallel"]);
+    }
+
+    /// A source whose page is three rows over three distinct days of `d`.
+    struct ThreeDays;
+    impl Source for ThreeDays {
+        fn export(
+            &mut self,
+            _request: &source::ExportRequest<'_>,
+            sink: &mut dyn source::BatchSink,
+        ) -> Result<()> {
+            use arrow::datatypes::{DataType, Field, Schema};
+            let schema =
+                std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
+            sink.on_schema(schema.clone())?;
+            let days = arrow::array::Date32Array::from(vec![0, 1, 2]);
+            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
+                schema,
+                vec![std::sync::Arc::new(days)],
+            )?)
         }
-        for (parallel, checkpoint) in [(1, false), (2, false), (1, true), (2, true)] {
-            let strategy = chunked(parallel, checkpoint);
-            let runner = BatchRunner::of(&strategy).expect("a chunked strategy has a runner");
-            assert_eq!(runner.resumes(), strategy.is_resumable(), "{runner:?}");
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
         }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            Ok(vec![])
+        }
+    }
+
+    struct CompositePage(Vec<String>, bool);
+    impl Source for CompositePage {
+        fn export(
+            &mut self,
+            request: &source::ExportRequest<'_>,
+            sink: &mut dyn source::BatchSink,
+        ) -> Result<()> {
+            use arrow::datatypes::{DataType, Field, Schema};
+            self.0 = request.key_rest.to_vec();
+            self.1 = request.key_range;
+            let schema = std::sync::Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Int64, false),
+                Field::new("kind", DataType::Utf8, false),
+            ]));
+            sink.on_schema(schema.clone())?;
+            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
+                schema,
+                vec![
+                    std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
+                    std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
+                ],
+            )?)
+        }
+        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn type_mappings(
+            &mut self,
+            _query: &str,
+            _overrides: &crate::types::ColumnOverrides,
+        ) -> Result<Vec<crate::types::TypeMapping>> {
+            Ok(vec![])
+        }
+    }
+
+    /// A composite-key page asks the source for the rest of the key and stores the last row's key tuple.
+    #[test]
+    fn a_composite_key_page_reads_by_the_whole_key_and_stores_its_tuple() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.strategy = ExtractionStrategy::Keyset(crate::plan::KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: false,
+            parallel: 1,
+            key_rest: vec!["kind".into()],
+        });
+        let key = crate::plan::IncrementalCursorPlan {
+            primary_column: "id".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let mut src = CompositePage(Vec::new(), true);
+        let spec = |cursor, upper| PageSpec {
+            key_plan: &key,
+            size: 10,
+            cursor,
+            upper,
+        };
+        let read = read_page(&mut src, &plan, spec(None, None))
+            .unwrap()
+            .expect("a page with rows");
+        let sink = read.sink;
+        assert_eq!(src.0, vec!["kind".to_string()]);
+        assert!(!src.1, "a sequential page is not a range worker's");
+        assert_eq!(sink.effective_cursor().as_deref(), Some(r#"["2","z"]"#));
+        if let ExtractionStrategy::Keyset(k) = &mut plan.strategy {
+            k.parallel = 4;
+        }
+        read_page(&mut src, &plan, spec(Some(r#"["0"]"#), Some(r#"["9"]"#))).unwrap();
+        assert!(src.1, "a parallel worker's page reads a lead-bounded range");
+    }
+
+    /// A page the sink rotated hands back the part that landed before a later part failed.
+    #[test]
+    fn a_page_that_fails_part_way_still_hands_back_its_durable_part() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.partition_rollover = Some(crate::plan::rollover::PartitionRollover {
+            column: "d".into(),
+            granularity: crate::config::load::Granularity::Day,
+            cap: 1,
+        });
+        let key = crate::plan::IncrementalCursorPlan {
+            primary_column: "d".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let dest = crate::pipeline::commit::tests::NthWriteFails::after(1);
+        let (parts, page) = drive_page(
+            &mut ThreeDays,
+            &plan,
+            PageSpec {
+                key_plan: &key,
+                size: 10,
+                cursor: None,
+                upper: None,
+            },
+            &dest,
+            "k.parquet",
+        );
+        assert!(
+            page.is_err(),
+            "the refused second part is the page's outcome"
+        );
+        assert_eq!(
+            parts
+                .iter()
+                .map(|p| p.file_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["k_p0.parquet"],
+            "the durable first part must survive the failure"
+        );
+    }
+
+    /// Only the last part of a page carries the page's high-water key; earlier parts and an unkeyed page carry none.
+    #[test]
+    fn only_a_pages_last_part_carries_its_high_water() {
+        let hw = Some("42".to_string());
+        assert_eq!(page_part_cursor(0, 3, &hw), None);
+        assert_eq!(page_part_cursor(1, 3, &hw), None);
+        assert_eq!(page_part_cursor(2, 3, &hw), hw);
+        assert_eq!(page_part_cursor(0, 1, &hw), hw);
+        assert_eq!(page_part_cursor(0, 1, &None), None);
     }
 
     use crate::pipeline::progress::ChunkProgress;
@@ -1026,6 +1399,63 @@ mod tests {
         assert_eq!(cell.get(), first.as_ref());
         drive(0, 3, out.path(), Fingerprint::Shared(&cell)).unwrap();
         assert_eq!(cell.get(), first.as_ref());
+    }
+
+    fn drive_one_page(rows: i64, dir: &std::path::Path) -> PageRead {
+        let mut plan = plan_of(keyset(1), SourceType::Postgres);
+        plan.destination.path = Some(dir.to_string_lossy().into_owned());
+        let key = crate::plan::IncrementalCursorPlan {
+            primary_column: "id".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        };
+        let frame = super::RunnerFrame::open(&plan).unwrap();
+        drive_page(
+            &mut Rows(rows),
+            &plan,
+            PageSpec {
+                key_plan: &key,
+                size: 10,
+                cursor: None,
+                upper: None,
+            },
+            frame.dest.as_ref(),
+            "orders_page.parquet",
+        )
+    }
+
+    #[test]
+    fn a_page_reaches_source_read_once_its_rows_are_read_and_lands_its_parts() {
+        let out = tempfile::tempdir().unwrap();
+        let _ = reached::take();
+        let (parts, page) = drive_one_page(3, out.path());
+        let mut page = page.unwrap().expect("a page with rows");
+        assert_eq!(page.rows, 3);
+        assert_eq!(page.next_cursor.as_deref(), Some("3"));
+        assert_eq!(page.first_cursor.as_deref(), Some("1"));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(reached::take(), [UnitPhase::SourceRead]);
+        let plan = plan_of(keyset(1), SourceType::Postgres);
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        page.commit(&plan, &mut summary, None, (4, parts), |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::FileWrite, UnitPhase::ManifestUpdate]
+        );
+        assert_eq!(summary.total_rows, 3);
+    }
+
+    #[test]
+    fn an_empty_page_is_none_and_writes_nothing() {
+        let out = tempfile::tempdir().unwrap();
+        let _ = reached::take();
+        let (parts, page) = drive_one_page(0, out.path());
+        assert!(parts.is_empty());
+        assert!(page.unwrap().is_none());
+        assert!(names_in(out.path()).is_empty());
+        assert_eq!(reached::take(), [UnitPhase::SourceRead]);
     }
 
     fn part(name: &str) -> PartRecord {
