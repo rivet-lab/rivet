@@ -190,6 +190,11 @@ fn conforms(engine: SqlEngine) {
     let mut source =
         rivet::source::connect(way.source_type, engine.url(), None, None).expect("connect");
     let s = source.as_mut();
+    assert_eq!(
+        s.source_type(),
+        Some(way.source_type),
+        "the engine it reads"
+    );
 
     // query_scalar: a number as text, a NULL as none.
     let scalar = |s: &mut dyn Source, sql: String| s.query_scalar(&sql).expect("query_scalar");
@@ -367,6 +372,11 @@ fn a_source_answers_every_method_mongo() {
     )
     .expect("connect");
     let s = source.as_mut();
+    assert_eq!(
+        s.source_type(),
+        Some(SourceType::Mongo),
+        "the engine it reads"
+    );
 
     // The reconcile count is the one scalar MongoDB answers; any other is none.
     let count = "SELECT COUNT(*) FROM (SELECT * FROM t) AS _rivet_reconcile";

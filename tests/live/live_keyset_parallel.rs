@@ -1816,7 +1816,11 @@ fn a_sampler_under_the_statement_timeout_keeps_its_run_mysql() {
 }
 
 /// `Source::query_scalar_within` cancels a read that outlasts its budget with the coded statement-timeout error, and with no budget it returns the read's value.
-fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source, slow_count: &str) {
+fn assert_scalar_within_obeys_its_budget(
+    source: &mut dyn rivet::source::Source,
+    slow_count: &str,
+    forty_two: &str,
+) {
     let started = std::time::Instant::now();
     let err = source
         .query_scalar_within(slow_count, 1)
@@ -1836,7 +1840,7 @@ fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source,
         started.elapsed()
     );
     assert_eq!(
-        source.query_scalar_within("SELECT 41 + 1", 1).unwrap(),
+        source.query_scalar_within(forty_two, 1).unwrap(),
         Some("42".to_string()),
         "the connection serves the next read after a cancelled one"
     );
@@ -1858,6 +1862,7 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
         &format!(
             "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
         ),
+        "SELECT 41 + 1",
     );
 }
 
@@ -1887,8 +1892,27 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
     assert_scalar_within_obeys_its_budget(
         &mut source,
         &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
+        "SELECT 41 + 1",
     );
     let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
+}
+
+/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable.
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose up -d oracle"]
+fn a_bounded_scalar_read_is_cancelled_at_its_budget_oracle() {
+    require_alive(LiveService::Oracle);
+    let mut source =
+        rivet::source::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
+    assert_scalar_within_obeys_its_budget(
+        source.as_mut(),
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
+             WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
+        ),
+        "SELECT 41 + 1 FROM dual",
+    );
 }
 
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.
