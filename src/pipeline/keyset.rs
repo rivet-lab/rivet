@@ -1678,6 +1678,50 @@ mod tests {
         assert!(format!("{err:#}").contains(name), "{err:#}");
     }
 
+    /// A finished range's checkpoint commit marks the range done at its high key and logs its parts, durably in the state.
+    #[test]
+    fn a_range_checkpoint_commit_marks_the_range_done_and_logs_its_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = tempfile::tempdir().unwrap();
+        let st =
+            crate::state::StateStore::open_at_path(&state_dir.path().join("state.db")).unwrap();
+        let plan = crate::pipeline::chunked::m8_plan(dir.path());
+        st.persist_keyset_ranges(&plan.export_name, "src", "r1", "id", &[(None, None)])
+            .unwrap();
+        let part = crate::state::KeysetRangePart {
+            file_name: "p0.parquet".into(),
+            rows: 3,
+            bytes: 7,
+        };
+        commit_range_checkpoint(st.state_ref(), "r1", &plan, 0, Some("9"), &[part]).unwrap();
+        let ranges = st
+            .load_keyset_ranges(&plan.export_name, "r1", "id")
+            .unwrap();
+        assert!(ranges[0].done, "the committed range is done");
+        assert_eq!(ranges[0].max_key.as_deref(), Some("9"));
+        let logged = st.list_files_for_run("r1").unwrap();
+        assert_eq!(logged.len(), 1, "the range's part is logged");
+        assert_eq!(logged[0].file_name, "p0.parquet");
+        assert_eq!(logged[0].row_count, 3);
+    }
+
+    /// The keyset accessors read the plan's keyset strategy: its key column and page size.
+    #[test]
+    fn the_keyset_accessors_read_the_plans_keyset_strategy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = crate::pipeline::chunked::m8_plan(dir.path());
+        plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 3,
+            checkpoint: false,
+            incremental: false,
+            parallel: 1,
+            key_rest: Vec::new(),
+        });
+        assert_eq!(keyset_plan(&plan).chunk_size, 3);
+        assert_eq!(key_plan_of(keyset_plan(&plan)).primary_column, "id");
+    }
+
     fn anchor_key() -> crate::state::ProgressKey {
         crate::state::ProgressKey {
             export_name: "e".into(),

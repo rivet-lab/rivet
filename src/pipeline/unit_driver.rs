@@ -1519,6 +1519,30 @@ mod tests {
     }
 
     #[test]
+    fn page_debris_is_recorded_and_the_failure_returned() {
+        let out = tempfile::tempdir().unwrap();
+        let mut plan = test_plan();
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        let mut summary = RunSummary::stub_for_testing("r1", "orders");
+        let _ = reached::take();
+        let err = commit_page_debris(
+            &plan,
+            &mut summary,
+            None,
+            4,
+            vec![part("a.parquet")],
+            anyhow::anyhow!("boom"),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "boom");
+        assert_eq!(
+            reached::take(),
+            [UnitPhase::FileWrite, UnitPhase::ManifestUpdate],
+            "a page part that is durable is recorded even when its page failed"
+        );
+    }
+
+    #[test]
     fn a_landed_chunk_runs_its_checkpoint_after_its_parts_are_recorded() {
         let out = tempfile::tempdir().unwrap();
         let mut plan = test_plan();
