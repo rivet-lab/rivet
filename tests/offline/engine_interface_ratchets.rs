@@ -1,4 +1,4 @@
-//! Engine-interface debt: each engine branch in shared code and each default-bodied method of `Source` and `BatchSink` is a ledger line that only shrinks.
+//! Engine-interface debt: each engine branch in shared code and each default-bodied method of `Source`, `BatchSink` and every trait object their members hand out (`Catalog`) is a ledger line that only shrinks.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -872,11 +872,12 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
     )
 }
 
-/// A trait definition: its supertraits (also those a `where Self: X` clause names), its default-bodied methods and whether it holds a macro item.
+/// A trait definition: its supertraits (also those a `where Self: X` clause names), the trait objects its methods hand out, its default-bodied methods and whether it holds a macro item.
 struct TraitDef {
     file: String,
     name: String,
     supers: Vec<String>,
+    lends: Vec<String>,
     defaults: Vec<String>,
     macros: bool,
 }
@@ -1034,6 +1035,20 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 .into_iter()
                 .chain(self_bounds(&i.generics))
                 .collect(),
+            lends: i
+                .items
+                .iter()
+                .filter_map(|it| {
+                    if let TraitItem::Fn(f) = it
+                        && let syn::ReturnType::Type(_, t) = &f.sig.output
+                    {
+                        dyn_bounds(t)
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+                .collect(),
             defaults: i
                 .items
                 .iter()
@@ -1122,13 +1137,21 @@ impl Shapes {
         }
     }
 
-    /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, transitively.
+    /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, or a trait object a member hands out, transitively.
     fn family(&self) -> BTreeSet<String> {
         let mut family: BTreeSet<String> =
             LEDGERED_TRAITS.iter().map(|s| (*s).to_string()).collect();
         loop {
             let before = family.len();
             for t in &self.traits {
+                if family.contains(&t.name) {
+                    family.extend(
+                        t.lends
+                            .iter()
+                            .filter(|l| self.traits.iter().any(|o| &o.name == *l))
+                            .cloned(),
+                    );
+                }
                 if t.supers.iter().any(|s| family.contains(s)) {
                     family.insert(t.name.clone());
                 }
@@ -1781,6 +1804,20 @@ fn the_default_reader_sees_default_bodies_through_supertraits_dyn_blanket_impls_
         "a subtrait with a default"
     );
     assert_eq!(with("impl dyn Source { pub fn z(&self) {} }"), Ok(3));
+    assert_eq!(
+        with(
+            "pub trait Lent { fn l(&self) {} }\npub trait Holder: Source { fn h(&mut self) -> &mut dyn Lent; }"
+        ),
+        Ok(3),
+        "a trait object a member hands out"
+    );
+    assert_eq!(
+        with(
+            "pub trait Lent { fn l(&self) {} }\npub trait Other { fn o(&mut self) -> &mut dyn Lent; }"
+        ),
+        Ok(2),
+        "a trait object an unrelated trait hands out"
+    );
     assert_eq!(
         with("pub trait E { fn z(&self); }\nimpl<T: Source + ?Sized> E for T { fn z(&self) {} }"),
         Ok(3)

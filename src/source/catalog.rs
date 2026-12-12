@@ -11,16 +11,6 @@ pub enum Unknown {
     NoSuchCatalog,
 }
 
-impl Unknown {
-    /// The words a log line gives for the reason.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Unknown::NotInCatalog => "the catalog holds no entry",
-            Unknown::NoSuchCatalog => "the engine keeps no such catalog",
-        }
-    }
-}
-
 /// What an engine says about one catalog question.
 #[derive(Debug)]
 pub enum CatalogAnswer<T> {
@@ -625,14 +615,6 @@ mod tests {
             CatalogAnswer::<Vec<u8>>::Refused(refusal())
                 .settle_or_default()
                 .is_err()
-        );
-    }
-
-    #[test]
-    fn every_unknown_reason_has_its_own_words() {
-        assert_ne!(
-            Unknown::NotInCatalog.as_str(),
-            Unknown::NoSuchCatalog.as_str()
         );
     }
 

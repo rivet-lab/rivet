@@ -783,6 +783,20 @@ fn sub_micro_cursor_refusal(
     })
 }
 
+/// The first `native` columns the server described, or the refusal when it described fewer.
+fn described_columns<M>(metas: &[M], native: usize) -> Result<&[M]> {
+    metas.get(..native).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::SOURCE_QUERY_FAILED,
+            format!(
+                "oracle: describing the re-projected statement returned {} columns where the \
+                 original statement has {native}",
+                metas.len()
+            ),
+        )
+    })
+}
+
 /// The result columns the schema carries, and where each sits in a row.
 fn result_columns<M: Clone>(
     all: &[M],
@@ -807,7 +821,7 @@ impl Catalog for OracleSource {
         let projection = self.projected(query)?;
         let metas = self.describe(&projection.sql)?;
         arrow_convert::oracle_type_mappings(
-            &metas[..projection.native.len()], // allow-byte-slice
+            described_columns(&metas, projection.native.len())?,
             &projection.native,
             column_overrides,
         )
@@ -1132,7 +1146,19 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, seek_bind};
+    use super::{SeekBind, SeekKey, described_columns, seek_bind};
+
+    #[test]
+    fn a_describe_that_returns_fewer_columns_than_the_original_is_refused_by_code() {
+        assert_eq!(described_columns(&[1, 2, 3], 2).unwrap(), &[1, 2]);
+        assert_eq!(described_columns(&[1, 2], 2).unwrap(), &[1, 2]);
+        let e = described_columns(&[1], 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&e).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_QUERY_FAILED.id)
+        );
+        assert!(e.to_string().contains("returned 1 columns"));
+    }
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.
     fn stamp_of(value: &str, key: SeekKey) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
