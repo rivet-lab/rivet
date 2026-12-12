@@ -122,11 +122,6 @@ pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
     }
 }
 
-/// The day the Unix epoch falls on, the zero of a day-counted chunk key.
-fn unix_epoch() -> NaiveDate {
-    chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive()
-}
-
 /// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
 pub(crate) fn build_chunk_query_sql(
     base_query: &str,
@@ -138,10 +133,10 @@ pub(crate) fn build_chunk_query_sql(
 ) -> String {
     let quoted_col = crate::sql::quote_ident(engine, order_column);
     let date_fmt = crate::plan::partition::date_literal_format(engine);
+    let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive();
 
     if let Some(table_ident) = strip_select_star_from(base_query) {
         if chunk_by_days {
-            let epoch = unix_epoch();
             let start_date = epoch + chrono::Duration::days(start);
             let end_date = epoch + chrono::Duration::days(end + 1);
             return format!(
@@ -162,7 +157,6 @@ pub(crate) fn build_chunk_query_sql(
     }
 
     if chunk_by_days {
-        let epoch = unix_epoch();
         let start_date = epoch + chrono::Duration::days(start);
         let end_date = epoch + chrono::Duration::days(end + 1);
         return format!(
