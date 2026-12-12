@@ -108,11 +108,6 @@ pub(crate) mod plan;
 // the public-by-necessity surface.
 pub mod redact;
 pub mod secret;
-pub(crate) mod unreachable;
-pub(crate) mod url_text;
-// Test-only fault-injection hook used by `tests/live_crash_recovery.rs`.
-// Activated by the `RIVET_TEST_PANIC_AT` env var; no-op otherwise.  See
-// module docs for details.
 #[cfg(test)]
 pub(crate) mod skip_log;
 #[cfg(test)]
@@ -126,6 +121,8 @@ pub(crate) mod test_hook;
 pub(crate) mod test_num;
 #[cfg(test)]
 pub(crate) mod test_stub;
+pub(crate) mod unreachable;
+pub(crate) mod url_text;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).

@@ -95,6 +95,12 @@ SEAM_MAP_UNCHANGED = re.compile(r"^Seam map: unchanged \((?P<why>.+)\)\s*$")
 SEAM_MAP_DOC = seam_map.MAP_PATH
 SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
 HTML_TAG = re.compile(r"<(?P<close>/?)(?P<name>[A-Za-z][A-Za-z0-9-]*)(?:\s[^<>]*?)?(?P<self>/?)>")
+HTML_ELEMENTS = frozenset(
+    "a abbr address article aside audio b bdi bdo blockquote body button canvas caption center cite code colgroup data datalist dd del details dfn dialog dir div dl dt em fieldset "
+    "figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup html i iframe ins kbd label legend li main map mark menu meter nav noscript object ol "
+    "optgroup option output p picture pre progress q rp rt ruby s samp script search section select slot small span strike strong style sub summary sup table tbody td template "
+    "textarea tfoot th thead time title tr tt u ul var video xmp".split()
+)
 HTML_VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
@@ -717,7 +723,7 @@ def declared_lines(body: str) -> list[str]:
             m = tags[seen]
             seen += 1
             name = m.group("name").lower()
-            if m.group("self") or name in HTML_VOID:
+            if m.group("self") or name in HTML_VOID or name not in HTML_ELEMENTS:
                 continue
             if not m.group("close"):
                 open_tags.append(name)
@@ -744,9 +750,9 @@ def removal_declared(body: str, concern: str, held: Callable[[str], bool]) -> bo
     return False
 
 
-def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds,
-                          defines: Callable[[str, str], bool] | None = None) -> tuple[str, str]:
-    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items, or whose item moved to a path while the old path still defines it, is declared with `Seam map: removed <concern> (<reason>)`."""
+def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool],
+                          head_defines: Callable[[str, str], bool], base_defines: Callable[[str, str], bool]) -> tuple[str, str]:
+    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items, or whose item is named at a path that already defined it at the merge base or while the old path still defines it, is declared with `Seam map: removed <concern> (<reason>)`."""
     base = map_rows(base_doc)
     try:
         head = seam_map.parse(head_doc)
@@ -756,14 +762,14 @@ def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: 
         return "FAIL", f"the Seam map of {SEAM_MAP_DOC} cannot be read: {why}"
     if not base and not head:
         return "N/A", "no Seam map at the base or the head"
-    gone = seam_map.dropped(base, head, defines or seam_map.defines_in(ROOT))
+    gone = seam_map.dropped(base, head, head_defines, base_defines)
     if not gone:
         return "PASS", f"{len(base)} base row(s) kept or rewritten, {len(head)} row(s) at the head"
-    names = "; ".join(r.concern for r in gone)
+    names = "; ".join(f"{concern} ({why})" for concern, why in gone)
     remedy = "write `Seam map: removed <concern> (<reason naming the path or ADR-NNNN where the seam went>)` as a plain paragraph line of the PR body for each"
     if body is None:
         return "DECLARE", f"{len(gone)} row(s) removed from the Seam map ({names}): {remedy}"
-    open_ = [r.concern for r in gone if not removal_declared(body, r.concern, held)]
+    open_ = [f"{concern} ({why})" for concern, why in gone if not removal_declared(body, concern, held)]
     if open_:
         return "FAIL", f"{len(open_)} row(s) removed from the Seam map without a declaration ({'; '.join(open_)}): {remedy}"
     return "PASS", f"{len(gone)} row(s) removed and declared ({names})"
@@ -870,7 +876,7 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     names = title if title is not None else git("log", "--no-merges", "--format=%s", f"{mb}..HEAD")
     base_doc = git("show", f"{mb}:{SEAM_MAP_DOC}", check=False)
     head_doc = git("show", f"HEAD:{SEAM_MAP_DOC}", check=False)
-    rows.append(("seam map kept", *seam_map_kept_verdict(base_doc, head_doc, body)))
+    rows.append(("seam map kept", *seam_map_kept_verdict(base_doc, head_doc, body, repo_holds, seam_map.defines_in(ROOT, "HEAD"), seam_map.defines_in(ROOT, mb))))
     rows.append(("seam map declared", *seam_map_verdict(changed, names, base_doc, head_doc, body)))
     rows.append(("deleted tests re-seeded", *recall_owed_row(mb, expiry)))
     return rows
@@ -1731,8 +1737,9 @@ def self_test() -> int:
     def sm(title: str, base: str, now: str, body: str | None = "") -> str:
         return seam_map_verdict(code, title, base, now, body, here)[0]
 
-    def kept(base: str, now: str, body: str | None = "", defines: Callable[[str, str], bool] = lambda path, item: False) -> str:
-        return seam_map_kept_verdict(base, now, body, here, defines)[0]
+    def kept(base: str, now: str, body: str | None = "", defines: Callable[[str, str], bool] = lambda path, item: False,
+             at_base: Callable[[str, str], bool] = lambda path, item: False) -> str:
+        return seam_map_kept_verdict(base, now, body, here, defines, at_base)[0]
 
     assert sm("fix: a bug", docs, docs) == "N/A", "a title with no ADR step is not graded"
     for spelled in ("ADR-42 x", "adr-0042 x", "ADR 0042 x", "ADR_0042 x", "ADR\u20110042 x", "ADR\u20130043 x", "(ADR-0043 H1)", "ADR-0044 x", "ADR #42 x",
@@ -1789,6 +1796,9 @@ def self_test() -> int:
                         f"<?php\n\n{unchanged}\n\n?>\n", f"<![CDATA[\n\n{unchanged}\n\n]]>\n", f"<!DOCTYPE x\n\n{unchanged}\n\n>\n"):
         assert sm(step, docs, docs, hidden_html) == "FAIL", f"{hidden_html!r} shows as nothing"
     assert sm(step, docs, docs, f"<?php ?>\n\n{unchanged}\n") == "PASS", "a closed processing instruction hides only itself"
+    for generic in ("Vec<u8>", "Option<String>", "Result<Vec<u8>, E>", "Box<dyn Seam>", "HashMap<K, V>", "Cow<'a, str>"):
+        assert sm(step, docs, docs, f"The seam returns {generic} and more.\n\n{unchanged}\n") == "PASS", f"an unbackticked {generic} is no HTML element and hides no declaration"
+        assert sm(step, docs, docs, f"{generic}\n\n{unchanged}\n") == "PASS", f"a paragraph starting with an unbackticked {generic} hides no declaration"
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -1836,6 +1846,13 @@ def self_test() -> int:
     assert kept(keep, moved_over, defines=old_holds) == "FAIL", "an item moved to a path while the old path still defines it is a removal"
     assert kept(keep, moved_over, defines=old_holds, body="Seam map: removed load (the target is a new definition in `src/load/mod.rs`)") == "PASS", "that removal can be declared"
     assert kept(keep, moved_over, defines=lambda path, item: False) == "PASS", "a true move: the old path no longer defines the item"
+    assert kept(keep, moved_over, at_base=lambda path, item: path == "src/load/moved.rs") == "FAIL", "an item the new path already defined at the merge base is a repoint"
+    assert kept(keep, moved_over, at_base=lambda path, item: path == "src/load/moved.rs", body="Seam map: removed load (the target is a new definition in `src/load/mod.rs`)") == "PASS", "that repoint can be declared"
+    for at_new, want in (("pub struct TargetLoader;\n", "FAIL"), ("pub struct Other;\n", "PASS")):
+        with seam_map.git_pair({"src/load/mod.rs": "pub struct TargetLoader;\npub fn run_load() {}\n", "src/load/moved.rs": at_new},
+                               {"src/load/mod.rs": "pub struct Left;\n", "src/load/moved.rs": "pub struct TargetLoader;\npub fn run_load() {}\n"}) as (tree, mb):
+            verdict = seam_map_kept_verdict(keep, moved_over, "", here, seam_map.defines_in(tree, "HEAD"), seam_map.defines_in(tree, mb))[0]
+            assert verdict == want, f"on git trees a new path that held {at_new!r} at the merge base: {want}"
     elsewhere = keep.replace("`src/load/mod.rs`: `TargetLoader`, `run_load`", "`src/error.rs`: `ExitClass`, `ExitClass::stop_rank`")
     assert kept(keep, elsewhere) == "FAIL", "a concern kept over another seam is a removal"
     absorbed = without.replace(row, row.replace("`seams`", "`seams`; `src/load/mod.rs`: `TargetLoader`, `run_load`"))

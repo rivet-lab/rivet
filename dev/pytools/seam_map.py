@@ -8,10 +8,14 @@
 from __future__ import annotations
 
 import ast
+import os
+import posixpath
 import re
+import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +35,8 @@ ADR_DIGITS = 4
 SECTION_HEADING = re.compile(r"^#{1,6}\s*seam\s+map\b", re.I)
 ITEM = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*!?(?:::[A-Za-z_][A-Za-z0-9_]*)?$")
 PATH_SUFFIX = re.compile(r"\.[A-Za-z0-9]+$")
+LINE_REF = re.compile(r"^[^`\s]*\.[A-Za-z0-9]+:\d+$")
+REFERENCE = re.compile(r"`(?P<path>[^`\s]+)`:\s*`(?P<item>[A-Za-z_][A-Za-z0-9_]*!?(?:::[A-Za-z_][A-Za-z0-9_]*)?)`")
 YAML_KEY = re.compile(r"^([A-Za-z0-9_.-]+):", re.M)
 OPENERS, CLOSERS = "([{", ")]}"
 QUALIFIERS = frozenset({"unsafe", "async", "default", "safe"})
@@ -71,6 +77,7 @@ class Row:
     seams: tuple[tuple[str, tuple[str, ...]], ...]
     instead: str
     adr: str
+    refs: tuple[tuple[str, str], ...] = ()
 
     def items(self) -> frozenset[str]:
         """Every item name the row names, whatever path holds it."""
@@ -85,6 +92,16 @@ def squash(cell: str) -> str:
 def is_path(token: str) -> bool:
     """Whether a backticked token is a repository path rather than an item name."""
     return "/" in token or bool(PATH_SUFFIX.search(token))
+
+
+def references(cell: str, line: str) -> tuple[tuple[str, str], ...]:
+    """The (path, item) pairs the refused-shapes cell names as `path`: `item`; a line number is an error, for the next edit moves it."""
+    if cell.count("`") % 2:
+        raise MapError(f"the refused-shapes cell has an unclosed backtick: {line}")
+    for token in cell.split("`")[1::2]:
+        if LINE_REF.match(token):
+            raise MapError(f"`{token}` is a line number, which the next edit to the file moves: name the function as `path`: `fn_name`: {line}")
+    return tuple((m.group("path"), m.group("item")) for m in REFERENCE.finditer(cell) if is_path(m.group("path")))
 
 
 def row_of(line: str) -> Row:
@@ -113,7 +130,7 @@ def row_of(line: str) -> Row:
     for path, items in seams:
         if not items:
             raise MapError(f"`{path}` names no item: a path with nothing the tree must define in it is not graded: {line}")
-    return Row(cells[0], tuple((p, tuple(i)) for p, i in seams), cells[2], cells[3])
+    return Row(cells[0], tuple((p, tuple(i)) for p, i in seams), cells[2], cells[3], references(cells[2], line))
 
 
 def visible(text: str) -> str:
@@ -206,33 +223,61 @@ def parse(doc: str) -> tuple[Row, ...]:
     return tuple(rows)
 
 
-def stays(row: Row, now: Row | None, defines: Callable[[str, str], bool]) -> bool:
-    """Whether the head row `now` keeps every item of `row`: at the same path, or at another one once the old path no longer defines the item (a true move)."""
+def lost(row: Row, now: Row | None, head_defines: Callable[[str, str], bool], base_defines: Callable[[str, str], bool]) -> str | None:
+    """Why the head row `now` does not keep every item of `row`, or None when it does. An item named at another path is a move only when the old path no longer defines it at the head and a new path did not already define it at the merge base; anything else is another definition the row was pointed at."""
     if now is None:
-        return False
+        return "the concern has no row at the head"
     for path, items in row.seams:
         for item in items:
-            at = {p for p, held in now.seams if item in held}
-            if not at or (path not in at and defines(path, item)):
-                return False
-    return True
+            at = [p for p, held in now.seams if item in held]
+            if not at:
+                return f"`{item}` is no longer named"
+            if path in at:
+                continue
+            if head_defines(path, item):
+                return f"`{item}` is named at `{at[0]}` while `{path}` still defines it: delete it there or declare the removal"
+            if all(base_defines(p, item) for p in at):
+                return f"`{item}` is named at `{', '.join(at)}`, which already defined it at the merge base: a row repointed to an existing definition is not a move, declare the removal"
+    return None
 
 
-def dropped(base: tuple[Row, ...], head: tuple[Row, ...], defines: Callable[[str, str], bool] = lambda path, item: False) -> tuple[Row, ...]:
-    """The base rows that shrank away: a row stays only when the head row of the same concern still names every one of its items, and an item named at a new path moved only if `defines` says the old path no longer holds it."""
+def dropped(base: tuple[Row, ...], head: tuple[Row, ...], head_defines: Callable[[str, str], bool] = lambda path, item: False,
+            base_defines: Callable[[str, str], bool] = lambda path, item: False) -> tuple[tuple[str, str], ...]:
+    """(concern, why) of each base row that shrank away: a row stays only when the head row of the same concern still names every one of its items (see `lost`)."""
     named = {r.concern: r for r in head}
-    return tuple(r for r in base if not stays(r, named.get(r.concern), defines))
+    return tuple((r.concern, why) for r in base if (why := lost(r, named.get(r.concern), head_defines, base_defines)) is not None)
 
 
-def defines_in(root: Path) -> Callable[[str, str], bool]:
-    """A `defines(path, item)` reading the tree under `root`; a file that cannot be read for items is taken to hold the item."""
+def tree_source(root: Path, rev: str | None) -> Callable[[str], str | None]:
+    """A reader of the text of a path in the tree under `root` (rev None) or in the git tree `rev`; None when the path is no file there. A rev git cannot read is an error."""
+
+    def read(path: str) -> str | None:
+        if rev is None:
+            full = root / path
+            return full.read_text(errors="replace") if full.is_file() else None
+        listed = subprocess.run(["git", "-C", str(root), "ls-tree", "-z", rev, "--", path], capture_output=True, text=True, errors="replace")
+        if listed.returncode:
+            raise MapError(f"git cannot read the tree {rev}: {listed.stderr.strip()}")
+        if not listed.stdout.startswith("100"):
+            return None
+        shown = subprocess.run(["git", "-C", str(root), "cat-file", "blob", f"{rev}:{path}"], capture_output=True, text=True, errors="replace")
+        if shown.returncode:
+            raise MapError(f"git cannot read {rev}:{path}: {shown.stderr.strip()}")
+        return shown.stdout
+
+    return read
+
+
+def defines_in(root: Path, rev: str | None = None) -> Callable[[str, str], bool]:
+    """A `defines(path, item)` reading the tree under `root`, or its git tree `rev`; a file that cannot be read for items is taken to hold the item."""
     cache: dict[str, set[str] | bool] = {}
+    source = tree_source(root, rev)
 
     def defines(path: str, item: str) -> bool:
         if path not in cache:
-            full = root / path
             try:
-                cache[path] = (definitions(full, path.startswith("src/")) or set()) if full.is_file() else set()
+                text = source(path)
+                cache[path] = (definitions_of(text, Path(path).suffix, path.startswith("src/")) or set()) if text is not None else set()
             except (SyntaxError, ValueError, OSError):
                 cache[path] = True
         found = cache[path]
@@ -252,6 +297,9 @@ class Scan:
         self.callbacks: set[str] = set()
         self.invoked: set[str] = set()
         self.passed: list[tuple[str, set[str]]] = []
+        self.mods: list[tuple[tuple[str, ...], str, str | None, bool]] = []
+        self.inline: list[str] = []
+        self.path_attr: str | None = None
 
     def is_p(self, i: int, ch: str) -> bool:
         """Whether token `i` is the punctuation `ch`."""
@@ -348,6 +396,16 @@ class Scan:
             k = close
         return False
 
+    def string_value(self, i: int) -> str:
+        """The text of the string literal token `i`; a literal this scan cannot read is an error."""
+        try:
+            value = ast.literal_eval(self.t[i].text)
+        except (SyntaxError, ValueError) as why:
+            raise MapError(f"string literal {self.t[i].text!r} is not one this scan reads") from why
+        if not isinstance(value, str):
+            raise MapError(f"string literal {self.t[i].text!r} is not text")
+        return value
+
     def record(self, owner: str | None, name: str, dead: bool) -> None:
         """Add `name` (`Owner::name` inside an impl, trait or enum) unless the item is test-only."""
         if not dead and name != "_":
@@ -409,6 +467,8 @@ class Scan:
                 if self.is_p(j, "["):
                     close = self.after_group(j)
                     test = test or (j == i + 1 and self.test_only(j + 1, close - 1))
+                    if j == i + 1 and self.is_id(j + 1, "path") and self.is_p(j + 2, "=") and self.t[j + 3].kind == "str" and j + 4 == close - 1:
+                        self.path_attr = self.string_value(j + 3)
                     i = close
                     continue
             j = i
@@ -458,8 +518,11 @@ class Scan:
                 self.record(owner, self.t[nxt].text, body_dead)
                 if self.is_p(nxt + 1, "{"):
                     i = self.after_group(nxt + 1)
+                    self.inline.append(self.t[nxt].text)
                     self.items(nxt + 2, i - 1, None, body_dead)
+                    self.inline.pop()
                 else:
+                    self.mods.append((tuple(self.inline), self.t[nxt].text, self.path_attr, hidden))
                     i = nxt + 2
             elif kind == "impl":
                 k = nxt
@@ -485,6 +548,7 @@ class Scan:
                 i = self.step(j) if j < end else end
             i = max(i, j + 1)
             test = False
+            self.path_attr = None
 
     def unfold(self) -> set[str]:
         """The definitions, with the items of every macro that something invokes: its transcribers read as module-level items; a macro handed to an invoked callback macro counts as invoked."""
@@ -533,10 +597,9 @@ def python_defs(source: str) -> set[str]:
     return names
 
 
-def definitions(path: Path, product: bool) -> set[str] | None:
-    """What the file at `path` defines, by its extension (`product` is a file under `src/`, where a test-only item does not count); None when the kind cannot be read for items."""
-    source = path.read_text(errors="replace")
-    match path.suffix:
+def definitions_of(source: str, suffix: str, product: bool) -> set[str] | None:
+    """What a file of kind `suffix` with text `source` defines (`product` is a file under `src/`, where a test-only item does not count); None when the kind cannot be read for items."""
+    match suffix:
         case ".rs":
             return Scan(source, product).unfold()
         case ".py":
@@ -545,6 +608,64 @@ def definitions(path: Path, product: bool) -> set[str] | None:
             return set(YAML_KEY.findall(source))
         case _:
             return None
+
+
+def definitions(path: Path, product: bool) -> set[str] | None:
+    """What the file at `path` defines, by its extension; see `definitions_of`."""
+    return definitions_of(path.read_text(errors="replace"), path.suffix, product)
+
+
+CRATE_ROOT = re.compile(r"^(?:src/(?:lib|main)\.rs|src/bin/[^/]+\.rs|src/bin/[^/]+/main\.rs|tests/[^/]+\.rs|tests/[^/]+/main\.rs|tests/[^/]+/src/(?:lib|main)\.rs)$")
+
+
+class Mounts:
+    """The Rust files of `src/` and `tests/` that some crate root compiles, found over the `mod` lines from every crate root."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.mods: dict[str, tuple[tuple[tuple[str, ...], str, str | None, bool], ...]] = {}
+        files = sorted(p.relative_to(root).as_posix() for d in ("src", "tests") for p in (root / d).rglob("*.rs"))
+        roots = [f for f in files if CRATE_ROOT.match(f)]
+        product_roots = [f for f in roots if f.startswith("src/")]
+        self.product = self.reach(product_roots, True)
+        self.product_and_test_lines = self.reach(product_roots, False)
+        self.tests = self.reach([f for f in roots if not f.startswith("src/")], False)
+
+    def declared(self, path: str) -> tuple[tuple[tuple[str, ...], str, str | None, bool], ...]:
+        """The `mod name;` lines of the file: (inline module names around it, name, path attribute, under cfg(test))."""
+        if path not in self.mods:
+            scan = Scan((self.root / path).read_text(errors="replace"), True)
+            scan.unfold()
+            self.mods[path] = tuple(scan.mods)
+        return self.mods[path]
+
+    def reach(self, roots: list[str], skip_test: bool) -> set[str]:
+        """The files the crate roots `roots` compile, past a module line under `cfg(test)` only when `skip_test` is False."""
+        owner = {f: posixpath.dirname(f) for f in roots}
+        todo = list(roots)
+        while todo:
+            path = todo.pop()
+            for inline, name, attr, hidden in self.declared(path):
+                if hidden and skip_test:
+                    continue
+                if attr is not None:
+                    found = [(posixpath.normpath(posixpath.join(posixpath.dirname(path), *inline, attr)), None)]
+                else:
+                    here = posixpath.join(owner[path], *inline)
+                    found = [(posixpath.join(here, f"{name}.rs"), posixpath.join(here, name)), (posixpath.join(here, name, "mod.rs"), posixpath.join(here, name))]
+                for child, home in found:
+                    if child not in owner and (self.root / child).is_file():
+                        owner[child] = home if home is not None else posixpath.dirname(child)
+                        todo.append(child)
+        return set(owner)
+
+    def problem(self, path: str) -> str | None:
+        """Why no crate compiles the Rust file at `path` as product code or as a module of a test crate, or None."""
+        if not path.endswith(".rs") or not path.startswith(("src/", "tests/")) or path in self.tests or path in self.product:
+            return None
+        if path in self.product_and_test_lines:
+            return "is compiled only under cfg(test) and by no test crate"
+        return "is compiled by no crate: no `mod` line reaches it"
 
 
 def adr_numbers(cell: str) -> list[str]:
@@ -571,16 +692,20 @@ def adr_problem(root: Path, row: Row) -> str | None:
 
 
 def problems(root: Path, rows: tuple[Row, ...]) -> list[str]:
-    """Every way the rows disagree with the tree under `root`."""
+    """Every way the rows disagree with the tree under `root`: each seam item and each `path`: `item` the refused-shapes cell names must be defined in compiled code."""
     out: list[str] = []
+    mounts = Mounts(root) if any(p.endswith(".rs") for r in rows for p, _ in (*r.seams, *r.refs)) else None
     for row in rows:
-        for path, items in row.seams:
+        for path, items in (*row.seams, *((p, (i,)) for p, i in row.refs)):
             full = root / path
             if not full.exists():
                 out.append(f"`{path}` ({row.concern}) does not exist")
                 continue
             if full.is_dir():
                 out.append(f"`{path}` is a directory: items cannot be checked in it ({row.concern})")
+                continue
+            if mounts is not None and (why := mounts.problem(path)) is not None:
+                out.append(f"`{path}` {why} ({row.concern}): a seam is defined in code a build compiles")
                 continue
             try:
                 defined = definitions(full, path.startswith("src/"))
@@ -617,6 +742,32 @@ def refused(doc: str) -> str:
     except MapError as why:
         return str(why)
     return ""
+
+
+@contextmanager
+def git_pair(base_files: dict[str, str], head_files: dict[str, str | None]) -> Iterator[tuple[Path, str]]:
+    """A temporary git repo with a base commit of `base_files` and a head commit applying `head_files` (None deletes); yields (root, the base rev)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", tmp, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True, env=env)
+
+        def write(files: dict[str, str | None]) -> None:
+            for name, text in files.items():
+                if text is None:
+                    (root / name).unlink()
+                else:
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text)
+            git("add", "-A")
+            git("commit", "-q", "--allow-empty", "-m", "c")
+
+        git("init", "-q")
+        write(base_files)
+        write(head_files)
+        yield root, "HEAD~1"
 
 
 def self_test_reader() -> None:
@@ -719,6 +870,16 @@ def self_test_tree() -> None:
         (root / "docs/adr").mkdir(parents=True)
         (root / "src").mkdir()
         (root / "docs/adr/0042-x.md").write_text("")
+        (root / "src/lib.rs").write_text("pub mod engine;\n#[cfg(test)]\nmod only_test;\n")
+        (root / "src/only_test.rs").write_text("pub struct Held;\n")
+        (root / "src/orphan.rs").write_text("pub struct Held;\n")
+        (root / "tests").mkdir()
+        (root / "tests/suite.rs").write_text('#[path = "helpers/lent.rs"]\nmod lent;\nmod common;\n')
+        (root / "tests/helpers").mkdir()
+        (root / "tests/helpers/lent.rs").write_text("pub fn lent() {}\n")
+        (root / "tests/common").mkdir()
+        (root / "tests/common/mod.rs").write_text("pub fn shared() {}\n")
+        (root / "tests/common/unmounted.rs").write_text("pub fn skip_live() {}\n")
         (root / "src/engine.rs").write_text("pub enum SourceType { Alpha }\nimpl SourceType { pub const ALL: u8 = 1; }\npub struct Other;\nimpl From<SourceType> for Other { fn of() {} }\n")
         (root / "src/lib.py").write_text('def kept():\n    def inner(): pass\nNAME = 1\nclass K:\n    attr = 1\nif True:\n    late = 1\n# def gone():\n"""def doc():"""\nNAME.a = 2\nTABLE["b"] = 1\nfirst, (second, *rest) = 1, (2, 3)\n')
         (root / "docs/seams.yaml").write_text("seams:\n  - id: a\n# commented: 1\n")
@@ -732,6 +893,20 @@ def self_test_tree() -> None:
         assert held("`src/lib.py`: `kept`, `NAME`, `K`, `first`, `second`, `rest`", "none (a ledger)") == []
         assert held("`src/lib.py`: `a`, `b`, `TABLE`") == [f"`src/lib.py` does not define `{n}`" for n in ("a", "b", "TABLE")], "an attribute or subscript assignment binds no name"
         assert held("`docs/seams.yaml`: `seams`") == []
+
+        def instead(cell: str) -> list[str]:
+            return problems(root, parse(table(f"| a | `src/engine.rs`: `SourceType` | {cell} | ADR-0042 |")))
+
+        assert instead("a copy, known exception in `src/engine.rs`: `Other` and `:1`") == [], "a path: item reference that resolves and a bare bind marker are no problem"
+        assert instead("a copy, known exception in `src/engine.rs`: `Gone`") == ["`src/engine.rs` does not define `Gone`"], "a function a refused-shapes cell names is renamed away: the map fails loudly"
+        assert instead("a copy in `src/moved.rs`: `Other`") == ["`src/moved.rs` (a) does not exist"], "a reference to a path that is gone fails"
+        assert instead("a copy in `src/orphan.rs`: `Held`")[0].startswith("`src/orphan.rs` is compiled by no crate"), "a reference into unmounted code fails"
+        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` | none |")), "a line number in a refused-shapes cell goes stale"
+        assert "is a line number" in refused(table("| a | `src/x.rs`: `X` | a copy at `src/y.rs:12` and `:13` | none |")), "each line number in a cell is refused"
+        assert held("`tests/helpers/lent.rs`: `lent`; `tests/common/mod.rs`: `shared`") == [], "a file a test crate mounts by `#[path]` or by `mod` is compiled"
+        assert held("`src/only_test.rs`: `Held`") == ["`src/only_test.rs` is compiled only under cfg(test) and by no test crate (a): a seam is defined in code a build compiles"], "a module mounted under cfg(test) is no seam"
+        assert held("`src/orphan.rs`: `Held`") == ["`src/orphan.rs` is compiled by no crate: no `mod` line reaches it (a): a seam is defined in code a build compiles"], "a file no crate mounts is no seam"
+        assert held("`tests/common/unmounted.rs`: `skip_live`") == ["`tests/common/unmounted.rs` is compiled by no crate: no `mod` line reaches it (a): a seam is defined in code a build compiles"], "an unmounted tests file is no seam"
         assert held("`src/moved.rs`: `SourceType`") == ["`src/moved.rs` (a) does not exist"]
         assert held("`src/engine.rs`: `SourceKind`") == ["`src/engine.rs` does not define `SourceKind`"]
         assert held("`src/engine.rs`: `SourceType::of`") == ["`src/engine.rs` does not define `SourceType::of`"], "an item of another type's impl is not this type's"
@@ -760,7 +935,7 @@ def self_test_shrink() -> None:
     base = parse(table(load, mode, keep))
 
     def lost(*rows: str) -> list[str]:
-        return [r.concern for r in dropped(base, parse(table(*rows)))]
+        return [concern for concern, _ in dropped(base, parse(table(*rows)))]
 
     assert lost(load, mode, keep) == []
     assert lost(mode, keep) == ["load"], "a deleted row is dropped"
@@ -772,13 +947,15 @@ def self_test_shrink() -> None:
     assert lost(mode, keep, "| other | `src/load/mod.rs`: `TargetLoader`, `run_load` | x | none |") == ["load"], "an unrelated row absorbing the pairs does not keep the concern"
     moved = "| load | `src/load/moved.rs`: `TargetLoader`, `run_load` | x | none |"
 
-    def lost_when(held: set[tuple[str, str]], *rows: str) -> list[str]:
-        return [r.concern for r in dropped(base, parse(table(*rows)), lambda path, item: (path, item) in held)]
+    def lost_when(held: set[tuple[str, str]], at_base: set[tuple[str, str]], *rows: str) -> list[str]:
+        return [c for c, _ in dropped(base, parse(table(*rows)), lambda path, item: (path, item) in held, lambda path, item: (path, item) in at_base)]
 
-    assert lost_when(set(), moved, mode, keep) == [], "an item whose old path no longer defines it moved"
-    assert lost_when({("src/load/mod.rs", "run_load")}, moved, mode, keep) == ["load"], "an item the old path still defines was not moved: the target is another definition"
-    assert lost_when({("src/other.rs", "run_load")}, moved, mode, keep) == [], "another path holding the name is not the old path"
-    assert lost_when({("src/load/mod.rs", "run_load")}, load, mode, keep) == [], "an item that stays at its path needs no move"
+    assert lost_when(set(), set(), moved, mode, keep) == [], "an item whose old path no longer defines it, moved to a path that did not define it, moved"
+    assert lost_when({("src/load/mod.rs", "run_load")}, set(), moved, mode, keep) == ["load"], "an item the old path still defines was not moved: the target is another definition"
+    assert lost_when(set(), {("src/load/moved.rs", "run_load")}, moved, mode, keep) == ["load"], "an item the new path already defined at the merge base is a repoint, not a move"
+    assert lost_when(set(), {("src/load/moved.rs", "other")}, moved, mode, keep) == [], "another item held at the new path is no definition of this one"
+    assert lost_when({("src/other.rs", "run_load")}, set(), moved, mode, keep) == [], "another path holding the name is not the old path"
+    assert lost_when({("src/load/mod.rs", "run_load")}, set(), load, mode, keep) == [], "an item that stays at its path needs no move"
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         (root / "src").mkdir()
@@ -794,7 +971,37 @@ def self_test_shrink() -> None:
         assert defines("src/bad.rs", "Delivery"), "a file that cannot be read for items is taken to hold the item"
     shared = parse(table("| src | `src/s.rs`: `Delivery`, `Source` | x | none |", "| manifest | `src/m.rs`: `Delivery` | x | none |"))
     head = parse(table("| manifest reworded | `src/m.rs`: `Delivery` | x | none |"))
-    assert [r.concern for r in dropped(shared, head)] == ["src", "manifest"], "a bare item name shared by two rows keeps neither"
+    assert [c for c, _ in dropped(shared, head)] == ["src", "manifest"], "a bare item name shared by two rows keeps neither"
+
+
+def self_test_moves() -> None:
+    """A changed path is kept only when git trees show the item left the old path for a path that did not define it at the merge base."""
+
+    def row(*cells: str) -> str:
+        return "| s | " + "; ".join(cells) + " | x | none |"
+
+    def why(base_files: dict[str, str], head_files: dict[str, str | None], was: str, now: str) -> str | None:
+        with git_pair(base_files, head_files) as (root, mb):
+            gone = dropped(parse(table(was)), parse(table(now)), defines_in(root, "HEAD"), defines_in(root, mb))
+        return gone[0][1] if gone else None
+
+    seam = row("`src/seam.rs`: `Seam`")
+    base = {"src/seam.rs": "pub struct Seam;\n", "src/lib_like.rs": "pub struct Seam;\n", "src/other.rs": "pub struct Other;\n", "d/seam.py": "class Oracle:\n    pass\n", "d/failure.py": "class Oracle:\n    pass\n"}
+    repoint = row("`src/lib_like.rs`: `Seam`")
+    assert "still defines it" in (why(base, {}, seam, repoint) or ""), "the old path still defines the item: delete it there or declare the removal"
+    assert "already defined it at the merge base" in (why(base, {"src/seam.rs": "pub struct Seam0;\n"}, seam, repoint) or ""), "the seam renamed away and the row repointed to a path that held the name"
+    assert "already defined it at the merge base" in (why(base, {"src/seam.rs": None}, seam, repoint) or ""), "the seam deleted and the row repointed to a path that held the name"
+    assert "already defined it at the merge base" in (why(base, {"d/seam.py": "class Duck:\n    pass\n"}, row("`d/seam.py`: `Oracle`"), row("`d/failure.py`: `Oracle`")) or ""), "a python class renamed away and the row repointed to a file that defined the name"
+    two = {"src/a.rs": "pub struct Seam;\npub fn run() {}\n", "src/lib_like.rs": "pub struct Seam;\n"}
+    assert why(two, {"src/a.rs": "pub struct Out;\npub fn run() {}\n"}, row("`src/a.rs`: `Seam`, `run`"), row("`src/lib_like.rs`: `Seam`", "`src/a.rs`: `run`")) is not None, "one item repointed to an unrelated definition while the rest stays"
+    assert why(base, {"src/seam.rs": None, "src/moved.rs": "pub struct Seam;\n"}, seam, row("`src/moved.rs`: `Seam`")) is None, "a file renamed with its item is a move"
+    assert why(base, {"src/seam.rs": "pub struct Left;\n", "src/moved.rs": "pub struct Seam;\n"}, seam, row("`src/moved.rs`: `Seam`")) is None, "an item moved to a new file is a move"
+    assert why(base, {"src/seam.rs": "pub struct Left;\n", "src/other.rs": "pub struct Other;\npub struct Seam;\n"}, seam, row("`src/other.rs`: `Seam`")) is None, "an item moved into an existing file that did not define it is a move"
+    wrapper = "pub fn seam_wrapper() { super::moved::seam_fn() }\n"
+    func = row("`src/seam.rs`: `seam_fn`")
+    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() { super::moved::seam_fn() }\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) is not None, "a forwarding wrapper at the old path still defines the item"
+    assert "delete it there or declare the removal" in (why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": "pub fn seam_fn() {}\n", "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) or ""), "the remedy names the old path still defining the item"
+    assert why({"src/seam.rs": "pub fn seam_fn() {}\n"}, {"src/seam.rs": wrapper, "src/moved.rs": "pub fn seam_fn() {}\n"}, func, row("`src/moved.rs`: `seam_fn`")) is None, "a different name left at the old path is no definition of the item"
 
 
 def self_test_visible() -> None:
@@ -837,6 +1044,7 @@ def self_test() -> None:
     self_test_rust()
     self_test_tree()
     self_test_shrink()
+    self_test_moves()
     print("seam_map self-test: ok")
 
 
