@@ -158,8 +158,6 @@ mod cli_flag_coverage_guard;
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
-#[path = "offline/compose_stand.rs"]
-mod compose_stand;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
@@ -208,8 +206,12 @@ mod site_ledger;
 mod slot_guard_order_guard;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
+#[path = "common/stand.rs"]
+mod stand;
 #[path = "offline/stand_census_ratchet.rs"]
 mod stand_census_ratchet;
+#[path = "offline/stand_refusal_guard.rs"]
+mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]

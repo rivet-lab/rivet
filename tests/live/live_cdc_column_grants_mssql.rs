@@ -43,7 +43,7 @@ impl GrantLogin {
     }
 
     fn url(&self) -> String {
-        MSSQL_CDC_URL.replace("sa:Rivet_Passw0rd!@", &format!("{}:{PW}@", self.0))
+        mssql_cdc_url().replace("sa:Rivet_Passw0rd!@", &format!("{}:{PW}@", self.0))
     }
 }
 

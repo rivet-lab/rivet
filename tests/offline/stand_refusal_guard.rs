@@ -1,0 +1,494 @@
+//! The stand reader refuses a compose file or an `x-stand` entry it does not understand, each by its own typed error.
+
+use super::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
+
+const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\nservices:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
+
+type Expect = Box<dyn Fn(&E) -> bool>;
+
+fn parse(text: &str) -> Result<Stand, E> {
+    Stand::parse(&[("fixture.yaml", text)])
+}
+
+fn with(from: &str, to: &str) -> String {
+    assert!(GOOD.contains(from), "fixture has no `{from}`");
+    GOOD.replace(from, to)
+}
+
+fn add(line: &str) -> String {
+    with(
+        "      role: batch\n",
+        &format!("      role: batch\n      {line}\n"),
+    )
+}
+
+fn is(check: fn(&E) -> bool) -> Expect {
+    Box::new(check)
+}
+
+fn bad(key: &'static str) -> Expect {
+    Box::new(move |e| matches!(e, E::BadValue { key: k, .. } if k == key))
+}
+
+fn refused(cases: Vec<(&str, String, Expect)>) {
+    for (name, text, want) in cases {
+        match parse(&text) {
+            Ok(_) => panic!("{name}: accepted"),
+            Err(e) => assert!(want(&e), "{name}: refused with the wrong error: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_good_fixture_parses_and_reads_its_variable_default() {
+    let stand = parse(GOOD).expect("the good fixture parses");
+    let entry = stand.entry("pg").expect("entry");
+    assert_eq!(
+        entry.compose_url().as_deref(),
+        Some("postgresql://rivet@127.0.0.1:5432/rivet")
+    );
+    assert_eq!(
+        entry
+            .primary
+            .as_ref()
+            .and_then(|p| p.host_port_var.as_deref()),
+        Some("RIVET_PG_PORT")
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_type_or_shape_is_refused_by_its_key() {
+    refused(vec![
+        ("gate null", add("gate: ~"), bad("gate")),
+        ("gate with a space", add("gate: \"Has Space\""), bad("gate")),
+        ("gate a number", add("gate: 5"), bad("gate")),
+        ("port a float", add("port: 5432.0"), bad("port")),
+        ("port negative", add("port: -1"), bad("port")),
+        ("port a string", add("port: \"5432\""), bad("port")),
+        ("port zero", add("port: 0"), bad("port")),
+        ("port above u16", add("port: 70000"), bad("port")),
+        ("stacks a string", add("stacks: lean"), bad("stacks")),
+        ("stacks empty", add("stacks: []"), bad("stacks")),
+        ("stacks unknown", add("stacks: [bogus]"), bad("stacks")),
+        (
+            "stacks repeated",
+            add("stacks: [lean, lean]"),
+            bad("stacks"),
+        ),
+        ("stacks a number", add("stacks: [7]"), bad("stacks")),
+        (
+            "port_env lowercase",
+            add("port_env: mongo_port"),
+            bad("port_env"),
+        ),
+        (
+            "port_env with a dash",
+            add("port_env: A-B"),
+            bad("port_env"),
+        ),
+        ("port_env a number", add("port_env: 5"), bad("port_env")),
+    ]);
+}
+
+#[test]
+fn text_keys_and_flags_refuse_what_is_not_theirs() {
+    refused(vec![
+        ("seed_sql null", add("seed_sql: ~"), bad("seed_sql")),
+        ("seed_sql empty", add("seed_sql: \"\""), bad("seed_sql")),
+        ("primary false", add("primary: false"), bad("primary")),
+        ("primary a string", add("primary: \"yes\""), bad("primary")),
+        ("half uppercase", add("half: Devbox"), bad("half")),
+        (
+            "unknown engine",
+            with("engine: postgres", "engine: db2"),
+            bad("engine"),
+        ),
+        (
+            "unknown role",
+            with("role: batch", "role: bogus"),
+            bad("role"),
+        ),
+        ("two subjects", add("warehouse: clickhouse"), bad("engine")),
+        ("live not a map", add("live: [Pg]"), bad("live")),
+        (
+            "live variant lowercase",
+            add("live: {pg: 5432}"),
+            bad("live"),
+        ),
+        (
+            "entry not a map",
+            with(
+                "    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n",
+                "    pg: batch\n",
+            ),
+            is(|e| matches!(e, E::BadValue { key, .. } if key == "(entry)")),
+        ),
+    ]);
+}
+
+#[test]
+fn an_unknown_uppercase_or_non_string_key_is_refused_not_ignored() {
+    let unknown: fn(&E) -> bool = |e| matches!(e, E::UnknownKey { service, .. } if service == "pg");
+    refused(vec![
+        ("unknown key", add("colour: red"), is(unknown)),
+        ("uppercase key", add("Role: batch"), is(unknown)),
+        ("non-string key", add("5: batch"), is(unknown)),
+        (
+            "unknown top key",
+            with("  project: rivet\n", "  project: rivet\n  extra: 1\n"),
+            is(|e| matches!(e, E::UnknownKey { service, .. } if service == "x-stand")),
+        ),
+    ]);
+}
+
+#[test]
+fn a_missing_block_part_is_refused_by_its_error() {
+    refused(vec![
+        (
+            "missing role",
+            with("      role: batch\n", ""),
+            is(|e| matches!(e, E::MissingKey { key, .. } if key == "role")),
+        ),
+        (
+            "missing services",
+            "x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n".to_string(),
+            is(|e| matches!(e, E::MissingKey { key, .. } if key == "services")),
+        ),
+        (
+            "missing project",
+            with("  project: rivet\n", ""),
+            is(|e| matches!(e, E::NoProject { .. })),
+        ),
+        (
+            "project not a token",
+            with("project: rivet", "project: Bad Name"),
+            is(|e| matches!(e, E::NoProject { .. })),
+        ),
+        (
+            "names a service the file lacks",
+            with("    pg:\n      role", "    ghost:\n      role"),
+            is(|e| matches!(e, E::UnknownService { service, .. } if service == "ghost")),
+        ),
+        (
+            "unreadable yaml",
+            "services: [".to_string(),
+            is(|e| matches!(e, E::Yaml { .. })),
+        ),
+    ]);
+}
+
+#[test]
+fn a_role_serves_one_kind_of_subject_and_the_dsn_speaks_the_subject_scheme() {
+    let role_subject: fn(&E) -> bool = |e| matches!(e, E::RoleSubject { .. });
+    let scheme: fn(&E) -> bool = |e| matches!(e, E::SchemeMismatch { .. });
+    let http = "      dsn: \"http://{addr}\"\n";
+    let store = |subject: &str, dsn: &str| {
+        with(
+            "      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n",
+            &format!("      role: store\n      {subject}\n{dsn}"),
+        )
+    };
+    refused(vec![
+        (
+            "store serving an engine",
+            with("role: batch", "role: store"),
+            is(role_subject),
+        ),
+        (
+            "warehouse serving an engine",
+            with("role: batch", "role: warehouse"),
+            is(role_subject),
+        ),
+        (
+            "proxy serving an engine",
+            with("role: batch", "role: proxy"),
+            is(role_subject),
+        ),
+        (
+            "batch serving a destination",
+            with("engine: postgres", "destination: s3"),
+            is(role_subject),
+        ),
+        (
+            "store serving a warehouse",
+            store("warehouse: clickhouse", http),
+            is(role_subject),
+        ),
+        (
+            "engine with a foreign scheme",
+            with("postgresql://", "mysql://"),
+            is(scheme),
+        ),
+        (
+            "destination with a mysql dsn",
+            store("destination: s3", "      dsn: \"mysql://{addr}\"\n"),
+            is(scheme),
+        ),
+        (
+            "destination with an https dsn",
+            store("destination: s3", "      dsn: \"https://{addr}\"\n"),
+            is(scheme),
+        ),
+        (
+            "infra with a dsn",
+            with("role: batch\n      engine: postgres", "role: validator"),
+            is(scheme),
+        ),
+    ]);
+}
+
+#[test]
+fn a_dsn_holds_exactly_one_addr_and_a_port_to_fill_it() {
+    let port: fn(&E) -> bool = |e| matches!(e, E::Port { .. });
+    let many = "ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\", \"127.0.0.1:${RIVET_PG_B_PORT:-5433}:5433\"]";
+    let one = "ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]";
+    refused(vec![
+        (
+            "a hand port in the dsn",
+            with("@{addr}/rivet", "@127.0.0.1:5432/rivet"),
+            is(|e| matches!(e, E::Addr { count: 0, .. })),
+        ),
+        (
+            "two addrs in the dsn",
+            with("@{addr}/rivet", "@{addr}/{addr}"),
+            is(|e| matches!(e, E::Addr { count: 2, .. })),
+        ),
+        (
+            "a stray brace in the dsn",
+            with("@{addr}/rivet", "@{addr}/{rivet}"),
+            is(|e| matches!(e, E::BadValue { key, .. } if key == "dsn")),
+        ),
+        ("several ports, no `port`", with(one, many), is(port)),
+        (
+            "`port` names an unpublished port",
+            add("port: 9999"),
+            is(port),
+        ),
+        (
+            "a dsn and no published port",
+            with(&format!("    {one}\n"), ""),
+            is(port),
+        ),
+        (
+            "a host port that is not a number",
+            with("5432}:5432", "abc}:5432"),
+            is(port),
+        ),
+        (
+            "a live port nothing publishes",
+            add("live: {Pg: 5433}"),
+            is(port),
+        ),
+    ]);
+}
+
+#[test]
+fn a_variable_spelling_compose_accepts_but_this_reader_does_not_is_refused() {
+    let tpl = |want: F| -> Expect {
+        Box::new(move |e| {
+            matches!(e, E::Template { fault, .. }
+                if std::mem::discriminant(fault) == std::mem::discriminant(&want))
+        })
+    };
+    let dsn = |spec: &str| {
+        with(
+            "postgresql://rivet@{addr}/rivet",
+            &format!("postgresql://{spec}@{{addr}}/rivet"),
+        )
+    };
+    refused(vec![
+        ("bare $NAME", dsn("$HOME"), tpl(F::BareDollar)),
+        ("escaped $$", dsn("a$$b"), tpl(F::BareDollar)),
+        (
+            "unterminated",
+            with("@{addr}/rivet", "@{addr}/${X"),
+            tpl(F::Unterminated),
+        ),
+        (
+            "required-or-error form",
+            dsn("${X:?m}"),
+            tpl(F::BadOperator(String::new())),
+        ),
+        (
+            "alternative form",
+            dsn("${X:+m}"),
+            tpl(F::BadOperator(String::new())),
+        ),
+        (
+            "nested default",
+            dsn("${X:-${Y}}"),
+            tpl(F::Nested(String::new())),
+        ),
+        ("empty name", dsn("${}"), tpl(F::BadName(String::new()))),
+        (
+            "name starting with a digit",
+            dsn("${1X}"),
+            tpl(F::BadName(String::new())),
+        ),
+        (
+            "unset without a default",
+            dsn("${RIVET_NOT_SET_ANYWHERE}"),
+            tpl(F::Unset(String::new())),
+        ),
+        (
+            "variable-less bare dollar in a port",
+            with("127.0.0.1:${RIVET_PG_PORT:-5432}:5432", "127.0.0.1:$P:5432"),
+            tpl(F::BareDollar),
+        ),
+    ]);
+}
+
+#[test]
+fn entries_that_collide_are_refused_across_the_stand() {
+    let twice = Stand::parse(&[("a.yaml", GOOD), ("b.yaml", GOOD)]);
+    assert!(matches!(twice, Err(E::Duplicate { .. })), "{twice:?}");
+    let live = |name: &str, variant: &str| {
+        format!(
+            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
+            name.to_uppercase()
+        )
+    };
+    let dup = Stand::parse(&[("a.yaml", &live("pa", "Pg")), ("b.yaml", &live("pb", "Pg"))]);
+    assert!(matches!(dup, Err(E::DuplicateLive { .. })), "{dup:?}");
+    let primary = |name: &str| {
+        live(name, "Pg")
+            .replace(
+                "      role: batch\n",
+                "      role: batch\n      primary: true\n",
+            )
+            .replace("live: {Pg: 5432}", &format!("live: {{V{name}: 5432}}"))
+    };
+    let both = Stand::parse(&[("a.yaml", &primary("pa")), ("b.yaml", &primary("pb"))]);
+    assert!(matches!(both, Err(E::Primary { .. })), "{both:?}");
+    refused(vec![(
+        "primary on a cdc entry",
+        add("primary: true").replace("role: batch", "role: cdc"),
+        is(|e| matches!(e, E::Primary { .. })),
+    )]);
+}
+
+#[test]
+fn a_variable_resolves_in_composes_own_order_process_then_dotenv_then_default() {
+    let url = |dotenv: &str, process: Lookup| {
+        let source = Source {
+            file: "fixture.yaml",
+            text: GOOD,
+            dotenv,
+        };
+        Stand::parse_with(&[source], process).map(|s| {
+            s.entry("pg")
+                .map(|e| e.compose_url().unwrap_or_default())
+                .unwrap_or_default()
+        })
+    };
+    let at = |port: &str| Ok(format!("postgresql://rivet@127.0.0.1:{port}/rivet"));
+    let none: Lookup = &|_| None;
+    let process: Lookup = &|n| (n == "RIVET_PG_PORT").then(|| "6001".to_string());
+    assert_eq!(url("", none), at("5432"));
+    assert_eq!(url("RIVET_PG_PORT=6002\n", none), at("6002"));
+    assert_eq!(url("RIVET_PG_PORT=6002\n", process), at("6001"));
+    assert_eq!(url("export RIVET_PG_PORT=\"6003\"\n", none), at("6003"));
+    assert_eq!(
+        url("# note\n\nRIVET_PG_PORT=6004 # inline\n", none),
+        at("6004")
+    );
+    assert_eq!(url("RIVET_PG_PORT=\n", none), at("5432"));
+    assert!(matches!(
+        url("RIVET_PG_PORT=abc\n", none),
+        Err(E::Port { .. })
+    ));
+    assert!(matches!(
+        url("bad name=1\n", none),
+        Err(E::DotEnv { line: 1, .. })
+    ));
+    assert!(matches!(
+        url("# c\n\nA B=1\n", none),
+        Err(E::DotEnv { line: 3, .. })
+    ));
+}
+
+#[test]
+fn a_template_reads_the_three_spellings_compose_uses_in_these_files() {
+    let get = |spec: &str, env: &[(&str, &str)]| {
+        let lookup = |n: &str| {
+            env.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| (*v).to_string())
+        };
+        stand::Template::parse(spec).and_then(|t| t.resolve(&lookup))
+    };
+    assert_eq!(get("${A}", &[("A", "1")]), Ok("1".to_string()));
+    assert_eq!(get("${A:-d}", &[]), Ok("d".to_string()));
+    assert_eq!(get("${A:-d}", &[("A", "")]), Ok("d".to_string()));
+    assert_eq!(get("${A-d}", &[("A", "")]), Ok(String::new()));
+    assert_eq!(get("${A-d}", &[]), Ok("d".to_string()));
+    assert_eq!(
+        get("x${A:-1}y${B-2}z", &[("B", "9")]),
+        Ok("x1y9z".to_string())
+    );
+    assert_eq!(get("${A}", &[]), Err(F::Unset("A".to_string())));
+    assert_eq!(get("plain", &[]), Ok("plain".to_string()));
+}
+
+#[test]
+fn the_compose_port_parser_reads_every_spelling() {
+    let none: Lookup = &|_| None;
+    let cases = [
+        ("5432:5432", None, Some(5432)),
+        ("127.0.0.1:5432:5432", Some("127.0.0.1"), Some(5432)),
+        ("0.0.0.0:80:80/tcp", Some("0.0.0.0"), Some(80)),
+        ("[::1]:80:80", Some("[::1]"), Some(80)),
+        ("${HOST_PORT:-27018}:27017", None, Some(27018)),
+        (
+            "127.0.0.1:${HOST_PORT:-27018}:27017",
+            Some("127.0.0.1"),
+            Some(27018),
+        ),
+        (
+            "127.0.0.1:${HOST_PORT-27018}:27017",
+            Some("127.0.0.1"),
+            Some(27018),
+        ),
+        ("8080", None, None),
+    ];
+    for (spec, ip, port) in cases {
+        let p = stand::parse_short("svc", spec, none).expect("short form parses");
+        assert_eq!((p.host_ip.as_deref(), p.host_port), (ip, port), "{spec}");
+    }
+    let unset = stand::parse_short("svc", "127.0.0.1:${HOST_PORT}:27017", none);
+    assert!(
+        matches!(
+            unset,
+            Err(E::Template {
+                fault: F::Unset(_),
+                ..
+            })
+        ),
+        "{unset:?}"
+    );
+    let long: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str("{target: 80, published: 8080, host_ip: 127.0.0.1}").expect("yaml");
+    let p = stand::parse_entry("svc", &long, none).expect("long form parses");
+    assert_eq!(
+        (p.host_ip.as_deref(), p.host_port, p.container_port),
+        (Some("127.0.0.1"), Some(8080), Some(80))
+    );
+    let defaulted: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str("{target: 80, published: '${P:-8081}'}").expect("yaml");
+    let p = stand::parse_entry("svc", &defaulted, none).expect("defaulted form parses");
+    assert_eq!(
+        (p.host_port, p.host_port_var.as_deref()),
+        (Some(8081), Some("P"))
+    );
+}
+
+#[test]
+fn a_name_the_stand_does_not_hold_is_refused_as_not_in_stand() {
+    let stand = parse(GOOD).expect("the good fixture parses");
+    assert!(
+        matches!(stand.entry("ghost"), Err(E::NotInStand { name }) if name == "ghost"),
+        "{:?}",
+        stand.entry("ghost")
+    );
+    assert!(stand.entry("pg").is_ok());
+}

@@ -23,7 +23,7 @@ const REQUIRED: &[&str] = &[
     "docs/seams.yaml",
     "docs/type-capability-matrix.yaml",
     "tests/common/state_db.rs",
-    "tests/offline/compose_stand.rs",
+    "tests/common/stand.rs",
     "tests/scenarios/src/lib.rs",
 ];
 
