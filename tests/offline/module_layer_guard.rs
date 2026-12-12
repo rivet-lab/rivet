@@ -892,6 +892,13 @@ fn leading_inner_end(t: &[(Tok, usize)]) -> usize {
     i
 }
 
+/// What a gate after `(`, `,` or `|` is refused as.
+const LIST_GATE: &str = "a `cfg(test)` on a field, variant, element or parameter after `(`, `,` or `|`: this guard cannot tell what it gates";
+
+/// What a call of the std `include!` is refused as.
+const INCLUDE_NOT_FOLLOWED: &str =
+    "`include!` is not followed by this guard: write the code in the file";
+
 /// Why a test gate in the attribute chain that starts at `head` cannot be bounded where it stands; None when it can.
 fn unbounded_gate(
     t: &[(Tok, usize)],
@@ -912,14 +919,23 @@ fn unbounded_gate(
     } else {
         match before {
             None | Some(Tok::Punct('[' | '{' | '<' | ';' | '}')) => None,
-            Some(Tok::Punct('(' | ',' | '|')) => Some(
-                "a `cfg(test)` inside a parameter or argument list: this guard cannot tell what it gates",
-            ),
+            Some(Tok::Punct('(' | ',' | '|')) => Some(LIST_GATE),
             Some(Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_)) => Some(
                 "a `cfg(test)` that does not start an item, statement, field, variant or element: this guard cannot tell what it gates",
             ),
         }
     }
+}
+
+/// Whether `p` names the std `include!` macro, which a `use` could rename.
+fn names_std_include(p: &PathRef) -> bool {
+    let segs: Vec<&str> = p
+        .segs
+        .iter()
+        .map(String::as_str)
+        .filter(|s| *s != "::")
+        .collect();
+    matches!(segs.as_slice(), ["std" | "core" | "alloc", .., "include"])
 }
 
 /// Scans the tokens of an item that follows the attributes in `pending`.
@@ -981,7 +997,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     }
                     Some(false) => {
                         pending.exported |= attribute_name(attr) == "macro_export";
-                        i = open + 1;
+                        i = open;
                     }
                     Some(true) if inner && i < lead => {
                         out.test_mods.push(base.to_vec());
@@ -1049,7 +1065,11 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
             }
             Tok::Ident(w) if w == "use" && tok(t, i + 1) != Some(&Tok::Punct('<')) => {
                 pending = Pending::default();
+                let seen = out.paths.len();
                 let end = use_tree(t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
+                if out.paths[seen..].iter().any(names_std_include) {
+                    out.unread.push(format!("{line}: {INCLUDE_NOT_FOLLOWED}"));
+                }
                 match end {
                     Some(end) if tok(t, end) == Some(&Tok::Punct(';')) => i = end + 1,
                     _ => {
@@ -1082,7 +1102,8 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 } else {
                     j
                 };
-                if bang && opener(macro_name + 1) {
+                let call = bang && opener(macro_name + 1);
+                if call {
                     macro_open = Some(macro_name + 1);
                 }
                 if word == Some("extern") && ident_at(t, i + 1) == Some("crate") {
@@ -1096,10 +1117,8 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 let variable_after = tok(t, j) == Some(&Tok::Sep)
                     && tok(t, j + 1) == Some(&Tok::Punct('$'))
                     && matches!(segs[0].as_str(), "crate" | "super" | "self");
-                if bang && segs.last().is_some_and(|s| s == "include") {
-                    out.unread.push(format!(
-                        "{line}: `include!` is not followed by this guard: write the code in the file"
-                    ));
+                if call && segs.last().is_some_and(|s| s == "include") {
+                    out.unread.push(format!("{line}: {INCLUDE_NOT_FOLLOWED}"));
                 }
                 if variable_after {
                     out.unread.push(format!(
@@ -1127,7 +1146,7 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         segs,
                         bind: None,
                     });
-                } else if bang {
+                } else if call {
                     out.calls.push((line, w.clone()));
                 }
                 i = j;
@@ -2219,8 +2238,9 @@ fn a_generic_parameter_list_is_read_whole_before_its_attributes_are_refused() {
             "{list}: {unread:?}"
         );
         assert!(
-            unread.iter().all(|u| u.contains("generic parameter list")
-                || u.contains("parameter or argument list")),
+            unread
+                .iter()
+                .all(|u| u.contains("generic parameter list") || u.contains(LIST_GATE)),
             "{list}: {unread:?}"
         );
     }
@@ -2272,6 +2292,8 @@ fn refusal_flaw(low_rs: &str, extra: &[(&str, &str)], why: &str) -> Option<Strin
 fn a_test_gate_counts_only_where_its_end_can_be_found() {
     let macro_args = "a `cfg(test)` inside a macro call or `macro_rules!` body";
     let callee = "macro_rules! drop_all { ($($t:tt)*) => {} }\nmacro_rules! keep { ($h:tt $a:tt | $e:expr) => { $e } }\n";
+    let drop2 = "macro_rules! drop2 { (# $a:tt # $b:tt $i:item) => { $i }; }\n";
+    let keep2 = "macro_rules! keep2 { ($h:tt $a:tt $h2:tt $b:tt | $e:expr) => { $e } }\n";
     let flaws: Vec<String> = [
         refusal_flaw(
             &format!("{callee}drop_all!(#![cfg(test)]);\npub fn g() -> u8 {{ crate::high::f() }}\n"),
@@ -2291,102 +2313,132 @@ fn a_test_gate_counts_only_where_its_end_can_be_found() {
         refusal_flaw(
             "pub fn g() -> u8 { let c = |a: u8, #[cfg(test)] _b: u8| crate::high::f(); c(1) }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g(x: u8) -> u8 { let c = match x { _ => |a: u8, #[cfg(test)] _b: u8| crate::high::f() }; c(1) }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { let c = |_a: u8| |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c(1)(2) }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { let c = || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c()(1) }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g(a: bool) -> u8 { let c = a || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { if true {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { #[allow(unused)] |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { unsafe {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { loop { break; } |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { let _c = |#[cfg(test)] _a: u8| crate::high::f(); 0 }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g(a: u8, #[cfg(test)] _b: u8) -> u8 { crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g(#[cfg(test)] _a: u8) -> u8 { crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { h(1, #[cfg(test)] 2); crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { h(#[cfg(test)] 1); crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub struct S(u8, #[cfg(test)] u8);\npub fn g() -> u8 { crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub struct S { a: u8, #[cfg(test)] b: u8 }\npub fn g() -> u8 { crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub enum E { A, #[cfg(test)] B }\npub fn g() -> u8 { crate::high::f() }\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { #[allow(unused)] #[cfg(test)] let _w = 1; crate::high::f() }\n pub fn h(a: u8, #[allow(unused)] #[cfg(test)] _b: u8) {}\n",
             &[],
-            "a `cfg(test)` inside a parameter or argument list",
+            LIST_GATE,
         ),
         refusal_flaw(
             "include!(\"more.rs\");\npub fn g() -> u8 { crate::high::f() }\n",
             &[],
-            "`include!` is not followed by this guard",
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            "use std::include as inc;\npub fn g() -> u8 { inc!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            "use ::core::{include as inc};\npub fn g() -> u8 { inc!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            &format!("{drop2}drop2! {{ #[allow(dead_code)] #[cfg(test)] pub fn m() -> u8 {{ crate::high::f() }} }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{drop2}drop2! {{ #[derive(Debug)] #[cfg(test)] pub struct S; }}\npub fn g() -> u8 {{ crate::high::f() }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{keep2}pub fn g() -> u8 {{ keep2!(#[doc = \"d\"] #[cfg(test)] | crate::high::f()) }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{keep2}pub fn g() -> u8 {{ keep2!(#[allow(unused)] #[cfg(test)] | crate::high::f()) }}\n"),
+            &[],
+            macro_args,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { std::include!(\"more.rs\"); crate::high::f() }\n",
             &[],
-            "`include!` is not followed by this guard",
+            INCLUDE_NOT_FOLLOWED,
         ),
         refusal_flaw(
             "pub fn g() -> u8 { crate::high::f(); #![cfg(test)] }\n",
@@ -2419,6 +2471,38 @@ fn a_pipe_decides_nothing_about_a_test_gate() {
 }
 
 #[test]
+fn a_gate_after_a_comma_is_refused_naming_the_field_variant_element_or_parameter() {
+    let flaws: Vec<String> = [
+        "pub enum E { A, #[cfg(test)] B }\npub fn g() -> u8 { crate::high::f() }\n",
+        "pub struct S { a: u8, #[cfg(test)] b: u8 }\npub fn g() -> u8 { crate::high::f() }\n",
+        "pub struct S { a: u8, b: u8 }\npub fn g() -> S { S { a: 1, #[cfg(test)] b: crate::high::f() } }\n",
+    ]
+    .iter()
+    .filter_map(|low| {
+        refusal_flaw(
+            low,
+            &[],
+            "a `cfg(test)` on a field, variant, element or parameter after `(`, `,` or `|`",
+        )
+    })
+    .collect();
+    assert!(flaws.is_empty(), "{flaws:#?}");
+}
+
+#[test]
+fn a_name_that_is_include_is_not_the_macro() {
+    let (refs, unread) = low_over_high(
+        "pub struct S { include: u8 }\npub fn g(include: u8, s: S) -> u8 {\n if include != 0 && s.include != 0 { crate::high::f() } else { 0 }\n}\n",
+        &[],
+    );
+    assert_eq!(unread, Vec::<String>::new());
+    assert!(
+        refs.iter().any(|r| r.item == "high::f" && !r.test),
+        "{refs:?}"
+    );
+}
+
+#[test]
 fn a_test_gate_where_its_end_is_known_still_gates() {
     let (refs, unread) = low_over_high(
         "#![allow(dead_code)]\n#![cfg(test)]\npub fn g() {}\npub fn h() -> u8 { crate::high::f() }\n",
@@ -2427,7 +2511,7 @@ fn a_test_gate_where_its_end_is_known_still_gates() {
     assert_eq!(unread, Vec::<String>::new());
     assert!(refs.iter().all(|r| r.test) && !refs.is_empty(), "{refs:?}");
     let (refs, unread) = low_over_high(
-        "#[cfg(test)]\nmod t { fn h() { crate::high::f(); } }\nstruct S { #[cfg(test)] a: u8 }\nfn k() { #[cfg(test)] let _w = crate::high::f(); }\n",
+        "#[cfg(test)]\nmod t { fn h() { crate::high::f(); } }\nstruct S { #[cfg(test)] a: u8 }\nfn k() { #[cfg(test)] let _w = crate::high::f(); }\nfn a() -> [u8; 1] { [#[cfg(test)] crate::high::f(), 1] }\n",
         &[],
     );
     assert_eq!(unread, Vec::<String>::new());
