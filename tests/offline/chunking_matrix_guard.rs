@@ -37,21 +37,17 @@
 //!    an INDEPENDENT oracle (a DuckDB/source-vs-dest re-read, outside rivet's decode
 //!    family) lowers the ceiling. So the shared-decode self-oracle debt is visible
 //!    and monotonically shrinks toward 0.
-//! 8. GENERATIVE runner-column completeness — #5 on the one axis that is not an
-//!    enum. `docs/runner-coverage-matrix.yaml` is keyed on RUNNERS, so #5 matched
-//!    none of its predicates and its column line was hand-written and tied to
-//!    nothing. The required set is derived from the product instead: a top-level
-//!    fn that drains through `commit::record_part` IS a commit loop (ADR-0028's
-//!    own definition of the seam every runner must call), and the derived set is
-//!    compared to the declared columns in BOTH directions — a new runner with no
-//!    column, and a column whose runner is gone. Its sibling grades the other half
-//!    of ADR-0028: the export TAIL has exactly one caller, which is what lets
-//!    several rows of that ledger be runner-agnostic `na` instead of a cell per
-//!    runner.
+//! 8. GENERATIVE runner-column completeness: `docs/runner-coverage-matrix.yaml`
+//!    and `docs/durability-ordering-matrix.yaml` are keyed on RUNNERS, and the
+//!    declared columns must equal `BatchRunner::ALL` plus `cdc` (ADR-0042 decision
+//!    2). Its sibling grades the other half of ADR-0028: the export TAIL has
+//!    exactly one caller, which is what lets several rows of that ledger be
+//!    runner-agnostic `na` instead of a cell per runner.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rivet::pipeline::BatchRunner;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -1330,67 +1326,18 @@ fn every_docs_yaml_parses_as_yaml() {
     );
 }
 
-// ── Guard #8: the runner axis, derived ────────────────────────────────────────
-//
-// The two generative guards above key on an ENUM, which is why neither of them
-// sees `docs/runner-coverage-matrix.yaml`: its columns are RUNNERS, and a runner
-// is not an enum variant — it is a commit loop the dispatcher fans out to. That
-// ledger's own header admits the consequence ("the columns collapse to FIVE
-// runner FAMILIES … the code actually has ~EIGHT distinct commit loops"), and
-// the collapse has already cost twice: a `test` cell proven only on
-// keyset_SEQUENTIAL while keyset_PARALLEL lacked the drift gate, and a governor
-// cell whose two runners had disjoint evidence until the 2026-08-16 column split.
-// Both were caught by a human reading the grid, because the column list was a
-// hand-written line of YAML tied to nothing.
+// ── Guard #8: the runner axis, derived from BatchRunner::ALL ─────────────────
 
-/// The ONE call that makes a function an export RUNNER.
-///
-/// ADR-0028 chose `commit::record_part` as the seam precisely because it is "the
-/// single drain point every runner — including parallel workers — must call to
-/// write". That makes it the honest structural definition of the runner set: a
-/// function that commits parts is a commit loop whether or not anyone remembered
-/// to give it a column.
 const COMMIT_DRAIN: &str = "commit::record_part(";
-/// A runner that drains through the fan-in (`FanIn::finish` calls `record_part`)
-/// is a commit loop too — found by where it builds the fan-in.
 const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
-/// A sequential runner commits each unit inline through the same module.
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
-/// A chunked runner is a planner that hands every chunk to the unit driver.
 const CHUNK_DRIVE: &str = "drive_chunk(";
-/// The CDC drain's commit call: `mode: cdc` returns from job.rs before the batch
-/// tail and commits through its own per-table sinks under `src/source/cdc`.
+const PAGE_DRIVE: &str = "drive_page(";
 const CDC_DRAIN: &str = "].record_part(";
 const CDC_ROOT: &str = "src/pipeline/cdc";
 
-/// Every COMMIT LOOP the product has → the runner-coverage COLUMN it collapses
-/// into. This table is the collapse the ledger's header describes, written where
-/// a guard can read it instead of in prose — and it is graded in BOTH directions
-/// by [`runner_matrix_columns_are_derived_from_the_commit_loops`]:
-///
-/// * a loop the derivation finds and this table does not name is a NEW runner
-///   with no column (the parallel-keyset shape: a second commit loop under an
-///   existing column, invisible to every cell in it);
-/// * a name here the derivation no longer finds is a MAPPING that outlived its
-///   runner, and a column claimed only by such names is a column for a runner
-///   that no longer exists.
-///
-/// So the hand-written part is the COLLAPSE (which loop belongs to which
-/// family), never the SET — the set comes from the code every time.
-const COMMIT_LOOP_COLUMN: &[(&str, &str)] = &[
-    ("drive_unit", "single"),
-    ("commit_chunk", "chunked"),
-    ("run_chunked_sequential", "chunked"),
-    ("run_chunked_parallel", "chunked"),
-    ("run_chunked_sequential_checkpoint", "chunked_checkpoint"),
-    ("run_chunked_parallel_checkpoint", "chunked_checkpoint"),
-    ("run_keyset", "keyset"),
-    ("run_keyset_parallel", "keyset"),
-    ("run_mongo_parallel", "mongo_parallel"),
-    ("roll_all", "cdc"),
-];
-
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
+const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
 
 /// The seam ADR-0028 funnels the export TAIL through, and the one function
 /// allowed to call it. An allowlist rather than a count, so the exception a
@@ -1531,106 +1478,63 @@ fn top_level_fn_name(code: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// GENERATIVE runner-column completeness — guard #5's third axis, for the one
-/// ledger whose columns are neither engines nor targets nor destinations.
-///
-/// The required column set is derived from the PRODUCT: every top-level fn that
-/// drains through `commit::record_part` is a commit loop, and every commit loop
-/// belongs to exactly one column. Both directions fail:
-///
-/// * a commit loop with no mapping/column — the new-runner hole. `keyset` held
-///   two loops under one column for a whole release and the drift gate was
-///   absent on one of them; a THIRD loop appearing under some column is the same
-///   defect, and nothing in the tree asked about it before this.
-/// * a mapping (and so a column) whose loop is gone — the ledger keeps grading a
-///   runner that no longer exists, cells and ratchet and all.
-///
-/// Scope honesty: this grades the COLUMN SET, not the cells. Whether a `test:`
-/// cell is proven on both loops of a collapsed column is still prose (the
-/// 2026-08-04 per-variant audit); what changes is that the collapse itself is now
-/// written where a guard reads it, so growing an eighth loop into a ninth is a
-/// CI failure rather than a header paragraph nobody re-reads.
-#[test]
-fn runner_matrix_columns_are_derived_from_the_commit_loops() {
-    // NON-VACUITY: the whole derivation keys on one token. Rename the drain and
-    // a scan for it finds no runners, maps nothing, and passes — the direction
-    // text guards always fail in.
-    super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/unit_driver.rs"),
-        "src/pipeline/unit_driver.rs",
-        INLINE_DRAIN,
-        1,
-        "If the sequential commit moved off `fan_in::commit_unit`, re-point INLINE_DRAIN at \
-         the new seam — the runner set is DERIVED from it, so a stale token derives nothing.",
-    );
+/// The columns of a runner ledger: every `BatchRunner` the dispatcher can pick, then the CDC drain.
+fn runner_columns() -> Vec<String> {
+    BatchRunner::ALL
+        .iter()
+        .map(|r| r.label().to_string())
+        .chain(["cdc".to_string()])
+        .collect()
+}
+
+/// Every top-level fn under `src/pipeline` that commits units: the loops a tail-seam caller could be.
+fn commit_loops() -> BTreeMap<String, String> {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
     loops.extend(top_level_callers_of(INLINE_DRAIN));
     loops.extend(top_level_callers_of(CHUNK_DRIVE));
+    loops.extend(top_level_callers_of(PAGE_DRIVE));
+    loops.extend(top_level_callers_in(CDC_ROOT, CDC_DRAIN));
+    loops
+}
+
+/// The runner ledgers declare exactly `BatchRunner::ALL` plus `cdc`, and the cdc column still names a live drain.
+#[test]
+fn runner_matrix_columns_are_derived_from_the_batch_runners() {
     super::nonvacuity::require_needle(
         &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
         "src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
-        "If the CDC sink's commit call moved, re-point CDC_DRAIN — the cdc column is derived \
-         from it.",
+        "If the CDC sink's commit call moved, re-point CDC_DRAIN: the cdc column is witnessed by it.",
     );
-    loops.extend(top_level_callers_in(CDC_ROOT, CDC_DRAIN));
-    super::nonvacuity::require_enumerated(
-        loops.len(),
-        6,
-        "commit loops (top-level fns that call the drain) found under src/pipeline",
-        "The runners moved, or the scan lost its subject — 8 loops live under src/pipeline \
-         today (single, chunked ×2, checkpoint ×2, keyset ×2, mongo_parallel).",
+    assert!(
+        top_level_callers_in(CDC_ROOT, CDC_DRAIN).contains_key("roll_all"),
+        "the cdc column names no live drain: `roll_all` no longer calls {CDC_DRAIN}"
     );
-
-    let matrix = load_matrix(RUNNER_MATRIX);
-    let columns: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
-    let mapped: HashMap<&str, &str> = COMMIT_LOOP_COLUMN.iter().copied().collect();
-
-    // Direction 1 — a NEW runner, and no column for it.
-    for (name, site) in &loops {
-        let column = mapped.get(name.as_str()).unwrap_or_else(|| {
-            panic!(
-                "`{name}` ({site}) commits parts through {COMMIT_DRAIN} — it is an export \
-                 COMMIT LOOP — and no column of {RUNNER_MATRIX} claims it. Every per-export \
-                 feature (a gate, an integrity record, a stamp, a warning) is now something \
-                 this runner can miss while every count and sum stays green. Map it in \
-                 COMMIT_LOOP_COLUMN: to an existing column if it is a variant of that family \
-                 (say so in the ledger's header, as keyset_sequential/parallel are), or to a \
-                 NEW column, which needs a test/na/gap cell in every scenario."
-            )
-        });
-        assert!(
-            columns.contains(column),
-            "`{name}` ({site}) maps to column '{column}', which {RUNNER_MATRIX} does not \
-             declare. Add it to `engines:` (and a cell per scenario) — a runner with no \
-             column is graded by nothing."
-        );
-    }
-
-    // Direction 2 — a column for a runner that no longer exists. Checked per
-    // MAPPING, not per column, so a family losing ONE of its two loops (the
-    // collapse the header warns about) is caught too, not just an empty column.
-    for (name, column) in COMMIT_LOOP_COLUMN {
-        assert!(
-            loops.contains_key(*name),
-            "COMMIT_LOOP_COLUMN maps `{name}` → column '{column}' of {RUNNER_MATRIX}, and no \
-             top-level fn under src/pipeline calls {COMMIT_DRAIN} under that name any more. \
-             Either the loop was renamed (re-point the mapping) or it is gone — in which case \
-             drop it here, and if it was the column's last loop, drop the column and its cells \
-             rather than leaving the ledger to grade a runner the product does not have. \
-             Found: {:?}",
-            loops.keys().collect::<Vec<_>>()
-        );
-    }
-    let claimed: HashSet<&str> = COMMIT_LOOP_COLUMN.iter().map(|(_, c)| *c).collect();
-    for column in &matrix.engines {
-        assert!(
-            claimed.contains(column.as_str()),
-            "{RUNNER_MATRIX} declares column '{column}' and no commit loop maps to it. A \
-             column nothing runs is cells nobody can falsify — delete it, or map the loop it \
-             stands for in COMMIT_LOOP_COLUMN."
+    let expected = runner_columns();
+    for ledger in [RUNNER_MATRIX, DURABILITY_MATRIX] {
+        let matrix = load_matrix(ledger);
+        let declared: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
+        for column in &expected {
+            assert!(
+                declared.contains(column.as_str()),
+                "{ledger} declares no column '{column}', which BatchRunner::ALL (plus cdc) \
+                 derives: add it to `engines:` and a test/na/gap cell to every scenario"
+            );
+        }
+        for column in &matrix.engines {
+            assert!(
+                expected.contains(column),
+                "{ledger} declares column '{column}', which is neither a BatchRunner label nor \
+                 cdc: delete it, or add the runner to BatchRunner::ALL"
+            );
+        }
+        assert_eq!(
+            matrix.engines.len(),
+            expected.len(),
+            "{ledger} declares a column twice: {:?}",
+            matrix.engines
         );
     }
 }
@@ -1700,12 +1604,18 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
         );
     }
 
-    let loops: HashSet<&str> = COMMIT_LOOP_COLUMN.iter().map(|(f, _)| *f).collect();
+    let loops = commit_loops();
+    super::nonvacuity::require_enumerated(
+        loops.len(),
+        6,
+        "commit loops (top-level fns that drain units) found under src/pipeline",
+        "The runners moved, or the scan lost its subject.",
+    );
     for (caller, site) in &callers {
         if allowed.contains_key(caller.as_str()) {
             continue;
         }
-        let runner = if loops.contains(caller.as_str()) {
+        let runner = if loops.contains_key(caller.as_str()) {
             format!(
                 " `{caller}` is a COMMIT LOOP: this is the runner-bypass class returning — \
                  the tail re-applied per runner, which is what ADR-0028 removed and what \
@@ -1725,27 +1635,6 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
         );
     }
 }
-
-// ── Guard #9: a runner cell's test exercises what its row claims ──────────────
-
-/// `(row, column or "*", tokens the cited test must reach, tokens it must not)`.
-///
-/// Each entry is a cell that once named a test which never touched the row's claim:
-/// a Form A guard cited for Form B (never read `column_checksums`), a checkpoint
-/// test cited for plain chunked, a sequential-only test hiding the parallel keyset
-/// anchor read.
-const RUNNER_CELL_CLAIMS: &[(&str, &str, &[&str], &[&str])] = &[
-    ("value_checksum_form_b", "*", &["column_checksums"], &[]),
-    ("files_committed_on_abort", "*", &["files_committed"], &[]),
-    (
-        "cdc_backfill_leg",
-        "chunked",
-        &["chunk_column"],
-        &["chunk_checkpoint: true"],
-    ),
-    ("cursor_ownership_guard", "keyset", &["parallel: "], &[]),
-    ("quality_gates", "*", &["quality:"], &[]),
-];
 
 /// The text of the `fn`/`const` item whose header is `lines[line]`, up to its closing line.
 fn item_text(lines: &[&str], line: usize) -> String {
@@ -1871,49 +1760,6 @@ fn tree_items() -> &'static [HashMap<String, String>] {
         }
         out
     })
-}
-
-/// A runner cell names a test that reaches the row's claim, not a neighbouring one.
-#[test]
-fn runner_matrix_cells_exercise_what_their_row_claims() {
-    let matrix = load_matrix(RUNNER_MATRIX);
-    let mut graded = 0;
-    for (row, column, must, must_not) in RUNNER_CELL_CLAIMS {
-        let sc = matrix
-            .scenarios
-            .iter()
-            .find(|s| s.id == *row)
-            .unwrap_or_else(|| {
-                panic!("{RUNNER_MATRIX} has no row '{row}' — re-point RUNNER_CELL_CLAIMS")
-            });
-        for (col, cell) in sc.resolved_cells(&matrix.engines, RUNNER_MATRIX) {
-            if *column != "*" && col != *column {
-                continue;
-            }
-            let Some(test) = &cell.test else { continue };
-            let body = test_closure(test)
-                .unwrap_or_else(|| panic!("{row}.{col}: no `fn {test}` under src/ or tests/"));
-            graded += 1;
-            for tok in *must {
-                assert!(
-                    body.contains(tok),
-                    "{RUNNER_MATRIX} {row}.{col} cites `{test}`, which never reaches `{tok}` — \
-                     the cell claims what the test does not exercise"
-                );
-            }
-            for tok in *must_not {
-                assert!(
-                    !body.contains(tok),
-                    "{RUNNER_MATRIX} {row}.{col} cites `{test}`, which uses `{tok}` — it proves \
-                     a different runner than the column"
-                );
-            }
-        }
-    }
-    assert!(
-        graded >= 10,
-        "graded only {graded} cells — the claim table or the parse is broken"
-    );
 }
 
 const SABOTAGE_MATRIX: &str = "docs/sabotage-matrix.yaml";

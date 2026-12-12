@@ -845,6 +845,11 @@ pub(crate) fn default_chunk_size() -> usize {
     super::quantity::DEFAULT_COUNT
 }
 
+/// Whether `parallel` workers fan a read out: the one predicate behind every fan-out decision.
+pub const fn parallel_fans_out(parallel: usize) -> bool {
+    parallel > 1
+}
+
 fn default_parallel() -> usize {
     1
 }

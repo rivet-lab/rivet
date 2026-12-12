@@ -426,7 +426,9 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
             key_rest: Vec::new(),
         });
     }
-    if config.source.source_type == crate::config::SourceType::Mongo && export.parallel > 1 {
+    if config.source.source_type == crate::config::SourceType::Mongo
+        && crate::config::parallel_fans_out(export.parallel)
+    {
         log::warn!(
             "export '{}': parallel: {} has no effect on a Mongo full export without \
              `source.mongo.page_size` — parallelism fans out the `_id`-range reader, which pages \
