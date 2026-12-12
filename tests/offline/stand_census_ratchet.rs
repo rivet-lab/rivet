@@ -25,8 +25,9 @@ const HARNESS_EXT: [&str; 12] = [
     ".xml",
 ];
 
-/// Harness paths that are fixtures or research notes, not stand knowledge.
-const NOT_STAND: [&str; 4] = [
+/// Harness paths that are fixtures, research notes or the generated stand view, not stand knowledge.
+const NOT_STAND: [&str; 5] = [
+    "dev/stand/stand.json",
     "tests/offline/",
     "tests/fixtures/",
     "dev/research/",
