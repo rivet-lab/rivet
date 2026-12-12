@@ -654,24 +654,24 @@ exclude_re = [
     # from the recipe must land in the spec).
     "replace capture_and_record -> Result<\\(\\)>",
     # 2026-12-12: the Catalog type_mappings stub (Ok(vec![])) reads the live server; run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{mysql,mongo,oracle} and live_cursor_admission::nullable_cursor_is_refused_postgres; closes never.
-    '^src/source/(postgres|mysql|mongo|oracle)/mod\.rs:\d+:\d+: replace <impl Catalog for (Postgres|Mysql|Mongo|Oracle)Source>::type_mappings -> .* with Ok\(vec!\[\]\)$',
+    "^src/source/(postgres|mysql|mongo|oracle)/mod\\.rs:\\d+:\\d+: replace <impl Catalog for (Postgres|Mysql|Mongo|Oracle)Source>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     # 2026-12-12: MssqlSource::described_nullable reads sp_describe_first_result_set; run by hand, GREEN unmutated and RED in live_cursor_admission::nullable_cursor_is_refused_mssql (Ok(None), Ok(Some(false)), `==` to `!=`), not_null_cursor_delivers_once_mssql (Ok(Some(true))) and an_aliased_expression_over_a_nullable_column_delivers_mssql (guard to true); closes never.
-    '^src/source/mssql/mod\.rs:\d+:\d+: replace MssqlSource::described_nullable -> ',
-    '^src/source/mssql/mod\.rs:\d+:\d+: replace == with != in MssqlSource::described_nullable$',
-    '^src/source/mssql/mod\.rs:\d+:\d+: replace match guard seeded!\( "cursor-nullability-not-traced-to-its-source-column", true, false \) with true in MssqlSource::described_nullable$',
+    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace MssqlSource::described_nullable -> ",
+    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace == with != in MssqlSource::described_nullable$",
+    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with true in MssqlSource::described_nullable$",
     # 2026-12-12: the `seeded!(.., true, false)` match guard is `false` in the shipped build, so the stub to false is the code as shipped; dev/seeded/recall.py grades the switch; closes never.
-    '^src/source/mssql/mod\.rs:\d+:\d+: replace match guard seeded!\( "cursor-nullability-not-traced-to-its-source-column", true, false \) with false in MssqlSource::described_nullable$',
+    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with false in MssqlSource::described_nullable$",
     # 2026-12-12: Source::source_type of the Oracle and SQL Server sources, run by hand with the stub None, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (`the engine it reads`); closes never.
-    '^src/source/(oracle|mssql)/mod\.rs:\d+:\d+: replace <impl Source for (Oracle|Mssql)Source>::source_type -> .* with None$',
+    "^src/source/(oracle|mssql)/mod\\.rs:\\d+:\\d+: replace <impl Source for (Oracle|Mssql)Source>::source_type -> .* with None$",
     # 2026-12-12: the Oracle and SQL Server sources' own reads of the live server, run by hand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (introspect_for_chunking, export, query_scalar) and the same cell, which also runs the bounded scalar read (query_scalar_within, all four); closes never.
-    '^src/source/(oracle|mssql)/mod\.rs:\d+:\d+: replace <impl Source for (Oracle|Mssql)Source>::introspect_for_chunking -> .* with Ok\(Default::default\(\)\)$',
-    '^src/source/oracle/mod\.rs:\d+:\d+: replace <impl Source for OracleSource>::export -> Result<\(\)> with Ok\(\(\)\)$',
-    '^src/source/oracle/mod\.rs:\d+:\d+: replace <impl Source for OracleSource>::query_scalar(_within)? -> ',
-    '^src/source/oracle/mod\.rs:\d+:\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$',
+    "^src/source/(oracle|mssql)/mod\\.rs:\\d+:\\d+: replace <impl Source for (Oracle|Mssql)Source>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
+    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar(_within)? -> ",
+    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$",
     # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::an_oracle_sub_microsecond_key_is_refused_into_clickhouse; closes never.
-    '^src/source/oracle/mod\.rs:\d+:\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$',
+    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$",
     # 2026-12-12: the SQL Server column-grant key catalog, run by hand with each primary_key stub, GREEN unmutated and RED in live_cdc_column_grants_mssql::a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql; closes never.
-    '^src/source/mssql/column_grants\.rs:\d+:\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ',
+    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
     # information_schema query; the empty/non-empty decision is `split_key_list`.
     # Live: a_wide_composite_key_is_recorded_whole_mysql (the GROUP_CONCAT case).
     "replace <impl Catalog for MysqlSource>::primary_key -> Result<CatalogAnswer<Vec<String>>>",
