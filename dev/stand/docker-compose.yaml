@@ -71,7 +71,7 @@ x-pg-health: &pg-health
   retries: 30
 
 x-mysql-health: &mysql-health
-  test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-privet"]
+  test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
   interval: 5s
   timeout: 3s
   retries: 30
