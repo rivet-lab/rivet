@@ -182,30 +182,59 @@ fn parallel_keyset_crash_recovery_mongo() {
     );
 }
 
-/// The callback of `for_each_unit_phase!`: one Mongo parallel `resume` crash cell per `UnitPhase`.
-macro_rules! mongo_parallel_resume_cells {
-    ([] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
-        pub mod mongo_parallel_resume_crash {
-            use super::*;
-            $(
-                $(#[doc = $doc])*
-                #[test]
-                #[ignore = "live: needs the stand"]
-                fn $hook() {
-                    let rig = parallel_resume_rig("pk_phase_mg", 2000);
-                    parallel_resume_recovers(&rig, "RIVET_TEST_PANIC_AT", stringify!($hook), 2000);
-                }
-            )+
+/// One Mongo parallel `resume` crash cell per `UnitPhase`: a crash at the phase's hook, then a resume that declares every `_id` once.
+pub mod mongo_parallel_resume_crash {
+    use super::*;
 
-            /// The cells unfolded here are exactly `UnitPhase::ALL`.
-            #[test]
-            fn one_cell_per_unit_phase() {
-                let hooks = [$(stringify!($hook)),+];
-                let phases: Vec<&str> = rivet::pipeline::UnitPhase::ALL.iter().map(|p| p.hook()).collect();
-                assert_eq!(hooks.to_vec(), phases);
-            }
-        }
-    };
+    /// The phase hooks the cells below are named after, in `UnitPhase::ALL` order.
+    const CELLS: [&str; 4] = [
+        "after_source_read",
+        "after_file_write",
+        "after_manifest_update",
+        "after_cursor_commit",
+    ];
+
+    /// Crash a fresh `parallel: 4` `resume` export at `hook`, resume it, and require every `_id` once.
+    fn cell(hook: &str) {
+        let rig = parallel_resume_rig("pk_phase_mg", 2000);
+        parallel_resume_recovers(&rig, "RIVET_TEST_PANIC_AT", hook, 2000);
+    }
+
+    /// The source stream is drained and the writer is not finished.
+    #[test]
+    #[ignore = "live: needs the stand"]
+    fn after_source_read() {
+        cell("after_source_read");
+    }
+
+    /// A part is durable at the destination and not yet in the manifest.
+    #[test]
+    #[ignore = "live: needs the stand"]
+    fn after_file_write() {
+        cell("after_file_write");
+    }
+
+    /// The part is in the manifest and the cursor is not advanced.
+    #[test]
+    #[ignore = "live: needs the stand"]
+    fn after_manifest_update() {
+        cell("after_manifest_update");
+    }
+
+    /// The cursor is advanced and the run's last metric is not written.
+    #[test]
+    #[ignore = "live: needs the stand"]
+    fn after_cursor_commit() {
+        cell("after_cursor_commit");
+    }
+
+    /// The cells are exactly `UnitPhase::ALL`: a phase added to the product without a cell here goes RED.
+    #[test]
+    fn one_cell_per_unit_phase() {
+        let phases: Vec<&str> = rivet::pipeline::UnitPhase::ALL
+            .iter()
+            .map(|p| p.hook())
+            .collect();
+        assert_eq!(CELLS.to_vec(), phases);
+    }
 }
-
-rivet::for_each_unit_phase!(mongo_parallel_resume_cells);
