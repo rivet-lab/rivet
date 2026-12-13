@@ -61,7 +61,7 @@ mod logger_tests {
             .filter_level(log::LevelFilter::Warn)
             .target(env_logger::Target::Pipe(Box::new(Sink(sink))))
             .build();
-        UiRoutedLogger(inner, crate::cli::LOG_ROUTE)
+        UiRoutedLogger::for_test(inner, crate::cli::LOG_ROUTE)
     }
 
     /// Every ERROR line the logger writes is counted, a WARN line is not.

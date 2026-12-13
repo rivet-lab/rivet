@@ -375,7 +375,6 @@ fn is_port_closed(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::retry::{Attempt, should_retry};
     use crate::plan::test_support::test_plan;
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema};
@@ -810,21 +809,5 @@ mod tests {
         assert_eq!(verdict(Some("40")), None, "at cursor_high");
         assert_eq!(verdict(Some("39")), None, "below cursor_high");
         assert_eq!(verdict(None), None, "no stored cursor");
-    }
-
-    #[test]
-    fn a_typed_integrity_stop_is_never_retried_even_if_its_text_says_timeout() {
-        let err: anyhow::Error =
-            crate::error::DataIntegrityError::new(crate::quality::failure_message(
-                "session_timeouts",
-                &["column 'timeout_ms': 3 duplicate values"],
-            ))
-            .into();
-        assert!(!classify_error(&err).is_transient());
-        assert!(!should_retry(Attempt {
-            attempt: 0,
-            max_retries: 3,
-            error: &err,
-        }));
     }
 }

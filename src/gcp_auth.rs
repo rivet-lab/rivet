@@ -721,19 +721,18 @@ pub fn try_authorized_user_loader() -> Result<Option<AdcUserTokenLoader>> {
 
 /// A loader for these credentials, on the token cache every loader for the same identity shares.
 fn loader_for(creds: AdcCredentials) -> AdcUserTokenLoader {
-    AdcUserTokenLoader {
-        minted: shared_token_cache(creds.cache_key()),
-        creds,
-    }
+    loader_on(shared_token_cache(creds.cache_key()), creds)
+}
+
+/// A loader for these credentials on the given token cache.
+fn loader_on(minted: Arc<SharedToken>, creds: AdcCredentials) -> AdcUserTokenLoader {
+    AdcUserTokenLoader { minted, creds }
 }
 
 /// A loader for these credentials on its own token cache, so no other test's minted token reaches it.
 #[cfg(test)]
 pub(crate) fn isolated_loader_for_test(creds: AdcCredentials) -> AdcUserTokenLoader {
-    AdcUserTokenLoader {
-        minted: Arc::new(SharedToken::default()),
-        creds,
-    }
+    loader_on(Arc::new(SharedToken::default()), creds)
 }
 
 /// Registry of one shared value per credential identity (`AdcCredentials::cache_key`) for the whole process.
@@ -1913,23 +1912,11 @@ mod error_code_tests {
 #[cfg(test)]
 mod token_endpoint_tests {
     use super::*;
-    use crate::load::bq_rest::stand::{Stand, json};
-
-    const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
-    const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
-    const SECRET_ECHO: &str = r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
+    use crate::load::bq_rest::stand::{
+        SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
 
     type Mint = fn(AdcCredentials) -> Result<String>;
-
-    /// Runs `work` on a thread and fails the test when it has not ended in 120 s.
-    fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-        });
-        rx.recv_timeout(Duration::from_secs(120))
-            .expect("the grant never ended: its retry loop does not terminate")
-    }
 
     fn mint_blocking(creds: AdcCredentials) -> Result<String> {
         within(move || {
@@ -1940,10 +1927,7 @@ mod token_endpoint_tests {
 
     fn mint_async(creds: AdcCredentials) -> Result<String> {
         within(move || {
-            let loader = AdcUserTokenLoader {
-                creds,
-                minted: Arc::new(SharedToken::default()),
-            };
+            let loader = isolated_loader_for_test(creds);
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -1977,10 +1961,6 @@ mod token_endpoint_tests {
             ("authorized_user", user_at),
             ("service_account", service_account_at),
         ]
-    }
-
-    fn url_of(stand: &Stand) -> String {
-        format!("{}/token", stand.endpoint())
     }
 
     #[test]

@@ -696,7 +696,15 @@ pub fn errors_logged() -> usize {
 /// Takes a formatted, redacted log line; `false` leaves it to stderr.
 pub type LogRoute = fn(String) -> bool;
 
-pub(crate) struct UiRoutedLogger(pub(crate) env_logger::Logger, pub(crate) LogRoute);
+pub(crate) struct UiRoutedLogger(env_logger::Logger, LogRoute);
+
+impl UiRoutedLogger {
+    /// A logger over `inner` that hands each formatted line to `route`.
+    #[cfg(test)]
+    pub(crate) fn for_test(inner: env_logger::Logger, route: LogRoute) -> Self {
+        Self(inner, route)
+    }
+}
 
 impl log::Log for UiRoutedLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {

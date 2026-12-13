@@ -1137,8 +1137,11 @@ mod tests {
         );
     }
 
+    use super::stand::{SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within};
     use super::*;
     use crate::error::retry::{POLL_MAX, POLL_MIN};
+    use crate::gcp_auth::AdcCredentials;
+    use anyhow::Result;
 
     /// The compaction probe reads one row of mixed cells.
     #[test]
@@ -2336,30 +2339,6 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
-    use super::stand::{Stand, json};
-    use crate::gcp_auth::AdcCredentials;
-    use anyhow::Result;
-
-    const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
-    const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
-    const SECRET_ECHO: &str = r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
-
-    fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-        });
-        rx.recv_timeout(std::time::Duration::from_secs(120))
-            .expect("the grant never ended: its retry loop does not terminate")
-    }
-
-    fn user_at_for_test(url: &str) -> crate::gcp_auth::AdcCredentials {
-        crate::gcp_auth::AdcCredentials::user_at_for_test(url)
-    }
-
-    fn url_of(stand: &Stand) -> String {
-        format!("{}/token", stand.endpoint())
-    }
 
     /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
     fn gcs_write_through_production_layers(
@@ -2406,7 +2385,7 @@ mod tests {
     fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
         let stand = gcs_stand(|_| json(401, SECRET_ECHO));
         let err = gcs_write_through_production_layers(
-            user_at_for_test(&url_of(&stand)),
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
             &stand,
             max_times,
         )
@@ -2419,8 +2398,12 @@ mod tests {
     fn an_endpoint_that_never_recovers_through_opendal_stops_unavailable(max_times: usize) {
         let stand = gcs_stand(|_| json(500, SECRET_ECHO));
         let url = url_of(&stand);
-        let err = gcs_write_through_production_layers(user_at_for_test(&url), &stand, max_times)
-            .expect_err("an endpoint that never recovers");
+        let err = gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url),
+            &stand,
+            max_times,
+        )
+        .expect_err("an endpoint that never recovers");
         crate::error::assert_coded(&err, UNAVAILABLE, 2);
         let text = format!("{err:#}");
         assert!(text.contains(&url) && text.contains("500"), "{text}");
@@ -2444,8 +2427,12 @@ mod tests {
             0 => json(500, SECRET_ECHO),
             _ => json(200, TOKEN_BODY),
         });
-        gcs_write_through_production_layers(user_at_for_test(&url_of(&stand)), &stand, 5)
-            .expect("the write lands after the token endpoint recovers");
+        gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            5,
+        )
+        .expect("the write lands after the token endpoint recovers");
         assert_eq!(stand.asked("/token"), 2);
     }
 
@@ -2486,6 +2473,26 @@ pub(crate) mod stand {
     pub(crate) struct Stand {
         endpoint: String,
         seen: Arc<Mutex<Vec<Seen>>>,
+    }
+
+    pub(crate) const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
+    pub(crate) const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
+    pub(crate) const SECRET_ECHO: &str =
+        r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
+
+    /// Runs `work` on its own thread and fails the test when it does not end within 120 seconds.
+    pub(crate) fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the grant never ended: its retry loop does not terminate")
+    }
+
+    /// The token URL on this stand.
+    pub(crate) fn url_of(stand: &Stand) -> String {
+        format!("{}/token", stand.endpoint())
     }
 
     /// A status and a JSON body.
