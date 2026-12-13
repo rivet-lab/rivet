@@ -268,7 +268,7 @@ shapes:
         (tests/live/live_cdc.rs). The DELIVERY half DOCUMENTS — three mutants (ack before the
         checkpoint, ack before the flush, ack to pg_current_wal_lsn) all stay green, because
         the crash fires before run 1's first ack and PG's resume authority is the SLOT, which
-        run 1 never moved; the checkpoint file is a boolean (`resume_expected`), never a
+        run 1 never moved; the checkpoint file is a boolean, never a
         position. The RETENTION half GUARDS: the crash pins 2304 B and the resume releases to
         0, and neutering advance_slot leaves 2480 B pinned (RED). Closes the slot-pinning
         class from the crash side, where empty_transaction_churn covers the row-less side.
@@ -387,7 +387,7 @@ shapes:
         The live half is now closed too: `cargo test` prints `ok` for a test that returned
         early, and the 22 skip sites said `SKIP`, `skip:`, `skipping:` and `... — skipping` in
         four different spellings, so a release lane could not grep for them. One marker now
-        (`skip_live`, tests/common/mod.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
+        (`skip_live`, tests/common/skip.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
         Guarded by a_live_test_that_skips_says_so_through_the_one_marker
         (tests/offline/skip_is_not_a_pass_guard.rs), which is WINDOW-based rather than
         line-based — the first cut checked one line and sailed past every multi-line macro,
@@ -402,7 +402,7 @@ shapes:
         The live half is now closed too: `cargo test` prints `ok` for a test that returned
         early, and the 22 skip sites said `SKIP`, `skip:`, `skipping:` and `... — skipping` in
         four different spellings, so a release lane could not grep for them. One marker now
-        (`skip_live`, tests/common/mod.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
+        (`skip_live`, tests/common/skip.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
         Guarded by a_live_test_that_skips_says_so_through_the_one_marker
         (tests/offline/skip_is_not_a_pass_guard.rs), which is WINDOW-based rather than
         line-based — the first cut checked one line and sailed past every multi-line macro,
@@ -417,7 +417,7 @@ shapes:
         The live half is now closed too: `cargo test` prints `ok` for a test that returned
         early, and the 22 skip sites said `SKIP`, `skip:`, `skipping:` and `... — skipping` in
         four different spellings, so a release lane could not grep for them. One marker now
-        (`skip_live`, tests/common/mod.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
+        (`skip_live`, tests/common/skip.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
         Guarded by a_live_test_that_skips_says_so_through_the_one_marker
         (tests/offline/skip_is_not_a_pass_guard.rs), which is WINDOW-based rather than
         line-based — the first cut checked one line and sailed past every multi-line macro,
@@ -432,7 +432,7 @@ shapes:
         The live half is now closed too: `cargo test` prints `ok` for a test that returned
         early, and the 22 skip sites said `SKIP`, `skip:`, `skipping:` and `... — skipping` in
         four different spellings, so a release lane could not grep for them. One marker now
-        (`skip_live`, tests/common/mod.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
+        (`skip_live`, tests/common/skip.rs) printing `RIVET-SKIP <test> — <why>`, verified live.
         Guarded by a_live_test_that_skips_says_so_through_the_one_marker
         (tests/offline/skip_is_not_a_pass_guard.rs), which is WINDOW-based rather than
         line-based — the first cut checked one line and sailed past every multi-line macro,

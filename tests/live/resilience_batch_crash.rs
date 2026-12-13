@@ -7,6 +7,7 @@ use mysql::prelude::Queryable;
 use rivet::config::SourceType;
 use rivet::for_each_unit_phase;
 use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{Destination, Row, Stand, UnitPhase, grade, guarantees};
 use std::marker::PhantomData;
 
@@ -697,21 +698,21 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
         match E::KIND {
             BatchRunner::Single | BatchRunner::ChunkedSequential => 1,
             BatchRunner::ChunkedParallel => self.parts_for(self.source_rows()),
-            BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
-                unreachable!("a checkpoint runner resumes: live_chunked_recovery grades it")
+            BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint
+            | BatchRunner::KeysetSequential
+            | BatchRunner::KeysetParallel
+            | BatchRunner::MongoParallel => {
+                unreachable!("a runner without crash cells: its recovery cells grade it")
             }
         }
     }
 
-    /// The parallel runner reports its failed workers in a failed-run manifest, stamped and as `manifest.json`.
+    /// The failed-run manifest files of the runner under test.
     fn failed_run_manifest_files(&self) -> usize {
-        match E::KIND {
-            BatchRunner::Single | BatchRunner::ChunkedSequential => 0,
-            BatchRunner::ChunkedParallel => 2,
-            BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
-                unreachable!("a checkpoint runner resumes: live_chunked_recovery grades it")
-            }
-        }
+        leftover::failed_run_manifest_files(E::KIND).unwrap_or_else(|| {
+            unreachable!("a runner without crash cells: its recovery cells grade it")
+        })
     }
 
     /// Seed the table and build the rig.
@@ -974,7 +975,7 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
         "the runner axis is exactly these runners; a runner dropped from or added to runner_cells! is a decision"
     );
     for kind in KINDS.iter().filter(|k| is_built(**k)) {
-        for runner in BatchRunner::ALL.iter().filter(|r| !r.resumes()) {
+        for runner in BatchRunner::ALL.iter().filter(|r| r.has_crash_cells()) {
             assert!(
                 kinds_of(*kind).contains(runner),
                 "{kind:?} has no adapter for the product runner {runner:?}"

@@ -4,18 +4,45 @@ use super::ExportMode;
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
 
-/// What an engine can be asked to do; a variant added without an answer below fails to compile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Capability {
-    Mode(ExportMode),
-    RangeSplit,
-    CdcLoad,
-    ContinuousCdc,
-    CdcResumeWithoutCheckpoint,
-    BaselineWithoutCheckpoint,
-    CdcPublication,
-    CdcMultiTable,
+/// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
+macro_rules! standalone_capabilities {
+    ($cb:ident) => {
+        $cb! {
+            RangeSplit,
+            CdcLoad,
+            ContinuousCdc,
+            CdcResumeWithoutCheckpoint,
+            BaselineWithoutCheckpoint,
+            CdcPublication,
+            CdcMultiTable,
+        }
+    };
 }
+
+/// Declares `Capability`: each export mode, then the standalone capabilities.
+macro_rules! capabilities {
+    ($($variant:ident),+ $(,)?) => {
+        /// What an engine can be asked to do; a variant added without an answer below fails to compile.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Capability {
+            Mode(ExportMode),
+            $($variant),+
+        }
+    };
+}
+
+standalone_capabilities!(capabilities);
+
+/// Declares `Capability::STANDALONE`, the standalone capabilities in declaration order.
+macro_rules! standalone_list {
+    ($($variant:ident),+ $(,)?) => {
+        impl Capability {
+            const STANDALONE: [Capability; [$(stringify!($variant)),+].len()] = [$(Capability::$variant),+];
+        }
+    };
+}
+
+standalone_capabilities!(standalone_list);
 
 /// An engine's stop for one capability: its code and the engine-specific reason, without the export it is raised on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,39 +96,6 @@ impl Answer {
 }
 
 impl Capability {
-    const STANDALONE: [Capability; 7] = {
-        const fn slot(c: Capability) -> Option<usize> {
-            match c {
-                Capability::Mode(_) => None,
-                Capability::RangeSplit => Some(0),
-                Capability::CdcLoad => Some(1),
-                Capability::ContinuousCdc => Some(2),
-                Capability::CdcResumeWithoutCheckpoint => Some(3),
-                Capability::BaselineWithoutCheckpoint => Some(4),
-                Capability::CdcPublication => Some(5),
-                Capability::CdcMultiTable => Some(6),
-            }
-        }
-        let all = [
-            Capability::RangeSplit,
-            Capability::CdcLoad,
-            Capability::ContinuousCdc,
-            Capability::CdcResumeWithoutCheckpoint,
-            Capability::BaselineWithoutCheckpoint,
-            Capability::CdcPublication,
-            Capability::CdcMultiTable,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            match slot(all[i]) {
-                Some(s) => assert!(s == i),
-                None => panic!("a mode is not a standalone capability"),
-            }
-            i += 1;
-        }
-        all
-    };
-
     /// The capability's spelling in the docs matrices' `needs:` key and in the cell ledger.
     pub(crate) fn id(self) -> String {
         match self {
@@ -144,17 +138,6 @@ impl SourceType {
     /// This engine's refusal of `capability`, or `None` when it supports it.
     pub(crate) fn refusal(self, capability: Capability) -> Option<Refusal> {
         self.answer(capability).refusal()
-    }
-
-    /// The coded stop for a capability this engine refuses; an engine that supports it is a bug at the caller.
-    pub(crate) fn refusal_error(self, capability: Capability) -> anyhow::Error {
-        match self.refusal(capability) {
-            Some(r) => r.raise(),
-            None => crate::error::coded(
-                codes::INTERNAL_LOAD_INVARIANT,
-                format!("{self:?} supports {capability:?} but a caller raised its refusal"),
-            ),
-        }
     }
 
     /// The refusal for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
@@ -383,12 +366,5 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
-    }
-
-    /// A caller that raises a refusal the engine does not hold gets an internal stop, not a silent pass.
-    #[test]
-    fn raising_a_supported_capability_is_an_internal_stop() {
-        let err = SourceType::Postgres.refusal_error(Capability::CdcLoad);
-        crate::error::assert_coded(&err, "RIVET_INTERNAL_LOAD_INVARIANT", 6);
     }
 }

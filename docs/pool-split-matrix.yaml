@@ -10,7 +10,7 @@
 # SourceType). The three SQL engines range-split; Mongo is an `na` column on every
 # scenario, by construction:
 #   * Mongo — no inline SQL range literal (`inline_literal` is unreachable), so
-#     `source_type_supports_split` leaves a Mongo giant WHOLE (it fans out via its own
+#     `the engine capability seam (Capability::RangeSplit)` leaves a Mongo giant WHOLE (it fans out via its own
 #     keyset/parallel path). Every cell is `na`.
 #   * incremental (`cursor_column`) and CDC — refused by `splittable_key` (a single
 #     per-export cursor / a stream is not a range to partition), so a split is never

@@ -942,6 +942,21 @@ fn the_config_check_reads_the_capability_answer_on_every_engine() {
 }
 
 #[test]
+fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
+    for engine in [SourceType::Mysql, SourceType::Oracle, SourceType::Mongo] {
+        let yaml =
+            crate::config::capability_cells::probe(engine, Capability::CdcResumeWithoutCheckpoint)
+                .expect("every engine has the probe");
+        let said = format!(
+            "{:#}",
+            Config::from_yaml(&yaml).expect_err("must be refused")
+        );
+        let lead = format!("{engine:?} `mode: cdc` requires `cdc.checkpoint:` — ");
+        assert!(said.contains(&lead), "{said}");
+    }
+}
+
+#[test]
 fn mongo_parallel_plus_resume_is_rejected() {
     let yaml = r#"
 source:

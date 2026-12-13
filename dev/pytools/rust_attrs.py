@@ -316,16 +316,98 @@ def literal(tok: Tok) -> str | None:
     return tok.text[1:-1] if tok.kind == "str" and tok.text.startswith('"') and "\\" not in tok.text else None
 
 
-def path_values(body: tuple[Tok, ...]) -> list[str | None]:
-    """The target of every `path = "..."` an attribute body names, looking through cfg_attr; None where the value is not a plain literal."""
+def path_targets(body: tuple[Tok, ...], world: World | None = None) -> list[tuple[str | None, bool | None]]:
+    """(target, gate) of every `path = "..."` an attribute body names, looking through cfg_attr; target None where the value is not a plain literal, gate the value of the cfg_attr predicates around it in `world` (a target under a False one is left out; with no world every gate is True)."""
     head, i = _path(body)
     args = body[i + 1:-1] if i < len(body) and body[i].text == "(" and body[-1].text == ")" else ()
     if head == ("cfg_attr",):
-        return [v for item in _split(args)[1:] for v in path_values(item)]
+        items = _split(args)
+        if not items:
+            return []
+        held = True if world is None else _value(items[0], world)
+        found = [(v, g) for item in items[1:] for v, g in path_targets(item, world)]
+        return [] if held is False else [(v, conj([held, g])) for v, g in found]
     if head == ("path",) and i < len(body) and body[i].text == "=":
         rest = body[i + 1:]
-        return [literal(rest[0]) if len(rest) == 1 else None]
+        return [(literal(rest[0]) if len(rest) == 1 else None, True)]
     return []
+
+
+def path_values(body: tuple[Tok, ...]) -> list[str | None]:
+    """The target of every `path = "..."` an attribute body names, looking through cfg_attr; None where the value is not a plain literal."""
+    return [target for target, _ in path_targets(body)]
+
+
+@dataclass(frozen=True)
+class World:
+    """The build a cfg is read for: whether `test` is set and which cargo features are on (None: any may be)."""
+
+    test: bool
+    features: frozenset[str] | None
+
+
+class CfgError(ValueError):
+    """A cfg predicate that is not a name, `name = "text"`, `not(..)`, `all(..)` or `any(..)`."""
+
+
+def conj(values: list[bool | None]) -> bool | None:
+    """The three-valued conjunction: False when any is False, else None when any is None."""
+    return False if False in values else None if None in values else True
+
+
+def disj(values: list[bool | None]) -> bool | None:
+    """The three-valued disjunction: True when any is True, else None when any is None."""
+    return True if True in values else None if None in values else False
+
+
+def _value(tokens: tuple[Tok, ...], world: World) -> bool | None:
+    """The value of the cfg predicate in `tokens` in `world`: True or False, or None when a predicate this reader does not know (`coverage`, `unix`, `target_os = "x"`) or a feature set it was not given decides it."""
+    head, i = _path(tokens)
+    if len(head) != 1:
+        raise CfgError(f"cfg predicate does not start with a name: {' '.join(t.text for t in tokens)!r}")
+    name = head[0]
+    if i < len(tokens) and tokens[i].text == "(":
+        if tokens[-1].text != ")" or _group_end(tokens, i) != len(tokens):
+            raise CfgError(f"cfg predicate `{name}(..)` is followed by more tokens")
+        args = [_value(item, world) for item in _split(tokens[i + 1:-1])]
+        if name == "not" and len(args) == 1:
+            return None if args[0] is None else not args[0]
+        if name in ("all", "any"):
+            return (conj if name == "all" else disj)(args)
+        raise CfgError(f"cfg function `{name}` with {len(args)} argument(s) is not one a cfg takes")
+    if i == len(tokens):
+        return {"test": world.test, "true": True, "false": False}.get(name)
+    text = literal(tokens[i + 1]) if i + 2 == len(tokens) and tokens[i].text == "=" else None
+    if text is None:
+        raise CfgError(f"cfg predicate `{name}` is not `{name}` or `{name} = \"..\"`")
+    return None if name != "feature" or world.features is None else text in world.features
+
+
+def _group_end(tokens: tuple[Tok, ...], i: int) -> int:
+    """The index after the bracket group that opens at token `i`."""
+    depth = 0
+    for j in range(i, len(tokens)):
+        depth += (tokens[j].text in "([{") - (tokens[j].text in ")]}") if tokens[j].kind == "p" else 0
+        if depth == 0:
+            return j + 1
+    return len(tokens)
+
+
+def gate(body: tuple[Tok, ...], world: World) -> bool | None:
+    """Whether the attribute with this body keeps its item in `world`: False when it drops it (`cfg(..)` false, or a `test` attribute outside a test build), True when it keeps it, None when a predicate this reader does not know decides; a malformed cfg is a CfgError."""
+    head, i = _path(body)
+    args = body[i + 1:-1] if i < len(body) and body[i].text == "(" and body[-1].text == ")" else ()
+    if head == ("cfg",):
+        if not args:
+            raise CfgError("cfg attribute is not `cfg(..)`")
+        return _value(args, world)
+    if head == ("cfg_attr",):
+        items = _split(args)
+        if not items:
+            raise CfgError("cfg_attr attribute is not `cfg_attr(.., ..)`")
+        held, inner = _value(items[0], world), conj([gate(item, world) for item in items[1:]])
+        return True if held is False or inner is True else inner if held is True else None
+    return world.test if head and head[-1] == "test" else True
 
 
 def include_call(tokens: list[Tok], i: int) -> bool:

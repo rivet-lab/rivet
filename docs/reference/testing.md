@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`error < test_hook < seeded < test_num < test_budget < test_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < engine < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`error < test_hook < skip_log < seeded < test_num < test_budget < test_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < engine < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -262,6 +262,22 @@ delete its line: the stale-entry check makes both one change. A new module goes 
 `LAYERS` above everything it references. `LAYERS` may be reordered only when the
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
+
+### Module cycles
+
+Two top-level modules that reference each other form a cycle. The same scan finds them,
+and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles` (three strings a row):
+one row per pair (`a` sorts before `b`) with its kind and a dated reason. A `Code` pair
+has a reference in each direction from product code; a `TestOnly` pair needs a
+reference from `#[cfg(test)]` code to close it, and the verdict marks that reference
+`(test)`. The guard fails on a pair that is not pinned (naming one `file:line` per
+direction), on a pinned pair that is gone, and on a pair whose kind changed: a `Code`
+pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
+became `Code` is a new product cycle. The count of cyclic pairs is the measure
+ADR-0044 sizes its steps with. A macro defined in a `#[macro_use] mod` belongs to that module, like an
+`#[macro_export]` one; a `#[path]` on a `mod`, a `cfg`, `cfg_attr`, `macro_use` or `macro_export` inside `cfg_attr`, an inline `#[macro_use] mod`, an attribute inside a generic parameter list (read whole, over balanced `<>`, `()`, `[]` and `{}`) and any attribute not in the `KNOWN_ATTRIBUTES` list of `module_layer_guard.rs` are shapes the scan cannot place, so each is an error. A raw identifier (`r#let`) is a name, never a keyword, and an attribute name reads the same raw or plain; `spelling_every_name_raw_changes_no_verdict_on_the_tree` re-reads `src/` with every name written raw and requires the same verdict.
+
+Trust boundary. The guard reads Rust text with its own lexer and scanner, not the compiler, so it reads only the positions it can bound and refuses the rest. A `#![cfg(test)]` counts as the first thing in a file; a `#[cfg(test)]` counts directly before an item, statement, field or variant that follows `{`, `;`, `}` or the start of the tokens, and the decision is the token before the first attribute of the chain. Anywhere else (inside a macro call or a `macro_rules!` body, after `,`, `(` or `|` as on a field, variant, element or parameter that is not first, after an expression, an inner `#![cfg(test)]` that is not first) it is an error, as is an attribute that is a macro variable (`#[$m]`) and a `$` path segment after `crate::`, `super::` or `self::`. The guard never decides what a `|` means. Paths are followed through `use`, `use crate as x` and `extern crate self as x`, through any length of `use a as b` chain, and a name bound to two different modules in one file is an error. Every string value in an attribute other than `doc` is lexed as Rust and every path in it is read like a path in code (`default = "super::f"`, `with = "Option<crate::t::T>"`, `bound = "T: crate::t::Tr"`); a `doc` string is prose and names no path, but prose in another attribute string (`note = "see crate::a::b"`) reads as a path and can show an edge that is not there, which fails loud and is fixed by rewording. `include!` is an error, also through a `use` that names the std macro (`use std::include as inc;`): the guard does not follow it; a name `include` that is not called as a macro is no error. The guard is for honest code: it stops a path or a gate that an honest change leaves in a shape the scan misreads, and does not claim to stop code written to fool it (a path rebuilt in a macro that the scan cannot expand, a module placed by a build script, a string path that a derive macro builds from pieces).
 
 ## CDC gremlins (real faults)
 

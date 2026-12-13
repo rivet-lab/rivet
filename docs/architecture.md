@@ -268,6 +268,7 @@ src/
   test_num.rs             Test-only integer to float conversions
   test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
+  skip_log.rs             Test-only live-test skip recorder (see reference/testing.md)
 
   cli/                    Clap surface, validation, dispatch (split from a 1000-line main.rs)
     mod.rs                  Re-exports Cli + dispatch

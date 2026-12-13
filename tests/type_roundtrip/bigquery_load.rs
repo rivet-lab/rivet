@@ -39,39 +39,6 @@ struct BqConfig {
     location: String,
 }
 
-/// Read BigQuery configuration from env. Returns `None` if any required piece
-/// is missing — tests skip in that case rather than fail.
-/// The `RIVET-SKIP` marker, local to this suite (see tests/common/mod.rs for why
-/// one token: a lane cannot grep for four different spellings).
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 /// The warehouse the environment names when a credential and the `bq` CLI are at hand, else `None` after a skip naming what is missing.
 fn bq_config() -> Option<BqConfig> {
     // `bq --version` is the cheapest reachable probe.

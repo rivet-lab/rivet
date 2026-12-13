@@ -15,6 +15,8 @@ use oracledb::{Connection, Metadata, OracleNumber, OracleTimestamp, Row};
 use crate::config::TlsConfig;
 use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::catalog::Catalog;
+use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::sql::dialect::SqlEngine;
@@ -378,6 +380,11 @@ struct Projection {
 
 pub struct OracleSource {
     conn: Connection,
+}
+
+/// Whether a described column is a TIMESTAMP whose fraction is finer than a microsecond.
+fn is_finer_timestamp(native: &str, scale: i8) -> bool {
+    native.starts_with("timestamp") && arrow_convert::sub_microsecond(native, scale)
 }
 
 impl OracleSource {
@@ -776,6 +783,21 @@ fn sub_micro_cursor_refusal(
     })
 }
 
+/// The first `native` columns the server described, or the refusal when it described fewer.
+fn described_columns<M>(metas: &[M], native: usize) -> Result<&[M]> {
+    metas.get(..native).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ,
+            format!(
+                "oracle: describing the re-projected statement returned {} columns where the \
+                 original statement has {native}: a column left the table between the two. \
+                 This read wrote nothing.",
+                metas.len()
+            ),
+        )
+    })
+}
+
 /// The result columns the schema carries, and where each sits in a row.
 fn result_columns<M: Clone>(
     all: &[M],
@@ -791,16 +813,41 @@ fn result_columns<M: Clone>(
     (all.len() >= tail).then_some((row_index, metas))
 }
 
-impl Source for OracleSource {
-    fn source_type(&self) -> Option<crate::config::SourceType> {
-        Some(crate::config::SourceType::Oracle)
+impl Catalog for OracleSource {
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        let projection = self.projected(query)?;
+        let metas = self.describe(&projection.sql)?;
+        arrow_convert::oracle_type_mappings(
+            described_columns(&metas, projection.native.len())?,
+            &projection.native,
+            column_overrides,
+        )
     }
 
-    fn introspect_for_chunking(
-        &mut self,
-        qualified_table: &str,
-    ) -> Result<crate::source::TableIntrospection> {
-        introspect_oracle_on(self, qualified_table)
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+        let (owner, name) = crate::sql::oracle_catalog_preds(table);
+        let sql = format!(
+            "SELECT cc.column_name \
+             FROM all_constraints c JOIN all_cons_columns cc \
+               ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+             WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
+             ORDER BY cc.position"
+        );
+        Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_relation(self, table)
+            .map(|(_, _, r)| r)
+            .map(Some)
+    }
+
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        self.described_nullable(query, column)
     }
 
     fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
@@ -816,62 +863,19 @@ impl Source for OracleSource {
         Ok(self
             .describe(query)?
             .iter()
-            .filter(|m| {
-                let native = kind::native_label(m);
-                native.starts_with("timestamp")
-                    && arrow_convert::sub_microsecond(&native, m.scale())
-            })
+            .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
             .map(|m| m.name().to_string())
             .collect())
     }
 
-    fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
-        let result = self.export_within_budget(request, sink);
-        let reset = self.conn.set_call_timeout(None).ora();
-        result.and(reset)
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
+}
 
-    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-        self.scalar_read(sql)
-    }
-
-    fn query_scalar_within(
-        &mut self,
-        sql: &str,
-        statement_timeout_s: u64,
-    ) -> Result<Option<String>> {
-        if statement_timeout_s == 0 {
-            return self.scalar_read(sql);
-        }
-        let budget = std::time::Duration::from_secs(statement_timeout_s);
-        self.conn.set_call_timeout(Some(budget)).ora()?;
-        let started = std::time::Instant::now();
-        let read = self.scalar_read(sql).map_err(|e| {
-            if budget_spent(started.elapsed(), budget) {
-                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
-            } else {
-                e
-            }
-        });
-        let reset = self.conn.set_call_timeout(None).ora();
-        read.and_then(|v| reset.map(|()| v))
-    }
-
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        let projection = self.projected(query)?;
-        let metas = self.describe(&projection.sql)?;
-        arrow_convert::oracle_type_mappings(
-            &metas[..projection.native.len()],
-            &projection.native,
-            column_overrides,
-        )
-    }
-
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+impl OracleSource {
+    /// Whether `column` of `query` may hold NULL as the server describes the statement; `None` when it does not say.
+    fn described_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
         let projection = self.projected(query)?;
         let metas = self.describe(&projection.sql)?;
         let described = metas
@@ -925,6 +929,55 @@ impl Source for OracleSource {
             .and_then(|v| v.as_deref())
             .map(|v| v == "Y"))
     }
+}
+
+impl Source for OracleSource {
+    fn source_type(&self) -> Option<crate::config::SourceType> {
+        Some(crate::config::SourceType::Oracle)
+    }
+
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
+    }
+
+    fn introspect_for_chunking(
+        &mut self,
+        qualified_table: &str,
+    ) -> Result<crate::source::TableIntrospection> {
+        introspect_oracle_on(self, qualified_table)
+    }
+
+    fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()> {
+        let result = self.export_within_budget(request, sink);
+        let reset = self.conn.set_call_timeout(None).ora();
+        result.and(reset)
+    }
+
+    fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+        self.scalar_read(sql)
+    }
+
+    fn query_scalar_within(
+        &mut self,
+        sql: &str,
+        statement_timeout_s: u64,
+    ) -> Result<Option<String>> {
+        if statement_timeout_s == 0 {
+            return self.scalar_read(sql);
+        }
+        let budget = std::time::Duration::from_secs(statement_timeout_s);
+        self.conn.set_call_timeout(Some(budget)).ora()?;
+        let started = std::time::Instant::now();
+        let read = self.scalar_read(sql).map_err(|e| {
+            if budget_spent(started.elapsed(), budget) {
+                crate::source::StatementDurationTimeout::oracle(statement_timeout_s).into()
+            } else {
+                e
+            }
+        });
+        let reset = self.conn.set_call_timeout(None).ora();
+        read.and_then(|v| reset.map(|()| v))
+    }
 
     /// Source-harm counters over the run window (needs SELECT on V$SYSSTAT / V$SYSTEM_EVENT, e.g.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
@@ -957,25 +1010,6 @@ impl Source for OracleSource {
 
     fn refuse_unstreamable(&mut self, table: &str) -> Result<()> {
         cdc::refuse_unmineable_by(table, |sql| self.query_rows(sql))
-    }
-
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_relation(self, table).map(|(_, _, r)| Some(r))
-    }
-
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        let (owner, name) = crate::sql::oracle_catalog_preds(table);
-        let sql = format!(
-            "SELECT cc.column_name \
-             FROM all_constraints c JOIN all_cons_columns cc \
-               ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
-             WHERE c.constraint_type = 'P' AND c.table_name = {name} AND c.owner = {owner} \
-             ORDER BY cc.position"
-        );
-        Ok(crate::source::non_empty_keys(self.query_list(&sql)?))
     }
 }
 
@@ -1097,7 +1131,19 @@ fn introspect_oracle_on(
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekBind, SeekKey, seek_bind};
+    use super::{SeekBind, SeekKey, described_columns, seek_bind};
+
+    #[test]
+    fn a_describe_that_returns_fewer_columns_than_the_original_is_refused_by_code() {
+        assert_eq!(described_columns(&[1, 2, 3], 2).unwrap(), &[1, 2]);
+        assert_eq!(described_columns(&[1, 2], 2).unwrap(), &[1, 2]);
+        let e = described_columns(&[1], 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&e).map(|c| c.id),
+            Some(crate::error::codes::SOURCE_COLUMNS_CHANGED_UNDER_READ.id)
+        );
+        assert!(e.to_string().contains("returned 1 columns"));
+    }
 
     /// The timestamp a seek value binds as, or `None` when it binds as its text.
     fn stamp_of(value: &str, key: SeekKey) -> Option<(i16, u8, u8, u8, u8, u8, u32)> {
@@ -1486,6 +1532,15 @@ mod tests {
 mod error_code_tests {
     use super::*;
     use crate::config::{TlsConfig, TlsMode};
+
+    /// Only a TIMESTAMP past six fractional digits counts: an interval or a coarser timestamp does not.
+    #[test]
+    fn only_a_timestamp_past_six_fraction_digits_is_finer_than_a_microsecond() {
+        assert!(is_finer_timestamp("timestamp", 9));
+        assert!(!is_finer_timestamp("timestamp", 6));
+        assert!(!is_finer_timestamp("interval_ds", 9));
+        assert!(!is_finer_timestamp("number", 9));
+    }
 
     /// The object-column refusal names the column, the three `query:` forms that read it, and the documented SDO_UTIL functions.
     #[test]

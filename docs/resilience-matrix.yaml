@@ -30,7 +30,7 @@ scenarios:
     postgres: { guarantee: NoIncompleteFileAtTheDestination }
     mysql:    { guarantee: NoIncompleteFileAtTheDestination }
     mssql:    { guarantee: NoIncompleteFileAtTheDestination }
-    mongo:    { na: "2026-12-10: the keyset runner (page_size set) never reaches this phase; the live cell asserts the hook stays silent. Mongo's single runner is runners.mongo_single." }
+    mongo:    { guarantee: NoIncompleteFileAtTheDestination }
     oracle:   { guarantee: NoIncompleteFileAtTheDestination }
     runners:
       mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
