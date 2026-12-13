@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+pub mod leftover;
 pub use rivet::pipeline::UnitPhase;
 
 /// A delivery guarantee a boundary body holds; the ledgers cite these ids and an offline guard resolves them.
@@ -99,14 +100,8 @@ pub trait Stand {
     fn in_flight(&self) -> usize {
         1
     }
-    /// Manifest files a run that dies before its first write still leaves: a parallel chunked run writes its failed workers' record under a stamped name and as `manifest.json`.
-    fn failed_run_manifest_files(&self) -> usize {
-        0
-    }
-    /// Whether the next run removes the parts a dead run left outside every manifest (a `mode: full` single-stream run does; incremental, range and keyset runs keep them).
-    fn removes_dead_parts(&self) -> bool {
-        !self.tracks_cursor() && self.page_size().is_none()
-    }
+    /// Manifest files a run that dies before its first write still leaves.
+    fn failed_run_manifest_files(&self) -> usize;
     /// Seed `rows` rows with ids 1..=`rows` and build the rig that exports them.
     fn seed(&mut self, rows: i64);
     /// Rows the source holds now, counted at the source.
@@ -121,13 +116,6 @@ pub trait Stand {
     fn recover(&self);
     /// Parts one full export of `rows` rows writes.
     fn parts_for(&self, rows: i64) -> usize;
-    /// Rows the first `parts` parts of a `rows`-row export hold.
-    fn rows_in_first_parts(&self, parts: usize, rows: i64) -> i64 {
-        match self.page_size() {
-            Some(page) => rows.min(page.saturating_mul(signed(parts))),
-            None => rows,
-        }
-    }
     /// File-log rows the state holds for the export.
     fn manifest_rows(&self) -> i64;
     /// Statuses of the export's runs, oldest first.
@@ -243,10 +231,13 @@ fn after_source_read<S: Stand>(stand: &mut S) {
 
 /// The parts and rows the `found` parts a crash left beside the recovery: none where the run removes dead parts.
 fn orphans<S: Stand>(stand: &S, found: usize, rows: i64) -> (usize, i64) {
-    if stand.removes_dead_parts() {
+    if leftover::removes_dead_parts(stand.tracks_cursor(), stand.page_size()) {
         (0, 0)
     } else {
-        (found, stand.rows_in_first_parts(found, rows))
+        (
+            found,
+            leftover::rows_in_first_parts(stand.page_size(), found, rows),
+        )
     }
 }
 
@@ -324,7 +315,7 @@ fn after_manifest_update<S: Stand>(stand: &mut S) {
     assert_eq!(
         stand.manifest_rows(),
         signed(parts)
-            + if stand.removes_dead_parts() {
+            + if leftover::removes_dead_parts(stand.tracks_cursor(), stand.page_size()) {
                 0
             } else {
                 durable
