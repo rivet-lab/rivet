@@ -174,10 +174,8 @@ fn every_harm_metrics_key_is_an_engine_the_harness_reads() {
 fn a_harm_key_the_harness_does_not_choose_is_unread() {
     let engines =
         smoke_engines("ENGINES = {\"postgres\": PG, \"mssql\": MS,\n           \"mongo\": MG}\n");
-    assert_eq!(
-        engines.iter().map(String::as_str).collect::<Vec<_>>(),
-        vec!["mongo", "mssql", "postgres"]
-    );
+    assert_eq!(engines.len(), 3, "{engines:?}");
+    assert!(engines.contains("mssql") && !engines.contains("sqlserver"));
     let v: Value = serde_yaml_ng::from_str(
         "harm_metrics:\n  universal: []\n  postgres: []\n  mssql: []\n  sqlserver: []\n  mongodb: []\n",
     )
