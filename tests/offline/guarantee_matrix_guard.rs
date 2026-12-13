@@ -450,7 +450,8 @@ fn a_gate_cell_that_is_uncalled_or_misquoted_is_reported() {
 /// A contradiction that names nothing live is reported; one that resolves is not; a known-red reference resolves inside one whole key the ledger prints, never across keys or in a reason.
 #[test]
 fn a_dangling_contradiction_is_reported() {
-    let ledger = "perf[oracle/cdc]: oracle_logical_reads >\nlive_x::open_defect_a_thing_postgres — boom";
+    let ledger =
+        "perf[oracle/cdc]: oracle_logical_reads >\nlive_x::open_defect_a_thing_postgres — boom";
     let live = row(
         "id: x\ncontradicted_by:\n  known_red: [\"live_x::open_defect_a_thing\"]\n  doc: [\"Cargo.toml#name = \\\"rivet-cli\\\"\"]\n",
     );
@@ -459,15 +460,19 @@ fn a_dangling_contradiction_is_reported() {
         "id: x\ncontradicted_by:\n  known_red: [\"live_x::open_defect_fixed_long_ago\"]\n  matrix_gap: [\"Cargo.toml#a sentence that is not there\"]\n",
     );
     assert_eq!(contradiction_problems(&gone, ledger).len(), 2);
-    let whole = row("id: x\ncontradicted_by:\n  known_red: [\"perf[oracle/cdc]: oracle_logical_reads >\"]\n");
+    let whole = row(
+        "id: x\ncontradicted_by:\n  known_red: [\"perf[oracle/cdc]: oracle_logical_reads >\"]\n",
+    );
     assert_eq!(contradiction_problems(&whole, ledger), Vec::<String>::new());
     let across = row("id: x\ncontradicted_by:\n  known_red: [\"logical_reads >\\nlive_x\"]\n");
     assert_eq!(contradiction_problems(&across, ledger).len(), 1);
     let real = known_red_keys();
     assert!(
-        real.lines().any(|k| k == "perf[oracle/cdc]: oracle_logical_reads >"),
+        real.lines()
+            .any(|k| k == "perf[oracle/cdc]: oracle_logical_reads >"),
         "the ledger prints its keys whole, as the stage prints them:\n{real}"
     );
-    let reason_only = row("id: x\ncontradicted_by:\n  known_red: [\"accepted by the owner for 0.34.0\"]\n");
+    let reason_only =
+        row("id: x\ncontradicted_by:\n  known_red: [\"accepted by the owner for 0.34.0\"]\n");
     assert_eq!(contradiction_problems(&reason_only, &real).len(), 1);
 }

@@ -203,4 +203,3 @@ fn the_entry_parser_reads_every_shape() {
     assert_eq!(rows, ["UPGRADE", "AB_DIFF"]);
     assert_eq!(nightly, ["m_x"]);
 }
-
