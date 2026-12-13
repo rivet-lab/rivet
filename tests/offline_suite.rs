@@ -95,6 +95,8 @@ mod format_fuzz;
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
+#[path = "offline/harness_census_ratchet.rs"]
+mod harness_census_ratchet;
 #[path = "offline/harness_env_hygiene_guard.rs"]
 mod harness_env_hygiene_guard;
 #[path = "offline/harness_metrics_guard.rs"]
