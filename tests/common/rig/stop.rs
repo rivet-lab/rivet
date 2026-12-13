@@ -232,19 +232,22 @@ mod tests {
     #[test]
     fn a_stop_is_the_signal_itself_or_an_exit_of_the_class_table_and_never_a_success() {
         assert_eq!(
-            not_a_stop(&left(None, Some(libc::SIGKILL)), Stop::Kill),
+            not_a_stop(&left(None, Some(Signal::KILL.as_raw())), Stop::Kill),
             None
         );
         assert_eq!(not_a_stop(&left(Some(1), None), Stop::Term), None);
         assert_eq!(
-            not_a_stop(&left(Some(128 + libc::SIGINT), None), Stop::Int),
+            not_a_stop(&left(Some(128 + Signal::INT.as_raw()), None), Stop::Int),
             None
         );
         assert_eq!(
             not_a_stop(&left(Some(0), None), Stop::Term).as_deref(),
             Some("exited 0: a stopped run reported success")
         );
-        for other in [left(Some(101), None), left(None, Some(libc::SIGSEGV))] {
+        for other in [
+            left(Some(101), None),
+            left(None, Some(Signal::SEGV.as_raw())),
+        ] {
             let why = not_a_stop(&other, Stop::Term).expect("outside the table");
             assert!(
                 why.starts_with("ended outside the exit-class table"),
@@ -253,7 +256,7 @@ mod tests {
         }
         let marked = Left {
             success: true,
-            ..left(None, Some(libc::SIGTERM))
+            ..left(None, Some(Signal::TERM.as_raw()))
         };
         assert_eq!(
             not_a_stop(&marked, Stop::Term).as_deref(),
@@ -263,8 +266,8 @@ mod tests {
 
     #[test]
     fn a_graceful_stop_is_worse_when_it_leaves_more_or_the_next_run_no_longer_delivers() {
-        let killed = stopped(left(None, Some(libc::SIGKILL)), Survived::Delivered);
-        let same = stopped(left(None, Some(libc::SIGTERM)), Survived::Delivered);
+        let killed = stopped(left(None, Some(Signal::KILL.as_raw())), Survived::Delivered);
+        let same = stopped(left(None, Some(Signal::TERM.as_raw())), Survived::Delivered);
         assert_eq!(graceful_is_worse(&same, &killed), None);
         let cleaner = Left {
             staged: 0,
@@ -275,7 +278,7 @@ mod tests {
             graceful_is_worse(&stopped(cleaner, Survived::Delivered), &killed),
             None
         );
-        let term = || left(None, Some(libc::SIGTERM));
+        let term = || left(None, Some(Signal::TERM.as_raw()));
         let more = [
             (
                 Left {
@@ -306,7 +309,7 @@ mod tests {
             );
         }
         let refused = stopped(
-            left(None, Some(libc::SIGTERM)),
+            left(None, Some(Signal::TERM.as_raw())),
             Survived::Refused("Error: [RIVET_X] no".to_string()),
         );
         assert_eq!(

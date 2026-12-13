@@ -21,7 +21,7 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     (
         "host_env",
-        "the one place product code reads process env, overlaid by unit tests",
+        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
     ),
     (
         "test_arrow",

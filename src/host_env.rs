@@ -1,4 +1,4 @@
-//! The one place product code reads the process environment; unit tests overlay values here instead of mutating it.
+//! The seam every new product env read goes through; unit tests overlay values here instead of mutating the process environment.
 
 use std::env::VarError;
 

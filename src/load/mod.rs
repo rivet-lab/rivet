@@ -630,7 +630,7 @@ fn ask_warehouse(
             ..
         } => {
             let login = snowflake_login(
-                &|var| std::env::var(var).ok(),
+                &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
                 private_key_path,
@@ -1378,7 +1378,7 @@ pub fn build_loader(
             storage_integration,
         } => {
             let mut l = snowflake_login(
-                &|var| std::env::var(var).ok(),
+                &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
                 private_key_path,

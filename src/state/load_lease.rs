@@ -28,12 +28,17 @@ impl LoadLease<'_> {
 }
 
 impl Drop for LoadLease<'_> {
-    #[allow(unsafe_code)]
     fn drop(&mut self) {
         for file in [&self._file, &self._legacy].into_iter().flatten() {
             use std::os::unix::io::AsRawFd;
+            #[expect(
+                unsafe_code,
+                reason = "the lease is released by an explicit flock unlock"
+            )]
             // SAFETY: `file` owns the open descriptor for the whole call.
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+            unsafe {
+                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
+            };
         }
         if let Some((keeper, id)) = self.kept.take() {
             keeper.shared.rows().remove(&id);
@@ -303,9 +308,9 @@ fn holder_text(holder: &str) -> String {
 }
 
 /// This host's name, the part of a holder id that says where its pid lives.
-#[allow(unsafe_code)]
 pub(super) fn host_name() -> String {
     let mut buf = [0u8; 256];
+    #[expect(unsafe_code, reason = "gethostname has no safe spelling in std")]
     // SAFETY: `buf` is writable for the `buf.len()` bytes passed.
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -317,7 +322,6 @@ pub(super) fn host_name() -> String {
 }
 
 /// Whether `holder` (`host:pid:nonce`) names a process on THIS host that no longer exists.
-#[allow(unsafe_code)]
 fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     let mut parts = holder.splitn(3, ':');
     let (Some(h), Some(pid)) = (
@@ -326,11 +330,13 @@ fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     ) else {
         return false;
     };
-    seeded!("foreign-lease-taken-before-expiry", true, h == host)
-        && pid > 0
-        // SAFETY: signal 0 only probes the pid and takes no pointer.
-        && unsafe { libc::kill(pid, 0) } != 0
-        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    if !(seeded!("foreign-lease-taken-before-expiry", true, h == host) && pid > 0) {
+        return false;
+    }
+    #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
+    // SAFETY: signal 0 only probes the pid and takes no pointer.
+    let probe_failed = unsafe { libc::kill(pid, 0) } != 0;
+    probe_failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// The longest readable part of a lease file name; the hash after it keeps the name one per key.
@@ -363,7 +369,6 @@ fn lease_path(db: &std::path::Path, key: &str) -> std::path::PathBuf {
 }
 
 /// `path` opened and locked `how` (`LOCK_EX` / `LOCK_SH`) without waiting.
-#[allow(unsafe_code)]
 fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::File>> {
     use std::os::unix::io::AsRawFd;
     let file = if seeded!("unwritable-state-run-exports", true, false) {
@@ -371,8 +376,10 @@ fn flocked(path: &std::path::Path, how: libc::c_int) -> Result<Option<std::fs::F
     } else {
         std::fs::File::create(path)?
     };
+    #[expect(unsafe_code, reason = "the lease is a non-blocking flock on its file")]
     // SAFETY: `file` owns the open descriptor for the whole call.
-    if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
+    let locked = unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0;
+    if locked {
         return Ok(Some(file));
     }
     let err = std::io::Error::last_os_error();
@@ -397,7 +404,6 @@ fn legacy_lease_path(db: &std::path::Path, key: &str) -> Option<std::path::PathB
 }
 
 /// The first lease file beside the SQLite state `db`, by name, that another open file holds, as `(file name, holder)`.
-#[allow(unsafe_code)]
 pub(super) fn sqlite_lease_held(db: &std::path::Path) -> std::io::Result<Option<(String, String)>> {
     use std::os::unix::io::AsRawFd;
     let Some(name) = db.file_name() else {
@@ -416,10 +422,21 @@ pub(super) fn sqlite_lease_held(db: &std::path::Path) -> std::io::Result<Option<
     leases.sort();
     for lease in leases {
         let file = std::fs::File::open(dir.join(&lease))?;
+        #[expect(
+            unsafe_code,
+            reason = "the lease probe is a non-blocking flock on its file"
+        )]
         // SAFETY: `file` owns the open descriptor for the whole call.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if free {
+            #[expect(
+                unsafe_code,
+                reason = "the probe's lock is released by an explicit flock unlock"
+            )]
             // SAFETY: `file` owns the open descriptor for the whole call.
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+            unsafe {
+                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
+            };
             continue;
         }
         let err = std::io::Error::last_os_error();
@@ -562,7 +579,6 @@ impl StateStore {
     }
 
     /// Try to take the load lease for `key` (the target table); `None` when another process holds it.
-    #[allow(unsafe_code)]
     pub fn try_load_lease(&self, key: &str) -> Result<Option<LoadLease<'_>>> {
         match &self.state_ref {
             StateRef::Postgres(url) => {
@@ -639,8 +655,14 @@ impl StateStore {
                     Some(old) => match flocked(&old, libc::LOCK_SH)? {
                         Some(f) => Some(f),
                         None => {
+                            #[expect(
+                                unsafe_code,
+                                reason = "the lease is released by an explicit flock unlock"
+                            )]
                             // SAFETY: `file` owns the open descriptor for the whole call.
-                            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                            unsafe {
+                                libc::flock(file.as_raw_fd(), libc::LOCK_UN)
+                            };
                             return Ok(None);
                         }
                     },
@@ -888,11 +910,11 @@ mod tests {
         );
     }
 
-    /// A released lease is free at once even while another process still holds a copy of its descriptor (a sibling thread spawning a process between fork and exec).
+    /// A released lease is free at once even while another process holds a copy of its descriptor.
     #[test]
-    fn a_released_lease_is_free_while_a_forked_child_still_holds_its_descriptor() {
+    fn a_released_lease_is_free_while_a_child_still_holds_a_copy_of_its_descriptor() {
         let a = StateStore::open_in_memory().unwrap();
-        let key = format!("p.d.forked_{}", std::process::id());
+        let key = format!("p.d.copied_{}", std::process::id());
         let held = a.try_load_lease(&key).unwrap().expect("first holder");
         let copy = held
             ._file

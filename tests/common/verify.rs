@@ -1728,8 +1728,9 @@ pub(crate) fn oracle_python() -> &'static str {
 
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+    use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
-    matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS))
+    matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
 }
 
 /// `(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).

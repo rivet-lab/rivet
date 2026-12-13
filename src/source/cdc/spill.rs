@@ -72,13 +72,16 @@ pub(crate) fn sweep_dead_spills(dir: &std::path::Path, is_alive: impl Fn(u32) ->
 }
 
 /// Is this spill file still OWNED — i.e.
-#[allow(unsafe_code)]
 fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u32) -> bool {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd as _;
         match std::fs::OpenOptions::new().read(true).open(path) {
             Ok(f) => {
+                #[expect(
+                    unsafe_code,
+                    reason = "the spill's liveness signal is a non-blocking flock probe"
+                )]
                 // SAFETY: `f` owns the open descriptor for the whole call.
                 let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 rc != 0
@@ -96,10 +99,10 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 }
 
 /// Whether a local process is running.
-#[allow(unsafe_code)]
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
+        #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
         // SAFETY: signal 0 only probes the pid and takes no pointer.
         let rc = unsafe {
             #[expect(clippy::as_conversions)]
@@ -138,7 +141,6 @@ fn flush_refusal(err: std::io::Error) -> anyhow::Error {
 
 impl SpillFile {
     /// Create one in `dir`, named for the caller so a leaked file says who left it.
-    #[allow(unsafe_code)]
     pub(crate) fn create(dir: &std::path::Path, label: &str) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         {
@@ -165,6 +167,10 @@ impl SpillFile {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
+            #[expect(
+                unsafe_code,
+                reason = "the spill's liveness signal is a non-blocking flock"
+            )]
             // SAFETY: `file` owns the open descriptor for the whole call.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {

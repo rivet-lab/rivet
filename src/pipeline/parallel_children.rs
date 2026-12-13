@@ -484,15 +484,24 @@ mod child_reaper {
         }
     }
 
-    #[allow(unsafe_code)]
     extern "C" fn handle(sig: libc::c_int) {
         for slot in &SLOTS {
             let pid = slot.load(Ordering::Acquire);
             if pid != 0 {
+                #[expect(
+                    unsafe_code,
+                    reason = "a signal handler may only call async-signal-safe libc"
+                )]
                 // SAFETY: `kill` is async-signal-safe and takes a plain PID, no pointer.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM)
+                };
             }
         }
+        #[expect(
+            unsafe_code,
+            reason = "a signal handler may only call async-signal-safe libc"
+        )]
         // SAFETY: `signal` and `raise` are async-signal-safe and take no pointer.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
@@ -501,12 +510,12 @@ mod child_reaper {
     }
 
     /// Install the SIGTERM/SIGINT handler exactly once for the parent process.
-    #[allow(unsafe_code)]
     pub(super) fn install_once() {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
         }
         #[expect(clippy::as_conversions)]
+        #[expect(unsafe_code, reason = "sigaction has no safe spelling")]
         // SAFETY: `sigaction` is given a zeroed, fully initialised struct and `handle` is async-signal-safe.
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();

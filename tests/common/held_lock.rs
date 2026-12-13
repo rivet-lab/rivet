@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 
-/// An exclusive `flock(2)` on a file, unlocked before the close because a child forked while it was held keeps a copy of the descriptor.
+/// An exclusive `flock(2)` on a file, unlocked explicitly on drop.
 pub struct HeldLock {
     file: File,
 }
@@ -23,7 +23,6 @@ impl HeldLock {
     }
 
     /// A second descriptor on the held file, as a process spawned while the lock is held would carry.
-    #[allow(dead_code)]
     pub fn descriptor_copy(&self) -> std::io::Result<File> {
         self.file.try_clone()
     }

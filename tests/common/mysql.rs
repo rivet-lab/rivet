@@ -112,14 +112,7 @@ impl Drop for MysqlCdcTable {
     }
 }
 
-/// RAII cross-process lock serializing tests that either FLIP server-wide
-/// MySQL tmp-table globals (`internal_tmp_mem_storage_engine`,
-/// `tmp_table_size`) or measure WALL-CLOCK ratios against the shared MySQL
-/// server. Cargo runs integration binaries in parallel, so a flipped global
-/// can slow an unrelated test's queries into flakiness, and a heavy sibling
-/// can skew an A/B timing bound (bughunt 2026-08-13). Same advisory
-/// `flock(2)` shape as `toxiproxy_guard` — the kernel releases it on drop,
-/// panic included.
+/// The cross-process lock for tests that flip MySQL server globals or time against the shared server.
 pub fn mysql_globals_guard() -> super::held_lock::HeldLock {
     super::held_lock::HeldLock::take("rivet_qa_mysql_globals.lock")
 }
