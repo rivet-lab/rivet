@@ -20,8 +20,8 @@ const LAYERS: &[(&str, &str)] = &[
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
     (
-        "test_env",
-        "the one place unit tests set or clear process env",
+        "host_env",
+        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
     ),
     (
         "test_arrow",
@@ -82,7 +82,7 @@ const LAYERS: &[(&str, &str)] = &[
 /// Upward references measured 2026-10-10 on main 3994d3ca, as `from -> to::item`. Shrink-only.
 const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
-    // 2026-12-12: error calls the `#[macro_use]` seeded macros; closes when error and seeded move to one crate (ADR-0044 step 1)
+    // 2026-12-12: error calls the `#[macro_use]` seeded macros and seeded.rs uses error (seeded.rs:39-40, :73); both move to rivet-core at step 1; closes when both seeded.rs uses are cut (ADR-0044)
     "error -> seeded::seeded",
     "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
@@ -115,12 +115,6 @@ struct PinnedCycle {
 const CYCLES: &[PinnedCycle] = &[
     // ratchet-pin: module-cycles (review 2027-02-01) strings
     PinnedCycle {
-        a: "cli",
-        b: "redact",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: redact -> cli in src/redact.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
         a: "config",
         b: "load",
         kind: CycleKind::TestOnly,
@@ -140,21 +134,9 @@ const CYCLES: &[PinnedCycle] = &[
     },
     PinnedCycle {
         a: "connect",
-        b: "error",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: error -> connect in src/error/retry.rs; closed by ADR-0044 step 1",
-    },
-    PinnedCycle {
-        a: "connect",
         b: "pipeline",
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: both edges in src/connect/mod.rs and src/pipeline/job.rs; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
-        a: "destination",
-        b: "gcp_auth",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: gcp_auth -> destination in src/gcp_auth.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "destination",
@@ -182,21 +164,9 @@ const CYCLES: &[PinnedCycle] = &[
     },
     PinnedCycle {
         a: "error",
-        b: "quality",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: error -> quality in src/error/retry.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
-        a: "error",
         b: "seeded",
         kind: CycleKind::Code,
-        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses crate::error; closed when the two move to one crate (ADR-0044 step 1)",
-    },
-    PinnedCycle {
-        a: "error",
-        b: "source",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: error -> source in src/error/retry.rs; closed by ADR-0044 step 1",
+        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
     },
     PinnedCycle {
         a: "gcp_auth",
@@ -239,12 +209,6 @@ const CYCLES: &[PinnedCycle] = &[
         b: "preflight",
         kind: CycleKind::Code,
         reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
-    },
-    PinnedCycle {
-        a: "pipeline",
-        b: "redact",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: redact -> pipeline in src/redact.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "pipeline",

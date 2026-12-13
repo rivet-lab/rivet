@@ -1728,8 +1728,9 @@ pub(crate) fn oracle_python() -> &'static str {
 
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+    use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
-    matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS))
+    matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
 }
 
 /// `(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -1789,7 +1790,6 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    let group = i32::try_from(child.id()).unwrap();
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1798,11 +1798,9 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            // SAFETY: group is the process group of the oracle child spawned above.
-            unsafe { libc::kill(-group, libc::SIGABRT) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::ABORT);
             std::thread::sleep(std::time::Duration::from_secs(2));
-            // SAFETY: group is the process group of the oracle child spawned above.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::KILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };

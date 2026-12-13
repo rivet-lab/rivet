@@ -630,7 +630,7 @@ fn ask_warehouse(
             ..
         } => {
             let login = snowflake_login(
-                &|var| std::env::var(var).ok(),
+                &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
                 private_key_path,
@@ -1378,7 +1378,7 @@ pub fn build_loader(
             storage_integration,
         } => {
             let mut l = snowflake_login(
-                &|var| std::env::var(var).ok(),
+                &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
                 private_key_path,
@@ -3940,7 +3940,7 @@ pub(crate) mod tests {
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (Result<()>, Vec<String>) {
         use bq_rest::stand::Stand;
-        crate::test_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
+        crate::host_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
         let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \

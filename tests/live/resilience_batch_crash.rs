@@ -1,12 +1,12 @@
 //! Batch crash-point cells: one body per `UnitPhase` (crate `rivet-scenarios`), one `#[test]` per runner, unfolded from `UnitPhase::ALL` by `for_each_unit_phase!`.
 //!
-//! Module path `resilience_batch_crash::<hook>::<runner>`; the runner axis is `runner_cells!`, one entry per `SourceType` (matched exhaustively) with the runners it drives, every `BatchRunner` of the product among them.
+//! Module path `resilience_batch_crash::<hook>::<runner>`; the runner axis is `cells!`, one entry per `SourceType` (matched exhaustively) with the runners it drives, every `BatchRunner` of the product among them.
 
 use crate::common::*;
 use mysql::prelude::Queryable;
 use rivet::config::SourceType;
-use rivet::for_each_unit_phase;
 use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{Destination, Row, Stand, UnitPhase, grade, guarantees};
 use std::marker::PhantomData;
 
@@ -628,22 +628,6 @@ fn ledger_na(runner: &str, phase: UnitPhase) -> Option<String> {
     cell["na"].as_str().map(str::to_string)
 }
 
-/// Whether two strings are byte-equal, usable in a const assertion.
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
 /// One runner's live cell: its seeded table, the rig that exports it and the export's name.
 struct LiveStand<E: BatchEngine> {
     table: Option<SeededTable>,
@@ -707,19 +691,11 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
         }
     }
 
-    /// The parallel runner reports its failed workers in a failed-run manifest, stamped and as `manifest.json`.
+    /// The failed-run manifest files of the runner under test.
     fn failed_run_manifest_files(&self) -> usize {
-        match E::KIND {
-            BatchRunner::Single | BatchRunner::ChunkedSequential => 0,
-            BatchRunner::ChunkedParallel => 2,
-            BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetSequential
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => {
-                unreachable!("a runner without crash cells: its recovery cells grade it")
-            }
-        }
+        leftover::failed_run_manifest_files(E::KIND).unwrap_or_else(|| {
+            unreachable!("a runner without crash cells: its recovery cells grade it")
+        })
     }
 
     /// Seed the table and build the rig.
@@ -846,95 +822,8 @@ fn cell<E: BatchEngine>(phase: UnitPhase, kind: SourceType) {
     }
 }
 
-/// The phase callback of `for_each_unit_phase!`: one module per phase, with a `#[test]` per runner of `runner_cells!` and the phase's `cells()`.
-macro_rules! phase_cells {
-    ([$runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
-        $(
-            pub mod $hook {
-                use super::*;
-                phase_cells!(@runners $variant, $runners);
-            }
-        )+
-
-        /// Every `(phase, runner)` cell the unfolding generated.
-        fn all_cells() -> Vec<(UnitPhase, &'static str)> {
-            let mut out = Vec::new();
-            $( out.extend($hook::cells().into_iter().map(|r| (UnitPhase::$variant, r))); )+
-            out
-        }
-    };
-    (@runners $variant:ident, {$($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+}) => {
-        /// The runners of this phase's built cells.
-        pub fn cells() -> Vec<&'static str> {
-            let mut out = Vec::new();
-            $(
-                $(#[cfg($($gate)*)])?
-                out.extend([$(stringify!($test)),+]);
-            )+
-            out
-        }
-
-        $(
-            $(#[cfg($($gate)*)])?
-            phase_cells!(@tests $variant, $kind, $why [$($test: $adapter),+]);
-        )+
-    };
-    (@tests $variant:ident, $kind:ident, $why:literal [$($test:ident: $adapter:ident),+]) => {
-        $(
-            const _: () = assert!(
-                same(stringify!($test), <$adapter as BatchEngine>::RUNNER),
-                "a cell's test name is its runner's ledger key"
-            );
-
-            #[test]
-            #[ignore = $why]
-            fn $test() {
-                cell::<$adapter>(UnitPhase::$variant, SourceType::$kind)
-            }
-        )+
-    };
-}
-
-/// The runner axis: every `SourceType` once, with the runners it drives; the exhaustive matches refuse a new engine that has no entry.
-macro_rules! runner_cells {
-    ($($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+) => {
-        /// The engines of the runner axis.
-        const KINDS: &[SourceType] = &[$(SourceType::$kind),+];
-
-        /// The runners that drive `kind`.
-        fn runners_of(kind: SourceType) -> &'static [&'static str] {
-            match kind {
-                $(SourceType::$kind => &[$(stringify!($test)),+],)+
-            }
-        }
-
-        /// The product runners the engine's adapters drive.
-        fn kinds_of(kind: SourceType) -> Vec<BatchRunner> {
-            match kind {
-                $(SourceType::$kind => {
-                    #[allow(unused_mut)]
-                    let mut out = Vec::new();
-                    $(#[cfg($($gate)*)])?
-                    out.extend([$(<$adapter as BatchEngine>::KIND),+]);
-                    out
-                })+
-            }
-        }
-
-        /// Whether this build compiles the engine's runners.
-        fn is_built(kind: SourceType) -> bool {
-            match kind {
-                $(SourceType::$kind => $(cfg!($($gate)*) &&)? true,)+
-            }
-        }
-
-        for_each_unit_phase!(phase_cells, {
-            $($(#[cfg($($gate)*)])? $kind => $why [$($test: $adapter),+];)+
-        });
-    };
-}
-
-runner_cells! {
+cells! {
+    body: cell, engine: BatchEngine;
     Postgres => "live: requires docker compose stand" [postgres: Postgres, postgres_chunked_sequential: PostgresChunkedSequential, postgres_chunked_parallel: PostgresChunkedParallel];
     Mysql => "live: requires docker compose stand" [mysql: Mysql, mysql_chunked_sequential: MysqlChunkedSequential, mysql_chunked_parallel: MysqlChunkedParallel];
     Mssql => "live: requires docker compose stand" [mssql: Mssql, mssql_chunked_sequential: MssqlChunkedSequential, mssql_chunked_parallel: MssqlChunkedParallel];
@@ -979,7 +868,7 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
     expected.sort_unstable();
     assert_eq!(
         sorted, expected,
-        "the runner axis is exactly these runners; a runner dropped from or added to runner_cells! is a decision"
+        "the runner axis is exactly these runners; a runner dropped from or added to cells! is a decision"
     );
     for kind in KINDS.iter().filter(|k| is_built(**k)) {
         for runner in BatchRunner::ALL.iter().filter(|r| r.has_crash_cells()) {

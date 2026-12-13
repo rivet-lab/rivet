@@ -1005,14 +1005,12 @@ pub(crate) const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: S
 pub(crate) const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
-#[cfg(feature = "oracle")]
-pub(crate) use crate::config::ORACLE_CONTINUOUS_REFUSAL;
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
 pub(crate) fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let raw = std::env::var("RIVET_CDC_SPILL_DIR").ok()?;
+    let raw = crate::host_env::var("RIVET_CDC_SPILL_DIR").ok()?;
     let named = raw.trim();
     if named.is_empty() {
         return None;
@@ -1056,6 +1054,14 @@ pub(crate) fn create_change_stream(
     let tls = cfg.tls.as_ref();
     if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
+    }
+    if !cfg.drain.is_bounded()
+        && let Some(refusal) = cfg
+            .engine
+            .engine()
+            .refusal(crate::config::capability::Capability::ContinuousCdc)
+    {
+        return Err(refusal.raise());
     }
     match &cfg.engine {
         CdcEngineOpts::Mysql {
@@ -1145,12 +1151,6 @@ pub(crate) fn create_change_stream(
             configured_tables,
             resolved_grants,
         } => {
-            if !cfg.drain.is_bounded() {
-                crate::rivet_bail!(
-                    crate::error::codes::CONFIG_CDC_CONTINUOUS_UNSUPPORTED,
-                    "{ORACLE_CONTINUOUS_REFUSAL}"
-                );
-            }
             if let Some(p) = cfg.checkpoint.as_deref() {
                 Position::load(p)?;
             }
@@ -3454,20 +3454,20 @@ mod tests {
 
     impl EnvGuard {
         fn unset(key: &'static str) -> Self {
-            let prior = std::env::var(key).ok();
-            crate::test_env::remove(key);
+            let prior = crate::host_env::var(key).ok();
+            crate::host_env::remove(key);
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            crate::test_env::set(self.key, v);
+            crate::host_env::set(self.key, v);
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
-                Some(v) => crate::test_env::set(self.key, v),
-                None => crate::test_env::remove(self.key),
+                Some(v) => crate::host_env::set(self.key, v),
+                None => crate::host_env::remove(self.key),
             }
         }
     }

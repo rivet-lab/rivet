@@ -2,6 +2,8 @@
 
 - **Status:** Proposed. Nothing in this ADR is implemented at its date; the steps in *Migration order* are the target state.
 - Amended 2026-12-10 (owner)
+- Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
+- Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
   - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
@@ -72,6 +74,35 @@ Amendment 2026-12-10 (step 2 follow-up): `CdcEngine` and `types::override_table:
 
 Each capability (for example CDC, chunked mode, grants, replication slots, a trait method the engine refuses) is answered by a `match` over `SourceType` with no `_` arm, returning `Supported` or `Refused(code, remedy)`. Check and run read the same answer. A new engine fails to compile until every capability is answered for it.
 
+Amendment 2026-12-12 (step 7, first slice): the seam is `src/config/capability.rs`. `Capability` names what an engine can be asked (each `ExportMode`, the range split, a CDC load into a warehouse, a continuous CDC stream, a CDC export or baseline without `cdc.checkpoint:`, `cdc.publication`, several `tables:` in one CDC export). `SourceType::answer` is one total `match` per capability and returns `Answer::Supported` or `Answer::Refused(Refusal { code, why })`; the config check, `init --mode`, the chunked planner, the batch runner's `runs_on`, the range split, the CDC source and the load all read it. `SourceType::supports_mode`, `mode_refusal`, `cdc_refusal_into`, `source_type_supports_split` and the two Oracle refusal constants are deleted. The module is listed with the dialect module as an engine-interface home in `tests/offline/engine_interface_ratchets.rs`, so its matches are the interface and not ledgered sites. `Capability::STANDALONE` is read from the `capabilities!` declaration of the enum, `ExportMode::ALL` and `SourceType::ALL` from `engine::enum_with_all!` declarations, so a variant cannot be left out of a list: an added capability with no config probe fails the generated test's cell count. No caller raises a capability its engine supports: the one conversion that has a per-engine layout (`load::cdc::SourceEngine`) asks the `CdcLoad` answer first and a test pins that its layout and the answer name the same engines. The config check test generates the engine x capability matrix from `SourceType::ALL` and `Capability::every`.
+
+Left for the next slices, each a per-engine decision still taken outside the seam (file:line at this commit):
+
+- Source-trait methods an engine refuses by default body: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable` (`tests/offline/ledgers/source-trait-defaults.txt`).
+- Mongo-only config rules, each a refusal with `CONFIG_SOURCE_MODE_UNSUPPORTED` taken behind `is_sql()`: `partition_by` (`src/config/mod.rs:678`), `resume` with `parallel` (`src/config/mod.rs:688`), `resume` without `page_size` (`src/config/mod.rs:708`), the `page_size` knob (`src/config/mod.rs:704`).
+- `is_sql()` as a stand-in for a capability: `src/config/mod.rs:675` and `:700`, `src/config/cdc.rs:813` (backfill pairing of a collection name) and `:830`.
+- Engine tests outside `validate_source_modes`: `src/config/cdc.rs:673` (overlapping `tables:` names, a Mongo name is literal), `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).
+- Planner and runner choices keyed on Mongo: `src/plan/build.rs:393` (`continued_key`), `:417` (`full_strategy` keyset paging), `:430` (parallel needs `page_size`), `src/pipeline/single.rs:199` (Mongo keyset fans out by `_id` range), `src/plan/cursor_admission.rs:98` (text-declared temporal cursor probe is a Postgres fact) and `:127` (no cursor probe on Mongo).
+- Implicit auto keyset key: `src/plan/build.rs` `implicit_key` (MySQL, ADR-0020).
+- Engine-keyed CDC and load steps: `src/pipeline/cdc_job.rs:271` (Postgres keeps its anchor in the slot, not a file) and `:297` (mixed `_id` types), `src/load/orchestrate.rs:550` (the same `_id` check before a load append), `src/preflight/doctor.rs:459` (SQL Server `VIEW SERVER STATE` note) and `:483` (Oracle harm views note).
+- Target-side refusals, keyed on the warehouse and not the source: the field-per-target table `src/config/load.rs:165-216`, `LOAD_COLUMN_TYPE_UNSUPPORTED` (`src/load/mod.rs:899`), `LOAD_DESTINATION_TYPE_UNSUPPORTED` (`src/load/plan.rs:557`), `LOAD_EMPTY_RUN_UNSUPPORTED` (`src/load/snowflake.rs:225`).
+- The PostgreSQL slot and MySQL `server_id` conflict checks (resource values, not refusals) and grants `columns_from` dispatch.
+- The hand `na:` capability cells of the docs matrices.
+
+Sweep of every `SourceType::` match outside `src/config/capability.rs` (1056 occurrences, 117 functions outside test modules; file:line at this commit), grouped by the seam each belongs to. "Capability" means the engine fork answers a question `SourceType::answer` can be asked; "type seam" means the answer depends on a column's native type and belongs to `src/types` (ADR-0038); "adapter" means the engine name selects which engine adapter runs, which is dispatch and not a decision; "not yet placed" means a per-engine decision with no seam yet.
+
+- Keyset key admission, type seam (`src/source/keyset_key.rs`): `keyset_key_refusal` (`src/source/keyset_key.rs:30`) is the table; `refuse_mysql_uuid_keyset_key` (`src/plan/build.rs:874`) and the `pages_by_key` MySQL fork inside `introspect_table` (`src/plan/build.rs:512`) are two more per-engine, per-column refusals outside it and are the next fold-in.
+- CDC text declaration, type seam (`src/types/override_table.rs`): `refuse_cdc_text_declaration` (`src/types/override_table.rs:526`) is the table; its callers `refuse_mssql_datetime_text_declared` (`src/pipeline/planning.rs:136`), `refuse_text_the_stream_renders_otherwise` (`src/pipeline/planning.rs:154`, a Postgres-only fork) and `refuse_stream_text_declaration` (`src/source/cdc/mod.rs:1365`, a `Postgres | Mssql` fork) repeat the engine list, so they are the capability candidate `CdcStreamRendersText`. `override_is_read` and `refusal_message` (`src/types/override_table.rs:348`, `:642`) and `check_engine` (`src/types/kind_doc.rs:120`) are the type seam itself.
+- Cursor admission, capability candidate: `refuse_text_declared_temporal` (`src/plan/cursor_admission.rs:82`, Postgres) and `admission` (`src/plan/cursor_admission.rs:120`, Mongo has no probe).
+- SQL Server column and load facts, type seam: `warehouse_keeps_column_type` (`src/pipeline/load_spec.rs:99`), `refuse_unchecked_microseconds` (`src/pipeline/load_spec.rs:153`) and `resolved_units` (`src/preflight/type_report.rs:327`) each fork on `Mssql` alone for a `datetime2` fact.
+- CDC event shape, adapter data: `split_move` (`src/source/cdc/partition_guard.rs:135`) and `partition_moves` (`src/source/cdc/partition_guard.rs:299`) fork per engine over what an UPDATE that moves a partition looks like on the wire, and `stamp_text` (`src/source/cdc/value.rs:1357`) over how each engine renders a value; not yet placed.
+- CDC job steps keyed on the engine: `snapshot_targets` (`src/pipeline/cdc_job.rs:450`, `Mssql` and `Mysql` forks), `refuse_mixed_id_types` (`src/pipeline/cdc_job.rs:291`, Mongo) and `validate_cdc_resource_conflicts` (`src/config/cdc.rs:535`, Postgres slot and MySQL `server_id`); not yet placed.
+- Mongo has collections, not tables: `collection_to_bind` (`src/pipeline/incarnation.rs:9`) and the `mongo` fork inside `write_run_manifest` (`src/pipeline/finalize.rs:291`); capability candidate.
+- A label written twice: `reject_unrecoverable_inline_url` (`src/pipeline/apply_cmd.rs:405`, the match at `:437`) spells the engine name by hand where `SourceType::label` already does; a naming, not a decision.
+- Adapter dispatch, not decisions: `dispatch_cdc` (`src/cli/dispatch.rs:321`), `collect` (`src/preflight/cdc_health.rs:61`), `introspect` of each engine (`src/init/postgres.rs:46`, `src/init/mysql.rs:63`, `src/init/mssql.rs:47`, `src/init/oracle.rs:57`), `introspect_table` (`src/plan/build.rs:492`), `build_url_from_fields` (`src/config/source.rs:339`), `require_url_scheme_matches_type` (`src/config/source.rs:437`), `resolve_load_prefix` (`src/load/plan.rs:367`, identifier quoting that belongs to the dialect module), `try_from` (`src/sql/dialect.rs:31`), and the `SourceType::<Engine>` tags inside each engine's own adapter under `src/source/<engine>/`.
+
+A matrix, seed or known-red text that names a symbol defined nowhere in `src`, `tests` or `dev`, or a `src/..rs::name` that does not resolve, fails `tests/offline/doc_symbol_guard.rs`.
+
 ### D5 - One SQL dialect module, keyed by a SQL-only engine type
 
 One module holds the dialect facts shared by SQL engines: identifier quoting, the "first N rows" spelling, row-estimate shape, and the placeholder style. It is keyed by a four-variant type (`SqlEngine`: Postgres, Mysql, Mssql, Oracle), so the Mongo arms are not in it and the `unreachable!` arms go away. Catalog SQL text stays per engine, because the catalogs differ.
@@ -106,6 +137,112 @@ A refactor step and the generation of the axis it gives are one delivery: the st
 
 Generation catches a forgotten engine, a forgotten boundary or a forgotten type pair, because the type is exhaustive. It does not catch an unstated property, nor a scenario missing from the enum. Those stay review items, and no matrix claims them.
 
+#### Amendment 2026-12-13 (owner) - Generated matrices
+
+Decision: the coverage matrices move to generated or semi-generated form. Today every cell is typed by hand and none is generated.
+
+Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/matrix.yaml`. Counts are from parsing the YAML: a cell is the value under a declared column of a row, graded `test`, `gap`, `na` or other (`guarantee`, `sound`, `measured`, `gate`, `partial`). The 31 grid files hold 4926 cells: 2935 test, 137 gap, 1698 na, 156 other. Four files have no grid and are counted in rows.
+
+"Text" means the guard parses the enum body as text (`enum_variants`, `tests/offline/chunking_matrix_guard.rs`); "ALL" means it reads the compiler-checked list. "Hand" means typed in the YAML and checked by nothing but review. Unless named, the guard is `tests/offline/chunking_matrix_guard.rs`.
+
+| Matrix | Rows: how obtained | Columns: how obtained | test / gap / na / other | Target | Reason |
+|---|---|---|---|---|---|
+| attestation | hand (published claims) | none; `independence` per row | 17 rows | stays hand | a row is a published number and who checks it; no code type lists them |
+| behaviour | hand | `SourceType`, text | 25 / 0 / 15 / 0 | semi-generated | rows are product behaviours; cells are one body per engine |
+| cdc-axis | `CdcExportConfig` fields and `maybe_panic_at("cdc_…")` sites, text (`cdc_axis_matrix_guard.rs`) | none; `coverage` per row | 29 rows (4 test, 2 gap, 23 swept) | semi-generated | rows are derived already; `coverage` can be read from `dev/pytools/cdc_sweep.py`'s cases |
+| cdc-cli-surface | `rivet cdc` flags from `docs/reference/cli-reference.md`, generated from clap (`cdc_cli_surface_guard.rs`) | `SourceType`, text | 53 / 0 / 12 / 0 | fully generated | both axes come from code |
+| cdc-evidence | hand (mutation shapes) | engines with a `src/source/<engine>/cdc.rs` (`cdc_evidence_matrix_guard.rs`) | 0 / 0 / 19 / 66 sound | stays hand | a cell grades whether a mutant is caught; that is a review verdict |
+| cdc | hand | `SourceType`, text | 152 / 3 / 145 / 0 | semi-generated | some `na` are CDC capabilities |
+| cdc-type-fidelity | `RivetType`, text, through the hand map `RIVET_TYPE_ROWS` | `SourceType`, text | 63 / 1 / 61 / 0 | fully generated | rows become `CommonKind`; ADR-0043 H9 generates the type bodies |
+| chunking | hand | `SourceType`, text | 152 / 0 / 83 / 0 | semi-generated | some `na` are chunking capabilities |
+| cli-flag | hand | `SourceType`, text | 37 / 0 / 23 / 0 | semi-generated | rows are strategy cases, not flags of one command |
+| cli-surface | hand | hand (the `state` subcommands) | 10 / 0 / 4 / 0 | semi-generated | columns can be read from clap |
+| config-validation | hand | hand (`rejected_wrong_mode`, `valid_form_accepted`) | 53 / 0 / 5 / 0 | semi-generated | the two columns are fixed outcomes; rows need a type |
+| cross-config | hand | `SourceType`, text | 61 / 0 / 9 / 0 | semi-generated | rows are config knobs |
+| csv-fidelity | hand | hand (`no_silent_loss`, `no_corruption_on_escape`) | 17 / 0 / 19 / 0 | semi-generated | rows need a type |
+| cycle | `ExportMode` x `ExportTarget`, text | `SourceType`, text | 72 / 0 / 28 / 0 | fully generated | every axis is an enum already; test names follow `<mode>_into_<target>_three_cycles_<engine>` |
+| destination | hand | `DestinationType`, text | 15 / 0 / 15 / 0 | semi-generated | rows are destination properties |
+| durability-ordering | hand | `BatchRunner::ALL` plus `cdc` | 44 / 0 / 134 / 2 | semi-generated | most `na` say a runner has no such step |
+| fail-loud | hand | `SourceType`, text | 82 / 0 / 88 / 0 | semi-generated | rows need a type |
+| fuzz | hand (fuzz entry fns in `src/fuzz.rs`) | `SourceType`, text | 19 / 2 / 14 / 0 | semi-generated | rows can be the fuzz targets |
+| guarantee | hand (sentences of the docs) | hand `held_by` keys (`guarantee_matrix_guard.rs`); the four phase rows from `UnitPhase::ALL` (`tests/offline/guarantee_cells.rs`) | 268 / 15 / 0 / 35 | stays hand | a row is a sentence the docs state; only the phase guarantees are typed |
+| load-mode | hand | hand (`full`, `incremental`, `cdc`; `LoadMode` is not compared) | 42 / 0 / 42 / 0 | semi-generated | columns become `LoadMode` |
+| load-spec | hand | `LoadTargetKind`, text, set equality | 116 / 0 / 28 / 0 | semi-generated | rows are partition forms |
+| mode-transition | hand (mode pairs and steps) | `SourceType`, text | 227 / 0 / 63 / 0 | semi-generated | many rows are `ExportMode` pairs; Mongo `na` are a capability |
+| operator-contract | hand (numbered contract clauses) | `SourceType`, text | 263 / 3 / 189 / 0 | semi-generated | test names end in `_<engine>`; Mongo `na` cite the mode refusal, a capability |
+| perf | hand | hand `ENGINES` compared with `SourceType`, text (`perf_matrix_guard.rs`) | 0 / 0 / 5 / 30 measured | stays hand | cells are measurements, not tests |
+| pool-split | hand | `SourceType`, text | 16 / 0 / 44 / 0 | semi-generated | most `na` say the property does not depend on the engine |
+| release-gate | gate checks (`sc_*`, `verify_*` in `dev/release_oracle`) and hand preflights and infra (`release_gate_matrix_guard.rs`) | hand `ENGINES` compared with `SourceType`, text | 116 / 0 / 20 / 4 partial | stays hand | the gate is Python; its rows wait for typed gate ids (ADR-0043 H10) |
+| resilience | 4 of 14 from `UnitPhase::ALL` (`guarantee_cells.rs`), 10 hand | `SourceType`, text; `runners:` keys from `BatchRunner::ALL` | 32 / 3 / 16 / 19 guarantee | fully generated for the crash rows, semi for the rest | the crash rows are guarantee x phase x runner x engine (D8) |
+| runner-coverage | hand | `BatchRunner::ALL` plus `cdc` | 165 / 0 / 213 / 0 | semi-generated | most `na` say a runner has no such step |
+| sabotage | 71 `refusal_*` rows equal the refusal codes of `docs/reference/errors.md` (generated from `Code::ALL`); 144 hand | `SourceType`, text | 611 / 109 / 355 / 0 | semi-generated; refusal rows fully generated | 74 Mongo `na` cite the mode refusal, a capability; others say the fault does not depend on the engine |
+| scenario-artifact | hand scenarios; artifact classes hand | `SourceType`, text (`scenario_artifact_matrix_guard.rs`) | 14 rows | semi-generated | artifact classes become `Leftover::ALL` (ADR-0043 H8) |
+| source-conformance | hand (methods of `Source`) | `SourceType`, text | 63 / 1 / 1 / 0 | semi-generated | one body for every engine already |
+| type-capability | hand native types per engine; forms from `TextForm`, text (`type_capability_matrix_guard.rs`) | `SourceType` and `ExportTarget`, text | 317 rows | stays hand | it is the type ledger; ADR-0043 H12 generates the seed from it |
+| type-fidelity | hand (type families) | `SourceType`, text | 40 / 0 / 15 / 0 | fully generated | rows become `CommonKind` |
+| url-safety | hand | `SourceType`, text | 57 / 0 / 33 / 0 | semi-generated | `na` say the driver owns the parse, not a capability |
+| warehouse-load | hand (type families) | `ExportTarget`, text | 64 / 0 / 0 / 0 | semi-generated | rows can become `CommonKind` |
+| bench/matrix.yaml | none (benchmark set-up and results) | none | no cells | stays hand | no guard reads it; ADR-0043 H11 adds one |
+
+**The row type.** The rows of a matrix become a test-side enum declared with a compiler-checked `ALL` (`engine::enum_with_all!`). Each row has one test body. The single cell generator of ADR-0043 H9, which folds `runner_cells!`, `phase_cells!` and `state_cells!` into one, generates that body per engine (and per runner or phase where the matrix has the axis). An `na` cell whose reason is a capability is read from `SourceType::answer` (`src/config/capability.rs`), never typed. Then one of two:
+
+- the YAML is emitted by a generator, and a guard fails when the committed file differs from its output (fully generated);
+- the YAML keeps only the rows and the `na` reasons that are not a capability, and the cells are generated (semi-generated).
+
+A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunner::ALL` and `UnitPhase::ALL` are read today.
+
+**Order.**
+
+1. H9 PR 1 (the one generator).
+2. Compiler-checked `ALL` for `ExportTarget`, `DestinationType`, `LoadTargetKind`, `RivetType`, `SqlEngine` and `CommonKind` (in flight).
+3. Pilot: `operator-contract-matrix`.
+4. `sabotage`, `mode-transition`, `cdc`.
+5. The rest.
+
+**Matrices with no derivation plan in any ADR, and the axis type each lacks:**
+
+- attestation: a published-claim type (the fields rivet writes about its own work).
+- guarantee: a guarantee enum for all stated guarantees; only the phase guarantees are typed.
+- config-validation: a config-rule enum for its rows.
+- csv-fidelity: a CSV value-form enum for its rows, and a typed property pair for its columns.
+- fail-loud: a failure-class enum for its rows.
+- operator-contract: a contract-clause enum for its rows.
+- behaviour: a behaviour enum for its rows.
+- cross-config: a config-knob enum for its rows.
+- pool-split: a split-property enum for its rows.
+- url-safety: a URL-shape or sink enum for its rows.
+- fuzz: a fuzz-target enum for its rows (the entry fns of `src/fuzz.rs`).
+- source-conformance: a `Source` method enum for its rows.
+- release-gate: a typed gate-check id for its rows.
+- scenario-artifact: a scenario enum for its rows and an artifact-class enum (`Leftover::ALL`) for its expectations.
+- cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
+
+#### Amendment 2026-12-13 (owner) - Duplicates, vacuous tests, typed outcome, candidates, decisions
+
+Long form: the rivet-architect design of 2026-12-13, kept outside the repository. Facts at `origin/main` 2e487284.
+
+- **Duplicates and vacuous tests.** 4795 tests in 556 families: 391 thin-wrapper (1558 members), 165 copied-body (516 members, 8734 lines beyond the longest copy), 29 drifted (members assert different things for one property). Each family becomes one parametrised body; the strongest member keeps every assert that reads through a second client and drops every self-oracle assert. Vacuous classes: 74 `NO_CHECK` entries (`dev/pytools/test_checks.py`; the pin reads 148 strings, two per entry), 186 weak-only, 11 `SELF_ONLY` and 55 `BLIND_PREFLIGHT` (`dev/pytools/self_oracle_lint.py`, which misses `StateStore` round trips), 14 bare `#[ignore]`.
+- **Typed delivery outcome.** Per (`SourceType`, native type, `ExportTarget`) one product answer returns `Exact`, `LosslessAsText(TextForm)`, `DeclaredLossy(kind)` or `Refused(Code)`. The answer picks the comparison and never supplies the expected value: the source does, and DuckDB or the warehouse reads the actual value back. The 951 hand leg fields (317 rows × 3 legs) are deleted; a reviewed pin in `src/types/delivery.rs` holds the 91 non-Exact outcomes.
+- **Candidates (Strong), each with its RED done check.**
+  1. *Per-phase reach of an accepted runner.* KEY CLAIM: for a runner × engine pair that `runs_on` accepts (`tests/live/resilience_batch_crash.rs:836`), `cell()` picks silence or grading only from hand `na:` text read by `ledger_na` (:617). RED: a chunked runner that skips its `ManifestUpdate` note turns the reach-versus-trace unit test RED; a re-added hand `na:` turns the census ratchet RED.
+  2. *A matrix row declares its axis.* KEY CLAIM: `docs/pool-split-matrix.yaml:71-72` lay out an "engine-agnostic" property as `na` cells per engine. RED: a row declared "no engine axis" whose body branches on the engine turns the `ENGINE_LIST` census RED.
+  3. *`codes::ALL` from one declaration.* KEY CLAIM: `src/error.rs:2601` counts only `pub const` lines, so a `pub(crate) const … : Code` left out of `ALL` passes every `error::tests` check (27 passed). RED: that mutant turns the census of every `: Code` constant outside the declaration RED. Done check: constants stay `pub`, in the same order, and `docs/reference/errors.md` stays byte-identical (:2470).
+  4. *Typed delivery outcome.* KEY CLAIM: `leg_violations` (`tests/offline/type_capability_matrix_guard.rs:437-470`) compares each leg with a hand `type` that `expected_leg` (:380-400) already derives. RED: a pg type flipped from TextForm to native turns the reviewed pin RED offline and the body RED live on the second client.
+- **Owner decisions, 2026-12-13 (owner), all accepted as recommended.**
+  1. Rows are product enums (`SourceType`, `StateRef`, `ExportTarget`, `codes`); test enums only for harness axes.
+  2. attestation, guarantee, perf, bench, cdc-evidence and release-gate become generated reports from tests, and their duplicates are deleted. guarantee stays the owner's list, each row linking its test.
+  3. No hand cell count: the generator emits it, shrink-only.
+  4. Three shrink-only pins: no-check, weak-only, self-oracle. The no-check pin counts tests (74), not strings (148).
+  5. A plan line for each of the 15 matrices above that had none; the seam per matrix is section 1 of the long form.
+  6. `StateBackend` moves into the product with `ALL`, derived from `StateRef`.
+  7. The reviewed type pin holds only the 91 non-Exact outcomes.
+  8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
+  9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
+  10. One ladder spec emits both migration ladders.
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
+  13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
+
 ### D9 - Enforcement
 
 - The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
@@ -117,7 +254,7 @@ Owned by ADR-0043 (the harness ADR) from 2026-12-11: the items below are test-si
 
 Facts at `origin/main` 944b680c. Line numbers are that commit's unless marked.
 
-1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is an exhaustive match, as `SourceType::ALL` is in PR #1455: a missing variant is E0004, a duplicate is E0080. The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
+1. **Every matrix axis enum carries a compiler-checked `ALL`.** The `ALL` is declared with the enum by `engine::enum_with_all!`, as `SourceType::ALL` and `ExportMode::ALL` are since step 7: the list is the declaration, so a variant cannot be missing from it (a hand array beside an exhaustive `slot` match did not catch an unlisted variant). The enums are `SourceType` (PR #1455), `ExportTarget` (`src/types/target.rs:39`), `DestinationType` (`src/config/destination.rs:70`), `ExportMode` (`src/config/export.rs:856`), `RivetType` (`src/types/rivet_type.rs:73`), `LoadTargetKind` (`src/config/load.rs:143`), `UnitPhase` (`src/pipeline/unit_driver.rs:13`) and `BatchRunner` (PR #1459).
    - `SqlEngine::all()` (`src/sql/dialect.rs:43`) is a hand-written `[SqlEngine; 4]` today. It becomes compiler-checked.
    - `CommonKind`'s `ALL` (`src/types/kind_doc.rs:9`) is a hand-written `[CommonKind; 16]` today. It becomes compiler-checked.
    - `tests/offline/chunking_matrix_guard.rs` stops parsing enum bodies as text (`enum_variants`, `:892`). It stops checking a one-way superset (`:955` onward). It compares the matrix columns for set equality with the `ALL` it reads from the code, as the `load_targets` branch already does at `:991-997`.
@@ -158,6 +295,14 @@ Each step is one PR. A step is behaviour-preserving and proven by a byte-identic
 | 7 | capability answers (D4) | engine × capability matrix generated from the answers | rivet-verifier |
 
 Blast-radius order, as the owner ranked the steps (highest first): Mongo parallel resume (step 6) > persisted state key (step 2) > check/run catalog (step 3) > read-unit template (step 4) > SQL dialect (step 1) > pacer (step 5).
+
+## What the crate graph does not hold (owner 2026-12-13)
+
+The crate split of ADR-0044 makes crate-level imports a compile error. It does not hold the following; each has a named owner.
+
+- **A branch on the engine in shared code compiles in any crate.** `source_type == SourceType::Mongo` in shared code builds in `rivet-core`, `rivet-source` or any other crate, because `SourceType` lives in `rivet-core` (ADR-0044 Decision). This rule stays with the capability seam (`src/config/capability.rs`, D4) and the engine-branches ledger (`tests/offline/ledgers/engine-branches.txt`). Neither is removed by ADR-0044; only the ledger rows for imports the crate graph forbids are removed.
+- **Layering inside one crate is not held.** `pipeline` and `load` stay single crates in ADR-0044, so a `pipeline` module importing a `load` module compiles. It stays with `tests/offline/module_layer_guard.rs`.
+- **Cross-crate `pub` items are not reported dead.** An item that crosses a crate boundary becomes `pub`, and rustc does not report an unused `pub` item. Each crate enables the `unreachable_pub` lint, and a separate check for unused cross-crate `pub` items is added in the ADR-0044 step that introduces it; the tool is chosen in that step.
 
 ## Relation to other ADRs
 
