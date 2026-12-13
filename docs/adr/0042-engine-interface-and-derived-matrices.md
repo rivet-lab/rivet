@@ -217,6 +217,32 @@ A guard that parses an enum body as text reads the `ALL` instead, as `BatchRunne
 - scenario-artifact: a scenario enum for its rows and an artifact-class enum (`Leftover::ALL`) for its expectations.
 - cdc-evidence: a mutation-shape enum for its rows, and `SourceType` (with a CDC capability) for its columns instead of file presence.
 
+#### Amendment 2026-12-13 (owner) - Duplicates, vacuous tests, typed outcome, candidates, decisions
+
+Long form: the rivet-architect design of 2026-12-13, kept outside the repository. Facts at `origin/main` 2e487284.
+
+- **Duplicates and vacuous tests.** 4795 tests in 556 families: 391 thin-wrapper (1558 members), 165 copied-body (516 members, 8734 lines beyond the longest copy), 29 drifted (members assert different things for one property). Each family becomes one parametrised body; the strongest member keeps every assert that reads through a second client and drops every self-oracle assert. Vacuous classes: 74 `NO_CHECK` entries (`dev/pytools/test_checks.py`; the pin reads 148 strings, two per entry), 186 weak-only, 11 `SELF_ONLY` and 55 `BLIND_PREFLIGHT` (`dev/pytools/self_oracle_lint.py`, which misses `StateStore` round trips), 14 bare `#[ignore]`.
+- **Typed delivery outcome.** Per (`SourceType`, native type, `ExportTarget`) one product answer returns `Exact`, `LosslessAsText(TextForm)`, `DeclaredLossy(kind)` or `Refused(Code)`. The answer picks the comparison and never supplies the expected value: the source does, and DuckDB or the warehouse reads the actual value back. The 951 hand leg fields (317 rows × 3 legs) are deleted; a reviewed pin in `src/types/delivery.rs` holds the 91 non-Exact outcomes.
+- **Candidates (Strong), each with its RED done check.**
+  1. *Per-phase reach of an accepted runner.* KEY CLAIM: for a runner × engine pair that `runs_on` accepts (`tests/live/resilience_batch_crash.rs:836`), `cell()` picks silence or grading only from hand `na:` text read by `ledger_na` (:617). RED: a chunked runner that skips its `ManifestUpdate` note turns the reach-versus-trace unit test RED; a re-added hand `na:` turns the census ratchet RED.
+  2. *A matrix row declares its axis.* KEY CLAIM: `docs/pool-split-matrix.yaml:71-72` lay out an "engine-agnostic" property as `na` cells per engine. RED: a row declared "no engine axis" whose body branches on the engine turns the `ENGINE_LIST` census RED.
+  3. *`codes::ALL` from one declaration.* KEY CLAIM: `src/error.rs:2601` counts only `pub const` lines, so a `pub(crate) const … : Code` left out of `ALL` passes every `error::tests` check (27 passed). RED: that mutant turns the census of every `: Code` constant outside the declaration RED. Done check: constants stay `pub`, in the same order, and `docs/reference/errors.md` stays byte-identical (:2470).
+  4. *Typed delivery outcome.* KEY CLAIM: `leg_violations` (`tests/offline/type_capability_matrix_guard.rs:437-470`) compares each leg with a hand `type` that `expected_leg` (:380-400) already derives. RED: a pg type flipped from TextForm to native turns the reviewed pin RED offline and the body RED live on the second client.
+- **Owner decisions, 2026-12-13 (owner), all accepted as recommended.**
+  1. Rows are product enums (`SourceType`, `StateRef`, `ExportTarget`, `codes`); test enums only for harness axes.
+  2. attestation, guarantee, perf, bench, cdc-evidence and release-gate become generated reports from tests, and their duplicates are deleted. guarantee stays the owner's list, each row linking its test.
+  3. No hand cell count: the generator emits it, shrink-only.
+  4. Three shrink-only pins: no-check, weak-only, self-oracle. The no-check pin counts tests (74), not strings (148).
+  5. A plan line for each of the 15 matrices above that had none; the seam per matrix is section 1 of the long form.
+  6. `StateBackend` moves into the product with `ALL`, derived from `StateRef`.
+  7. The reviewed type pin holds only the 91 non-Exact outcomes.
+  8. #1513's 73-entry `EXEMPT` stays as a stopgap until "graded where" is derived (candidate 3).
+  9. The 331 store unit tests get ignored live Postgres cells (662 cells), run nightly on the stand.
+  10. One ladder spec emits both migration ladders.
+  11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
+  12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
+  13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
+
 ### D9 - Enforcement
 
 - The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
