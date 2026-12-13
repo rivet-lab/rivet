@@ -484,10 +484,15 @@ mod child_reaper {
         }
     }
 
+    /// A slot holds a child while it is not the empty marker.
+    fn holds_child(pid: i32) -> bool {
+        pid != 0
+    }
+
     extern "C" fn handle(sig: libc::c_int) {
         for slot in &SLOTS {
             let pid = slot.load(Ordering::Acquire);
-            if pid != 0 {
+            if holds_child(pid) {
                 #[expect(
                     unsafe_code,
                     reason = "a signal handler may only call async-signal-safe libc"
@@ -524,6 +529,17 @@ mod child_reaper {
             act.sa_flags = 0;
             libc::sigaction(libc::SIGTERM, &act, std::ptr::null_mut());
             libc::sigaction(libc::SIGINT, &act, std::ptr::null_mut());
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Only the empty marker is a free slot.
+        #[test]
+        fn only_the_empty_marker_is_a_free_slot() {
+            assert!(!super::holds_child(0));
+            assert!(super::holds_child(1));
+            assert!(super::holds_child(i32::MAX));
         }
     }
 }

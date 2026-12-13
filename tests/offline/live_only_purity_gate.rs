@@ -128,6 +128,8 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     ("src/state/load_lease.rs::drop", 0, 0, 0, 0),
+    // 2026-12-13: macos_rss_mb is the macOS task_info call, built on no Linux runner; its one `kr == KERN_SUCCESS` stays inline because the constant exists only in the macOS libc.
+    ("src/resource.rs::macos_rss_mb", 0, 0, 0, 1),
     (
         "src/pipeline/mongo_parallel.rs::run_mongo_parallel",
         0,
@@ -301,21 +303,29 @@ fn self_type(path: &str) -> Option<String> {
     (!ty.is_empty()).then_some(ty)
 }
 
-/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }`
-/// (cargo-mutants names a trait's default method `Trait::f`).
+/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }` and `mod ty { }`
+/// (cargo-mutants names a trait's default method `Trait::f` and a module's function `module::f`).
 fn impl_ranges(code: &str, ty: &str) -> Vec<(usize, usize)> {
     let b: Vec<char> = code.chars().collect();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 5 < b.len() {
         let word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '_');
-        if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
-            let named: String = b[i + 6..]
+        let kw_len = if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
+            6
+        } else if word && b[i..].starts_with(&['m', 'o', 'd', ' ']) {
+            4
+        } else {
+            0
+        };
+        if kw_len > 0 {
+            let named: String = b[i + kw_len..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
                 .collect();
             if named == ty
-                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{')
+                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{' || b[k] == ';')
+                && b[open] == '{'
                 && let Some(end) = match_brace(&b, open)
             {
                 out.push((open, end));
