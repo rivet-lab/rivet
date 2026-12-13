@@ -41,6 +41,10 @@ error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the liv
 	python3 dev/pytools/error_sites.py measure
 	python3 dev/pytools/error_sites.py report
 
+.PHONY: crate-timing
+crate-timing:  ## Incremental cargo check and cargo test --no-run after an edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --touch PATH".
+	python3 -m dev.pytools.crate_timing $(ARGS)
+
 STMT_ENGINE ?= mysql
 .PHONY: statement-truth-up statement-truth-down statement-truth-generate statement-truth-check
 statement-truth-up:  ## Start the statement-truth stand of STMT_ENGINE and wait until it is healthy (docs/statement-truth.md).
