@@ -454,7 +454,9 @@ mod child_reaper {
 
     /// Far above any real export fan-out; the registry is fixed so the handler touches no allocator.
     const CAP: usize = 512;
-    static SLOTS: [AtomicI32; CAP] = [const { AtomicI32::new(0) }; CAP];
+    /// The value of a slot that holds no child.
+    const EMPTY: i32 = 0;
+    static SLOTS: [AtomicI32; CAP] = [const { AtomicI32::new(EMPTY) }; CAP];
     static INSTALLED: AtomicBool = AtomicBool::new(false);
 
     /// Record a live child PID so the handler can signal it.
@@ -466,7 +468,7 @@ mod child_reaper {
         let pid = pid as i32;
         for slot in &SLOTS {
             if slot
-                .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(EMPTY, pid, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 return;
@@ -480,13 +482,13 @@ mod child_reaper {
         #[expect(clippy::as_conversions)]
         let pid = pid as i32;
         for slot in &SLOTS {
-            let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
+            let _ = slot.compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire);
         }
     }
 
     /// A slot holds a child while it is not the empty marker.
     fn holds_child(pid: i32) -> bool {
-        pid != 0
+        pid != EMPTY
     }
 
     extern "C" fn handle(sig: libc::c_int) {
@@ -537,7 +539,7 @@ mod child_reaper {
         /// Only the empty marker is a free slot.
         #[test]
         fn only_the_empty_marker_is_a_free_slot() {
-            assert!(!super::holds_child(0));
+            assert!(!super::holds_child(super::EMPTY));
             assert!(super::holds_child(1));
             assert!(super::holds_child(i32::MAX));
         }

@@ -66,6 +66,12 @@ pub fn get_rss_mb() -> usize {
     }
 }
 
+/// A kernel return code is a success when it equals the success code.
+#[cfg(target_os = "macos")]
+fn task_info_succeeded(kr: i32, success: i32) -> bool {
+    kr == success
+}
+
 #[cfg(target_os = "macos")]
 fn macos_rss_mb() -> usize {
     use std::mem;
@@ -87,7 +93,7 @@ fn macos_rss_mb() -> usize {
             &mut count,
         );
         #[expect(clippy::as_conversions)]
-        if kr == libc::KERN_SUCCESS {
+        if task_info_succeeded(kr, libc::KERN_SUCCESS) {
             (info.resident_size as usize) / (1024 * 1024)
         } else {
             0
@@ -212,6 +218,15 @@ impl Semaphore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the success code is a success.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_success_code_is_a_task_info_success() {
+        assert!(task_info_succeeded(0, 0));
+        assert!(!task_info_succeeded(5, 0));
+        assert!(!task_info_succeeded(0, 5));
+    }
 
     #[test]
     fn check_memory_zero_threshold_always_passes() {

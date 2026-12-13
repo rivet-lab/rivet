@@ -81,6 +81,15 @@ impl Decisions {
     fn exceeds(self, cap: Decisions) -> bool {
         self.and > cap.and || self.or > cap.or || self.not > cap.not || self.cmp > cap.cmp
     }
+    /// The larger of each counter: twin `cfg` items of one name grade as the heavier twin.
+    fn most(self, other: Decisions) -> Decisions {
+        Decisions {
+            and: self.and.max(other.and),
+            or: self.or.max(other.or),
+            not: self.not.max(other.not),
+            cmp: self.cmp.max(other.cmp),
+        }
+    }
     fn under(self, cap: Decisions) -> bool {
         self.and < cap.and || self.or < cap.or || self.not < cap.not || self.cmp < cap.cmp
     }
@@ -128,8 +137,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     ("src/state/load_lease.rs::drop", 0, 0, 0, 0),
-    // 2026-12-13: macos_rss_mb is the macOS task_info call, built on no Linux runner; its one `kr == KERN_SUCCESS` stays inline because the constant exists only in the macOS libc.
-    ("src/resource.rs::macos_rss_mb", 0, 0, 0, 1),
     (
         "src/pipeline/mongo_parallel.rs::run_mongo_parallel",
         0,
@@ -303,8 +310,7 @@ fn self_type(path: &str) -> Option<String> {
     (!ty.is_empty()).then_some(ty)
 }
 
-/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }` and `mod ty { }`
-/// (cargo-mutants names a trait's default method `Trait::f` and a module's function `module::f`).
+/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }` and `mod ty { }`.
 fn impl_ranges(code: &str, ty: &str) -> Vec<(usize, usize)> {
     let b: Vec<char> = code.chars().collect();
     let mut out = Vec::new();
@@ -767,7 +773,9 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
                     continue;
                 }
                 hits += 1;
-                sites.insert(format!("{rel}::{name}"), decisions(&body));
+                let found = decisions(&body);
+                let at_site = sites.entry(format!("{rel}::{name}")).or_default();
+                *at_site = at_site.most(found);
             }
         }
         // NON-VACUITY, per name: an exclusion whose function was renamed,
