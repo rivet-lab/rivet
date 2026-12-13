@@ -20,8 +20,11 @@ pub struct CellRefusal {
     pub why: String,
 }
 
-/// The export setting the mode requires, so a supported mode passes config validation.
-fn mode_setting(mode: ExportMode) -> &'static str {
+/// The export setting a supported mode requires; a refused mode gets none, so its probe asks the mode refusal before any missing-column check.
+fn mode_setting(engine: SourceType, mode: ExportMode) -> &'static str {
+    if engine.refusal(Capability::Mode(mode)).is_some() {
+        return "";
+    }
     match mode {
         ExportMode::Full | ExportMode::Cdc => "",
         ExportMode::Incremental => "    cursor_column: id\n",
@@ -43,7 +46,7 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
     let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
     match capability {
         Capability::Mode(ExportMode::Cdc) => Some(build("cdc", checkpointed, "")),
-        Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(mode), "")),
+        Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(engine, mode), "")),
         Capability::RangeSplit => None,
         Capability::CdcLoad => Some(build(
             "cdc",
@@ -70,6 +73,19 @@ pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String
     }
 }
 
+/// The cell of one engine and capability: its probe and the seam's answer.
+pub(crate) fn cell(engine: SourceType, capability: Capability) -> CapabilityCell {
+    CapabilityCell {
+        engine: engine.label(),
+        capability: capability.id(),
+        probe: probe(engine, capability),
+        refusal: engine.refusal(capability).map(|r| CellRefusal {
+            code: r.code.id,
+            why: r.why,
+        }),
+    }
+}
+
 /// Every engine x capability cell, generated from `SourceType::ALL` and `Capability::every()`.
 pub fn capability_cells() -> Vec<CapabilityCell> {
     SourceType::ALL
@@ -77,15 +93,7 @@ pub fn capability_cells() -> Vec<CapabilityCell> {
         .flat_map(|engine| {
             Capability::every()
                 .into_iter()
-                .map(move |capability| CapabilityCell {
-                    engine: engine.label(),
-                    capability: capability.id(),
-                    probe: probe(engine, capability),
-                    refusal: engine.refusal(capability).map(|r| CellRefusal {
-                        code: r.code.id,
-                        why: r.why,
-                    }),
-                })
+                .map(move |capability| cell(engine, capability))
         })
         .collect()
 }
