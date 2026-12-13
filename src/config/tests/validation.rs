@@ -924,7 +924,11 @@ fn the_config_check_reads_the_capability_answer_on_every_engine() {
                     assert!(format!("{err:#}").contains(&r.why), "{cell}: {err:#}");
                 }
                 None => {
+                    let accepted = got.is_ok();
                     let said = got.err().map(|e| format!("{e:#}")).unwrap_or_default();
+                    if matches!(capability, Capability::Mode(_)) {
+                        assert!(accepted, "{cell}: a supported mode must load: {said}");
+                    }
                     for other in SourceType::ALL {
                         if let Some(r) = other.refusal(capability) {
                             assert!(!said.contains(&r.why), "{cell}: {said}");
