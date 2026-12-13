@@ -517,12 +517,12 @@ mod child_reaper {
     }
 
     /// Install the SIGTERM/SIGINT handler exactly once for the parent process.
+    #[expect(unsafe_code, reason = "sigaction has no safe spelling")]
     pub(super) fn install_once() {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
         }
         #[expect(clippy::as_conversions)]
-        #[expect(unsafe_code, reason = "sigaction has no safe spelling")]
         // SAFETY: `sigaction` is given a zeroed, fully initialised struct and `handle` is async-signal-safe.
         unsafe {
             let mut act: libc::sigaction = std::mem::zeroed();

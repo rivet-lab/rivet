@@ -106,8 +106,6 @@ impl Decisions {
 /// extractions this ledger was born from ended up as.
 const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // ratchet-pin: live-only-purity (review 2027-02-01) sum
-    // 2026-12-13: macOS task_info result check, cfg macos, not built on the Linux mutation runner; closes when resource sampling moves behind a graded seam
-    ("src/resource.rs::macos_rss_mb", 0, 0, 0, 1),
     // ── qualified exclusions (`Type::f`, `<impl Tr for T>::f`) ─────────────
     // Visible to this gate since 2026-09-23: the parser read only a bare leading
     // identifier, so every qualified whole-function exclusion was skipped and

@@ -1107,6 +1107,4 @@ exclude_re = [
     "replace child_reaper::handle with \\(\\)$",
     # 2026-12-13: child_reaper::install_once installs that handler, unkillable under --lib --bins; its stub is RED by hand on the same live cell
     "replace child_reaper::install_once with \\(\\)$",
-    # 2026-12-13: macos_rss_mb is cfg(target_os = "macos") and is not built on the Linux mutation runner, so no test reaches it there; its only reader is the memory-budget probe, and it needs a macOS host to grade
-    "replace macos_rss_mb -> usize with [01]$",
 ]

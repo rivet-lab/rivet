@@ -67,9 +67,9 @@ pub fn get_rss_mb() -> usize {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "task_info has no safe spelling")]
 fn macos_rss_mb() -> usize {
     use std::mem;
-    #[expect(unsafe_code, reason = "task_info has no safe spelling")]
     // SAFETY: `task_info` is a stable macOS kernel API.  We zero-initialise the
     // struct, pass the correct `count` (struct size / natural_t), and check the
     // return code before reading the result.  No aliasing or lifetime issues.
