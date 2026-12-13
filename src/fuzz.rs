@@ -61,7 +61,10 @@ pub fn sql_query_text(data: &[u8]) {
     let _ = crate::sql::single_relation(query, true);
     let _ = crate::sql::single_relation(query, false);
     let _ = crate::preflight::table_from_simple_query(query);
-    for engine in crate::sql::dialect::SqlEngine::all() {
+    for engine in crate::config::SourceType::ALL
+        .into_iter()
+        .filter_map(|s| crate::sql::dialect::SqlEngine::try_from(s).ok())
+    {
         let _ = crate::sql::aggregate_sql(engine, "min", "id", query);
         let _ = crate::sql::null_key_probe_sql(engine, "id", query);
         let _ = crate::sql::select_over(engine, "COUNT(*)", query, "r");
