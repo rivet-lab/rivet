@@ -3,22 +3,17 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Declares a unit-variant enum written out as usual and gives it `ALL`, its variants in declaration order; `test_only` first gives `ALL` to test builds alone, for an enum no product code iterates.
+/// Declares a unit-variant enum written out as usual and gives it `ALL`, its variants in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
 macro_rules! enum_with_all {
-    (@all [$(#[$gate:meta])*] $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident),+ $(,)? }) => {
+    (@all $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident),+ $(,)? }) => {
         impl $name {
             /// Every variant, in declaration order.
-            $(#[$gate])*
             pub const ALL: [$name; [$(stringify!($variant)),+].len()] = [$($name::$variant),+];
         }
     };
-    (test_only $($declaration:tt)*) => {
-        $($declaration)*
-        $crate::engine::enum_with_all!(@all [#[cfg(test)]] $($declaration)*);
-    };
     ($($declaration:tt)*) => {
         $($declaration)*
-        $crate::engine::enum_with_all!(@all [] $($declaration)*);
+        $crate::engine::enum_with_all!(@all $($declaration)*);
     };
 }
 pub(crate) use enum_with_all;

@@ -2,28 +2,25 @@
 
 use super::{RivetType, TimeUnit};
 
-crate::engine::enum_with_all! {
-    test_only
-    /// A type that means the same on every engine that carries it; a type with engine-only meaning stays in that engine's own table.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum CommonKind {
-        Bool,
-        I16,
-        I32,
-        I64,
-        F32,
-        F64,
-        Dec,
-        Date,
-        Naive,
-        Utc,
-        Text,
-        Binary,
-        Json,
-        Time,
-        Uuid,
-        Interval,
-    }
+/// A type that means the same on every engine that carries it; a type with engine-only meaning stays in that engine's own table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommonKind {
+    Bool,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    Dec,
+    Date,
+    Naive,
+    Utc,
+    Text,
+    Binary,
+    Json,
+    Time,
+    Uuid,
+    Interval,
 }
 
 impl CommonKind {
