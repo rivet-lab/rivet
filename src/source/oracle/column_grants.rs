@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Ora as _, OracleSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
 use crate::sql::quote_ident;
 

@@ -1833,6 +1833,7 @@ mod tests {
 
     use super::*;
     use crate::config::SourceType;
+    use crate::source::catalog::scripted::ScriptedSource;
 
     /// `next_seek` over a full page with the given bounds.
     fn seek(prev: Option<&str>, next: Option<&str>) -> Result<Option<String>> {
@@ -2151,21 +2152,41 @@ mod tests {
         keys: Vec<String>,
         numeric: bool,
         st: SqlEngine,
-        sql: Vec<String>,
         refuse: Option<&'static str>,
     }
     impl Indexed {
-        /// A PostgreSQL table holding `keys` (sorted here), compared as numbers or as text.
-        fn new(mut keys: Vec<String>, numeric: bool) -> Self {
+        /// `keys` in the order the fake index keeps them.
+        fn sorted(mut keys: Vec<String>, numeric: bool) -> Vec<String> {
+            keys.sort_by(|a, b| Indexed::order(numeric, a, b));
+            keys
+        }
+        /// A PostgreSQL source holding `keys` (sorted here), compared as numbers or as text.
+        fn postgres(keys: Vec<String>, numeric: bool) -> ScriptedSource {
+            Self::on(SqlEngine::Postgres, keys, numeric)
+        }
+        /// An `st` source holding `keys` (sorted here), compared as numbers or as text.
+        fn on(st: SqlEngine, keys: Vec<String>, numeric: bool) -> ScriptedSource {
+            Self::build(st, keys, numeric, None)
+        }
+        /// A PostgreSQL source that refuses every statement containing `refuse`.
+        fn refusing(keys: Vec<String>, numeric: bool, refuse: &'static str) -> ScriptedSource {
+            Self::build(SqlEngine::Postgres, keys, numeric, Some(refuse))
+        }
+        fn build(
+            st: SqlEngine,
+            mut keys: Vec<String>,
+            numeric: bool,
+            refuse: Option<&'static str>,
+        ) -> ScriptedSource {
             let order = |a: &String, b: &String| Indexed::order(numeric, a, b);
             keys.sort_by(order);
-            Indexed {
+            let index = Indexed {
                 keys,
                 numeric,
-                st: SqlEngine::Postgres,
-                sql: Vec::new(),
-                refuse: None,
-            }
+                st,
+                refuse,
+            };
+            ScriptedSource::default().scalar_with(move |sql| index.answer(sql))
         }
         /// The key order the fake index keeps.
         fn order(numeric: bool, a: &str, b: &str) -> std::cmp::Ordering {
@@ -2244,17 +2265,8 @@ mod tests {
             }
             out
         }
-    }
-    impl Source for Indexed {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            _sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("sampling reads scalars only")
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-            self.sql.push(sql.to_string());
+        /// The statement's answer from the fake index.
+        fn answer(&self, sql: &str) -> Result<Option<String>> {
             if self.refuse.is_some_and(|r| sql.contains(r)) {
                 anyhow::bail!("invalid input value for the key's type");
             }
@@ -2295,13 +2307,6 @@ mod tests {
             };
             Ok(found.cloned())
         }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
     }
 
     #[test]
@@ -2314,22 +2319,10 @@ mod tests {
     }
 
     /// A table of 1000 rows whose catalog estimate is `estimate`: counts and offset reads answered by row number, MIN and MAX of a text key `a`..`z`.
-    struct Cataloged {
-        estimate: &'static str,
-        sql: Vec<String>,
-    }
-    impl Source for Cataloged {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            _sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("sampling reads scalars only")
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-            self.sql.push(sql.to_string());
+    fn cataloged(estimate: &'static str) -> ScriptedSource {
+        ScriptedSource::default().scalar_with(move |sql| {
             if sql.contains("reltuples") {
-                return Ok(Some(self.estimate.to_string()));
+                return Ok(Some(estimate.to_string()));
             }
             if sql.contains("COUNT(*)") {
                 return Ok(Some("1000".into()));
@@ -2340,14 +2333,7 @@ mod tests {
             Ok(sql
                 .split_once("OFFSET ")
                 .map(|(_, off)| (off.trim().parse::<i64>().unwrap() + 1).to_string()))
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     /// A key with no axis on a table the catalog puts under the row-percentile limit keeps the exact percentile sampler; a larger, unanalyzed or query export never counts.
@@ -2355,52 +2341,47 @@ mod tests {
     fn the_catalog_estimate_picks_row_percentiles_or_seeks() {
         let mut plan = crate::plan::test_support::test_plan();
         plan.base_query = "SELECT * FROM public.t".into();
-        let mut small = Cataloged {
-            estimate: "9999999",
-            sql: vec![],
-        };
+        let mut small = cataloged("9999999");
         let got = sample_key_boundaries(&mut small, &plan, "k", 4, 64, None, None).unwrap();
         assert_eq!(got, keys([251, 501, 751]));
         assert_eq!(
-            small.sql.len(),
+            small.seen_sql.len(),
             7,
             "MIN, MAX, estimate, COUNT, three offsets: {:?}",
-            small.sql
+            small.seen_sql
         );
-        assert!(small.sql[3].contains("COUNT(*)"), "{:?}", small.sql);
+        assert!(
+            small.seen_sql[3].contains("COUNT(*)"),
+            "{:?}",
+            small.seen_sql
+        );
         for estimate in ["10000000", "0"] {
-            let mut large = Cataloged {
-                estimate,
-                sql: vec![],
-            };
+            let mut large = cataloged(estimate);
             sample_key_boundaries(&mut large, &plan, "k", 4, 64, None, None).unwrap();
             assert!(
-                large.sql.iter().any(|q| q.contains("reltuples")),
+                large.seen_sql.iter().any(|q| q.contains("reltuples")),
                 "{:?}",
-                large.sql
+                large.seen_sql
             );
             assert!(
                 large
-                    .sql
+                    .seen_sql
                     .iter()
                     .all(|q| !q.contains("COUNT") && !q.contains("OFFSET ")),
                 "{:?}",
-                large.sql
+                large.seen_sql
             );
         }
         plan.base_query = "SELECT * FROM public.t WHERE k > 0".into();
-        let mut query = Cataloged {
-            estimate: "5",
-            sql: vec![],
-        };
+        let mut query = cataloged("5");
         sample_key_boundaries(&mut query, &plan, "k", 4, 64, None, None).unwrap();
         assert!(
             query
-                .sql
+                .seen_sql
                 .iter()
                 .all(|q| !q.contains("reltuples") && !q.contains("COUNT")),
             "a query has no catalog estimate and takes the seek path: {:?}",
-            query.sql
+            query.seen_sql
         );
     }
 
@@ -2408,61 +2389,17 @@ mod tests {
     #[test]
     fn an_integer_key_is_cut_into_more_ranges_than_workers() {
         let plan = crate::plan::test_support::test_plan();
-        let mut ints = Indexed::new(keys(1..=1000), true);
+        let mut ints = Indexed::postgres(keys(1..=1000), true);
         let got = sample_key_boundaries(&mut ints, &plan, "k", 4, 16, None, None).unwrap();
         assert_eq!(got.len(), 15, "{got:?}");
         assert_eq!(
-            ints.sql.len(),
+            ints.seen_sql.len(),
             49,
             "MIN, MAX, one seek per cut, one probe and one bounded count per range"
         );
-        let mut text = Indexed::new(keys(["a", "c", "e", "g", "i", "k", "m", "o"]), false);
+        let mut text = Indexed::postgres(keys(["a", "c", "e", "g", "i", "k", "m", "o"]), false);
         let got = sample_key_boundaries(&mut text, &plan, "k", 4, 16, None, None).unwrap();
         assert_eq!(got.len(), 3, "{got:?}");
-    }
-
-    /// A source that records the timeout of every scalar read and cancels the `expire_at`-th timed read.
-    struct Timed<S> {
-        inner: S,
-        seen: Vec<Option<u64>>,
-        expire_at: Option<usize>,
-    }
-    impl<S> Timed<S> {
-        fn new(inner: S, expire_at: Option<usize>) -> Self {
-            Timed {
-                inner,
-                seen: Vec::new(),
-                expire_at,
-            }
-        }
-    }
-    impl<S: Source> Source for Timed<S> {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            _sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("sampling reads scalars only")
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-            self.seen.push(None);
-            self.inner.query_scalar(sql)
-        }
-        fn query_scalar_within(&mut self, sql: &str, seconds: u64) -> Result<Option<String>> {
-            let nth = self.seen.len();
-            self.seen.push(Some(seconds));
-            if self.expire_at == Some(nth) {
-                return Err(source::StatementDurationTimeout::mssql(seconds).into());
-            }
-            self.inner.query_scalar(sql)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
     }
 
     /// The percentile, the seek and the recut paths all read through the run's statement timeout, and a timeout of 0 leaves the boundaries as they were.
@@ -2476,40 +2413,38 @@ mod tests {
             plan.tuning.statement_timeout_s = seconds;
             table.tuning.statement_timeout_s = seconds;
             for (name, estimate, int_parts) in [("percentile", "9999999", 64), ("seek", "0", 4)] {
-                let mut src = Timed::new(
-                    Cataloged {
-                        estimate,
-                        sql: vec![],
-                    },
-                    None,
-                );
+                let mut src = cataloged(estimate);
                 sample_key_boundaries(&mut src, &table, "k", 4, int_parts, None, None).unwrap();
-                assert!(src.seen.len() >= 3, "{name}: {:?}", src.seen);
                 assert!(
-                    src.seen.iter().all(|s| *s == Some(seconds)),
+                    src.seen_timeouts.len() >= 3,
+                    "{name}: {:?}",
+                    src.seen_timeouts
+                );
+                assert!(
+                    src.seen_timeouts.iter().all(|s| *s == Some(seconds)),
                     "{name} at {seconds}s: {:?}",
-                    src.seen
+                    src.seen_timeouts
                 );
             }
-            let mut src = Timed::new(Indexed::new(skewed(), true), None);
+            let mut src = Indexed::postgres(skewed(), true);
             let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
             assert_eq!(got.len(), 3, "{got:?}");
             assert!(
-                src.seen.len() > 9,
+                src.seen_timeouts.len() > 9,
                 "the recut probes and snaps: {:?}",
-                src.seen
+                src.seen_timeouts
             );
             assert!(
-                src.seen.iter().all(|s| *s == Some(seconds)),
+                src.seen_timeouts.iter().all(|s| *s == Some(seconds)),
                 "recut at {seconds}s: {:?}",
-                src.seen
+                src.seen_timeouts
             );
         }
         plan.tuning.statement_timeout_s = 0;
-        let mut zero = Indexed::new(skewed(), true);
+        let mut zero = Indexed::postgres(skewed(), true);
         let want = sample_key_boundaries(&mut zero, &plan, "k", 4, 4, None, None).unwrap();
         plan.tuning.statement_timeout_s = 10;
-        let mut ten = Timed::new(Indexed::new(skewed(), true), None);
+        let mut ten = Indexed::postgres(skewed(), true);
         let got = sample_key_boundaries(&mut ten, &plan, "k", 4, 4, None, None).unwrap();
         assert_eq!(got, want);
     }
@@ -2519,7 +2454,7 @@ mod tests {
     fn a_seek_that_times_out_degrades_to_the_cuts_found_so_far() {
         let mut plan = crate::plan::test_support::test_plan();
         plan.tuning.statement_timeout_s = 10;
-        let table = || Indexed::new(keys(1..=1000), true);
+        let table = || Indexed::postgres(keys(1..=1000), true);
         let whole = sample_key_boundaries(&mut table(), &plan, "k", 4, 4, None, None).unwrap();
         assert_eq!(whole, keys([250, 500, 750]));
         for (expire_at, want) in [
@@ -2529,9 +2464,13 @@ mod tests {
             (4, keys([250, 500])),
             (5, whole.clone()),
         ] {
-            let mut src = Timed::new(table(), Some(expire_at));
+            let mut src = table().expiring(Some(expire_at));
             let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
-            assert_eq!(got, want, "read {expire_at} timed out: {:?}", src.seen);
+            assert_eq!(
+                got, want,
+                "read {expire_at} timed out: {:?}",
+                src.seen_timeouts
+            );
         }
     }
 
@@ -2542,13 +2481,7 @@ mod tests {
         plan.base_query = "SELECT * FROM public.t".into();
         plan.tuning.statement_timeout_s = 10;
         for expire_at in [3, 4, 6] {
-            let mut src = Timed::new(
-                Cataloged {
-                    estimate: "9999999",
-                    sql: vec![],
-                },
-                Some(expire_at),
-            );
+            let mut src = cataloged("9999999").expiring(Some(expire_at));
             let err = sample_key_boundaries(&mut src, &plan, "k", 4, 64, None, None).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_SOURCE_STATEMENT_TIMEOUT", 1);
             assert!(
@@ -2567,44 +2500,44 @@ mod tests {
     #[test]
     fn sampled_boundaries_are_seeks_to_even_cuts_inside_the_fence() {
         let plan = crate::plan::test_support::test_plan();
-        let mut src = Indexed::new(keys(1..=1000), true);
+        let mut src = Indexed::postgres(keys(1..=1000), true);
         let got =
             sample_key_boundaries(&mut src, &plan, "k", 4, 4, Some("100"), Some("900")).unwrap();
         assert_eq!(got, keys([300, 500, 700]));
         assert_eq!(
-            src.sql.len(),
+            src.seen_sql.len(),
             13,
             "MIN, MAX, one seek per cut, one probe and one bounded count per range"
         );
-        for sql in &src.sql {
+        for sql in &src.seen_sql {
             assert!(sql.contains("\"k\" > E'100' AND \"k\" <= E'900'"), "{sql}");
         }
-        let mut sparse = Indexed::new(keys([1, 2, 3, 1_000_000]), true);
+        let mut sparse = Indexed::postgres(keys([1, 2, 3, 1_000_000]), true);
         let got = sample_key_boundaries(&mut sparse, &plan, "k", 4, 4, None, None).unwrap();
         assert!(got.is_empty(), "every cut snaps to the MAX: {got:?}");
         assert_eq!(
-            sparse.sql.len(),
+            sparse.seen_sql.len(),
             3,
             "a cut that reaches the MAX ends the sampling"
         );
-        let mut one = Indexed::new(keys([7, 7, 7]), true);
+        let mut one = Indexed::postgres(keys([7, 7, 7]), true);
         assert!(
             sample_key_boundaries(&mut one, &plan, "k", 4, 4, None, None)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
-            one.sql.len(),
+            one.seen_sql.len(),
             2,
             "a single key value is read twice, never sampled"
         );
-        let mut none = Indexed::new(vec![], true);
+        let mut none = Indexed::postgres(vec![], true);
         assert!(
             sample_key_boundaries(&mut none, &plan, "k", 4, 4, None, None)
                 .unwrap()
                 .is_empty()
         );
-        assert!(!none.sql[0].contains("> E"), "{}", none.sql[0]);
+        assert!(!none.seen_sql[0].contains("> E"), "{}", none.seen_sql[0]);
     }
 
     /// A seek the server refuses (a split point it cannot cast, an end value it cannot read) ends the sampling with the bounds found so far, not the run.
@@ -2616,11 +2549,15 @@ mod tests {
             (">=", vec![], 3),
             (" DESC", vec![], 2),
         ] {
-            let mut src = Indexed::new(keys(1..=1000), true);
-            src.refuse = Some(refuse);
+            let mut src = Indexed::refusing(keys(1..=1000), true, refuse);
             let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
             assert_eq!(got, want, "refusing {refuse}");
-            assert_eq!(src.sql.len(), reads, "refusing {refuse}: {:?}", src.sql);
+            assert_eq!(
+                src.seen_sql.len(),
+                reads,
+                "refusing {refuse}: {:?}",
+                src.seen_sql
+            );
         }
     }
 
@@ -2643,12 +2580,8 @@ mod tests {
     ) -> std::result::Result<(), proptest::test_runner::TestCaseError> {
         use proptest::prelude::*;
         let plan = crate::plan::test_support::test_plan();
-        let mut src = if numeric {
-            Indexed::new(keys(is), true)
-        } else {
-            Indexed::new(ts, false)
-        };
-        let all = src.keys.clone();
+        let all = Indexed::sorted(if numeric { keys(is) } else { ts }, numeric);
+        let mut src = Indexed::postgres(all.clone(), numeric);
         let (floor, ceil) = fence
             .filter(|_| !all.is_empty())
             .map(|(a, b)| {
@@ -2669,13 +2602,12 @@ mod tests {
         )
         .unwrap();
         prop_assert!(
-            src.sql.len() <= sampler_statement_bound(parts),
+            src.seen_sql.len() <= sampler_statement_bound(parts),
             "{} statements for {parts} parts",
-            src.sql.len()
+            src.seen_sql.len()
         );
         let ranges = partition_ranges(&bounds, floor.as_deref(), ceil.as_deref());
         prop_assert!(ranges.len() <= parts);
-        let numeric = src.numeric;
         let inside = |k: &str, lo: &Option<String>, hi: &Option<String>| {
             lo.as_deref()
                 .is_none_or(|l| Indexed::order(numeric, k, l).is_gt())
@@ -2721,8 +2653,8 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let dense = 1..=9_000i64;
         let sparse = (1..=1_000i64).map(|i| 9_000 + i * 191);
-        let mut src = Indexed::new(keys(dense.chain(sparse)), true);
-        let all = src.keys.clone();
+        let all = Indexed::sorted(keys(dense.chain(sparse)), true);
+        let mut src = Indexed::postgres(all.clone(), true);
         let bounds = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
         let ranges = partition_ranges(&bounds, None, None);
         let held = |lo: &Option<String>, hi: &Option<String>| {
@@ -2752,8 +2684,8 @@ mod tests {
         };
         let dense = 1..=9_000i64;
         let sparse = (1..=1_000i64).map(|i| 9_000 + i * 191);
-        let mut src = Indexed::new(dense.chain(sparse).map(uuid).collect(), false);
-        let all = src.keys.clone();
+        let all = Indexed::sorted(dense.chain(sparse).map(uuid).collect(), false);
+        let mut src = Indexed::postgres(all.clone(), false);
         let bounds = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
         let ranges = partition_ranges(&bounds, None, None);
         let held = |lo: &Option<String>, hi: &Option<String>| {
@@ -2784,11 +2716,11 @@ mod tests {
             let dense = 1..=6_300i64;
             let sparse = (1..=700i64).map(|i| 1_000_000 + i * 5_368);
             for (parts, int_parts) in [(2, 32), (4, 64)] {
-                let mut src = Indexed::new(
+                let all = Indexed::sorted(
                     dense.clone().chain(sparse.clone()).map(uuid).collect(),
                     false,
                 );
-                let all = src.keys.clone();
+                let mut src = Indexed::postgres(all.clone(), false);
                 let bounds =
                     sample_key_boundaries(&mut src, &plan, "k", parts, int_parts, None, None)
                         .unwrap();
@@ -2836,7 +2768,7 @@ mod tests {
             .map(|(ms, seq)| uuid(ms, seq))
             .collect();
         for (parts, int_parts) in [(2, 32), (4, 64)] {
-            let mut src = Indexed::new(all.clone(), false);
+            let mut src = Indexed::postgres(all.clone(), false);
             let bounds =
                 sample_key_boundaries(&mut src, &plan, "k", parts, int_parts, None, None).unwrap();
             let spread: Vec<usize> = partition_ranges(&bounds, None, None)
@@ -2874,13 +2806,12 @@ mod tests {
             .chain((1..=1_000).map(|i| 9_000 + i * 191))
             .map(uuid)
             .collect();
-        let mut src = Indexed::new(keys, false);
-        src.st = SqlEngine::Mssql;
+        let mut src = Indexed::on(SqlEngine::Mssql, keys, false);
         sample_key_boundaries(&mut src, &plan, "k", 4, 64, None, None).unwrap();
         assert!(
-            src.sql.iter().all(|q| !q.contains("OFFSET 200 ROWS")),
+            src.seen_sql.iter().all(|q| !q.contains("OFFSET 200 ROWS")),
             "{:?}",
-            src.sql
+            src.seen_sql
         );
     }
 
@@ -2901,8 +2832,8 @@ mod tests {
             at += 1 + i64::try_from(next() % 10_000).unwrap();
             keys.push(at);
         }
-        let mut src = Indexed::new(keys.iter().map(|k| k.to_string()).collect(), true);
-        let all = src.keys.clone();
+        let all = Indexed::sorted(keys.iter().map(|k| k.to_string()).collect(), true);
+        let mut src = Indexed::postgres(all.clone(), true);
         let bounds = sample_key_boundaries(&mut src, &plan, "k", 4, 16, None, None).unwrap();
         let ranges = partition_ranges(&bounds, None, None);
         let held = |lo: &Option<String>, hi: &Option<String>| {
@@ -2929,7 +2860,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let k = crate::sql::quote_ident(SqlEngine::Postgres, "k");
         let probe = |all: Vec<String>, start: i128, end: i128| {
-            let mut src = Indexed::new(all, true);
+            let mut src = Indexed::postgres(all, true);
             probe_density(&mut src, &plan, (&k, Axis::Int), &[], start, end).unwrap()
         };
         assert_eq!(probe(keys(1..=1000), 0, 1000), 200.0 / 201.0);
@@ -3001,11 +2932,10 @@ mod tests {
                 (keys(1..=1000), true, keys([250, 500, 750])),
                 (text(), false, keys(["c", "e'x", "g"])),
             ] {
-                let mut src = Indexed::new(keys, numeric);
-                src.st = st;
+                let mut src = Indexed::on(st, keys, numeric);
                 let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
-                assert_eq!(got, want, "{st:?}: {:?}", src.sql);
-                assert_eq!(src.sql.len(), if numeric { 9 } else { 5 }, "{st:?}");
+                assert_eq!(got, want, "{st:?}: {:?}", src.seen_sql);
+                assert_eq!(src.seen_sql.len(), if numeric { 9 } else { 5 }, "{st:?}");
             }
         }
     }
@@ -3015,11 +2945,11 @@ mod tests {
     fn evenly_spread_keys_split_into_even_ranges() {
         let plan = crate::plan::test_support::test_plan();
         for n in [1_000i64, 100_000] {
-            let mut src = Indexed::new(keys((0..n).map(|i| i * 7)), true);
+            let mut src = Indexed::postgres(keys((0..n).map(|i| i * 7)), true);
             let got = sample_key_boundaries(&mut src, &plan, "k", 4, 4, None, None).unwrap();
             let rows: Vec<i64> = got.iter().map(|b| b.parse::<i64>().unwrap() / 7).collect();
             assert_eq!(rows, vec![n / 4, n / 2, 3 * n / 4], "{got:?}");
-            assert_eq!(src.sql.len(), 9);
+            assert_eq!(src.seen_sql.len(), 9);
         }
     }
 
