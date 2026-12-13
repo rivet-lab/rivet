@@ -198,7 +198,10 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
 
 // ── reading the live-only set out of the mutation config ─────────────────
 
-/// The whole-function exclusions, as `(fn name, return-type prefix)`.
+/// One whole-function claim: `(anchor file, fn name, return-type prefix, owner type)`.
+type Claim = (Option<String>, String, Option<String>, Option<String>);
+
+/// The whole-function exclusions, as [`Claim`]s.
 ///
 /// DERIVED from `.cargo/mutants.toml`, never typed in: the enumerated dimension
 /// here is "which functions the gate excludes wholesale", and a hand-written
@@ -222,53 +225,103 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
 /// (`replace == with != in check$`, `delete ! in run_pool`) are equivalence or
 /// per-operator triage, not a body claim, and are skipped — they are, in fact,
 /// the symptom this gate exists to make unnecessary.
-fn live_only_functions() -> Vec<(String, Option<String>, Option<String>)> {
+fn live_only_functions() -> Vec<Claim> {
     let mut out = Vec::new();
+    let mut malformed = Vec::new();
     for pat in super::mutation_gate_config::exclude_patterns() {
-        let Some(rest) = pat.strip_prefix("replace ") else {
-            continue;
-        };
-        let (path, tail) = split_path(rest);
-        let name: String = path.rsplit("::").next().unwrap_or(path).to_string();
-        let owner = self_type(path);
-        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            continue;
+        match parse_exclusion(&pat) {
+            Ok(Some(claim)) => out.push(claim),
+            Ok(None) => {}
+            Err(e) => malformed.push(e),
         }
-        // `replace <fn> -> <ret> with <val>` / `replace <fn> with <val>`. The
-        // `-> ` and `with ` spellings are cargo-mutants', not ours.
-        let ret = if let Some(after) = tail.strip_prefix(" -> ") {
-            let ret = after.split(" with ").next().unwrap_or(after).trim();
-            // The entry is a REGEX, so its literal text carries backslash
-            // escapes (`Result<\(\)>`); compare against source text unescaped.
-            let ret: String = {
-                let mut s = String::new();
-                let mut chars = ret.chars();
-                while let Some(c) = chars.next() {
-                    if c == '\\' {
-                        if let Some(n) = chars.next() {
-                            s.push(n);
-                        }
-                    } else {
-                        s.push(c);
-                    }
-                }
-                s
-            };
-            if ret.is_empty() { None } else { Some(ret) }
-        } else if tail.starts_with(" with ") || tail == " with" || tail.starts_with(" ->") {
-            // `replace density_probe with …` (no return type) and
-            // `replace pg_run_export ->` (truncated before it) are both
-            // name-only claims: no discriminator, so grade every site of that
-            // name.
-            None
-        } else {
-            continue; // not a whole-function stub entry
-        };
-        out.push((name, ret, owner));
     }
+    assert!(
+        malformed.is_empty(),
+        "whole-function `with \\(\\)` exclusions this gate cannot grade:\n{}",
+        malformed.join("\n")
+    );
     out.sort();
     out.dedup();
     out
+}
+
+/// One `exclude_re` entry as a claim, `Ok(None)` when not a whole-function stub, `Err` when a `with \(\)` entry fits no shape.
+fn parse_exclusion(pat: &str) -> Result<Option<Claim>, String> {
+    let unit = pat.contains(r"with \(\)");
+    let refuse = || {
+        if unit {
+            Err(format!(
+                "`{pat}`: expected `[^<path>:\\d+:\\d+: ]replace <fn> with \\(\\)$`"
+            ))
+        } else {
+            Ok(None)
+        }
+    };
+    let (file, body) = match pat.strip_prefix('^') {
+        Some(anchored) => match split_anchor(anchored) {
+            Some((file, body)) => (Some(file), body),
+            None => return refuse(),
+        },
+        None => (None, pat),
+    };
+    let Some((name, ret, owner, tail)) = parse_stub(body) else {
+        return refuse();
+    };
+    if file.is_some() && tail != r" with \(\)$" {
+        return refuse();
+    }
+    if unit && !(ret.is_none() && (tail == r" with \(\)" || tail == r" with \(\)$")) {
+        return refuse();
+    }
+    Ok(Some((file, name, ret, owner)))
+}
+
+/// The file an anchored entry names (`src/main\.rs:\d+:\d+: ` → `src/main.rs`) and the entry after it.
+fn split_anchor(anchored: &str) -> Option<(String, &str)> {
+    let (path, body) = anchored.split_once(r":\d+:\d+: ")?;
+    let path = unescape(path);
+    let ok = path.starts_with("src/")
+        && path.ends_with(".rs")
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'));
+    ok.then_some((path, body))
+}
+
+/// A `replace <fn> [-> <ret>] with <val>` entry as `(name, ret, owner, tail)`.
+fn parse_stub(pat: &str) -> Option<(String, Option<String>, Option<String>, &str)> {
+    let rest = pat.strip_prefix("replace ")?;
+    let (path, tail) = split_path(rest);
+    let name: String = path.rsplit("::").next().unwrap_or(path).to_string();
+    let owner = self_type(path);
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let ret = if let Some(after) = tail.strip_prefix(" -> ") {
+        let ret = unescape(after.split(" with ").next().unwrap_or(after).trim());
+        if ret.is_empty() { None } else { Some(ret) }
+    } else if tail.starts_with(" with ") || tail == " with" || tail.starts_with(" ->") {
+        None
+    } else {
+        return None;
+    };
+    Some((name, ret, owner, tail))
+}
+
+/// Regex text with its backslash escapes dropped (`Result<\(\)>` → `Result<()>`).
+fn unescape(re: &str) -> String {
+    let mut s = String::new();
+    let mut chars = re.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(n) = chars.next() {
+                s.push(n);
+            }
+        } else {
+            s.push(c);
+        }
+    }
+    s
 }
 
 /// The item path of a stub entry (`f`, `Type::f`, `<impl Tr for T>::f`) and what follows it.
@@ -727,10 +780,13 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
         .collect();
 
     let mut sites: BTreeMap<String, Decisions> = BTreeMap::new();
-    for (name, ret, owner) in live_only_functions() {
+    for (file, name, ret, owner) in live_only_functions() {
         let mut hits = 0usize;
         let needle = format!("fn {name}");
         for (rel, code) in &blanked {
+            if file.as_ref().is_some_and(|f| f != rel) {
+                continue;
+            }
             // The prebuilt std's search first: the char scans below are unoptimised in a test build.
             if !code.contains(&needle) {
                 continue;
@@ -974,7 +1030,7 @@ fn the_decision_scanner_counts_operators_not_syntax() {
 #[test]
 fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     let real = live_only_functions();
-    let names: Vec<&str> = real.iter().map(|(n, _, _)| n.as_str()).collect();
+    let names: Vec<&str> = real.iter().map(|(_, n, _, _)| n.as_str()).collect();
     for expect in [
         "run_pool",
         "mysql_run_export",
@@ -1001,11 +1057,55 @@ fn only_whole_function_exclusions_are_read_as_live_only_claims() {
     }
     let load_units_ret = real
         .iter()
-        .find(|(n, _, _)| n == "mysql_run_export")
-        .and_then(|(_, r, _)| r.clone());
+        .find(|(_, n, _, _)| n == "mysql_run_export")
+        .and_then(|(_, _, r, _)| r.clone());
     assert_eq!(
         load_units_ret.as_deref(),
         Some("Result<usize>"),
         "the `mysql_run_export` exclusion's return-type discriminator was not decoded"
     );
+}
+
+/// The entry parser grades anchored and unanchored `with \(\)` claims alike and refuses a malformed one.
+#[test]
+fn anchored_and_unanchored_unit_stubs_parse_alike_and_malformed_ones_fail() {
+    assert_eq!(
+        parse_exclusion(r"^src/main\.rs:\d+:\d+: replace main with \(\)$"),
+        Ok(Some((
+            Some("src/main.rs".to_string()),
+            "main".to_string(),
+            None,
+            None
+        )))
+    );
+    assert_eq!(
+        parse_exclusion(r"replace run_binary with \(\)"),
+        Ok(Some((None, "run_binary".to_string(), None, None)))
+    );
+    assert_eq!(
+        parse_exclusion(r"replace <impl Drop for LoadLease<'_>>::drop with \(\)"),
+        Ok(Some((
+            None,
+            "drop".to_string(),
+            None,
+            Some("LoadLease".to_string())
+        )))
+    );
+    assert_eq!(parse_exclusion(r"delete ! in run_pool"), Ok(None));
+    assert_eq!(
+        parse_exclusion(r"^src/a\.rs:\d+:\d+: replace >= with < in f$"),
+        Ok(None)
+    );
+    for malformed in [
+        r"^src/main\.rs: replace main with \(\)$",
+        r"^src/main\.rs:\d+:\d+: replace main with \(\)",
+        r"^src/main\.rs:\d+:\d+: replace main -> X with \(\)$",
+        r"replace with \(\)",
+        r"replace main with \(\) in f",
+    ] {
+        assert!(
+            parse_exclusion(malformed).is_err(),
+            "`{malformed}` was not refused"
+        );
+    }
 }
