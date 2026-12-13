@@ -13,10 +13,12 @@ const ENGINE_LIST_CEILING: u64 = 199; // ratchet-pin: harness-engine-lists (revi
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
 
 // 0 -> 3528 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); each family folded into one parametrised body lowers it.
-const COPIED_LINE_CEILING: u64 = 3528; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 3528 -> 5363 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
+const COPIED_LINE_CEILING: u64 = 5363; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
-const COPIED_CRASH_LINE_CEILING: u64 = 1654; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+// 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
+const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

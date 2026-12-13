@@ -30,6 +30,8 @@ from pathlib import Path
 
 import yaml
 
+from dev.pytools.engine_keys import source_keys
+
 from . import cdc, core, engines
 from . import type_edges as te
 from .core import Ledger, SkipCause
@@ -117,7 +119,7 @@ def rivet_types() -> list[str]:
 def axes() -> dict:
     """Engines, modes, formats and override targets, as the product declares them."""
     return {
-        "engines": [e for e in _enum_variants("src/engine.rs", "SourceType")],
+        "engines": list(source_keys()),
         "modes": _enum_variants("src/config/export.rs", "ExportMode"),
         "formats": _enum_variants("src/config/format.rs", "FormatType"),
         "targets": ["none", *override_targets()],
