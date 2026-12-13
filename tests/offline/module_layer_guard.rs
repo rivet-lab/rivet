@@ -1,5 +1,6 @@
 //! Module layering of `src/`: a top-level module references only the modules below it in `LAYERS`.
 //! Today's upward references are `EXCEPTIONS`; that list only shrinks.
+//! The pairs of modules that reference each other are `CYCLES`; that list only shrinks too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -8,6 +9,7 @@ use std::path::Path;
 const LAYERS: &[(&str, &str)] = &[
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
+    ("skip_log", "the one live-test skip recorder"),
     (
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
@@ -80,6 +82,9 @@ const LAYERS: &[(&str, &str)] = &[
 /// Upward references measured 2026-10-10 on main 3994d3ca, as `from -> to::item`. Shrink-only.
 const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
+    // 2026-12-12: error calls the `#[macro_use]` seeded macros; closes when error and seeded move to one crate (ADR-0044 step 1)
+    "error -> seeded::seeded",
+    "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
     "plan -> preflight::ExportDiagnostic",
     "plan -> source::Source",
@@ -91,30 +96,198 @@ const EXCEPTIONS: &[&str] = &[
     "source -> preflight::cdc_health::pg_retained_wal_warning",
 ]; // ratchet-pin: end
 
-/// Keywords that open an item or a `let`, where a top-level `,` does not end it.
-const ITEM_WORDS: &[&str] = &[
-    "pub",
-    "mod",
-    "fn",
-    "use",
-    "impl",
-    "struct",
-    "enum",
-    "union",
-    "const",
-    "static",
-    "type",
-    "trait",
-    "unsafe",
-    "async",
-    "extern",
-    "macro_rules",
-    "let",
-];
+/// Whether the two directions of a pair meet in product code or only through test code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum CycleKind {
+    Code,
+    TestOnly,
+}
+
+/// One pinned pair of top-level modules that reference each other, `a` sorted before `b`.
+struct PinnedCycle {
+    a: &'static str,
+    b: &'static str,
+    kind: CycleKind,
+    reason: &'static str,
+}
+
+/// Module pairs that reference each other, measured 2026-12-12 on main 8394e6c8 (ADR-0044). Shrink-only.
+const CYCLES: &[PinnedCycle] = &[
+    // ratchet-pin: module-cycles (review 2027-02-01) strings
+    PinnedCycle {
+        a: "cli",
+        b: "redact",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> cli in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: config -> load in src/config/gcp_secret.rs; closed by ADR-0044 step 2",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
+    },
+    PinnedCycle {
+        a: "config",
+        b: "url_text",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: url_text -> config in src/url_text.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "connect",
+        b: "error",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> connect in src/error/retry.rs; closed by ADR-0044 step 1",
+    },
+    PinnedCycle {
+        a: "connect",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: both edges in src/connect/mod.rs and src/pipeline/job.rs; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "destination",
+        b: "gcp_auth",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: gcp_auth -> destination in src/gcp_auth.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "destination",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: destination -> pipeline in src/destination/local.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "enrich",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: enrich -> load in src/enrich.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> load in src/error.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "manifest",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> manifest in src/error.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "quality",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> quality in src/error/retry.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "seeded",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses crate::error; closed when the two move to one crate (ADR-0044 step 1)",
+    },
+    PinnedCycle {
+        a: "error",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: error -> source in src/error/retry.rs; closed by ADR-0044 step 1",
+    },
+    PinnedCycle {
+        a: "gcp_auth",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: gcp_auth -> load in src/gcp_auth.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "init",
+        b: "load",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: init -> load in src/init/yaml_scaffold.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "load",
+        b: "pipeline",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: load -> pipeline in src/load/orchestrate.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "load",
+        b: "preflight",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: preflight -> load in src/preflight/mod.rs; closed by ADR-0044 step 4",
+    },
+    PinnedCycle {
+        a: "notify",
+        b: "pipeline",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: notify -> pipeline::RunSummary, listed in EXCEPTIONS; closed when the item moves below its caller",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "plan",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: plan -> pipeline in src/plan/build.rs; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "preflight",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "redact",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> pipeline in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "pipeline",
+        b: "source",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: source -> pipeline in src/source/cdc/mod.rs; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "plan",
+        b: "preflight",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: plan -> preflight::ExportDiagnostic, listed in EXCEPTIONS; closed by ADR-0044 step 5",
+    },
+    PinnedCycle {
+        a: "plan",
+        b: "source",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: plan -> source, listed in EXCEPTIONS; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "preflight",
+        b: "source",
+        kind: CycleKind::Code,
+        reason: "2026-12-12: source -> preflight::cdc_health, listed in EXCEPTIONS; closed by ADR-0044 step 3",
+    },
+    PinnedCycle {
+        a: "redact",
+        b: "secret",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: redact -> secret in src/redact.rs; closed when the test stops naming the module",
+    },
+    PinnedCycle {
+        a: "redact",
+        b: "url_text",
+        kind: CycleKind::TestOnly,
+        reason: "2026-12-12: test code only: url_text -> redact in src/url_text.rs; closed when the test stops naming the module",
+    },
+]; // ratchet-pin: end
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
+    Raw(String),
     Sep,
     Punct(char),
     Lit(String),
@@ -151,18 +324,22 @@ fn string_body(
         i += 1;
     }
     let body: String = c[start..i.min(c.len())].iter().collect();
-    let lit = format!("\"{body}\"");
-    let path_chars = |x: char| x.is_alphanumeric() || x == '_' || x == ':';
-    if body.starts_with("crate::") && body.chars().all(path_chars) {
-        out.extend(lex(&body).into_iter().map(|(t, _)| (t, at)));
-    } else {
-        out.push((Tok::Lit(lit), at));
-    }
+    out.push((Tok::Lit(format!("\"{body}\"")), at));
     i + 1 + hashes
 }
 
-/// Rust source as tokens with 1-based lines: comments dropped, literals blanked, a string that is exactly a `crate::` path kept as that path.
+/// Rust source as tokens with 1-based lines: comments dropped, string literals kept whole as one token; `r#name` reads as the plain word.
 pub(crate) fn lex(text: &str) -> Toks {
+    lex_with(text, false)
+}
+
+/// Like `lex`, but `r#name` is a `Tok::Raw`, which is a name and never a keyword.
+pub(crate) fn lex_for_modules(text: &str) -> Toks {
+    lex_with(text, true)
+}
+
+/// `lex`, with `r#name` kept as a `Tok::Raw` when `for_modules`.
+fn lex_with(text: &str, for_modules: bool) -> Toks {
     let c: Vec<char> = text.chars().collect();
     let word = |x: char| x.is_alphanumeric() || x == '_';
     let (mut i, mut line, mut out) = (0, 1, Toks::new());
@@ -233,7 +410,20 @@ pub(crate) fn lex(text: &str) -> Toks {
                 ));
                 i = end;
             } else if w == "r" && hashes == 1 && c.get(i + 1).is_some_and(|x| word(*x)) {
-                i += 1;
+                let from = i + 1;
+                i = from;
+                while i < c.len() && word(c[i]) {
+                    i += 1;
+                }
+                let name: String = c[from..i].iter().collect();
+                out.push((
+                    if for_modules {
+                        Tok::Raw(name)
+                    } else {
+                        Tok::Ident(name)
+                    },
+                    at,
+                ));
             } else if ch.is_ascii_digit() {
                 out.push((Tok::Lit(w), at));
             } else {
@@ -259,13 +449,17 @@ struct PathRef {
     bind: Option<String>,
 }
 
-/// What one file contributes: its paths, module declarations, exported macros and bare macro calls.
+/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`.
 #[derive(Default)]
 struct FileScan {
     paths: Vec<PathRef>,
+    gated: Vec<FileScan>,
     test_mods: Vec<Vec<String>>,
     inline_mods: Vec<Vec<String>>,
     macros: Vec<String>,
+    scoped_macros: Vec<String>,
+    macro_use_mods: Vec<Vec<String>>,
+    extern_self: Vec<String>,
     calls: Vec<(usize, String)>,
     unread: Vec<String>,
 }
@@ -275,10 +469,18 @@ pub(crate) fn tok(t: &[(Tok, usize)], i: usize) -> Option<&Tok> {
     t.get(i).map(|x| &x.0)
 }
 
-/// The identifier at `i`, when the token is one.
+/// The plain word at `i` (a keyword or a name), when the token is one; a raw identifier is not.
 pub(crate) fn ident_at(t: &[(Tok, usize)], i: usize) -> Option<&str> {
     match tok(t, i) {
         Some(Tok::Ident(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+/// The name at `i`, plain or raw: a raw identifier is a name and never a keyword.
+pub(crate) fn name_at(t: &[(Tok, usize)], i: usize) -> Option<&str> {
+    match tok(t, i) {
+        Some(Tok::Ident(s) | Tok::Raw(s)) => Some(s.as_str()),
         _ => None,
     }
 }
@@ -295,7 +497,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
                     return k;
                 }
             }
-            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     t.len()
@@ -303,7 +505,7 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
 
 /// Whether an attribute gates its item on `test`; None for a `cfg` shape this guard does not read.
 pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
-    let words: Vec<&str> = (0..attr.len()).filter_map(|i| ident_at(attr, i)).collect();
+    let words: Vec<&str> = (0..attr.len()).filter_map(|i| name_at(attr, i)).collect();
     if words.first() != Some(&"cfg") || !words.contains(&"test") {
         return Some(false);
     }
@@ -316,6 +518,187 @@ pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
     }
 }
 
+/// Attributes that change neither which items exist, where a module's file is, nor which macros a module owns.
+const KNOWN_ATTRIBUTES: &[&str] = &[
+    "allow",
+    "arg",
+    "cold",
+    "command",
+    "default",
+    "deny",
+    "deprecated",
+    "derive",
+    "expect",
+    "forbid",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "must_use",
+    "non_exhaustive",
+    "proptest_config",
+    "repr",
+    "rustfmt::skip",
+    "schemars",
+    "serde",
+    "should_panic",
+    "test",
+    "track_caller",
+    "unsafe",
+    "warn",
+];
+
+/// The path of an attribute (`serde`, `rustfmt::skip`), raw and plain spellings alike.
+fn attribute_name(attr: &[(Tok, usize)]) -> String {
+    let (mut name, mut i) = (String::new(), 0);
+    while let Some(part) = name_at(attr, i) {
+        name.push_str(part);
+        i += 1;
+        if tok(attr, i) != Some(&Tok::Sep) {
+            break;
+        }
+        name.push_str("::");
+        i += 1;
+    }
+    name
+}
+
+/// The attributes inside the parentheses of `cfg_attr(predicate, a, b)`, when it has that shape.
+fn cfg_attr_payload(attr: &[(Tok, usize)]) -> Option<Vec<&[(Tok, usize)]>> {
+    let open = attribute_name(attr).matches("::").count() * 2 + 1;
+    let close = closer_of(attr, open);
+    (tok(attr, open) == Some(&Tok::Punct('(')) && close < attr.len()).then(|| {
+        let (mut parts, mut from, mut depth) = (Vec::new(), open + 1, 0usize);
+        for k in open + 1..close {
+            match tok(attr, k) {
+                Some(Tok::Punct('(' | '[' | '{')) => depth += 1,
+                Some(Tok::Punct(')' | ']' | '}')) => depth = depth.saturating_sub(1),
+                Some(Tok::Punct(',')) if depth == 0 => {
+                    parts.push(&attr[from..k]);
+                    from = k + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&attr[from..close]);
+        parts.split_off(1)
+    })
+}
+
+/// The paths written in the strings of an attribute (`default = "super::f"`, `with = "Option<crate::t::T>"`), read as code; a `doc` string is prose.
+fn attribute_paths(attr: &[(Tok, usize)], line: usize, ctx: &[String]) -> Vec<PathRef> {
+    (0..attr.len())
+        .filter_map(|k| {
+            let Tok::Lit(lit) = &attr[k].0 else {
+                return None;
+            };
+            let doc = k >= 2
+                && tok(attr, k - 1) == Some(&Tok::Punct('='))
+                && name_at(attr, k - 2) == Some("doc");
+            let body = lit.strip_prefix('"')?.strip_suffix('"')?;
+            (!doc).then(|| paths_in(&lex_for_modules(body), line, ctx))
+        })
+        .flatten()
+        .collect()
+}
+
+/// Every path of two or more segments in `t`, each at `line`.
+fn paths_in(t: &[(Tok, usize)], line: usize, ctx: &[String]) -> Vec<PathRef> {
+    let (mut found, mut i) = (Vec::new(), 0);
+    while i < t.len() {
+        if name_at(t, i).is_none() {
+            i += 1;
+            continue;
+        }
+        let (segs, next) = path_at(t, i);
+        if segs.len() > 1 {
+            found.push(PathRef {
+                line,
+                ctx: ctx.to_vec(),
+                segs,
+                bind: None,
+            });
+        }
+        i = next;
+    }
+    found
+}
+
+/// The segments of the path that starts with the name at `i`, and the index after it.
+fn path_at(t: &[(Tok, usize)], i: usize) -> (Vec<String>, usize) {
+    let mut segs: Vec<String> = name_at(t, i).map(str::to_string).into_iter().collect();
+    let mut j = i + 1;
+    while let (Some(Tok::Sep), Some(s)) = (tok(t, j), name_at(t, j + 1)) {
+        segs.push(s.to_string());
+        j += 2;
+    }
+    (segs, j)
+}
+
+/// Why this guard cannot read an attribute: it moves a file, or it is not one of the attributes known to hide no edge.
+fn unreadable_attribute(attr: &[(Tok, usize)]) -> Option<String> {
+    let name = attribute_name(attr);
+    if name.is_empty() {
+        return Some(if tok(attr, 0) == Some(&Tok::Punct('$')) {
+            "an attribute that is a macro variable (`#[$m]`): this guard cannot tell what it gates, so spell the attribute out".to_string()
+        } else {
+            "an attribute with no name this guard can read".to_string()
+        });
+    }
+    match name.as_str() {
+        "path" => Some("a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file".to_string()),
+        "cfg" | "macro_use" | "macro_export" | "doc" => None,
+        "cfg_attr" => match cfg_attr_payload(attr) {
+            None => Some("a `cfg_attr` this guard cannot read".to_string()),
+            Some(inner) => inner.into_iter().find_map(|a| {
+                let inner_name = attribute_name(a);
+                match inner_name.as_str() {
+                    "cfg" | "cfg_attr" | "macro_use" | "macro_export" => Some(format!(
+                        "a `{inner_name}` inside `cfg_attr`: put it on the item itself"
+                    )),
+                    _ => unreadable_attribute(a),
+                }
+            }),
+        },
+        known if KNOWN_ATTRIBUTES.contains(&known) => None,
+        other => Some(format!(
+            "an attribute `{other}` that this guard does not know hides no reference: add it to KNOWN_ATTRIBUTES or remove it"
+        )),
+    }
+}
+
+/// The index of the `>` that closes the generic parameter list opened at `open`.
+fn generic_list_end(t: &[(Tok, usize)], open: usize) -> usize {
+    let (mut angle, mut nest) = (0usize, 0usize);
+    for k in open..t.len() {
+        match tok(t, k) {
+            Some(Tok::Punct('(' | '[' | '{')) => nest += 1,
+            Some(Tok::Punct(')' | ']' | '}')) => nest = nest.saturating_sub(1),
+            Some(Tok::Punct('<')) if nest == 0 => angle += 1,
+            Some(Tok::Punct('>')) if nest == 0 && tok(t, k - 1) != Some(&Tok::Punct('-')) => {
+                angle = angle.saturating_sub(1);
+                if angle == 0 {
+                    return k;
+                }
+            }
+            Some(Tok::Punct(';')) if nest == 0 => return k,
+            _ => {}
+        }
+    }
+    t.len()
+}
+
+/// The index of the `<` that opens a generic parameter list when the item header starts at `i` (`fn f<`, `struct S<`, `impl<`, `for<`).
+fn generic_list_open(t: &[(Tok, usize)], i: usize) -> Option<usize> {
+    let open = match ident_at(t, i)? {
+        "fn" | "struct" | "enum" | "union" | "trait" | "type" if name_at(t, i + 1).is_some() => {
+            i + 2
+        }
+        "impl" | "for" => i + 1,
+        _ => return None,
+    };
+    (tok(t, open) == Some(&Tok::Punct('<'))).then_some(open)
+}
+
 /// The index after any attributes that start at `i`.
 pub(crate) fn after_attributes(t: &[(Tok, usize)], mut i: usize) -> usize {
     while tok(t, i) == Some(&Tok::Punct('#')) && tok(t, i + 1) == Some(&Tok::Punct('[')) {
@@ -324,25 +707,53 @@ pub(crate) fn after_attributes(t: &[(Tok, usize)], mut i: usize) -> usize {
     i
 }
 
-/// The name declared by an out-of-line `mod name;` that starts at `i`, attributes and visibility skipped.
-pub(crate) fn mod_declaration(t: &[(Tok, usize)], i: usize) -> Option<String> {
-    let mut i = after_attributes(t, i);
+/// The index after a visibility (`pub`, `pub(crate)`, `pub(in path)`) that starts at `i`; a tuple type after `pub` is not one.
+pub(crate) fn after_visibility(t: &[(Tok, usize)], mut i: usize) -> usize {
     if ident_at(t, i) == Some("pub") {
         i += 1;
-        if tok(t, i) == Some(&Tok::Punct('(')) {
+        let scoped = matches!(ident_at(t, i + 1), Some("crate" | "self" | "super" | "in"));
+        if tok(t, i) == Some(&Tok::Punct('(')) && scoped {
             i = closer_of(t, i) + 1;
         }
     }
+    i
+}
+
+/// The name declared by an out-of-line `mod name;` that starts at `i`, attributes and visibility skipped.
+pub(crate) fn mod_declaration(t: &[(Tok, usize)], i: usize) -> Option<String> {
+    let i = after_visibility(t, after_attributes(t, i));
     let declares = ident_at(t, i) == Some("mod") && tok(t, i + 2) == Some(&Tok::Punct(';'));
     declares
-        .then(|| ident_at(t, i + 1).map(str::to_string))
+        .then(|| name_at(t, i + 1).map(str::to_string))
         .flatten()
+}
+
+/// Whether an item or a `let` starts at `i`, where a top-level `,` does not end it: a keyword counts only with the shape an item gives it (`fn(` is a type, `union:` a field).
+pub(crate) fn starts_item(t: &[(Tok, usize)], i: usize) -> bool {
+    let named = name_at(t, i + 1).is_some();
+    match ident_at(t, i) {
+        Some("let") => true,
+        Some("fn" | "struct" | "enum" | "trait" | "mod" | "type" | "static") => named,
+        Some("union") => named && ident_at(t, i + 1) != Some("as"),
+        Some("macro_rules") => tok(t, i + 1) == Some(&Tok::Punct('!')),
+        Some("const") => named || tok(t, i + 1) == Some(&Tok::Punct('{')),
+        Some("impl") => named || tok(t, i + 1) == Some(&Tok::Punct('<')),
+        Some("use") => named || matches!(tok(t, i + 1), Some(Tok::Sep | Tok::Punct('{'))),
+        Some("unsafe" | "async") => starts_item(t, i + 1),
+        Some("extern") => {
+            let j = i + 1 + usize::from(matches!(tok(t, i + 1), Some(Tok::Lit(_))));
+            tok(t, j) == Some(&Tok::Punct('{'))
+                || ident_at(t, j) == Some("crate")
+                || starts_item(t, j)
+        }
+        _ => false,
+    }
 }
 
 /// The index after the item, statement, field or arm that starts at `i`.
 pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
     let mut i = after_attributes(t, i);
-    let item = ident_at(t, i).is_some_and(|w| ITEM_WORDS.contains(&w));
+    let item = starts_item(t, after_visibility(t, i));
     let mut depth = 0usize;
     while let Some(x) = tok(t, i) {
         match x {
@@ -358,7 +769,7 @@ pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
             }
             Tok::Punct(';') if depth == 0 => return i + 1,
             Tok::Punct(',') if depth == 0 && !item => return i + 1,
-            Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
         i += 1;
     }
@@ -400,13 +811,13 @@ fn use_tree(
                 pre.push("::".into());
                 i += 1;
             }
-            Tok::Ident(s) => {
+            Tok::Ident(s) | Tok::Raw(s) => {
                 pre.push(s.clone());
                 i += 1;
                 match tok(t, i) {
                     Some(Tok::Sep) => i += 1,
                     Some(Tok::Ident(a)) if a == "as" => {
-                        out.push(use_leaf(pre, Some(ident_at(t, i + 1)?), line, ctx));
+                        out.push(use_leaf(pre, Some(name_at(t, i + 1)?), line, ctx));
                         return Some(i + 2);
                     }
                     _ => {
@@ -430,7 +841,9 @@ fn use_tree(
                     match tok(t, i)? {
                         Tok::Punct(',') => i += 1,
                         Tok::Punct('}') => {}
-                        Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => return None,
+                        Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {
+                            return None;
+                        }
                     }
                 }
             }
@@ -439,11 +852,100 @@ fn use_tree(
     }
 }
 
-/// Scans one file whose module path from its crate root is `base`, outside `#[cfg(test)]` items.
-fn scan_file(text: &str, base: &[String]) -> FileScan {
-    let t = lex(text);
+/// Scans one file whose module path from its crate root is `base`; `#[cfg(test)]` items are scanned apart into `gated`.
+fn scan_file(text: &str, base: &[String], lexer: fn(&str) -> Toks) -> FileScan {
+    scan_tokens(&lexer(text), base)
+}
+
+/// Folds a scan of test-gated tokens into `out` as one gated scan.
+fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
+    out.test_mods.append(&mut sub.test_mods);
+    out.unread.append(&mut sub.unread);
+    out.macros.append(&mut sub.macros);
+    out.scoped_macros.append(&mut sub.scoped_macros);
+    out.macro_use_mods.append(&mut sub.macro_use_mods);
+    out.extern_self.append(&mut sub.extern_self);
+    out.gated.append(&mut sub.gated);
+    out.gated.push(sub);
+}
+
+/// The macro attributes read in front of the next item; the next item takes them and clears them.
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    exported: bool,
+    macro_use: bool,
+}
+
+/// Scans the tokens of a file or item whose module path from its crate root is `base`.
+fn scan_tokens(t: &[(Tok, usize)], base: &[String]) -> FileScan {
+    scan_item(t, base, Pending::default())
+}
+
+/// The index after the inner attributes (`#![..]`) that open the tokens.
+fn leading_inner_end(t: &[(Tok, usize)]) -> usize {
+    let mut i = 0;
+    while tok(t, i) == Some(&Tok::Punct('#'))
+        && tok(t, i + 1) == Some(&Tok::Punct('!'))
+        && tok(t, i + 2) == Some(&Tok::Punct('['))
+    {
+        i = closer_of(t, i + 2) + 1;
+    }
+    i
+}
+
+/// What a gate after `(`, `,` or `|` is refused as.
+const LIST_GATE: &str = "a `cfg(test)` on a field, variant, element or parameter after `(`, `,` or `|`: this guard cannot tell what it gates";
+
+/// What a call of the std `include!` is refused as.
+const INCLUDE_NOT_FOLLOWED: &str =
+    "`include!` is not followed by this guard: write the code in the file";
+
+/// Why a test gate in the attribute chain that starts at `head` cannot be bounded where it stands; None when it can.
+fn unbounded_gate(
+    t: &[(Tok, usize)],
+    head: usize,
+    inner: bool,
+    lead: usize,
+    in_macro: bool,
+) -> Option<&'static str> {
+    let before = head.checked_sub(1).and_then(|k| tok(t, k));
+    if in_macro {
+        Some(
+            "a `cfg(test)` inside a macro call or `macro_rules!` body: this guard cannot tell what the macro does with it",
+        )
+    } else if inner {
+        (head >= lead).then_some(
+            "an inner `#![cfg(test)]` that is not the first thing in a file: gate the item instead",
+        )
+    } else {
+        match before {
+            None | Some(Tok::Punct('[' | '{' | '<' | ';' | '}')) => None,
+            Some(Tok::Punct('(' | ',' | '|')) => Some(LIST_GATE),
+            Some(Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_)) => Some(
+                "a `cfg(test)` that does not start an item, statement, field, variant or element: this guard cannot tell what it gates",
+            ),
+        }
+    }
+}
+
+/// Whether `p` names the std `include!` macro, which a `use` could rename.
+fn names_std_include(p: &PathRef) -> bool {
+    let segs: Vec<&str> = p
+        .segs
+        .iter()
+        .map(String::as_str)
+        .filter(|s| *s != "::")
+        .collect();
+    matches!(segs.as_slice(), ["std" | "core" | "alloc", .., "include"])
+}
+
+/// Scans the tokens of an item that follows the attributes in `pending`.
+fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileScan {
     let mut out = FileScan::default();
-    let (mut i, mut depth, mut exported, mut unbalanced) = (0, 0usize, false, false);
+    let (mut i, mut depth, mut unbalanced) = (0, 0usize, false);
+    let lead = leading_inner_end(t);
+    let (mut chain_head, mut chain_end) = (0, usize::MAX);
+    let (mut groups, mut macro_open): (Vec<bool>, Option<usize>) = (Vec::new(), None);
     let mut mods: Vec<(String, usize)> = Vec::new();
     let ctx = |mods: &[(String, usize)]| -> Vec<String> {
         let inline = mods.iter().map(|m| m.0.clone());
@@ -453,69 +955,124 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
         let line = t[i].1;
         match &t[i].0 {
             Tok::Punct('#') => {
-                let inner = tok(&t, i + 1) == Some(&Tok::Punct('!'));
+                let inner = tok(t, i + 1) == Some(&Tok::Punct('!'));
                 let open = i + 1 + usize::from(inner);
-                if tok(&t, open) != Some(&Tok::Punct('[')) {
+                if tok(t, open) != Some(&Tok::Punct('[')) {
                     i += 1;
                     continue;
                 }
-                let close = closer_of(&t, open);
+                let close = closer_of(t, open);
                 let attr = &t[(open + 1).min(close)..close.min(t.len())];
-                match test_gate(attr) {
+                let head = if i > 0 && i - 1 == chain_end {
+                    chain_head
+                } else {
+                    i
+                };
+                (chain_head, chain_end) = (head, close);
+                if let Some(why) = unreadable_attribute(attr) {
+                    out.unread.push(format!("{line}: {why}"));
+                }
+                out.paths.extend(attribute_paths(attr, line, &ctx(&mods)));
+                if attribute_name(attr) == "macro_use" {
+                    if inner {
+                        out.unread.push(format!(
+                            "{line}: an inner `#![macro_use]`: put it on the `mod` declaration"
+                        ));
+                    }
+                    pending.macro_use = true;
+                }
+                let gate = test_gate(attr);
+                let in_macro = groups.last().copied().unwrap_or(false);
+                if let (Some(true), Some(why)) =
+                    (gate, unbounded_gate(t, head, inner, lead, in_macro))
+                {
+                    out.unread.push(format!("{line}: {why}"));
+                    i = close + 1;
+                    continue;
+                }
+                match gate {
                     None => {
                         out.unread
                             .push(format!("{line}: a `cfg` on `test` this guard cannot read"));
                         i = close + 1;
                     }
                     Some(false) => {
-                        exported |= ident_at(attr, 0) == Some("macro_export");
-                        i = open + 1;
+                        pending.exported |= attribute_name(attr) == "macro_export";
+                        i = open;
                     }
-                    Some(true) if inner && depth == 0 => {
+                    Some(true) if inner && i < lead => {
                         out.test_mods.push(base.to_vec());
+                        keep_gated(&mut out, scan_tokens(&t[(close + 1).min(t.len())..], base));
                         return out;
                     }
-                    Some(true) if inner => {
-                        out.unread.push(format!(
-                            "{line}: an inner `#![cfg(test)]` inside a block: gate the item instead"
-                        ));
-                        i = close + 1;
-                    }
                     Some(true) => {
-                        if let Some(name) = mod_declaration(&t, close + 1) {
+                        if let Some(name) = mod_declaration(t, close + 1) {
                             let mut path = ctx(&mods);
                             path.push(name);
                             out.test_mods.push(path);
                         }
-                        i = skip_item(&t, close + 1);
+                        let end = skip_item(t, close + 1);
+                        let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
+                        let item = &t[(close + 1).min(t.len())..stop.min(t.len())];
+                        let carried = std::mem::take(&mut pending);
+                        keep_gated(&mut out, scan_item(item, &ctx(&mods), carried));
+                        i = end;
                     }
                 }
             }
-            Tok::Punct('{') => {
-                depth += 1;
+            Tok::Punct(open @ ('(' | '[' | '{')) => {
+                let opaque = macro_open == Some(i) || groups.last().copied().unwrap_or(false);
+                groups.push(opaque);
+                depth += usize::from(*open == '{');
                 i += 1;
             }
-            Tok::Punct('}') => {
-                unbalanced |= depth == 0;
-                depth = depth.saturating_sub(1);
-                if mods.last().is_some_and(|m| m.1 == depth) {
-                    mods.pop();
+            Tok::Punct(close @ (')' | ']' | '}')) => {
+                groups.pop();
+                if *close == '}' {
+                    unbalanced |= depth == 0;
+                    depth = depth.saturating_sub(1);
+                    if mods.last().is_some_and(|m| m.1 == depth) {
+                        mods.pop();
+                    }
                 }
                 i += 1;
             }
-            Tok::Ident(w) if w == "mod" => match (ident_at(&t, i + 1), tok(&t, i + 2)) {
-                (Some(name), Some(Tok::Punct('{'))) => {
-                    mods.push((name.to_string(), depth));
-                    out.inline_mods.push(ctx(&mods));
-                    depth += 1;
-                    i += 3;
+            Tok::Ident(w) if w == "mod" => {
+                let Pending {
+                    macro_use: used, ..
+                } = std::mem::take(&mut pending);
+                match (name_at(t, i + 1), tok(t, i + 2)) {
+                    (Some(name), Some(Tok::Punct('{'))) => {
+                        if used {
+                            out.unread.push(format!(
+                                "{line}: an inline `#[macro_use] mod {name}`: put the module in its own file so its macros can be placed"
+                            ));
+                        }
+                        mods.push((name.to_string(), depth));
+                        out.inline_mods.push(ctx(&mods));
+                        groups.push(groups.last().copied().unwrap_or(false));
+                        depth += 1;
+                        i += 3;
+                    }
+                    (Some(name), Some(Tok::Punct(';'))) => {
+                        if used {
+                            out.macro_use_mods
+                                .push(chained(&ctx(&mods), &[name.to_string()]));
+                        }
+                        i += 3;
+                    }
+                    _ => i += 1,
                 }
-                _ => i += 1,
-            },
-            Tok::Ident(w) if w == "use" && tok(&t, i + 1) != Some(&Tok::Punct('<')) => {
-                let end = use_tree(&t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
+            }
+            Tok::Ident(w) if w == "use" && tok(t, i + 1) != Some(&Tok::Punct('<')) => {
+                pending = Pending::default();
+                let seen = out.paths.len();
+                let end = use_tree(t, i + 1, Vec::new(), &ctx(&mods), &mut out.paths);
+                if out.paths[seen..].iter().any(names_std_include) {
+                    out.unread.push(format!("{line}: {INCLUDE_NOT_FOLLOWED}"));
+                }
                 match end {
-                    Some(end) if tok(&t, end) == Some(&Tok::Punct(';')) => i = end + 1,
+                    Some(end) if tok(t, end) == Some(&Tok::Punct(';')) => i = end + 1,
                     _ => {
                         out.unread
                             .push(format!("{line}: a `use` tree this guard cannot read"));
@@ -523,19 +1080,66 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                     }
                 }
             }
-            Tok::Ident(w) => {
-                let mut segs = vec![w.clone()];
-                let mut j = i + 1;
-                while let (Some(Tok::Sep), Some(s)) = (tok(&t, j), ident_at(&t, j + 1)) {
-                    segs.push(s.to_string());
-                    j += 2;
-                }
-                let bang = tok(&t, j) == Some(&Tok::Punct('!'));
-                if w == "macro_rules" {
-                    if let (true, Some(name)) = (exported && bang, ident_at(&t, j + 1)) {
-                        out.macros.push(name.to_string());
+            Tok::Ident(w) | Tok::Raw(w) => {
+                let word = ident_at(t, i);
+                if let Some(open) = generic_list_open(t, i) {
+                    let end = generic_list_end(t, open);
+                    let hash = |k: &usize| {
+                        tok(t, *k) == Some(&Tok::Punct('#'))
+                            && tok(t, k + 1) == Some(&Tok::Punct('['))
+                    };
+                    if let Some(k) = (open..end).find(hash) {
+                        out.unread.push(format!(
+                            "{}: an attribute inside a generic parameter list: this guard cannot tell what it gates",
+                            t[k].1
+                        ));
                     }
-                    exported = false;
+                }
+                let (segs, j) = path_at(t, i);
+                let bang = tok(t, j) == Some(&Tok::Punct('!'));
+                let opener = |k: usize| matches!(tok(t, k), Some(Tok::Punct('(' | '[' | '{')));
+                let macro_name = if word == Some("macro_rules") {
+                    j + 1
+                } else {
+                    j
+                };
+                let call = bang && opener(macro_name + 1);
+                if call {
+                    macro_open = Some(macro_name + 1);
+                }
+                if word == Some("extern") && ident_at(t, i + 1) == Some("crate") {
+                    let alias = (name_at(t, i + 2) == Some("self")
+                        && ident_at(t, i + 3) == Some("as"))
+                    .then(|| name_at(t, i + 4))
+                    .flatten();
+                    out.extern_self
+                        .extend(alias.filter(|a| *a != "_").map(str::to_string));
+                }
+                let variable_after = tok(t, j) == Some(&Tok::Sep)
+                    && tok(t, j + 1) == Some(&Tok::Punct('$'))
+                    && matches!(segs[0].as_str(), "crate" | "super" | "self");
+                if call && segs.last().is_some_and(|s| s == "include") {
+                    out.unread.push(format!("{line}: {INCLUDE_NOT_FOLLOWED}"));
+                }
+                if variable_after {
+                    out.unread.push(format!(
+                        "{line}: a `$` path segment after `{}::`: this guard cannot tell which module it names",
+                        segs.join("::")
+                    ));
+                }
+                if word != Some("macro_rules") && starts_item(t, i) {
+                    pending = Pending::default();
+                }
+                if word == Some("macro_rules") {
+                    if let (true, Some(name)) = (bang, name_at(t, j + 1)) {
+                        let kept = if pending.exported {
+                            &mut out.macros
+                        } else {
+                            &mut out.scoped_macros
+                        };
+                        kept.push(name.to_string());
+                    }
+                    pending = Pending::default();
                 } else if segs.len() > 1 {
                     out.paths.push(PathRef {
                         line,
@@ -543,7 +1147,7 @@ fn scan_file(text: &str, base: &[String]) -> FileScan {
                         segs,
                         bind: None,
                     });
-                } else if bang {
+                } else if call {
                     out.calls.push((line, w.clone()));
                 }
                 i = j;
@@ -589,33 +1193,58 @@ fn resolve_path(
     (root == "crate" && modules.contains(&child)).then(|| chained(&p.ctx, &p.segs))
 }
 
-/// The names a file's `use` declarations bind to library modules.
+/// The names a file's `use` declarations bind to library modules or to the root itself, and the names `extern crate self as` binds to the root; an error when one name is bound to two modules.
 fn module_aliases(
-    scan: &FileScan,
+    paths: &[&PathRef],
     root: &str,
     modules: &BTreeSet<Vec<String>>,
-) -> BTreeMap<String, Vec<String>> {
-    let mut map = BTreeMap::new();
-    for _ in 0..3 {
-        for p in &scan.paths {
+    extern_self: &[String],
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut map: BTreeMap<String, Vec<String>> = extern_self
+        .iter()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
+    loop {
+        let before = map.len();
+        for p in paths {
             let (Some(name), Some(target)) = (&p.bind, resolve_path(p, root, &map, modules)) else {
                 continue;
             };
-            if modules.contains(&target) {
-                map.insert(name.clone(), target);
+            if !(target.is_empty() || modules.contains(&target)) {
+                continue;
+            }
+            match map.insert(name.clone(), target.clone()) {
+                Some(old) if old != target => {
+                    return Err(format!(
+                        "{}: `{name}` is bound to two different modules, so the scan cannot tell which path it follows",
+                        p.line
+                    ));
+                }
+                Some(_) | None => {}
             }
         }
+        if map.len() == before {
+            return Ok(map);
+        }
     }
-    map
 }
 
-/// One product reference from a top-level module to another.
+/// One reference from a top-level module to another; `test` marks one that only test code makes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
     from: String,
     to: String,
     item: String,
-    at: String,
+    file: String,
+    line: usize,
+    test: bool,
+}
+
+impl Reference {
+    /// `src/file:line`.
+    fn at(&self) -> String {
+        format!("{}:{}", self.file, self.line)
+    }
 }
 
 /// One scanned file: its `src/`-relative path, layer, module path, and the path head that names the library root.
@@ -628,7 +1257,7 @@ struct Unit<'a> {
 }
 
 /// Scans one `src/`-relative file as part of the library or of a binary.
-fn unit_of<'a>(rel: &'a str, text: &str) -> Unit<'a> {
+fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
     let mut base: Vec<String> = rel
         .trim_end_matches(".rs")
         .split('/')
@@ -645,26 +1274,34 @@ fn unit_of<'a>(rel: &'a str, text: &str) -> Unit<'a> {
         rel,
         layer,
         root: if binary { "rivet" } else { "crate" },
-        found: scan_file(text, &base),
+        found: scan_file(text, &base, lexer),
         base,
     }
 }
 
-/// Every product reference between top-level modules of `files` (`src/`-relative path, text), and what the scan could not read.
-fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
-    let units: Vec<Unit> = files.iter().map(|(rel, text)| unit_of(rel, text)).collect();
+/// Every reference between top-level modules of `files` (`src/`-relative path, text), test-only ones flagged, and what the scan could not read.
+fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
+    all_references_with(files, lex_for_modules)
+}
+
+/// `all_references` with the lexer that turns each file into tokens.
+fn all_references_with(
+    files: &[(String, String)],
+    lexer: fn(&str) -> Toks,
+) -> (Vec<Reference>, Vec<String>) {
+    let units: Vec<Unit> = files
+        .iter()
+        .map(|(rel, text)| unit_of(rel, text, lexer))
+        .collect();
     let library = |u: &&Unit| u.root == "crate";
     let test_mods: BTreeSet<&[String]> = units
         .iter()
         .filter(library)
         .flat_map(|u| u.found.test_mods.iter().map(Vec::as_slice))
         .collect();
-    let under_test = |u: &Unit| (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
-    let product: Vec<&Unit> = units
-        .iter()
-        .filter(|u| !library(u) || !under_test(u))
-        .collect();
-    let lib: Vec<&Unit> = product.iter().copied().filter(library).collect();
+    let under_test =
+        |u: &Unit| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
+    let lib: Vec<&Unit> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
     modules.extend(lib.iter().flat_map(|u| u.found.inline_mods.iter().cloned()));
     modules.remove(&Vec::new());
@@ -673,62 +1310,112 @@ fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
         .filter_map(|u| u.base.first())
         .map(String::as_str)
         .collect();
-    let macros: BTreeMap<&str, &str> = lib
+    let macro_use_mods: BTreeSet<&[String]> = lib
         .iter()
-        .flat_map(|u| {
-            u.found
-                .macros
-                .iter()
-                .map(|m| (m.as_str(), u.layer.as_str()))
-        })
+        .flat_map(|u| u.found.macro_use_mods.iter().map(Vec::as_slice))
+        .collect();
+    let mut macros: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut clashes = BTreeSet::new();
+    for u in &lib {
+        let scoped = macro_use_mods.contains(u.base.as_slice());
+        let names = u.found.macros.iter();
+        let textual = u.found.scoped_macros.iter().filter(|_| scoped);
+        for name in names.chain(textual) {
+            let owner = macros.entry(name.as_str()).or_insert(u.layer.as_str());
+            if *owner != u.layer.as_str() {
+                clashes.insert(format!(
+                    "macro `{name}` is defined in `{owner}` and in `{}`: macros are placed by name, so give one another name",
+                    u.layer
+                ));
+            }
+        }
+    }
+    let extern_self: Vec<String> = lib
+        .iter()
+        .flat_map(|u| u.found.extern_self.iter().cloned())
         .collect();
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
-        let aliases = module_aliases(&u.found, u.root, &modules);
+        let aliases = module_aliases(
+            &u.found.paths.iter().collect::<Vec<_>>(),
+            u.root,
+            &modules,
+            &extern_self,
+        )
+        .unwrap_or_default();
         for p in u.found.paths.iter().filter(|p| p.ctx.is_empty()) {
             if let Some(name) = &p.bind {
                 root_names.insert(name, resolve_path(p, u.root, &aliases, &modules));
             }
         }
     }
-    let (mut refs, mut unread) = (Vec::new(), Vec::new());
-    for u in product {
-        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
-        let aliases = module_aliases(&u.found, u.root, &modules);
-        let mut push = |target: Vec<String>, line: usize| {
-            if target[0] != u.layer {
-                refs.push(Reference {
-                    from: u.layer.clone(),
-                    to: target[0].clone(),
-                    item: target.join("::"),
-                    at: format!("src/{}:{line}", u.rel),
-                });
-            }
+    let (mut refs, mut unread): (Vec<Reference>, Vec<String>) =
+        (Vec::new(), clashes.into_iter().collect());
+    for u in &units {
+        let whole = under_test(u);
+        let mut scans: Vec<(&FileScan, bool)> = vec![(&u.found, whole)];
+        scans.extend(u.found.gated.iter().map(|g| (g, true)));
+        let product_paths: Vec<&PathRef> = if whole {
+            Vec::new()
+        } else {
+            u.found.paths.iter().collect()
         };
-        for p in &u.found.paths {
-            let Some(mut target) =
-                resolve_path(p, u.root, &aliases, &modules).filter(|t| !t.is_empty())
-            else {
-                continue;
+        let every_path: Vec<&PathRef> = scans.iter().flat_map(|(s, _)| s.paths.iter()).collect();
+        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
+        for (scan, test) in scans {
+            let aliases = module_aliases(
+                if test { &every_path } else { &product_paths },
+                u.root,
+                &modules,
+                if library(&u) { &extern_self } else { &[] },
+            )
+            .unwrap_or_else(|e| {
+                unread.push(format!("src/{}:{e}", u.rel));
+                BTreeMap::new()
+            });
+            let mut push = |target: Vec<String>, line: usize| {
+                if target[0] != u.layer {
+                    refs.push(Reference {
+                        from: u.layer.clone(),
+                        to: target[0].clone(),
+                        item: target.join("::"),
+                        file: format!("src/{}", u.rel),
+                        line,
+                        test,
+                    });
+                }
             };
-            let head = target[0].clone();
-            if !tops.contains(head.as_str()) {
-                target = match (macros.get(head.as_str()), root_names.get(head.as_str())) {
-                    (Some(owner), _) => chained(&[owner.to_string()], &target),
-                    (None, Some(Some(real))) => chained(real, &target[1..]),
-                    (None, Some(None)) => continue,
-                    (None, None) => chained(&["lib".to_string()], &target),
+            for p in &scan.paths {
+                let Some(mut target) =
+                    resolve_path(p, u.root, &aliases, &modules).filter(|t| !t.is_empty())
+                else {
+                    continue;
                 };
+                let head = target[0].clone();
+                if !tops.contains(head.as_str()) {
+                    target = match (macros.get(head.as_str()), root_names.get(head.as_str())) {
+                        (Some(owner), _) => chained(&[owner.to_string()], &target),
+                        (None, Some(Some(real))) => chained(real, &target[1..]),
+                        (None, Some(None)) => continue,
+                        (None, None) => chained(&["lib".to_string()], &target),
+                    };
+                }
+                push(target, p.line);
             }
-            push(target, p.line);
-        }
-        for (line, name) in &u.found.calls {
-            if let Some(owner) = macros.get(name.as_str()) {
-                push(vec![owner.to_string(), name.clone()], *line);
+            for (line, name) in &scan.calls {
+                if let Some(owner) = macros.get(name.as_str()) {
+                    push(vec![owner.to_string(), name.clone()], *line);
+                }
             }
         }
     }
     (refs, unread)
+}
+
+/// Every product reference between top-level modules of `files`, and what the scan could not read.
+fn references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
+    let (refs, unread) = all_references(files);
+    (refs.into_iter().filter(|r| !r.test).collect(), unread)
 }
 
 /// Every reason the tree breaks the layering: unplaced modules, unreadable shapes, new upward references, stale exceptions.
@@ -773,7 +1460,7 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
             errors.push(format!(
                 "{}: `{}` (layer {from}) references `{}` in `{}` (layer {to}) above it: move the item \
                  down or pass it in from above",
-                r.at, r.from, r.item, r.to
+                r.at(), r.from, r.item, r.to
             ));
         }
         seen.insert(key);
@@ -781,6 +1468,97 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     for stale in listed.iter().filter(|e| !seen.contains(**e)) {
         errors.push(format!(
             "stale exception `{stale}`: that upward reference is gone, delete its line from EXCEPTIONS"
+        ));
+    }
+    errors
+}
+
+/// The pairs of top-level modules that reference each other, with the first reference of each direction.
+fn cycles_in(refs: &[Reference]) -> BTreeMap<(String, String), (CycleKind, [Reference; 2])> {
+    let first = |from: &str, to: &str, product: bool| -> Option<&Reference> {
+        refs.iter()
+            .filter(|r| r.from == from && r.to == to && (!product || !r.test))
+            .min_by_key(|r| (r.test, &r.file, r.line))
+    };
+    let pairs: BTreeSet<(&str, &str)> = refs
+        .iter()
+        .map(|r| (r.from.as_str(), r.to.as_str()))
+        .filter(|(from, to)| from < to)
+        .collect();
+    let mut out = BTreeMap::new();
+    for (a, b) in pairs {
+        let (Some(a_to_b), Some(b_to_a)) = (first(a, b, false), first(b, a, false)) else {
+            continue;
+        };
+        let code = first(a, b, true).zip(first(b, a, true));
+        let (kind, edges) = match code {
+            Some((x, y)) => (CycleKind::Code, [x, y]),
+            None => (CycleKind::TestOnly, [a_to_b, b_to_a]),
+        };
+        out.insert(
+            (a.to_string(), b.to_string()),
+            (kind, edges.map(Reference::clone)),
+        );
+    }
+    out
+}
+
+/// One reference as the verdict names it: its edge, its file:line, and `(test)` when only test code makes it.
+fn place(r: &Reference) -> String {
+    let test = if r.test { " (test)" } else { "" };
+    format!("{} -> {} at {}{test}", r.from, r.item, r.at())
+}
+
+/// Every reason the module cycles differ from the pin: a new pair, a pair that is gone or changed kind, a malformed row.
+fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for w in pins.windows(2) {
+        if (w[0].a, w[0].b) >= (w[1].a, w[1].b) {
+            errors.push("CYCLES must be sorted by (a, b) and free of duplicates".to_string());
+        }
+    }
+    for p in pins {
+        let dated = p.reason.split_once(": ").is_some_and(|(d, _)| {
+            d.len() == 10
+                && d.bytes().enumerate().all(|(i, c)| {
+                    matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+                })
+        });
+        if p.a >= p.b || !dated {
+            errors.push(format!(
+                "CYCLES row `{} <-> {}`: `a` sorts before `b` and the reason starts with `YYYY-MM-DD: `",
+                p.a, p.b
+            ));
+        }
+    }
+    let found = cycles_in(refs);
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
+        let pinned = pins.iter().find(|p| p.a == a && p.b == b);
+        let named = format!(
+            "`{a} <-> {b}` ({kind:?}) via {}; {}",
+            place(a_to_b),
+            place(b_to_a)
+        );
+        match pinned.map(|p| p.kind) {
+            None => errors.push(format!(
+                "new module cycle {named}: cut one direction, or pin the pair in CYCLES with a dated reason"
+            )),
+            Some(CycleKind::TestOnly) if *kind == CycleKind::Code => errors.push(format!(
+                "module cycle {named}: pinned as test-only, now meets in product code, cut the product edge"
+            )),
+            Some(CycleKind::Code) if *kind == CycleKind::TestOnly => errors.push(format!(
+                "module cycle {named}: no longer meets in product code, change its CYCLES kind to TestOnly"
+            )),
+            Some(CycleKind::Code | CycleKind::TestOnly) => {}
+        }
+    }
+    for p in pins
+        .iter()
+        .filter(|p| !found.contains_key(&(p.a.to_string(), p.b.to_string())))
+    {
+        errors.push(format!(
+            "stale cycle pin `{} <-> {}`: the pair no longer references each other, delete its row from CYCLES",
+            p.a, p.b
         ));
     }
     errors
@@ -872,7 +1650,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
         pairs.len()
     );
     for r in &up {
-        println!("upward | {} -> {} | {}", r.from, r.item, r.at);
+        println!("upward | {} -> {} | {}", r.from, r.item, r.at());
     }
     let mut weight: BTreeMap<(&str, &str), (usize, BTreeSet<&str>)> = BTreeMap::new();
     for r in &refs {
@@ -885,6 +1663,131 @@ fn src_references_only_point_down_except_the_listed_ones() {
     }
     let errors = layer_verdict(&files, &layers, EXCEPTIONS);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn module_cycles_are_the_pinned_ones() {
+    let (refs, unread) = all_references(&src_files());
+    assert_eq!(unread, Vec::<String>::new());
+    let found = cycles_in(&refs);
+    for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
+        println!(
+            "cycle | {a} | {b} | {kind:?} | {} | {}",
+            place(a_to_b),
+            place(b_to_a)
+        );
+    }
+    let errors = cycle_verdict(&refs, CYCLES);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+/// The cycle verdict of an in-memory tree against `pins`.
+fn cycles_of(files: &[(&str, &str)], pins: &[PinnedCycle]) -> Vec<String> {
+    let (refs, unread) = all_references(&in_memory_files(files));
+    assert_eq!(unread, Vec::<String>::new());
+    cycle_verdict(&refs, pins)
+}
+
+#[test]
+fn a_new_cycle_is_named_with_one_place_per_direction() {
+    let files = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "pub fn a() {}\nfn b() { crate::high::up(); }\n"),
+        ("high.rs", "pub fn up() {}\n\nfn c() { crate::low::a(); }\n"),
+    ];
+    assert_eq!(
+        cycles_of(&files, &[]),
+        vec![
+            "new module cycle `high <-> low` (Code) via high -> low::a at src/high.rs:3; low -> high::up at \
+             src/low.rs:2: cut one direction, or pin the pair in CYCLES with a dated reason"
+        ]
+    );
+}
+
+#[test]
+fn a_vanished_or_lowered_cycle_fails_until_its_pin_follows() {
+    let pin = |kind| {
+        [PinnedCycle {
+            a: "high",
+            b: "low",
+            kind,
+            reason: "2026-12-12: a test pair",
+        }]
+    };
+    let both = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        ("high.rs", "fn c() { crate::low::a(); }\n"),
+    ];
+    assert_eq!(
+        cycles_of(&both, &pin(CycleKind::Code)),
+        Vec::<String>::new()
+    );
+    let one_way = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        ("high.rs", "\n"),
+    ];
+    assert_eq!(
+        cycles_of(&one_way, &pin(CycleKind::Code)),
+        vec![
+            "stale cycle pin `high <-> low`: the pair no longer references each other, delete its row \
+             from CYCLES"
+        ]
+    );
+    let test_back = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", "fn b() { crate::high::up(); }\n"),
+        (
+            "high.rs",
+            "#[cfg(test)]\nmod tests { fn c() { crate::low::a(); } }\n",
+        ),
+    ];
+    let lowered = cycles_of(&test_back, &pin(CycleKind::Code));
+    assert_eq!(lowered.len(), 1, "{lowered:?}");
+    assert!(
+        lowered[0].starts_with("module cycle `high <-> low` (TestOnly) via high -> low::a at src/high.rs:2 (test); low -> high::up at src/low.rs:1: no longer meets in product code"),
+        "{lowered:?}"
+    );
+    assert_eq!(
+        cycles_of(&test_back, &pin(CycleKind::TestOnly)),
+        Vec::<String>::new()
+    );
+    let raised = cycles_of(&both, &pin(CycleKind::TestOnly));
+    assert!(
+        raised[0].contains("pinned as test-only, now meets in product code"),
+        "{raised:?}"
+    );
+}
+
+#[test]
+fn a_cycle_row_with_no_date_or_out_of_order_fails() {
+    let files = [("lib.rs", "pub mod low;\n"), ("low.rs", "\n")];
+    let row = |a, b, reason| PinnedCycle {
+        a,
+        b,
+        kind: CycleKind::Code,
+        reason,
+    };
+    let errors = cycles_of(
+        &files,
+        &[
+            row("low", "high", "2026-12-12: x"),
+            row("a", "b", "no date"),
+        ],
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("sorted by (a, b)")),
+        "{errors:?}"
+    );
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.contains("`YYYY-MM-DD: `"))
+            .count(),
+        2,
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -1093,6 +1996,894 @@ fn after() { crate::high::after(); }
             "low -> high::shipped"
         ]
     );
+}
+
+#[test]
+fn a_gated_field_ends_at_its_comma_whatever_follows_pub() {
+    let low = "\
+pub struct Named { #[cfg(test)] pub a: u8, pub b: crate::high::Named }
+pub struct Raw { #[cfg(test)] pub r#type: u8, pub c: crate::high::Raw }
+pub struct Scoped { #[cfg(test)] pub(crate) d: u8, pub(in crate) e: crate::high::Scoped }
+pub struct Pair { #[cfg(test)] pub p: (u8, crate::high::Gated), pub q: crate::high::Pair }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(
+        found,
+        vec![
+            "low -> high::Named",
+            "low -> high::Pair",
+            "low -> high::Raw",
+            "low -> high::Scoped",
+        ]
+    );
+}
+
+#[test]
+fn a_keyword_opens_an_item_only_with_an_item_shape() {
+    let shapes = [
+        ("fn f<A, B>() {}", true),
+        ("pub(crate) async fn f() {}", true),
+        ("unsafe extern \"C\" fn f() {}", true),
+        ("unsafe impl T for S {}", true),
+        ("extern crate x;", true),
+        ("extern \"C\" { fn g(); }", true),
+        ("union U { a: u8 }", true),
+        ("macro_rules! m { () => {}; }", true),
+        ("const N: usize = 1;", true),
+        ("let a = 1;", true),
+        ("fn() -> u8", false),
+        ("pub fn() -> u8", false),
+        ("unsafe extern \"C\" fn()", false),
+        ("extern \"C\" fn(u8)", false),
+        ("union: u8", false),
+        ("pub union: u8", false),
+        ("union", false),
+        ("union as u8", false),
+        ("macro_rules: u8", false),
+        ("r#type: u8", false),
+        ("r#fn: u8", false),
+        ("unsafe { f() }", false),
+        ("async move { f() }", false),
+    ];
+    for (text, item) in shapes {
+        let toks = lex_for_modules(text);
+        let at = after_visibility(&toks, 0);
+        assert_eq!(starts_item(&toks, at), item, "{text}");
+    }
+}
+
+#[test]
+fn a_gated_element_whose_first_word_is_a_keyword_ends_at_its_comma() {
+    let low = "\
+pub struct Weak { #[cfg(test)] union: u8, b: crate::high::Weak }
+pub struct Pub { #[cfg(test)] pub union: u8, b: crate::high::Pub }
+pub struct Mac { #[cfg(test)] macro_rules: u8, b: crate::high::Mac }
+pub enum Var { #[cfg(test)] union, B(crate::high::Var) }
+fn shorthand() { S { #[cfg(test)] union, b: crate::high::Shorthand }; }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(
+        found,
+        vec![
+            "low -> high::Mac",
+            "low -> high::Pub",
+            "low -> high::Shorthand",
+            "low -> high::Var",
+            "low -> high::Weak",
+        ]
+    );
+}
+
+/// Words that stay as written whatever the spelling: a keyword or a contextual keyword has no raw form.
+const KEYWORDS: &[&str] = &[
+    "_",
+    "abstract",
+    "as",
+    "async",
+    "await",
+    "become",
+    "box",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "do",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "final",
+    "fn",
+    "for",
+    "gen",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "macro",
+    "macro_rules",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "override",
+    "priv",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "union",
+    "unsafe",
+    "unsized",
+    "use",
+    "virtual",
+    "where",
+    "while",
+    "yield",
+];
+
+/// `lex_for_modules` with every name that has a raw spelling written raw.
+fn spelled_raw(text: &str) -> Toks {
+    lex_for_modules(text)
+        .into_iter()
+        .map(|(t, line)| {
+            let raw = match &t {
+                Tok::Ident(w) => (!KEYWORDS.contains(&w.as_str())).then(|| Tok::Raw(w.clone())),
+                Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => None,
+            };
+            (raw.unwrap_or(t), line)
+        })
+        .collect()
+}
+
+/// Every reference and unread shape as one sorted line each.
+fn verdict_lines((refs, unread): (Vec<Reference>, Vec<String>)) -> Vec<String> {
+    let mut lines: Vec<String> = refs
+        .iter()
+        .map(|r| {
+            format!(
+                "{} -> {} at {}:{} test={}",
+                r.from, r.item, r.file, r.line, r.test
+            )
+        })
+        .chain(unread.into_iter().map(|u| format!("unread {u}")))
+        .collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
+    let files = src_files();
+    let plain = verdict_lines(all_references_with(&files, lex_for_modules));
+    let raw = verdict_lines(all_references_with(&files, spelled_raw));
+    super::nonvacuity::require_enumerated(
+        plain.len(),
+        1000,
+        "references the guard reads from src/",
+        "the scanner in module_layer_guard.rs no longer reads the tree",
+    );
+    assert_eq!(plain, raw);
+}
+
+#[test]
+fn a_raw_spelled_attribute_name_reads_like_the_plain_one() {
+    let files = |attrs: &str| {
+        in_memory_files(&[
+            ("lib.rs", &format!("{attrs}\nmod seeded;\npub mod user;\n")),
+            ("seeded.rs", "macro_rules! seeded { () => {}; }\n"),
+            ("user.rs", "fn f() { seeded!(); }\n"),
+        ])
+    };
+    let keys = |attrs: &str| verdict_lines(all_references(&files(attrs)));
+    let plain = keys("#[macro_use]");
+    assert!(
+        plain
+            .iter()
+            .any(|l| l.starts_with("user -> seeded::seeded")),
+        "{plain:?}"
+    );
+    assert_eq!(keys("#[r#macro_use]"), plain);
+    for attrs in [
+        "#[r#path = \"x.rs\"]",
+        "#[cfg_attr(unix, r#path = \"x.rs\")]",
+        "#[cfg_attr(unix, r#macro_use)]",
+        "#[r#cfg_attr(unix, macro_use)]",
+    ] {
+        let unread: Vec<String> = keys(attrs)
+            .into_iter()
+            .filter(|l| l.starts_with("unread"))
+            .collect();
+        assert_eq!(unread.len(), 1, "{attrs}: {unread:?}");
+    }
+}
+
+#[test]
+fn a_generic_parameter_list_is_read_whole_before_its_attributes_are_refused() {
+    let lists = [
+        "pub fn p<T: AsRef<[u8; 3]>, #[cfg(test)] const N: usize, U: Into<crate::secret::Secret>>(_t: T, _u: U) {}",
+        "pub struct P<const M: usize = { 1 }, #[cfg(test)] const N: usize = 0, T: Into<crate::secret::Secret> = crate::secret::Secret>(T);",
+        "pub fn p<T: Fn() -> [u8; 2], #[cfg(test)] const N: usize, U>(_t: T) { let _ = crate::secret::Secret::new(String::new()); }",
+        "pub struct Foo<const N: usize>;\npub fn p<T: AsRef<Foo<{ 3 }>>, #[cfg(test)] const N: usize, U: Into<crate::secret::Secret>>(_t: T, _u: U) {}",
+        "impl<T: AsRef<[u8; 3]>, #[cfg(test)] const N: usize> Q<T> {}",
+        "pub trait Tr<#[cfg(test)] const N: usize> {}",
+    ];
+    for list in lists {
+        let files = in_memory_files(&[
+            ("lib.rs", "pub mod low;\npub mod secret;\n"),
+            ("low.rs", list),
+            ("secret.rs", "\n"),
+        ]);
+        let (_, unread) = all_references(&files);
+        assert!(
+            unread.iter().any(|u| u.contains("generic parameter list")),
+            "{list}: {unread:?}"
+        );
+        assert!(
+            unread
+                .iter()
+                .all(|u| u.contains("generic parameter list") || u.contains(LIST_GATE)),
+            "{list}: {unread:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attribute_this_guard_does_not_know_is_an_error_not_a_guess() {
+    for (attrs, named) in [
+        ("#[strange]\nfn f() {}", "strange"),
+        ("#[strange]\nmod m;", "strange"),
+        ("#[cfg_attr(unix, strange)]\nfn f() {}", "strange"),
+        ("#[r#strange]\nfn f() {}", "strange"),
+        ("#[cfg_attr(unix, cfg(test))]\nmod m;", "cfg"),
+        (
+            "#[cfg_attr(unix, cfg_attr(unix, macro_export))]\nfn f() {}",
+            "cfg_attr",
+        ),
+    ] {
+        let files = in_memory_files(&[("lib.rs", attrs), ("m.rs", "\n")]);
+        let (_, unread) = all_references(&files);
+        assert_eq!(unread.len(), 1, "{attrs}: {unread:?}");
+        assert!(unread[0].contains(named), "{attrs}: {unread:?}");
+    }
+    let known = "#[allow(dead_code)]\n#[derive(Debug)]\n#[r#inline]\nfn f() {}\n#[cfg_attr(unix, allow(dead_code))]\nfn g() {}\n";
+    let files = in_memory_files(&[("lib.rs", known)]);
+    assert_eq!(all_references(&files).1, Vec::<String>::new());
+}
+
+/// A tree with `high` and a `low` holding `low_rs`, plus the extra files.
+fn low_over_high(low_rs: &str, extra: &[(&str, &str)]) -> (Vec<Reference>, Vec<String>) {
+    let mut files = vec![
+        ("lib.rs", "pub mod high;\npub mod low;\n"),
+        ("high.rs", "pub fn f() -> u8 { 0 }\n"),
+        ("low.rs", low_rs),
+    ];
+    files.extend_from_slice(extra);
+    all_references(&in_memory_files(&files))
+}
+
+/// Why the scan did not refuse `low_rs` exactly once with `why` while keeping `low -> high::f` a product edge.
+fn refusal_flaw(low_rs: &str, extra: &[(&str, &str)], why: &str) -> Option<String> {
+    let (refs, unread) = low_over_high(low_rs, extra);
+    let refused = unread.len() == 1 && unread[0].contains(why);
+    let product = refs.iter().any(|r| r.item == "high::f" && !r.test);
+    (!(refused && product)).then(|| format!("{low_rs}: unread {unread:?}, refs {refs:?}"))
+}
+
+#[test]
+fn a_test_gate_counts_only_where_its_end_can_be_found() {
+    let macro_args = "a `cfg(test)` inside a macro call or `macro_rules!` body";
+    let callee = "macro_rules! drop_all { ($($t:tt)*) => {} }\nmacro_rules! keep { ($h:tt $a:tt | $e:expr) => { $e } }\n";
+    let drop2 = "macro_rules! drop2 { (# $a:tt # $b:tt $i:item) => { $i }; }\n";
+    let keep2 = "macro_rules! keep2 { ($h:tt $a:tt $h2:tt $b:tt | $e:expr) => { $e } }\n";
+    let flaws: Vec<String> = [
+        refusal_flaw(
+            &format!("{callee}drop_all!(#![cfg(test)]);\npub fn g() -> u8 {{ crate::high::f() }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{callee}pub fn g() -> u8 {{ keep!(#[cfg(test)] | crate::high::f()) }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            "macro_rules! never { () => { #[cfg(test)] mod memory; } }\n",
+            &[("low/memory.rs", "pub fn k() -> u8 { crate::high::f() }\n")],
+            macro_args,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { let c = |a: u8, #[cfg(test)] _b: u8| crate::high::f(); c(1) }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g(x: u8) -> u8 { let c = match x { _ => |a: u8, #[cfg(test)] _b: u8| crate::high::f() }; c(1) }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { let c = |_a: u8| |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c(1)(2) }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { let c = || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); c()(1) }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g(a: bool) -> u8 { let c = a || |b: u8, #[cfg(test)] _c: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { if true {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { #[allow(unused)] |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { unsafe {} |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { loop { break; } |a: u8, #[cfg(test)] _b: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { let _c = |#[cfg(test)] _a: u8| crate::high::f(); 0 }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g(a: u8, #[cfg(test)] _b: u8) -> u8 { crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g(#[cfg(test)] _a: u8) -> u8 { crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { h(1, #[cfg(test)] 2); crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { h(#[cfg(test)] 1); crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub struct S(u8, #[cfg(test)] u8);\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub struct S { a: u8, #[cfg(test)] b: u8 }\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub enum E { A, #[cfg(test)] B }\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { #[allow(unused)] #[cfg(test)] let _w = 1; crate::high::f() }\n pub fn h(a: u8, #[allow(unused)] #[cfg(test)] _b: u8) {}\n",
+            &[],
+            LIST_GATE,
+        ),
+        refusal_flaw(
+            "include!(\"more.rs\");\npub fn g() -> u8 { crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            "use std::include as inc;\npub fn g() -> u8 { inc!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            "use ::core::{include as inc};\npub fn g() -> u8 { inc!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            &format!("{drop2}drop2! {{ #[allow(dead_code)] #[cfg(test)] pub fn m() -> u8 {{ crate::high::f() }} }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{drop2}drop2! {{ #[derive(Debug)] #[cfg(test)] pub struct S; }}\npub fn g() -> u8 {{ crate::high::f() }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{keep2}pub fn g() -> u8 {{ keep2!(#[doc = \"d\"] #[cfg(test)] | crate::high::f()) }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            &format!("{keep2}pub fn g() -> u8 {{ keep2!(#[allow(unused)] #[cfg(test)] | crate::high::f()) }}\n"),
+            &[],
+            macro_args,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { std::include!(\"more.rs\"); crate::high::f() }\n",
+            &[],
+            INCLUDE_NOT_FOLLOWED,
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { crate::high::f(); #![cfg(test)] }\n",
+            &[],
+            "an inner `#![cfg(test)]` that is not the first thing in a file",
+        ),
+        refusal_flaw(
+            "pub fn g() -> u8 { h(1 #[cfg(test)] 2); crate::high::f() }\n",
+            &[],
+            "a `cfg(test)` that does not start an item, statement, field, variant or element",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert_eq!(flaws, Vec::<String>::new());
+}
+
+#[test]
+fn a_pipe_decides_nothing_about_a_test_gate() {
+    let (refs, unread) = low_over_high(
+        "pub fn g(a: u8, b: u8, v: [u8; 2]) -> u8 {\n let z = a | b;\n #[cfg(test)]\n let w = 1;\n let y = a || b > 0;\n let m = match a { 1 | 2 => z, _ => 0 };\n let c1 = f(a) | 1;\n #[cfg(test)]\n let t1 = 1;\n let c2 = v[0] | 2;\n #[cfg(test)]\n let t2 = 1;\n let c3 = { a } | 3;\n #[cfg(test)]\n let t3 = 1;\n let c4 = h(a)? | 4;\n #[cfg(test)]\n let t4 = 1;\n let c5 = 5 | 6;\n #[cfg(test)]\n let t5 = 1;\n let c6 = true | false;\n #[cfg(test)]\n let t6 = 1;\n let c7 = r#type | 7;\n #[cfg(test)]\n let t7 = 1;\n let y2 = a || b;\n #[cfg(test)]\n let w2 = 1;\n let z2 = 1u8 | 2;\n let mv = move || 1u8;\n #[cfg(test)]\n let w3 = 1;\n let z3 = 1u8 | 2;\n z | m | crate::high::f()\n}\n",
+        &[],
+    );
+    assert_eq!(unread, Vec::<String>::new());
+    assert!(
+        refs.iter().any(|r| r.item == "high::f" && !r.test),
+        "{refs:?}"
+    );
+}
+
+#[test]
+fn a_gate_after_a_comma_is_refused_naming_the_field_variant_element_or_parameter() {
+    let flaws: Vec<String> = [
+        "pub enum E { A, #[cfg(test)] B }\npub fn g() -> u8 { crate::high::f() }\n",
+        "pub struct S { a: u8, #[cfg(test)] b: u8 }\npub fn g() -> u8 { crate::high::f() }\n",
+        "pub struct S { a: u8, b: u8 }\npub fn g() -> S { S { a: 1, #[cfg(test)] b: crate::high::f() } }\n",
+    ]
+    .iter()
+    .filter_map(|low| {
+        refusal_flaw(
+            low,
+            &[],
+            "a `cfg(test)` on a field, variant, element or parameter after `(`, `,` or `|`",
+        )
+    })
+    .collect();
+    assert_eq!(flaws, Vec::<String>::new());
+}
+
+#[test]
+fn a_name_that_is_include_is_not_the_macro() {
+    let (refs, unread) = low_over_high(
+        "pub struct S { include: u8 }\npub fn g(include: u8, s: S) -> u8 {\n if include != 0 && s.include != 0 { crate::high::f() } else { 0 }\n}\n",
+        &[],
+    );
+    assert_eq!(unread, Vec::<String>::new());
+    assert!(
+        refs.iter().any(|r| r.item == "high::f" && !r.test),
+        "{refs:?}"
+    );
+}
+
+#[test]
+fn a_test_gate_where_its_end_is_known_still_gates() {
+    let (refs, unread) = low_over_high(
+        "#![allow(dead_code)]\n#![cfg(test)]\npub fn g() {}\npub fn h() -> u8 { crate::high::f() }\n",
+        &[],
+    );
+    assert_eq!(unread, Vec::<String>::new());
+    assert!(refs.iter().all(|r| r.test) && !refs.is_empty(), "{refs:?}");
+    let (refs, unread) = low_over_high(
+        "#[cfg(test)]\nmod t { fn h() { crate::high::f(); } }\nstruct S { #[cfg(test)] a: u8 }\nfn k() { #[cfg(test)] let _w = crate::high::f(); }\nfn a() -> [u8; 1] { [#[cfg(test)] crate::high::f(), 1] }\n",
+        &[],
+    );
+    assert_eq!(unread, Vec::<String>::new());
+    assert!(refs.iter().all(|r| r.test) && !refs.is_empty(), "{refs:?}");
+}
+
+#[test]
+fn a_crate_alias_is_followed_and_a_variable_path_segment_is_an_error() {
+    let read = |low: &str, lib_extra: &str| {
+        let files = in_memory_files(&[
+            (
+                "lib.rs",
+                &format!("pub mod high;\npub mod low;\n{lib_extra}"),
+            ),
+            ("high.rs", "pub fn f() -> u8 { 0 }\n"),
+            ("low.rs", low),
+        ]);
+        let (refs, unread) = all_references(&files);
+        (
+            refs.iter().map(|r| r.item.clone()).collect::<Vec<_>>(),
+            unread,
+        )
+    };
+    let followed = [
+        (
+            "use c3 as c4;\nuse c2 as c3;\nuse c1 as c2;\nuse crate as c1;\npub fn g() { c4::high::f(); }\n",
+            "",
+        ),
+        (
+            "use c6 as c7;\nuse c5 as c6;\nuse c4 as c5;\nuse c3 as c4;\nuse c2 as c3;\nuse c1 as c2;\nuse crate as c1;\npub fn g() { c7::high::f(); }\n",
+            "",
+        ),
+        ("use crate as c;\npub fn g() { c::high::f(); }\n", ""),
+        (
+            "pub fn g() { me::high::f(); }\n",
+            "extern crate self as me;\n",
+        ),
+        (
+            "use crate::{self as c};\npub fn g() { c::high::f(); }\n",
+            "",
+        ),
+    ];
+    let flaws: Vec<String> = followed
+        .iter()
+        .filter(|(low, lib)| read(low, lib) != (vec!["high::f".to_string()], Vec::new()))
+        .map(|(low, lib)| format!("{low} {lib} -> {:?}", read(low, lib)))
+        .collect();
+    assert_eq!(flaws, Vec::<String>::new());
+    let (_, unread) = low_over_high(
+        "use crate::high as x;\nuse crate::low as x;\npub fn g() { x::f(); }\n",
+        &[],
+    );
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(
+        unread[0].contains("is bound to two different modules"),
+        "{unread:?}"
+    );
+    let (_, unread) = low_over_high(
+        "macro_rules! call { ($m:ident) => { crate::$m::f() } }\npub fn g() -> u8 { call!(high) }\n",
+        &[],
+    );
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].contains("a `$` path segment"), "{unread:?}");
+}
+
+#[test]
+fn a_string_in_an_attribute_is_read_as_code_and_its_paths_resolve() {
+    let items = |low: &str| {
+        let (refs, unread) = low_over_high(low, &[]);
+        assert_eq!(unread, Vec::<String>::new(), "{low}");
+        refs.iter().map(|r| r.item.clone()).collect::<Vec<_>>()
+    };
+    let want = "high::f".to_string();
+    let flaws: Vec<String> = [
+        "pub struct S { #[serde(default = \"super::high::f\")] x: u8 }\n",
+        "use crate::high as h;\npub struct S { #[serde(default = \"h::f\")] x: u8 }\n",
+        "#[cfg_attr(unix, serde(default = \"crate::high::f\"))]\npub struct S { x: u8 }\n",
+        "pub struct S { #[serde(skip_serializing_if = \"Option::is_none\", default = \"super::high::f\")] x: u8 }\n",
+        "pub struct S { #[schemars(with = \"Option<crate::high::f>\")] x: u8 }\n",
+        "#[serde(bound = \"T: crate::high::f\")]\npub struct S<T> { x: T }\n",
+        "pub struct S { #[serde(default = \"crate::high::f::<u8>\")] x: u8 }\n",
+        "pub struct S { #[serde(default = \"crate :: high :: f\")] x: u8 }\n",
+        "pub struct S { #[serde(default = \"super::high::f::<u8>\")] x: u8 }\n",
+        "pub struct S { #[serde(bound(deserialize = \"T: super::high::f\"))] x: u8 }\n",
+    ]
+    .into_iter()
+    .filter(|low| !items(low).contains(&want))
+    .map(str::to_string)
+    .collect();
+    assert_eq!(flaws, Vec::<String>::new());
+    for none in [
+        "pub struct S { #[serde(default = \"self::own\")] x: u8 }\npub fn own() -> u8 { 0 }\n",
+        "pub struct S { #[serde(rename = \"high\", skip_serializing_if = \"Option::is_none\")] x: u8 }\n",
+        "#[deprecated(note = \"use the other one\")]\npub fn old() {}\n",
+    ] {
+        assert_eq!(items(none), Vec::<String>::new(), "{none}");
+    }
+}
+
+#[test]
+fn a_doc_string_is_prose_and_names_no_path() {
+    for attr in [
+        "#[doc = \"crate::high::f\"]",
+        "#[doc = \"super::high::f\"]",
+        "#[cfg_attr(unix, doc = \"crate::high::f\")]",
+        "#[doc = \"std::fmt::Display\"]",
+    ] {
+        let (refs, unread) = low_over_high(&format!("{attr}\npub fn g() {{}}\n"), &[]);
+        assert_eq!(
+            (refs.len(), unread.len()),
+            (0, 0),
+            "{attr}: {refs:?} {unread:?}"
+        );
+    }
+}
+
+#[test]
+fn a_macro_variable_attribute_is_refused_by_its_own_message() {
+    let (_, unread) = low_over_high(
+        "macro_rules! with_attrs { ($(#[$m:meta])* $i:item) => { $(#[$m])* $i } }\n",
+        &[],
+    );
+    assert!(!unread.is_empty(), "{unread:?}");
+    assert!(
+        unread
+            .iter()
+            .all(|u| u.contains("an attribute that is a macro variable")),
+        "{unread:?}"
+    );
+}
+
+#[test]
+fn a_raw_identifier_is_a_name_and_never_a_keyword() {
+    for word in [
+        "let",
+        "fn",
+        "struct",
+        "enum",
+        "trait",
+        "mod",
+        "type",
+        "static",
+        "union",
+        "macro_rules",
+        "const",
+        "impl",
+        "use",
+        "unsafe",
+        "async",
+        "extern",
+    ] {
+        let toks = lex_for_modules(&format!("r#{word} name {{}}"));
+        assert!(!starts_item(&toks, 0), "r#{word}");
+        assert_eq!(ident_at(&toks, 0), None, "r#{word}");
+        assert_eq!(name_at(&toks, 0), Some(word), "r#{word}");
+    }
+    let low = "\
+pub struct Field { #[cfg(test)] r#let: u8, b: crate::high::Field }
+pub enum Var { #[cfg(test)] r#let, B(crate::high::Var) }
+fn shorthand() { S { #[cfg(test)] r#let, b: crate::high::Shorthand }; }
+fn through() { crate::r#high::Raw::new(); }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(
+        found,
+        vec![
+            "low -> high::Field",
+            "low -> high::Raw::new",
+            "low -> high::Shorthand",
+            "low -> high::Var",
+        ]
+    );
+}
+
+#[test]
+fn an_attribute_in_a_generic_parameter_list_is_an_error() {
+    let low = "\
+pub struct P<#[cfg(test)] const N: usize, T: Into<crate::secret::Secret>>(T);
+pub fn p<#[cfg(test)] const N: usize, T>(t: T) -> T { let _ = crate::secret::Secret::new(String::new()); t }
+pub fn q<T, #[cfg(test)] U>(t: T) {}
+impl<#[cfg(test)] const N: usize> Q<N> {}
+";
+    let files = in_memory_files(&[
+        ("lib.rs", "pub mod low;\npub mod secret;\n"),
+        ("low.rs", low),
+        ("secret.rs", "\n"),
+    ]);
+    let (_, unread) = references(&files);
+    let lines: BTreeSet<&str> = unread
+        .iter()
+        .map(|u| u.split(':').nth(1).unwrap_or(""))
+        .collect();
+    assert_eq!(lines.len(), 4, "{unread:?}");
+    assert!(
+        unread.iter().any(|u| u.contains("generic parameter list")),
+        "{unread:?}"
+    );
+}
+
+#[test]
+fn an_attribute_outside_generics_is_not_a_generic_parameter_attribute() {
+    let low = "\
+pub fn f<F: Fn() -> u8>() { #[cfg(test)] let a = crate::high::Gated; let b = crate::high::Param; }
+pub struct S { #[cfg(test)] x: Option<crate::high::Gated2>, y: crate::high::Field }
+fn g() { let ok = 1 < 2 && 3 > 2; }
+";
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        ("low.rs", low),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(found, vec!["low -> high::Field", "low -> high::Param"]);
+}
+
+#[test]
+fn a_macro_use_inside_cfg_attr_is_an_error_not_a_guess() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[cfg_attr(unix, macro_use)]\nmod m;\n#[cfg_attr(unix, allow(dead_code))]\nmod n;\n",
+        ),
+        ("m.rs", "\n"),
+        ("n.rs", "\n"),
+    ]);
+    let (_, unread) = references(&files);
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(
+        unread[0].contains("a `macro_use` inside `cfg_attr`"),
+        "{unread:?}"
+    );
+}
+
+#[test]
+fn a_macro_in_a_macro_use_module_belongs_to_that_module() {
+    let found = found_in(&[
+        (
+            "lib.rs",
+            "#[macro_use]\nmod scoped;\nmod plain;\npub mod user;\n",
+        ),
+        ("scoped.rs", "macro_rules! twice { () => {}; }\n"),
+        ("plain.rs", "macro_rules! lonely { () => {}; }\n"),
+        ("user.rs", "fn f() { twice!(); lonely!(); }\n"),
+    ]);
+    assert_eq!(found, vec!["user -> scoped::twice"]);
+}
+
+#[test]
+fn macro_use_belongs_to_the_next_item_only() {
+    let found = |lib: &str| {
+        found_in(&[
+            ("lib.rs", lib),
+            ("tm.rs", "macro_rules! gated { () => {}; }\n"),
+            ("plain.rs", "macro_rules! lonely { () => {}; }\n"),
+            ("user.rs", "fn f() { gated!(); lonely!(); }\n"),
+        ])
+    };
+    let user = "pub mod user;\n";
+    let after = found(&format!(
+        "#[macro_use]\n#[cfg(test)]\nmod tm;\nmod plain;\n{user}"
+    ));
+    assert_eq!(after, vec!["user -> tm::gated"]);
+    let before = found(&format!(
+        "#[cfg(test)]\n#[macro_use]\nmod tm;\nmod plain;\n{user}"
+    ));
+    assert_eq!(before, vec!["user -> tm::gated"]);
+}
+
+#[test]
+fn a_test_gated_macro_use_module_keeps_its_edges_as_test_edges() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[cfg(test)]\n#[macro_use]\nmod tm;\npub mod user;\npub mod back;\n",
+        ),
+        (
+            "tm.rs",
+            "macro_rules! gated { () => {}; }\nfn f() { crate::back::b(); }\n",
+        ),
+        ("user.rs", "#[cfg(test)]\nfn f() { gated!(); }\n"),
+        ("back.rs", "fn b() { crate::user::f(); }\n"),
+    ]);
+    let (refs, unread) = all_references(&files);
+    assert_eq!(unread, Vec::<String>::new());
+    let seen: Vec<(String, bool)> = refs
+        .iter()
+        .filter(|r| r.to == "tm")
+        .map(|r| (r.item.clone(), r.test))
+        .collect();
+    assert_eq!(seen, vec![("tm::gated".to_string(), true)]);
+}
+
+#[test]
+fn an_inline_macro_use_module_or_an_inner_macro_use_is_an_error() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[macro_use]\nmod inline { macro_rules! m { () => {}; } }\n",
+        ),
+        ("other.rs", "#![macro_use]\n"),
+    ]);
+    let (_, unread) = all_references(&files);
+    assert_eq!(
+        unread,
+        vec![
+            "src/lib.rs:2: an inline `#[macro_use] mod inline`: put the module in its own file so its macros can be placed".to_string(),
+            "src/other.rs:1: an inner `#![macro_use]`: put it on the `mod` declaration".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn one_macro_name_defined_in_two_macro_use_modules_is_an_error() {
+    let files = in_memory_files(&[
+        (
+            "lib.rs",
+            "#[macro_use]\nmod a;\n#[macro_use]\nmod b;\npub mod user;\n",
+        ),
+        ("a.rs", "macro_rules! same { () => {}; }\n"),
+        ("b.rs", "macro_rules! same { () => {}; }\n"),
+        ("user.rs", "fn f() { same!(); }\n"),
+    ]);
+    let (_, unread) = all_references(&files);
+    assert_eq!(
+        unread,
+        vec!["macro `same` is defined in `a` and in `b`: macros are placed by name, so give one another name".to_string()]
+    );
+}
+
+#[test]
+fn a_path_attribute_on_a_mod_is_an_error_not_a_guess() {
+    let files = in_memory_files(&[
+        ("lib.rs", "pub mod low;\n"),
+        (
+            "low.rs",
+            "#[path = \"elsewhere.rs\"]\nmod a;\n#[cfg_attr(unix, path = \"b.rs\")]\nmod b;\n#[must_use]\nfn f() {}\n",
+        ),
+    ]);
+    let (_, unread) = references(&files);
+    let cannot = "a `#[path]` on a `mod`: files are matched by module name, so this guard cannot place the file";
+    assert_eq!(
+        unread,
+        vec![
+            format!("src/low.rs:1: {cannot}"),
+            format!("src/low.rs:3: {cannot}")
+        ]
+    );
+}
+
+#[test]
+fn the_first_reference_of_a_direction_is_the_lowest_line_not_the_smallest_text() {
+    let at = |from: &str, to: &str, line: usize| Reference {
+        from: from.to_string(),
+        to: to.to_string(),
+        item: format!("{to}::x"),
+        file: format!("src/{from}.rs"),
+        line,
+        test: false,
+    };
+    let refs = [
+        at("a", "b", 10),
+        at("a", "b", 9),
+        at("b", "a", 100),
+        at("b", "a", 20),
+    ];
+    let found = cycles_in(&refs);
+    let (_, [a_to_b, b_to_a]) = &found[&("a".to_string(), "b".to_string())];
+    assert_eq!((a_to_b.line, b_to_a.line), (9, 20));
 }
 
 #[test]

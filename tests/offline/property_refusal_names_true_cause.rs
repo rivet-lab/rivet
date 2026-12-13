@@ -1803,29 +1803,16 @@ fn stand_on() -> bool {
     std::env::var("RIVET_PM_P4_STAND").is_ok_and(|v| v == "1")
 }
 
-/// The stand URL of an engine's batch source: dev/stand/registry.yaml, and tests/common/env.rs for Oracle.
+/// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    let text = std::fs::read_to_string(root().join("dev/stand/registry.yaml")).expect("registry");
-    let reg: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("registry yaml");
-    let from = |k: &str| {
-        reg["sources"][k]["url"]
-            .as_str()
-            .expect("stand url")
-            .to_string()
+    let entry = match super::stand::stand().primary_source(e) {
+        Ok(entry) => entry,
+        Err(err) => panic!("{err}"),
     };
+    let url = entry.url().expect("a batch entry carries a dsn");
     match e {
-        SourceType::Postgres => from("postgres"),
-        SourceType::Mysql => from("mysql"),
-        SourceType::Mssql => from("mssql"),
-        SourceType::Mongo => format!("{}/rivet", from("mongo")),
-        SourceType::Oracle => {
-            let env = std::fs::read_to_string(root().join("tests/common/env.rs")).expect("env.rs");
-            let line = env
-                .lines()
-                .find(|l| l.starts_with("pub const ORACLE_URL: &str = \""))
-                .expect("ORACLE_URL in tests/common/env.rs");
-            line.split('"').nth(1).expect("quoted url").to_string()
-        }
+        SourceType::Mongo => format!("{url}/rivet"),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => url,
     }
 }
 

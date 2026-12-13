@@ -12,7 +12,7 @@ use crate::plan::{
 use crate::source;
 use crate::state::{ChunkTaskInfo, StateStore};
 
-use super::chunked::build_chunk_query_sql;
+use crate::plan::partition::build_chunk_query_sql;
 
 /// Output format for the reconcile report.
 pub enum ReconcileOutputFormat {

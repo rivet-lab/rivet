@@ -53,7 +53,7 @@ mod sink;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
-pub use unit_driver::UnitPhase;
+pub use unit_driver::{BatchRunner, UnitPhase};
 pub(crate) mod validate;
 mod validate_cmd;
 pub(crate) mod validate_manifest;

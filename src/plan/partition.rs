@@ -4,6 +4,7 @@ use chrono::{Datelike, Months, NaiveDate};
 
 use crate::config::PartitionGranularity;
 use crate::sql::dialect::SqlEngine;
+use crate::sql::strip_select_star_from;
 
 /// Hive's conventional partition label for rows whose partition key is NULL.
 pub(crate) const HIVE_NULL_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
@@ -121,6 +122,63 @@ pub(crate) fn date_literal_format(engine: SqlEngine) -> &'static str {
     }
 }
 
+/// The chunk window `start..=end` over `base_query`: a `BETWEEN` on the key, or a day range when the key counts days.
+pub(crate) fn build_chunk_query_sql(
+    base_query: &str,
+    order_column: &str,
+    start: i64,
+    end: i64,
+    chunk_by_days: bool,
+    engine: crate::sql::dialect::SqlEngine,
+) -> String {
+    let quoted_col = crate::sql::quote_ident(engine, order_column);
+    let date_fmt = crate::plan::partition::date_literal_format(engine);
+    let epoch = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH.date_naive();
+
+    if let Some(table_ident) = strip_select_star_from(base_query) {
+        if chunk_by_days {
+            let start_date = epoch + chrono::Duration::days(start);
+            let end_date = epoch + chrono::Duration::days(end + 1);
+            return format!(
+                "SELECT * FROM {table} WHERE {col} >= '{s}' AND {col} < '{e}'",
+                table = table_ident,
+                col = quoted_col,
+                s = start_date.format(date_fmt),
+                e = end_date.format(date_fmt),
+            );
+        }
+        return format!(
+            "SELECT * FROM {table} WHERE {col} BETWEEN {s} AND {e}",
+            table = table_ident,
+            col = quoted_col,
+            s = start,
+            e = end,
+        );
+    }
+
+    if chunk_by_days {
+        let start_date = epoch + chrono::Duration::days(start);
+        let end_date = epoch + chrono::Duration::days(end + 1);
+        return format!(
+            "SELECT * FROM ({base}) {d} WHERE {col} >= '{start}' AND {col} < '{end}'",
+            base = base_query,
+            d = crate::sql::derived(engine, "_rivet"),
+            col = quoted_col,
+            start = start_date.format(date_fmt),
+            end = end_date.format(date_fmt),
+        );
+    }
+
+    format!(
+        "SELECT * FROM ({base}) {d} WHERE {col} BETWEEN {start} AND {end}",
+        base = base_query,
+        d = crate::sql::derived(engine, "_rivet"),
+        col = quoted_col,
+        start = start,
+        end = end,
+    )
+}
+
 /// Wrap `base_query` for the NULL bucket — rows whose partition column is NULL, which a range predicate can never match.
 pub(crate) fn build_null_query(base_query: &str, col: &str, engine: SqlEngine) -> String {
     let q = crate::sql::quote_ident(engine, col);
@@ -204,6 +262,161 @@ fn year_ranges(min_day: NaiveDate, max_day: NaiveDate) -> Vec<PartitionRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_by_days_windows_use_exclusive_upper_bound() {
+        use crate::sql::dialect::SqlEngine;
+        let q = build_chunk_query_sql("SELECT * FROM t", "d", 0, 0, true, SqlEngine::Postgres);
+        assert!(
+            q.contains(">= '1970-01-01'") && q.contains("< '1970-01-02'"),
+            "single-day window must be [day, day+1): {q}"
+        );
+        let q = build_chunk_query_sql(
+            "SELECT a, d FROM t WHERE a > 0",
+            "d",
+            19000,
+            19001,
+            true,
+            SqlEngine::Postgres,
+        );
+        assert!(
+            q.contains(">= '2022-01-08'") && q.contains("< '2022-01-10'"),
+            "window [19000, 19001] must render as [2022-01-08, 2022-01-10): {q}"
+        );
+    }
+
+    #[test]
+    fn test_build_chunk_query_range_mode() {
+        let q = build_chunk_query_sql(
+            "SELECT id FROM t",
+            "id",
+            1,
+            100,
+            false,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert!(q.contains("WHERE \"id\" BETWEEN 1 AND 100"), "got: {}", q);
+    }
+
+    #[test]
+    fn chunk_query_fast_path_select_star_from_simple_table() {
+        let q = build_chunk_query_sql(
+            "SELECT * FROM public.users",
+            "id",
+            1,
+            100,
+            false,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert_eq!(
+            q,
+            "SELECT * FROM public.users WHERE \"id\" BETWEEN 1 AND 100"
+        );
+    }
+
+    #[test]
+    fn chunk_query_fast_path_unqualified_table() {
+        let q = build_chunk_query_sql(
+            "SELECT * FROM orders",
+            "id",
+            1,
+            10,
+            false,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert_eq!(q, "SELECT * FROM orders WHERE \"id\" BETWEEN 1 AND 10");
+    }
+
+    #[test]
+    fn chunk_query_wraps_when_query_is_not_select_star() {
+        for not_fast in [
+            "SELECT id, name FROM users",
+            "SELECT * FROM users u",
+            "SELECT * FROM users WHERE deleted_at IS NULL",
+            "SELECT * FROM users JOIN orders ON users.id = orders.user_id",
+            "SELECT * FROM (SELECT * FROM users) sub",
+        ] {
+            let q = build_chunk_query_sql(
+                not_fast,
+                "id",
+                1,
+                10,
+                false,
+                crate::sql::dialect::SqlEngine::Postgres,
+            );
+            assert!(
+                q.starts_with("SELECT * FROM ("),
+                "fallback wrap expected for `{not_fast}`; got: {q}"
+            );
+        }
+    }
+
+    #[test]
+    fn chunk_query_fast_path_by_days() {
+        let q = build_chunk_query_sql(
+            "SELECT * FROM public.events",
+            "created_at",
+            18000,
+            18001,
+            true,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert!(
+            q.starts_with("SELECT * FROM public.events WHERE \"created_at\" >= '"),
+            "expected fast-path date range; got: {q}"
+        );
+        assert!(
+            !q.contains("AS _rivet"),
+            "fast path should not wrap in subquery; got: {q}"
+        );
+    }
+
+    #[test]
+    fn test_build_chunk_query_range_mode_mysql() {
+        let q = build_chunk_query_sql(
+            "SELECT id FROM t",
+            "id",
+            1,
+            100,
+            false,
+            crate::sql::dialect::SqlEngine::Mysql,
+        );
+        assert!(q.contains("WHERE `id` BETWEEN 1 AND 100"), "got: {}", q);
+    }
+
+    #[test]
+    fn test_build_chunk_query_date_mode() {
+        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        let start = (chrono::NaiveDate::from_ymd_opt(2023, 1, 1).unwrap() - epoch).num_days();
+        let end = (chrono::NaiveDate::from_ymd_opt(2023, 1, 7).unwrap() - epoch).num_days();
+        let q = build_chunk_query_sql(
+            "SELECT * FROM orders",
+            "created_at",
+            start,
+            end,
+            true,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert!(q.contains(">= '2023-01-01'"), "got: {q}");
+        assert!(q.contains("< '2023-01-08'"), "got: {q}");
+        assert!(!q.contains("BETWEEN"), "should use >= AND <, got: {q}");
+    }
+
+    #[test]
+    fn test_build_chunk_query_date_mode_single_day() {
+        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        let day = (chrono::NaiveDate::from_ymd_opt(2024, 3, 15).unwrap() - epoch).num_days();
+        let q = build_chunk_query_sql(
+            "SELECT * FROM t",
+            "ts",
+            day,
+            day,
+            true,
+            crate::sql::dialect::SqlEngine::Postgres,
+        );
+        assert!(q.contains(">= '2024-03-15'"), "got: {q}");
+        assert!(q.contains("< '2024-03-16'"), "got: {q}");
+    }
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()

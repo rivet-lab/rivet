@@ -20,7 +20,7 @@ use crate::common::MysqlCdcTable as Table;
 use crate::common::*;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -104,7 +104,7 @@ fn batch_full_to_incremental_switch_golden_math() {
     let dest = Stages::fresh();
     let stage_cfg = |mode: &'static str| -> std::path::PathBuf {
         let mut rig = Rig::mysql_batch(&tbl)
-            .source_url(MYSQL_CDC_URL)
+            .source_url(mysql_cdc_url())
             .mode(mode)
             .dest_path(dest.path().to_path_buf());
         if mode == "incremental" {
@@ -170,7 +170,7 @@ fn batch_incremental_datetime_cursor_captures_updates_golden_math() {
 
     let dest = Stages::fresh();
     let cfg = Rig::mysql_batch(&tbl)
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .mode("incremental")
         .export_line("cursor_column: updated_at")
         .dest_path(dest.path().to_path_buf())

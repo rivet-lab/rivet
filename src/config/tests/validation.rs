@@ -948,6 +948,40 @@ exports:
     }
 }
 
+/// The config check refuses an export's mode exactly when `SourceType::supports_mode` says the engine cannot run it, on every engine.
+#[test]
+fn the_config_check_refuses_a_mode_exactly_when_the_engine_does_not_support_it() {
+    let engines = [
+        (
+            SourceType::Postgres,
+            "postgres",
+            "postgresql://localhost/db",
+        ),
+        (SourceType::Mysql, "mysql", "mysql://localhost/db"),
+        (SourceType::Mssql, "mssql", "sqlserver://localhost/db"),
+        (SourceType::Oracle, "oracle", "oracle://localhost/db"),
+        (SourceType::Mongo, "mongo", "mongodb://localhost/db"),
+    ];
+    for (engine, label, url) in engines {
+        assert_eq!(engine.label(), label);
+        for mode in ExportMode::ALL {
+            let yaml = format!(
+                "source: {{ type: {label}, url: \"{url}\" }}\nexports:\n  - name: t\n    table: t\n    \
+                 mode: {}\n    format: parquet\n    destination: {{ type: local, path: ./out }}\n",
+                mode.as_str()
+            );
+            let refused = Config::from_yaml(&yaml).err().is_some_and(|e| {
+                format!("{e:#}").contains(&format!("(got `mode: {}`)", mode.as_str()))
+            });
+            assert_eq!(
+                refused,
+                !engine.supports_mode(mode),
+                "{engine:?} x {mode:?}: the config check and supports_mode must agree"
+            );
+        }
+    }
+}
+
 #[test]
 fn mongo_parallel_plus_resume_is_rejected() {
     let yaml = r#"

@@ -1782,7 +1782,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };
@@ -2145,7 +2145,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };

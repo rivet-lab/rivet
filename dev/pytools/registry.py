@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import os
 import re
 import socket
@@ -17,6 +18,17 @@ PATH = Path(__file__).resolve().parents[1] / "stand" / "registry.yaml"
 def load() -> dict:
     """The parsed registry."""
     return yaml.safe_load(PATH.read_text())
+
+
+@functools.lru_cache(maxsize=1)
+def stand_entries() -> dict[str, dict]:
+    """The stand registry's generated view (dev/stand/stand.json): service -> entry."""
+    return json.loads((PATH.parent / "stand.json").read_text())["entries"]
+
+
+def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
+    """service -> compose profile for every service of `file` a live test names (`live:` in its `x-stand` entry)."""
+    return {n: e["profile"] for n, e in stand_entries().items() if e["live"] and e["file"] == file}
 
 
 def source(name: str) -> dict:

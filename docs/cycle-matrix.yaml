@@ -61,7 +61,7 @@ scenarios:
     postgres: { test: incremental_into_duckdb_three_cycles_postgres }
     mysql:   { test: incremental_into_duckdb_three_cycles_mysql }
     mssql:   { test: incremental_into_duckdb_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: incremental_into_duckdb_three_cycles_oracle }
 
   - id: cycle_incremental_clickhouse
@@ -69,7 +69,7 @@ scenarios:
     postgres: { test: incremental_into_clickhouse_three_cycles_postgres }
     mysql:   { test: incremental_into_clickhouse_three_cycles_mysql }
     mssql:   { test: incremental_into_clickhouse_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: incremental_into_clickhouse_three_cycles_oracle }
 
   - id: cycle_incremental_bigquery
@@ -77,7 +77,7 @@ scenarios:
     postgres: { test: incremental_into_bigquery_three_cycles_postgres }
     mysql:   { test: incremental_into_bigquery_three_cycles_mysql }
     mssql:   { test: incremental_into_bigquery_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: incremental_into_bigquery_three_cycles_oracle }
 
   - id: cycle_incremental_snowflake
@@ -85,7 +85,7 @@ scenarios:
     postgres: { test: incremental_into_snowflake_three_cycles_postgres }
     mysql:   { test: incremental_into_snowflake_three_cycles_mysql }
     mssql:   { test: incremental_into_snowflake_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: incremental_into_snowflake_three_cycles_oracle }
 
   - id: cycle_chunked_duckdb
@@ -93,7 +93,7 @@ scenarios:
     postgres: { test: keyset_incremental_into_duckdb_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_duckdb_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_duckdb_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: keyset_incremental_into_duckdb_three_cycles_oracle }
 
   - id: cycle_chunked_clickhouse
@@ -101,7 +101,7 @@ scenarios:
     postgres: { test: keyset_incremental_into_clickhouse_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_clickhouse_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_clickhouse_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: keyset_incremental_into_clickhouse_three_cycles_oracle }
 
   - id: cycle_chunked_bigquery
@@ -109,7 +109,7 @@ scenarios:
     postgres: { test: keyset_incremental_into_bigquery_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_bigquery_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_bigquery_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: keyset_incremental_into_bigquery_three_cycles_oracle }
 
   - id: cycle_chunked_snowflake
@@ -117,7 +117,7 @@ scenarios:
     postgres: { test: keyset_incremental_into_snowflake_three_cycles_postgres }
     mysql:   { test: keyset_incremental_into_snowflake_three_cycles_mysql }
     mssql:   { test: keyset_incremental_into_snowflake_three_cycles_mssql }
-    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes)" }
+    mongo:   { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes)" }
     oracle:  { test: keyset_incremental_into_snowflake_three_cycles_oracle }
 
   - id: cycle_time_window_duckdb

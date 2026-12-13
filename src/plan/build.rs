@@ -158,8 +158,8 @@ pub(crate) fn project_table_read(
         return Ok(None);
     };
     let readable = match probe {
-        Some(src) => src.readable_columns(table)?,
-        None => connect_source(source)?.readable_columns(table)?,
+        Some(src) => src.catalog().readable_columns(table)?,
+        None => connect_source(source)?.catalog().readable_columns(table)?,
     };
     if let Some(readable) = &readable {
         refuse_hidden_read_columns(table, export, &readable.columns)?;
@@ -426,7 +426,9 @@ fn full_strategy(config: &Config, export: &ExportConfig) -> ExtractionStrategy {
             key_rest: Vec::new(),
         });
     }
-    if config.source.source_type == crate::config::SourceType::Mongo && export.parallel > 1 {
+    if config.source.source_type == crate::config::SourceType::Mongo
+        && crate::config::parallel_fans_out(export.parallel)
+    {
         log::warn!(
             "export '{}': parallel: {} has no effect on a Mongo full export without \
              `source.mongo.page_size` — parallelism fans out the `_id`-range reader, which pages \
@@ -511,7 +513,9 @@ fn introspect_table(
             && source_type == crate::config::SourceType::Mysql);
     if !composite && pages_by_key && !introspection.keyset_keys.is_empty() {
         let overrides = parse_column_overrides(&export.columns, &export.name)?;
-        let mappings = src.type_mappings(&key_base_query(export, tbl), &overrides)?;
+        let mappings = src
+            .catalog()
+            .type_mappings(&key_base_query(export, tbl), &overrides)?;
         introspection.admit_keyset_keys(source_type, &mappings);
     }
     if composite {
@@ -776,11 +780,11 @@ fn resolve_chunked_strategy(
         );
     };
 
-    if config.source.source_type == crate::config::SourceType::Mongo {
+    if let Some(why) = config.source.source_type.mode_refusal(ExportMode::Chunked) {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "chunked mode is not supported for MongoDB — use `mode: full` (the whole \
-             collection is read as `_id` + `document` JSON)"
+            "export '{}': {why}",
+            export.name
         );
     }
     let url = config.source.resolve_url().map_err(|e| {
@@ -1210,6 +1214,7 @@ mod tests {
         CompressionType, DestinationConfig, DestinationType, IncrementalCursorMode, SourceConfig,
         SourceType, TimeColumnType,
     };
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     fn minimal_source_config() -> SourceConfig {
         SourceConfig {
@@ -1591,34 +1596,11 @@ mod tests {
     }
 
     /// A held connection whose catalog shows nothing and whose one-row read fails, as a missing relation or otherwise.
-    struct EmptyCatalog {
-        missing: bool,
-        probed: bool,
-        readable: bool,
-    }
-
-    impl crate::source::Source for EmptyCatalog {
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            self.probed = true;
-            match self.readable {
-                true => Ok(Some("1".into())),
-                false => Err(failure(self.missing)),
-            }
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            panic!("the planner reads no rows, so it never exports")
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(Vec::new())
-        }
+    fn empty_catalog(missing: bool, readable: bool) -> ScriptedSource {
+        ScriptedSource::default().scalar_with(move |_| match readable {
+            true => Ok(Some("1".into())),
+            false => Err(failure(missing)),
+        })
     }
 
     /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
@@ -1644,11 +1626,7 @@ mod tests {
     fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
         let export = minimal_export();
         let code = |probe_missing: bool, read_missing: bool, readable: bool| {
-            let mut src = EmptyCatalog {
-                missing: read_missing,
-                probed: false,
-                readable,
-            };
+            let mut src = empty_catalog(read_missing, readable);
             let pg = SqlEngine::Postgres;
             let err = absent_or(&mut src, pg, failure(probe_missing), &export, "t");
             let missing = crate::source::names_a_missing_relation(&err);
@@ -1676,70 +1654,42 @@ mod tests {
     fn only_an_absent_relation_behind_an_empty_catalog_fails_the_plan() {
         let empty = crate::source::TableIntrospection::default();
         let pg = SqlEngine::Postgres;
-        let mut absent = EmptyCatalog {
-            missing: true,
-            probed: false,
-            readable: false,
-        };
+        let mut absent = empty_catalog(true, false);
         assert!(confirm_relation_exists(&mut absent, pg, "t", &empty).is_err());
-        let mut flaky = EmptyCatalog {
-            missing: false,
-            probed: false,
-            readable: false,
-        };
+        let mut flaky = empty_catalog(false, false);
         assert!(confirm_relation_exists(&mut flaky, pg, "t", &empty).is_ok());
-        assert!(flaky.probed);
+        assert!(!flaky.seen_sql.is_empty());
         let keyed = crate::source::TableIntrospection {
             keyset_keys: vec!["id".into()],
             ..Default::default()
         };
-        let mut untouched = EmptyCatalog {
-            missing: true,
-            probed: false,
-            readable: false,
-        };
+        let mut untouched = empty_catalog(true, false);
         assert!(confirm_relation_exists(&mut untouched, pg, "t", &keyed).is_ok());
         assert!(
-            !untouched.probed,
+            untouched.seen_sql.is_empty(),
             "a catalog that shows a key is not probed"
         );
     }
 
     /// A held connection whose catalog says `id` is the only keyset key.
-    struct CatalogProbe;
-
-    impl crate::source::Source for CatalogProbe {
-        fn introspect_for_chunking(
-            &mut self,
-            _qualified_table: &str,
-        ) -> Result<crate::source::TableIntrospection> {
+    fn catalog_probe() -> ScriptedSource {
+        ScriptedSource::over(ScriptedCatalog::default().mapping(vec![
+            crate::types::TypeMapping::from_source(
+                &crate::types::SourceColumn::simple("id", "int8", false),
+                crate::types::RivetType::Int64,
+            ),
+        ]))
+        .introspect_with(|_| {
             Ok(crate::source::TableIntrospection {
                 keyset_keys: vec!["id".into()],
                 row_estimate: 10,
                 ..Default::default()
             })
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+        })
+        .scalar_with(|sql| {
             assert!(sql.contains("COUNT(*)"), "the planner probes only {sql}");
             Ok(Some("10".into()))
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            panic!("the planner reads no rows, so it never exports")
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![crate::types::TypeMapping::from_source(
-                &crate::types::SourceColumn::simple("id", "int8", false),
-                crate::types::RivetType::Int64,
-            )])
-        }
+        })
     }
 
     /// A held connection whose catalog offers one unique key `k` of the delivered type under test.
@@ -1749,8 +1699,6 @@ mod tests {
         wider: Option<crate::source::keyset_key::Wider>,
         row_estimate: i64,
         rows: i64,
-        queries: Vec<String>,
-        counts: Vec<String>,
     }
 
     impl KeyedCatalog {
@@ -1764,18 +1712,12 @@ mod tests {
                 wider: None,
                 row_estimate,
                 rows: row_estimate,
-                queries: Vec::new(),
-                counts: Vec::new(),
             }
         }
-    }
 
-    impl crate::source::Source for KeyedCatalog {
-        fn introspect_for_chunking(
-            &mut self,
-            _qualified_table: &str,
-        ) -> Result<crate::source::TableIntrospection> {
-            Ok(crate::source::TableIntrospection {
+        /// The source answering from this catalog.
+        fn build(self) -> ScriptedSource {
+            let introspection = crate::source::TableIntrospection {
                 keyset_keys: vec!["k".into()],
                 single_int_pk: self.single_int_pk.clone(),
                 declared_wider: self
@@ -1785,45 +1727,33 @@ mod tests {
                     .collect(),
                 row_estimate: self.row_estimate,
                 ..Default::default()
-            })
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-            self.counts.push(sql.to_string());
-            let cap = ["LIMIT ", "TOP (", "FIRST "]
-                .iter()
-                .find_map(|marker| sql.split_once(marker))
-                .and_then(|(_, rest)| {
-                    rest.chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                        .parse::<i64>()
-                        .ok()
+            };
+            let rows = self.rows;
+            ScriptedSource::over(ScriptedCatalog::default().mapping(vec![self.mapping]))
+                .introspect_with(move |_| Ok(introspection.clone()))
+                .scalar_with(move |sql| {
+                    let cap = ["LIMIT ", "TOP (", "FIRST "]
+                        .iter()
+                        .find_map(|marker| sql.split_once(marker))
+                        .and_then(|(_, rest)| {
+                            rest.chars()
+                                .take_while(char::is_ascii_digit)
+                                .collect::<String>()
+                                .parse::<i64>()
+                                .ok()
+                        })
+                        .expect("a bounded count names its cap");
+                    Ok(Some(rows.min(cap).to_string()))
                 })
-                .expect("a bounded count names its cap");
-            Ok(Some(self.rows.min(cap).to_string()))
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            panic!("the planner reads no rows, so it never exports")
-        }
-        fn type_mappings(
-            &mut self,
-            query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            self.queries.push(query.to_string());
-            Ok(vec![self.mapping.clone()])
         }
     }
 
     fn plan_keyed(
         source_type: SourceType,
-        mut catalog: KeyedCatalog,
+        catalog: KeyedCatalog,
         explicit_key: bool,
     ) -> Result<ResolvedRunPlan> {
+        let mut catalog = catalog.build();
         let mut export = minimal_export();
         export.mode = ExportMode::Chunked;
         export.query = None;
@@ -1865,12 +1795,13 @@ mod tests {
 
     fn keys_after_probe(
         source_type: SourceType,
-        mut catalog: KeyedCatalog,
+        catalog: KeyedCatalog,
         export: &ExportConfig,
     ) -> (Vec<String>, Vec<String>) {
+        let mut catalog = catalog.build();
         let introspection = introspect_table(&mut catalog, source_type, "t", export)
             .expect("the catalog probe answers");
-        (introspection.keyset_keys, catalog.queries)
+        (introspection.keyset_keys, catalog.catalog.seen_queries)
     }
 
     fn chunked_by(chunk_by_key: Option<&[&str]>, chunk_column: Option<&str>) -> ExportConfig {
@@ -1971,7 +1902,7 @@ mod tests {
         use crate::types::RivetType;
         let composite = chunked_by(Some(&["k", "x"]), None);
         for (rivet_type, advances) in [(RivetType::Int64, true), (RivetType::Bool, false)] {
-            let mut catalog = KeyedCatalog::of(rivet_type.clone(), 10);
+            let mut catalog = KeyedCatalog::of(rivet_type.clone(), 10).build();
             let introspection =
                 introspect_table(&mut catalog, SourceType::Postgres, "t", &composite)
                     .expect("the catalog probe answers");
@@ -1984,7 +1915,10 @@ mod tests {
                 },
                 "{rivet_type:?}"
             );
-            assert_eq!(catalog.queries, vec!["SELECT * FROM t".to_string()]);
+            assert_eq!(
+                catalog.catalog.seen_queries,
+                vec!["SELECT * FROM t".to_string()]
+            );
         }
     }
 
@@ -2174,7 +2108,7 @@ mod tests {
         let mut float = KeyedCatalog::of(RivetType::String, 10);
         float.mapping = float.mapping.with_text(TextForm::DecimalPlain);
         float.wider = Some(Wider::InexactNumber);
-        let kept = introspect_table(&mut float, SourceType::Oracle, "t", &composite)
+        let kept = introspect_table(&mut float.build(), SourceType::Oracle, "t", &composite)
             .expect("the catalog probe answers");
         assert_eq!(kept.tuple_cursor_columns, vec!["k".to_string()]);
 
@@ -2186,7 +2120,7 @@ mod tests {
             10,
         );
         finer.wider = Some(Wider::FinerTimestamp);
-        let refused = introspect_table(&mut finer, SourceType::Oracle, "t", &composite)
+        let refused = introspect_table(&mut finer.build(), SourceType::Oracle, "t", &composite)
             .expect("the catalog probe answers");
         assert!(refused.tuple_cursor_columns.is_empty());
     }
@@ -2258,7 +2192,7 @@ mod tests {
         cfg.source.url = Some("postgresql://u@127.0.0.1:1/db".into());
         let plan = |cfg: &Config| {
             build_plan_on(
-                Some(&mut CatalogProbe),
+                Some(&mut catalog_probe()),
                 cfg,
                 &export,
                 Path::new("."),
@@ -2278,7 +2212,9 @@ mod tests {
         cfg.source.url = Some("mongodb://127.0.0.1:1/db?serverSelectionTimeoutMS=300".into());
         let err = plan(&cfg).expect_err("Mongo cannot be chunk-planned, whatever is held");
         assert!(
-            format!("{err:#}").contains("chunked mode is not supported for MongoDB"),
+            format!("{err:#}").contains(
+                "source type 'Mongo' supports `mode: full` (batch) and `mode: cdc` (change streams) (got `mode: chunked`)"
+            ),
             "{err:#}"
         );
     }
@@ -3206,12 +3142,13 @@ mod tests {
         let mut catalog = KeyedCatalog::of(crate::types::RivetType::Int64, estimate);
         catalog.rows = rows;
         catalog.single_int_pk = Some("id".into());
+        let mut catalog = catalog.build();
         let introspection = introspect_table(&mut catalog, source_type, "t", export)
             .expect("the catalog probe answers");
         let (strategy, _) =
             chunked_strategy_from_introspection(source_type, export, "t", 3, &introspection)
                 .expect("a chunked shape plans");
-        (strategy, catalog.counts)
+        (strategy, catalog.seen_sql)
     }
 
     /// A catalog estimate that fits one chunk downgrades `mode: chunked` to one pass only when a read bounded by the chunk agrees, on every engine.
@@ -3643,17 +3580,20 @@ mod tests {
     /// Under `columns_from: grants` a table export is projected onto the readable columns the probe names.
     #[test]
     fn a_table_export_is_projected_onto_the_readable_columns() {
-        use crate::plan::test_support::ProbeSource;
+        use crate::plan::test_support::describing;
         let mut source = minimal_source_config();
         source.columns_from = Some(crate::config::ColumnsFrom::Grants);
         let mut export = minimal_export();
         export.table = Some("orders".into());
         export.cursor_column = Some("id".into());
-        let mut probe = ProbeSource::describing(crate::types::RivetType::Int64, None);
-        probe.readable = Some(crate::source::cdc::ReadableColumns {
-            columns: vec!["id".into(), "name".into()],
-            select: "SELECT `id`, `name` FROM `orders`".into(),
-        });
+        let mut probe = describing(crate::types::RivetType::Int64, None);
+        probe.catalog = std::mem::take(&mut probe.catalog).readable(
+            "orders",
+            crate::source::cdc::ReadableColumns {
+                columns: vec!["id".into(), "name".into()],
+                select: "SELECT `id`, `name` FROM `orders`".into(),
+            },
+        );
         let got = project_table_read(Some(&mut probe), &source, &export)
             .unwrap()
             .expect("a table export under grants is projected");
@@ -3669,10 +3609,10 @@ mod tests {
     /// Without `columns_from: grants` a table export is read as written.
     #[test]
     fn a_table_export_without_grants_is_not_projected() {
-        use crate::plan::test_support::ProbeSource;
+        use crate::plan::test_support::describing;
         let mut export = minimal_export();
         export.table = Some("orders".into());
-        let mut probe = ProbeSource::describing(crate::types::RivetType::Int64, None);
+        let mut probe = describing(crate::types::RivetType::Int64, None);
         let got = project_table_read(Some(&mut probe), &minimal_source_config(), &export).unwrap();
         assert!(got.is_none());
     }

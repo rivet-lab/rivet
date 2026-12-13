@@ -30,8 +30,10 @@ mod rig;
 mod runner;
 mod sf_reader;
 pub mod signal;
+mod skip;
 mod snowflake;
 mod sql_engine;
+mod stand;
 mod state;
 mod state_db;
 mod storage;
@@ -61,6 +63,7 @@ pub use refusal::{FAILED_RUN_LEAVES_ENV, Leftover};
 pub use registry::*;
 pub use rig::*;
 pub use runner::*;
+pub use skip::skip_live;
 pub use snowflake::*;
 pub use sql_engine::*;
 pub use state::*;
@@ -105,33 +108,6 @@ pub fn assert_wall_clock(measured: std::time::Duration, bound: std::time::Durati
         measured <= bound,
         "{what}: took {measured:?}, bound {bound:?}"
     );
-}
-
-/// Record a live-test skip: print `RIVET-SKIP <test> — <why>` and append it to the skip log the gate grades.
-pub fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
-    }
 }
 
 /// The Postgres state URL `RIVET_TEST_STATE_URL` names, or `None` after recording the skip.

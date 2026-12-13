@@ -44,6 +44,8 @@ mod property_no_silent_null_cloud_legs;
 mod renderer_locality_guard;
 #[path = "offline/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "common/skip.rs"]
+mod skip;
 #[path = "offline/skip_is_not_a_pass_guard.rs"]
 mod skip_is_not_a_pass_guard;
 #[path = "offline/tls_ca_file_sole_anchor.rs"]
@@ -159,8 +161,6 @@ mod cli_flag_coverage_guard;
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
-#[path = "offline/compose_stand.rs"]
-mod compose_stand;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
@@ -199,6 +199,8 @@ mod schema_drift;
 mod schema_evolution;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
+#[path = "offline/seam_map_guard.rs"]
+mod seam_map_guard;
 #[path = "offline/silent_degrade_ratchet.rs"]
 mod silent_degrade_ratchet;
 #[path = "offline/site_ledger.rs"]
@@ -207,8 +209,12 @@ mod site_ledger;
 mod slot_guard_order_guard;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
+#[path = "common/stand.rs"]
+mod stand;
 #[path = "offline/stand_census_ratchet.rs"]
 mod stand_census_ratchet;
+#[path = "offline/stand_refusal_guard.rs"]
+mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]

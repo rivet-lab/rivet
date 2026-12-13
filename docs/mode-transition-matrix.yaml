@@ -24,7 +24,7 @@ scenarios:
     postgres: { test: time_window_then_incremental_postgres }
     mysql:    { test: time_window_then_incremental_mysql }
     mssql:    { test: time_window_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: time_window_then_incremental_oracle }
 
   - id: range_chunked_then_incremental
@@ -32,7 +32,7 @@ scenarios:
     postgres: { test: range_chunked_then_incremental_postgres }
     mysql:    { test: range_chunked_then_incremental_mysql }
     mssql:    { test: range_chunked_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: range_chunked_then_incremental_oracle }
 
   - id: keyset_then_incremental_same_key
@@ -48,7 +48,7 @@ scenarios:
     postgres: { test: keyset_checkpoint_then_incremental_same_key_postgres }
     mysql:    { test: keyset_checkpoint_then_incremental_same_key_mysql }
     mssql:    { test: keyset_checkpoint_then_incremental_same_key_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: keyset_checkpoint_then_incremental_same_key_oracle }
 
   - id: parallel_keyset_then_incremental_same_key
@@ -64,7 +64,7 @@ scenarios:
     postgres: { test: keyset_then_incremental_other_column_postgres }
     mysql:    { test: keyset_then_incremental_other_column_mysql }
     mssql:    { test: keyset_then_incremental_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: keyset_then_incremental_other_column_oracle }
 
   - id: keyset_incremental_key_change
@@ -80,7 +80,7 @@ scenarios:
     postgres: { test: incremental_then_keyset_incremental_same_key_postgres }
     mysql:    { test: incremental_then_keyset_incremental_same_key_mysql }
     mssql:    { test: incremental_then_keyset_incremental_same_key_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_then_keyset_incremental_same_key_oracle }
 
   - id: incremental_cursor_change
@@ -88,7 +88,7 @@ scenarios:
     postgres: { test: incremental_cursor_change_postgres }
     mysql:    { test: incremental_cursor_change_mysql }
     mssql:    { test: incremental_cursor_change_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_cursor_change_oracle }
 
   - id: incremental_single_to_coalesce
@@ -96,7 +96,7 @@ scenarios:
     postgres: { test: incremental_single_to_coalesce_postgres }
     mysql:    { test: incremental_single_to_coalesce_mysql }
     mssql:    { test: incremental_single_to_coalesce_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_single_to_coalesce_oracle }
 
   - id: incremental_adding_settle
@@ -104,7 +104,7 @@ scenarios:
     postgres: { test: incremental_adding_settle_postgres }
     mysql:    { test: incremental_adding_settle_mysql }
     mssql:    { test: incremental_adding_settle_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_adding_settle_oracle }
 
   - id: legacy_keyset_state_then_other_column
@@ -112,7 +112,7 @@ scenarios:
     postgres: { test: legacy_keyset_state_then_other_column_postgres }
     mysql:    { test: legacy_keyset_state_then_other_column_mysql }
     mssql:    { test: legacy_keyset_state_then_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: legacy_keyset_state_then_other_column_oracle }
 
   - id: legacy_incremental_state_then_other_column
@@ -120,7 +120,7 @@ scenarios:
     postgres: { test: legacy_incremental_state_then_other_column_postgres }
     mysql:    { test: legacy_incremental_state_then_other_column_mysql }
     mssql:    { test: legacy_incremental_state_then_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: legacy_incremental_state_then_other_column_oracle }
 
   - id: resumed_parallel_keyset_then_incremental
@@ -128,7 +128,7 @@ scenarios:
     postgres: { test: resumed_parallel_keyset_then_incremental_postgres }
     mysql:    { test: resumed_parallel_keyset_then_incremental_mysql }
     mssql:    { test: resumed_parallel_keyset_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: resumed_parallel_keyset_then_incremental_oracle }
 
   - id: incremental_source_url_respelled
@@ -136,7 +136,7 @@ scenarios:
     postgres: { test: source_url_without_its_default_port_continues_postgres }
     mysql:    { test: source_url_without_its_default_port_continues_mysql }
     mssql:    { test: source_url_without_its_default_port_continues_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: source_url_without_its_default_port_continues_oracle }
 
   - id: incremental_query_filter_edited
@@ -144,7 +144,7 @@ scenarios:
     postgres: { test: incremental_query_filter_edited_postgres }
     mysql:    { test: incremental_query_filter_edited_mysql }
     mssql:    { test: incremental_query_filter_edited_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_filter_edited_oracle }
 
   - id: incremental_query_filter_edited_refusal
@@ -152,7 +152,7 @@ scenarios:
     postgres: { test: incremental_query_filter_edited_is_refused_twice_postgres }
     mysql:    { test: incremental_query_filter_edited_is_refused_twice_mysql }
     mssql:    { test: incremental_query_filter_edited_is_refused_twice_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_filter_edited_is_refused_twice_oracle }
 
   - id: incremental_query_cosmetic_edit_accepted
@@ -160,7 +160,7 @@ scenarios:
     postgres: { test: incremental_query_cosmetic_edit_is_refused_until_accepted_postgres }
     mysql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mysql }
     mssql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_cosmetic_edit_is_refused_until_accepted_oracle }
 
   - id: incremental_query_param_value_changes
@@ -168,7 +168,7 @@ scenarios:
     postgres: { test: incremental_query_param_value_changes_between_runs_postgres }
     mysql:    { test: incremental_query_param_value_changes_between_runs_mysql }
     mssql:    { test: incremental_query_param_value_changes_between_runs_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_param_value_changes_between_runs_oracle }
 
   - id: incremental_other_schema_same_table_refusal
@@ -176,7 +176,7 @@ scenarios:
     postgres: { test: same_table_in_another_schema_is_refused_twice_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
 
   - id: incremental_other_schema_same_table
@@ -184,7 +184,7 @@ scenarios:
     postgres: { test: same_table_in_another_schema_is_another_stream_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_non_sql_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
+    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
   # Stream identity: the stored progress names the table / collection it was read from. Each cell
   # exports table A, switches the SAME export name and state to table B without a reset, requires the

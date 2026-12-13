@@ -2,7 +2,7 @@
 
 A gate profile with `stacks: [...]` is started in each of those stacks (the live-stack action's `stack` input, the Mongo job, the
 `live-full` job and the `e2e` job of nightly-live) by `up STACK`, so a workflow names a stack and never a service. The self-test fails when a service a live test
-requires (tests/common/env.rs) is in neither a stack's hand-kept compose list nor a profile of that stack.
+requires (a `live:` entry of the compose file's `x-stand`, read from dev/stand/stand.json) is in neither a stack's hand-kept compose list nor a profile of that stack.
 
     python3 -m dev.release_oracle.stand_stacks up STACK
     python3 -m dev.release_oracle.stand_stacks --self-test
@@ -21,12 +21,10 @@ from .core import ROOT
 
 ACTION = ROOT / ".github/actions/live-stack/action.yml"
 NIGHTLY = ROOT / ".github/workflows/nightly-live.yml"
-ENV_RS = ROOT / "tests/common/env.rs"
 COMPOSE = ROOT / "docker-compose.yaml"
 LIVE_STACKS = ("lean", "full")
 FULL_JOBS = ("live-full", "e2e")
 CALL = "dev.release_oracle.stand_stacks up"
-SERVICE_NAME = re.compile(r"service `([a-z0-9-]+)`|up -d (?:--wait )?([a-z0-9-]+)\"")
 ACTION_LIST = re.compile(r'(core|lean|\*)\) services="([^"]*)"')
 
 
@@ -52,9 +50,9 @@ def up(stack: str) -> int:
     return 1 if text else 0
 
 
-def required_services(env_rs: str, compose_services: set[str]) -> set[str]:
-    """The compose services the live tests' `LiveService` hints name."""
-    return {n for a, b in SERVICE_NAME.findall(env_rs) for n in (a or b,) if n in compose_services}
+def required_services(live: dict[str, str], compose_services: set[str]) -> set[str]:
+    """The compose services a live test names in the stand registry."""
+    return {n for n in live if n in compose_services}
 
 
 def profile_services(stack: str, profiles: dict[str, dict] | None = None) -> set[str]:
@@ -88,7 +86,7 @@ def gaps(required: set[str], started: dict[str, set[str]]) -> list[str]:
 
 def live_gaps() -> list[str]:
     """The gaps of this checkout: the lean and full stacks against every hinted service, the Mongo job against the hinted mongo services."""
-    required = required_services(ENV_RS.read_text(), set(yaml.safe_load(COMPOSE.read_text())["services"]))
+    required = required_services(registry.live_services(), set(yaml.safe_load(COMPOSE.read_text())["services"]))
     action = yaml.safe_load(ACTION.read_text())
     found = gaps(required, {s: action_started(action, s) for s in LIVE_STACKS})
     mongo = {s for s in required if s.startswith("mongo")}
@@ -122,7 +120,8 @@ def self_test() -> None:
     assert calls_up(job, "j", "full") and not calls_up(job, "j", "lean")
     job["jobs"]["j"]["steps"][0]["run"] = "x"
     assert not calls_up(job, "j", "full"), "a job that does not call `up` starts no gate profile"
-    assert required_services("service `mongo-auth-rs` x up -d --wait mongos\" service `nope`", {"mongo-auth-rs", "mongos"}) == {"mongo-auth-rs", "mongos"}
+    assert required_services({"a": "", "b": "p", "z": ""}, {"a", "b", "c"}) == {"a", "b"}
+    assert len(required_services(registry.live_services(), set(yaml.safe_load(COMPOSE.read_text())["services"]))) >= 20, "the stand registry names too few live services; the guard is vacuous"
     assert set(registry.load()["stacks"]) >= {"core", *LIVE_STACKS, "mongo"}
     assert {s for p in registry.gate_profiles().values() for s in p.get("stacks", [])} <= set(registry.load()["stacks"]), "a profile names a stack the registry does not list"
     action_text = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
