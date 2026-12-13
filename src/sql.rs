@@ -1451,7 +1451,7 @@ mod tests {
         let _ = single_relation(query, false);
         let _ = first_relation(query);
         let _ = bare_column_source(query, "c");
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);
             assert!(select_over(engine, &count_expr(engine, None), query, "r").contains(query));

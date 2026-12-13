@@ -6,6 +6,7 @@ tests/common and its own module, carries. The gate places a test in the devbox h
 
 from __future__ import annotations
 
+import functools
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,53 +18,70 @@ NEED_USE = re.compile(r"\bNeed::([A-Z][A-Za-z]*)\b")
 VARIANT_USE = re.compile(r"\b([A-Z][A-Za-z0-9_]*)::([A-Z][A-Za-z0-9_]*)\b")
 FN_HEAD = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)")
 IMPL_HEAD = re.compile(r"\bimpl\b(?:\s*<[^{>]*>)?\s+(?:[^{;]*?\bfor\s+)?&?([A-Z][A-Za-z0-9_]*)[^{;]*\{")
-CALL = re.compile(r"(?P<pre>\.|::)?\s*\b(?P<name>[a-z_][a-z0-9_]*)\s*(?:::\s*<[^>()]*>)?\s*\(")
+CALL = re.compile(r"(?:(?P<pre>\.|::)\s*)?\b(?P<name>[a-z_][a-z0-9_]*)\s*(?:::\s*<[^>()]*>)?\s*\(")
 USE_LINE = re.compile(r"^use (?:crate|super)::([a-z0-9_]+)::(?:\{([^}]*)\}|([a-z0-9_]+));", re.M)
+LITERAL_START = re.compile(r"""//|/\*|"|'|(?<!\w)b?r(?P<hashes>#*)\"""")
+COMMENT_EDGE = re.compile(r"/\*|\*/")
+STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*', re.S)
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*?|[^\\'])'")
+NOT_NEWLINE = re.compile(r"[^\n]")
 KEYWORDS = frozenset({"if", "while", "for", "match", "fn", "return", "loop", "in", "else", "let", "mut", "move", "unsafe", "as", "ref", "where", "impl", "dyn", "pub", "crate", "super", "self"})
 
 
+@functools.cache
 def blank(text: str) -> str:
     """`text` with comments and the insides of string and char literals turned to spaces, newlines and length kept."""
     out, i, n = [], 0, len(text)
-    raw = re.compile(r'b?r(#*)"')
-    char = re.compile(r"'(?:\\.[^']*?|[^\\'])'")
     while i < n:
-        c = text[i]
-        m = None
-        if text.startswith("//", i):
-            j = text.find("\n", i)
+        m = LITERAL_START.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            break
+        k, tok = m.start(), m.group()
+        out.append(text[i:k])
+        if tok == "//":
+            j = text.find("\n", k)
             j = n if j < 0 else j
-            out.append(" " * (j - i))
-            i = j
-        elif text.startswith("/*", i):
-            depth, j = 1, i + 2
+            out.append(" " * (j - k))
+        elif tok == "/*":
+            depth, j = 1, k + 2
             while j < n and depth:
-                if text.startswith("/*", j):
-                    depth, j = depth + 1, j + 2
-                elif text.startswith("*/", j):
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            out.append(re.sub(r"[^\n]", " ", text[i:j]))
-            i = j
-        elif c in "rb" and (m := raw.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            end = text.find('"' + m.group(1), m.end())
-            j = n if end < 0 else end + 1 + len(m.group(1))
-            out.append(re.sub(r"[^\n]", " ", text[i:j]))
-            i = j
-        elif c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append('"' + re.sub(r"[^\n]", " ", text[i + 1:j]) + '"')
-            i = j + 1
-        elif c == "'" and (m := char.match(text, i)):
-            out.append(" " * (m.end() - i))
-            i = m.end()
+                d = COMMENT_EDGE.search(text, j)
+                if d is None:
+                    j = n
+                    break
+                depth, j = depth + (1 if d.group() == "/*" else -1), d.end()
+            out.append(NOT_NEWLINE.sub(" ", text[k:j]))
+        elif tok == '"':
+            j = STRING_BODY.match(text, k + 1).end()
+            if j < n and text[j] == "\\":
+                j = n + 1
+            out.append('"' + NOT_NEWLINE.sub(" ", text[k + 1:j]) + '"')
+            j += 1
+        elif tok == "'":
+            c = CHAR_LITERAL.match(text, k)
+            j = c.end() if c else k + 1
+            out.append(" " * (j - k) if c else "'")
         else:
-            out.append(c)
-            i += 1
+            end = text.find('"' + m["hashes"], m.end())
+            j = n if end < 0 else end + 1 + len(m["hashes"])
+            out.append(NOT_NEWLINE.sub(" ", text[k:j]))
+        i = j
     return "".join(out)
+
+
+IDENT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _trailing_ident(code: str, end: int) -> str:
+    """The identifier that ends `code[:end]`, trailing whitespace skipped; empty when none does."""
+    j = end
+    while j > 0 and code[j - 1].isspace():
+        j -= 1
+    i = j
+    while i > 0 and code[i - 1] in IDENT_CHARS:
+        i -= 1
+    return code[i:j]
 
 
 def _match_brace(code: str, i: int) -> int:
@@ -77,7 +95,7 @@ def _match_brace(code: str, i: int) -> int:
     return j
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Fn:
     """One function of the live suite: its file, the type whose `impl` holds it, whether it takes `self`, and its blanked body."""
 
@@ -86,6 +104,16 @@ class Fn:
     owner: str | None
     has_self: bool
     body: str
+
+    @functools.cached_property
+    def variants(self) -> frozenset[tuple[str, str]]:
+        """The `Enum::Variant` pairs the body names."""
+        return frozenset(VARIANT_USE.findall(self.body))
+
+    @functools.cached_property
+    def need_uses(self) -> frozenset[str]:
+        """The `Need` variants the body names."""
+        return frozenset(NEED_USE.findall(self.body))
 
 
 def functions(file: str, text: str) -> list[Fn]:
@@ -191,8 +219,8 @@ class Graph:
                 continue
             qual = None
             if m["pre"] == "::":
-                q = re.search(r"([A-Za-z0-9_]+)\s*$", fn.body[:m.start()])
-                qual = q.group(1) if q and q.group(1)[:1].isupper() else None
+                q = _trailing_ident(fn.body, m.start())
+                qual = q if q[:1].isupper() else None
             guards = tuple(a for s, e, a in spans if s <= m.start() < e and a)
             out += [(c, guards) for c in self.resolve(fn, name, m["pre"] == ".", qual) if c is not fn]
         self._edges[fn] = out
@@ -209,13 +237,13 @@ class Graph:
                 if callee.file == root.file and callee not in local:
                     local.add(callee)
                     stack.append(callee)
-        mentioned = frozenset(p for f in local for p in VARIANT_USE.findall(f.body))
+        mentioned = frozenset().union(*(f.variants for f in local))
         enums = {e for e, _ in mentioned}
         got: set[str] = set()
         seen, stack = {root}, [root]
         while stack:
             fn = stack.pop()
-            got |= set(NEED_USE.findall(fn.body))
+            got |= fn.need_uses
             for callee, guards in self.edges(fn):
                 if callee not in seen and all(any(e not in enums or (e, v) in mentioned for e, v in alts) for alts in guards):
                     seen.add(callee)

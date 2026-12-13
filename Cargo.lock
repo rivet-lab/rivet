@@ -3922,6 +3922,7 @@ dependencies = [
  "rivet-scenarios",
  "rsa",
  "rusqlite",
+ "rustix",
  "rustls",
  "schemars",
  "serde",

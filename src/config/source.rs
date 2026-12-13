@@ -361,7 +361,7 @@ impl SourceConfig {
                     });
                     resolve_env_vars(p.expose())?
                 }
-                (None, Some(env), None) => std::env::var(env).map_err(|_| {
+                (None, Some(env), None) => crate::host_env::var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
@@ -464,7 +464,7 @@ impl SourceConfig {
         }
         let raw = match (&self.url, &self.url_env, &self.url_file) {
             (Some(_), None, None) => Some(self.inline_url_text()),
-            (None, Some(env), None) => std::env::var(env).ok(),
+            (None, Some(env), None) => crate::host_env::var(env).ok(),
             (None, None, Some(file)) => std::fs::read_to_string(file).ok(),
             _ => None,
         };
@@ -493,7 +493,7 @@ impl SourceConfig {
         let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
             (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
             (None, Some(env), None, None) => (
-                std::env::var(env).map_err(|_| {
+                crate::host_env::var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
@@ -1161,9 +1161,9 @@ mod tests {
         let wrong = "postgresql://carol@pg.example.com:5432/db";
         let mut env_src = make_source(SourceType::Mysql);
         env_src.url_env = Some("RIVET_TEST_I4_SCHEME_ENV".into());
-        crate::test_env::set("RIVET_TEST_I4_SCHEME_ENV", wrong);
+        crate::host_env::set("RIVET_TEST_I4_SCHEME_ENV", wrong);
         let env_err = env_src.check_url_scheme_offline();
-        crate::test_env::remove("RIVET_TEST_I4_SCHEME_ENV");
+        crate::host_env::remove("RIVET_TEST_I4_SCHEME_ENV");
         assert_eq!(
             crate::error::error_code(&env_err.expect_err("url_env scheme")),
             Some("RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH")
