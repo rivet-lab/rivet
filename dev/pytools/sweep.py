@@ -647,22 +647,18 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     Objects of a live process are never touched, so a concurrent run is safe.
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>_<n>` whose pid is gone")
-    arms = {"postgres": _pg_cruft, "mysql": _my_cruft, "mssql": _ms_cruft}
+    per_db = {"postgres": _pg_cruft, "mysql": _my_cruft, "mssql": _ms_cruft}
+    per_server = {"mongo": _mongo_cruft, "oracle": _ora_cruft, "mssql": _ms_server_cruft}
     for source in registry.sources():
         container = registry.stand_source(source)["container"]
         if not _container_up(container):
             print(f"  {source}: not up — skipped")
             continue
-        if source.startswith("mongo"):
-            _mongo_cruft(source, container)
-            continue
-        if source == "oracle":
-            _ora_cruft(source, container)
-            continue
-        for db in registry.load()["databases"]:
-            arms[source.split("-")[0]](source, container, db)
-        if source.split("-")[0] == "mssql":
-            _ms_server_cruft(source, container)
+        engine = registry.engine_of(source)
+        for db in registry.load()["databases"] if engine in per_db else []:
+            per_db[engine](source, container, db)
+        if engine in per_server:
+            per_server[engine](source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)

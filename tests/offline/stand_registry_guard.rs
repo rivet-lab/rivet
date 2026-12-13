@@ -236,6 +236,74 @@ fn the_json_view_is_the_committed_stand_json() {
     );
 }
 
+/// The services marked `source: true`, the set the sweep and the stand sources cover; one dropped or added changes this pin in the same commit, with the reason under "Ratchets raised".
+const STAND_SOURCES: &[&str] = &[
+    // ratchet-pin: stand-sources (review 2027-02-01) strings min
+    "postgres",
+    "mysql",
+    "mssql",
+    "oracle",
+    "postgres-cdc",
+    "mysql-cdc",
+    "mssql-cdc",
+    "mongo",
+    "mongo-rs",
+    "mongos",
+    // ratchet-pin: end
+];
+
+#[test]
+fn the_stand_sources_are_the_pinned_set() {
+    let marked: std::collections::BTreeSet<&str> = compose_defaults()
+        .entries()
+        .iter()
+        .filter(|e| e.source)
+        .map(|e| e.service.as_str())
+        .collect();
+    let pinned: std::collections::BTreeSet<&str> = STAND_SOURCES.iter().copied().collect();
+    assert_eq!(
+        marked, pinned,
+        "the compose `source: true` entries differ from STAND_SOURCES: change the pin in the same commit and give the dated reason"
+    );
+}
+
+/// The rows dev/pytools/registry.py's self-test grades the Python resolver by, read here against the Rust one.
+#[test]
+fn the_shared_port_rows_resolve_here_as_in_python() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/stand/port_resolution.json");
+    let text = std::fs::read_to_string(&path).expect("read dev/stand/port_resolution.json");
+    let table: serde_json::Value = serde_json::from_str(&text).expect("port rows parse");
+    let rows = table["rows"].as_array().expect("a `rows` array");
+    assert!(rows.len() >= 10, "the port rows file lost its rows");
+    for row in rows {
+        let service = row["service"].as_str().expect("service");
+        let why = row["why"].as_str().expect("why");
+        let env: std::collections::BTreeMap<String, String> = row["env"]
+            .as_object()
+            .expect("env")
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().expect("env value").to_string()))
+            .collect();
+        let process = |name: &str| env.get(name).cloned();
+        let sources = [
+            stand::Source {
+                file: "docker-compose.yaml",
+                text: include_str!("../../docker-compose.yaml"),
+                dotenv: row["dotenv"].as_str().expect("dotenv"),
+            },
+            stand::Source {
+                file: "dev/stand/docker-compose.yaml",
+                text: include_str!("../../dev/stand/docker-compose.yaml"),
+                dotenv: "",
+            },
+        ];
+        let got = stand::Stand::parse_with(&sources, &process)
+            .and_then(|s| s.entry(service).and_then(|e| e.port_at(&process)));
+        let want = row["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+        assert_eq!(got.clone().ok().flatten(), want, "{service}: {why}: {got:?}");
+    }
+}
+
 #[test]
 fn no_published_port_is_a_literal() {
     let mut literal = Vec::new();

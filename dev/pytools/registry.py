@@ -30,22 +30,67 @@ def stand_entries() -> dict[str, dict]:
     return json.loads((PATH.parent / "stand.json").read_text())["entries"]
 
 
+PORT_ROWS = PATH.parent / "port_resolution.json"
+_DOTENV_NAME = re.compile(r"[A-Za-z0-9_]+")
+_PORT = re.compile(r"\+?[0-9]+")
+
+
+def parse_dotenv(text: str, file: str = ".env") -> dict[str, str]:
+    """The `NAME=value` lines of a compose `.env`, read as tests/common/stand.rs `parse_dotenv` reads them; a bad name is refused."""
+    out: dict[str, str] = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        line = line.removeprefix("export ").strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = (part.strip() for part in line.split("=", 1))
+        if not _DOTENV_NAME.fullmatch(name):
+            raise ValueError(f"{file}: line {n} is not `NAME=value`")
+        out[name] = _dotenv_value(value)
+    return out
+
+
+def _dotenv_value(value: str) -> str:
+    """One `.env` value: the inside of a matching quote pair, else the text before ` #`."""
+    for quote in ('"', "'"):
+        if len(value) >= 2 and value.startswith(quote) and value.endswith(quote):
+            return value[1:-1]
+    return value.split(" #", 1)[0].strip()
+
+
 def _dotenv(file: str) -> dict[str, str]:
-    """The `KEY=VALUE` lines of the `.env` beside a compose file."""
+    """The parsed `.env` beside a compose file, empty when there is none."""
     path = (ROOT / file).parent / ".env"
-    if not path.is_file():
-        return {}
-    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and not line.lstrip().startswith("#"))
-    return {k.strip(): v.strip() for k, v in pairs}
+    return parse_dotenv(path.read_text(), str(path)) if path.is_file() else {}
 
 
-def url_of(entry: dict) -> str:
-    """The entry's URL at the host port an override names: `port_env`, then the compose variable's environment or `.env`."""
-    url, default, file = entry["url"], entry["host_port"], entry["file"]
-    port = os.environ.get(entry["port_env"] or "") or os.environ.get(entry["host_port_var"] or "") or _dotenv(file).get(entry["host_port_var"] or "")
-    if default is None or not port or not port.isdigit() or int(port) == default:
+def _port(text: str, name: str) -> int:
+    """A host port the way Rust's `u16` parse reads it; anything else is refused."""
+    if not _PORT.fullmatch(text) or int(text) > 65535:
+        raise ValueError(f"`{name}` = {text!r} is not a port")
+    return int(text)
+
+
+def port_of(entry: dict, env: dict | None = None, dotenv: dict | None = None) -> int | None:
+    """The entry's host port: a set `port_env`, else the compose variable from the process, then `.env`, then the default."""
+    env = os.environ if env is None else env
+    if entry["host_port"] is None:
+        return None
+    over, var = entry["port_env"], entry["host_port_var"]
+    if over and env.get(over):
+        return _port(env[over], over)
+    if not var:
+        return entry["host_port"]
+    value = env[var] if var in env else (_dotenv(entry["file"]) if dotenv is None else dotenv).get(var, "")
+    return _port(value, var) if value else entry["host_port"]
+
+
+def url_of(entry: dict, env: dict | None = None, dotenv: dict | None = None) -> str:
+    """The entry's URL at the host port `port_of` resolves."""
+    url, default, port = entry["url"], entry["host_port"], port_of(entry, env, dotenv)
+    if default is None or port == default:
         return url
-    return url.replace(f"127.0.0.1:{default}", f"127.0.0.1:{int(port)}", 1)
+    return url.replace(f"127.0.0.1:{default}", f"127.0.0.1:{port}", 1)
 
 
 def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
@@ -56,6 +101,11 @@ def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
 def sources() -> list[str]:
     """The stand services the harness creates test objects on: the entries marked `source: true`."""
     return [n for n, e in stand_entries().items() if e["source"]]
+
+
+def engine_of(service: str) -> str:
+    """The engine a stand service runs, from its `subject.engine` in the stand view."""
+    return stand_entries()[service]["subject"]["engine"]
 
 
 def stand_source(service: str) -> dict:
@@ -98,6 +148,8 @@ def gate_profiles() -> dict[str, dict]:
             row["seed_sql"] = e["seed_sql"]
         if e["file"] != ROOT_COMPOSE:
             row.update(project=e["project"], file=e["file"])
+        if e["gate"] in rows:
+            raise ValueError(f"gate label `{e['gate']}` is carried by {rows[e['gate']]['services'][0]} and {service}")
         rows[e["gate"]] = row
     return rows
 
@@ -145,7 +197,32 @@ def orphaned_here(name: str) -> bool:
     return re.search(rf"_h{host_tag_of(socket.gethostname().encode())}_[0-9]+_[0-9]+$", name) is not None and orphaned(name)
 
 
+def _port_rows_self_test() -> None:
+    """The shared rows of dev/stand/port_resolution.json, the ones tests/offline/stand_registry_guard.rs grades Rust by."""
+    rows = json.loads(PORT_ROWS.read_text())["rows"]
+    assert len(rows) >= 10, "the port rows file lost its rows"
+    for row in rows:
+        try:
+            got = port_of(stand_entries()[row["service"]], row["env"], parse_dotenv(row["dotenv"]))
+        except ValueError:
+            got = None
+        assert got == row["port"], f"{row['service']}: {row['why']}: want {row['port']}, got {got}"
+
+
 def _self_test() -> None:
+    """Grade the readers against the committed stand view and the shared port rows."""
+    _port_rows_self_test()
+    assert engine_of("postgres-cdc") == "postgres" and engine_of("mongos") == "mongo"
+    from unittest import mock
+
+    relabelled = {**stand_entries(), "pgbouncer": {**stand_entries()["pgbouncer"], "gate": "proxysql"}}
+    with mock.patch(f"{__name__}.stand_entries", lambda: relabelled):
+        try:
+            gate_profiles()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("two entries with one gate label were folded into one row")
     assert stand_source("postgres")["container"] == "rivet-postgres-1"
     default = stand_entries()["pgbouncer"]["host_port"]
     moved = default + 7

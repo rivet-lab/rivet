@@ -57,6 +57,19 @@ fn the_good_fixture_parses_and_reads_its_variable_default() {
 }
 
 #[test]
+fn a_source_flag_and_a_known_profile_are_read() {
+    let text = add("source: true").replace(
+        "    image: x\n",
+        "    image: x\n    profiles: [\"pool\"]\n",
+    );
+    let stand = parse(&text).expect("a source on a known profile parses");
+    let entry = stand.entry("pg").expect("entry");
+    assert!(entry.source);
+    assert_eq!(entry.profile, "pool");
+    assert!(!parse(GOOD).expect("good").entry("pg").expect("entry").source);
+}
+
+#[test]
 fn a_value_of_the_wrong_type_or_shape_is_refused_by_its_key() {
     refused(vec![
         ("gate null", add("gate: ~"), bad("gate")),
@@ -97,6 +110,25 @@ fn text_keys_and_flags_refuse_what_is_not_theirs() {
         ("seed_sql empty", add("seed_sql: \"\""), bad("seed_sql")),
         ("primary false", add("primary: false"), bad("primary")),
         ("primary a string", add("primary: \"yes\""), bad("primary")),
+        ("source false", add("source: false"), bad("source")),
+        ("source a string", add("source: \"yes\""), bad("source")),
+        ("source null", add("source: ~"), bad("source")),
+        (
+            "unknown profile",
+            with(
+                "    image: x\n",
+                "    image: x\n    profiles: [\"bogus-never-started\"]\n",
+            ),
+            bad("profiles"),
+        ),
+        (
+            "unknown second profile",
+            with(
+                "    image: x\n",
+                "    image: x\n    profiles: [\"pool\", \"bogus\"]\n",
+            ),
+            bad("profiles"),
+        ),
         ("half uppercase", add("half: Devbox"), bad("half")),
         (
             "unknown engine",
@@ -360,6 +392,17 @@ fn entries_that_collide_are_refused_across_the_stand() {
     };
     let both = Stand::parse(&[("a.yaml", &primary("pa")), ("b.yaml", &primary("pb"))]);
     assert!(matches!(both, Err(E::Primary { .. })), "{both:?}");
+    let gated = |name: &str| {
+        live(name, "Pg").replace(
+            "live: {Pg: 5432}",
+            &format!("gate: proxysql\n      live: {{V{name}: 5432}}"),
+        )
+    };
+    let relabelled = Stand::parse(&[("a.yaml", &gated("pa")), ("b.yaml", &gated("pb"))]);
+    assert!(
+        matches!(&relabelled, Err(E::DuplicateGate { gate, .. }) if gate == "proxysql"),
+        "{relabelled:?}"
+    );
     refused(vec![(
         "primary on a cdc entry",
         add("primary: true").replace("role: batch", "role: cdc"),

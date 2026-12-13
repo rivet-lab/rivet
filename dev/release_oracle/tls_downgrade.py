@@ -88,8 +88,8 @@ def _drop(src: str, url: str, table: str) -> None:
 
 def _config(src: str, url: str, table: str, out: Path, cdc: bool) -> str:
     """One export under `tls: {mode: verify-full}` — the only non-default line is the enforced mode."""
-    engine = {"postgres-cdc": "postgres", "mysql-cdc": "mysql"}.get(src, src)
-    if src == "mongo":
+    engine = registry.engine_of(src)
+    if engine == "mongo":
         # The refused handshake surfaces as a server-selection timeout, retried 3x: 3 s, not the driver's 30 s.
         url = url.rstrip("/") + "/rivet?serverSelectionTimeoutMS=3000"
     mode = "    mode: full\n"
