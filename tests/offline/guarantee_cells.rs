@@ -412,7 +412,7 @@ fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
     }
 }
 
-/// The runner x engine pairs where the ledger and the product's answer part: a phase graded where the product refuses the pair, a pair with no cell at all, or every phase `na:` where it accepts it.
+/// The runner x engine pairs where the ledger and the product's answer part: a cell where the product refuses the pair (the seam derives it, so it is absent), or every phase `na:` or absent where it accepts it.
 fn cells_where_ledger_and_product_disagree(
     ledger: &Value,
     has_runner: impl Fn(SourceType, BatchRunner) -> bool,
@@ -433,16 +433,16 @@ fn cells_where_ledger_and_product_disagree(
                 .collect();
             let pair = format!("{} x {}", runner.label(), kind.label());
             if has_runner(kind, runner) {
-                if na_by_phase.iter().all(|(_, na)| *na == Some(true)) {
+                if na_by_phase.iter().all(|(_, na)| *na != Some(false)) {
                     found.push(format!(
-                        "{pair}: the product accepts it, the ledger marks every phase na"
+                        "{pair}: the product accepts it, the ledger marks every phase na or leaves it absent"
                     ));
                 }
             } else {
                 for (id, na) in &na_by_phase {
-                    if *na != Some(true) {
+                    if na.is_some() {
                         found.push(format!(
-                            "{id} x {pair}: the product refuses it, the ledger does not mark it na"
+                            "{id} x {pair}: the product refuses it, the ledger holds a cell the seam derives"
                         ));
                     }
                 }
@@ -452,16 +452,16 @@ fn cells_where_ledger_and_product_disagree(
     found
 }
 
-/// The ledger marks `na:` exactly the chunked runner x engine pairs the product's config check refuses.
+/// The ledger leaves absent exactly the runner x engine pairs the product's config check refuses.
 #[test]
-fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
+fn the_ledger_leaves_absent_exactly_the_runners_the_product_refuses() {
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
         .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
     let apart =
         cells_where_ledger_and_product_disagree(&ledger, |kind, runner| runner.runs_on(kind));
     assert!(
         apart.is_empty(),
-        "the ledger's na cells and the product's answer part: {apart:?}"
+        "the ledger's cells and the product's answer part: {apart:?}"
     );
     let refused = crash_runners()
         .iter()
@@ -491,7 +491,9 @@ fn a_ledger_and_product_that_part_are_reported() {
     };
     let found = cells_where_ledger_and_product_disagree(&ledger, accepts_mongo_chunked);
     assert!(
-        found.iter().any(|p| p.contains("marks every phase na")),
+        found
+            .iter()
+            .any(|p| p.contains("marks every phase na or leaves it absent")),
         "a refused pair the product would accept is reported: {found:?}"
     );
 }

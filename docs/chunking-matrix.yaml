@@ -264,7 +264,6 @@ scenarios:
     postgres: { test: stand_chunk_size_memory_mb_postgres }
     mysql:    { test: mysql_chunk_size_memory_mb_derives_chunk_size }
     mssql:    { test: mssql_chunk_size_memory_mb_derives_chunk_size }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_chunk_size_memory_mb_oracle }
 
   - id: range_sparse_gappy_key
@@ -281,7 +280,6 @@ scenarios:
     postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); its crash recovery is graded by the batch_crash_after_file_write row of docs/resilience-matrix.yaml" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   # ── other strategies ──────────────────────────────────────────────────────
@@ -291,7 +289,6 @@ scenarios:
     postgres: { test: stand_chunk_count_postgres }
     mysql:    { test: stand_chunk_count_mysql }
     mssql:    { test: stand_chunk_count_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); the analogue is parallel: N _id-range fan-out, covered by mongo_batch_parallel_integer_id_no_loss_or_dup" }
     oracle:   { test: stand_chunk_count_oracle }
 
   - id: chunk_by_days
@@ -300,7 +297,6 @@ scenarios:
     postgres: { test: stand_chunk_by_days_postgres }
     mysql:    { test: stand_chunk_by_days_mysql }
     mssql:    { test: stand_chunk_by_days_mssql }   # found+fixed the MSSQL DATE-scalar bug
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: chunk_by_days_over_a_region_named_tstz_reads_every_row }
 
   - id: chunk_by_days_empty_table
@@ -309,7 +305,6 @@ scenarios:
     postgres: { test: stand_empty_table_under_chunk_by_days_postgres }
     mysql:    { test: stand_empty_table_under_chunk_by_days_mysql }
     mssql:    { test: stand_empty_table_under_chunk_by_days_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_empty_table_under_chunk_by_days_oracle }
 
   - id: snapshot_full
@@ -326,7 +321,6 @@ scenarios:
     postgres: { test: incremental_third_run_picks_up_newly_inserted_rows }
     mysql:    { test: mysql_incremental_third_run_picks_up_newly_inserted_rows }
     mssql:    { test: mssql_incremental_third_run_picks_up_newly_inserted_rows }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); keyset resume fills this role" }
     oracle:   { test: an_incremental_timestamp_cursor_resumes_past_the_last_row }
 
   # ── guards / refusals ─────────────────────────────────────────────────────
@@ -376,7 +370,6 @@ scenarios:
     postgres: { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres }
     mysql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql }
     mssql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle }
 
   # ── plans that ended in exit 0 and zero rows over a non-empty source ───────
@@ -386,7 +379,6 @@ scenarios:
     postgres: { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_postgres }
     mysql:    { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_mysql }
     mssql:    { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_oracle }
 
   - id: range_query_non_ascii_text
@@ -395,7 +387,6 @@ scenarios:
     postgres: { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_postgres }
     mysql:    { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_mysql }
     mssql:    { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_oracle }
 
   - id: keyset_parallel_incremental_narrow_int_key

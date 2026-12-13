@@ -25,7 +25,6 @@ scenarios:
     postgres: { test: time_window_then_incremental_postgres }
     mysql:    { test: time_window_then_incremental_mysql }
     mssql:    { test: time_window_then_incremental_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: time_window_then_incremental_oracle }
 
   - id: range_chunked_then_incremental
@@ -34,7 +33,6 @@ scenarios:
     postgres: { test: range_chunked_then_incremental_postgres }
     mysql:    { test: range_chunked_then_incremental_mysql }
     mssql:    { test: range_chunked_then_incremental_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: range_chunked_then_incremental_oracle }
 
   - id: keyset_then_incremental_same_key
@@ -51,7 +49,6 @@ scenarios:
     postgres: { test: keyset_checkpoint_then_incremental_same_key_postgres }
     mysql:    { test: keyset_checkpoint_then_incremental_same_key_mysql }
     mssql:    { test: keyset_checkpoint_then_incremental_same_key_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: keyset_checkpoint_then_incremental_same_key_oracle }
 
   - id: parallel_keyset_then_incremental_same_key
@@ -68,7 +65,6 @@ scenarios:
     postgres: { test: keyset_then_incremental_other_column_postgres }
     mysql:    { test: keyset_then_incremental_other_column_mysql }
     mssql:    { test: keyset_then_incremental_other_column_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: keyset_then_incremental_other_column_oracle }
 
   - id: keyset_incremental_key_change
@@ -85,7 +81,6 @@ scenarios:
     postgres: { test: incremental_then_keyset_incremental_same_key_postgres }
     mysql:    { test: incremental_then_keyset_incremental_same_key_mysql }
     mssql:    { test: incremental_then_keyset_incremental_same_key_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_then_keyset_incremental_same_key_oracle }
 
   - id: incremental_cursor_change
@@ -94,7 +89,6 @@ scenarios:
     postgres: { test: incremental_cursor_change_postgres }
     mysql:    { test: incremental_cursor_change_mysql }
     mssql:    { test: incremental_cursor_change_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_cursor_change_oracle }
 
   - id: incremental_single_to_coalesce
@@ -103,7 +97,6 @@ scenarios:
     postgres: { test: incremental_single_to_coalesce_postgres }
     mysql:    { test: incremental_single_to_coalesce_mysql }
     mssql:    { test: incremental_single_to_coalesce_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_single_to_coalesce_oracle }
 
   - id: incremental_adding_settle
@@ -112,7 +105,6 @@ scenarios:
     postgres: { test: incremental_adding_settle_postgres }
     mysql:    { test: incremental_adding_settle_mysql }
     mssql:    { test: incremental_adding_settle_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_adding_settle_oracle }
 
   - id: legacy_keyset_state_then_other_column
@@ -121,7 +113,6 @@ scenarios:
     postgres: { test: legacy_keyset_state_then_other_column_postgres }
     mysql:    { test: legacy_keyset_state_then_other_column_mysql }
     mssql:    { test: legacy_keyset_state_then_other_column_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: legacy_keyset_state_then_other_column_oracle }
 
   - id: legacy_incremental_state_then_other_column
@@ -130,7 +121,6 @@ scenarios:
     postgres: { test: legacy_incremental_state_then_other_column_postgres }
     mysql:    { test: legacy_incremental_state_then_other_column_mysql }
     mssql:    { test: legacy_incremental_state_then_other_column_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: legacy_incremental_state_then_other_column_oracle }
 
   - id: resumed_parallel_keyset_then_incremental
@@ -139,7 +129,6 @@ scenarios:
     postgres: { test: resumed_parallel_keyset_then_incremental_postgres }
     mysql:    { test: resumed_parallel_keyset_then_incremental_mysql }
     mssql:    { test: resumed_parallel_keyset_then_incremental_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: resumed_parallel_keyset_then_incremental_oracle }
 
   - id: incremental_source_url_respelled
@@ -148,7 +137,6 @@ scenarios:
     postgres: { test: source_url_without_its_default_port_continues_postgres }
     mysql:    { test: source_url_without_its_default_port_continues_mysql }
     mssql:    { test: source_url_without_its_default_port_continues_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: source_url_without_its_default_port_continues_oracle }
 
   - id: incremental_query_filter_edited
@@ -157,7 +145,6 @@ scenarios:
     postgres: { test: incremental_query_filter_edited_postgres }
     mysql:    { test: incremental_query_filter_edited_mysql }
     mssql:    { test: incremental_query_filter_edited_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_query_filter_edited_oracle }
 
   - id: incremental_query_filter_edited_refusal
@@ -166,7 +153,6 @@ scenarios:
     postgres: { test: incremental_query_filter_edited_is_refused_twice_postgres }
     mysql:    { test: incremental_query_filter_edited_is_refused_twice_mysql }
     mssql:    { test: incremental_query_filter_edited_is_refused_twice_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_query_filter_edited_is_refused_twice_oracle }
 
   - id: incremental_query_cosmetic_edit_accepted
@@ -175,7 +161,6 @@ scenarios:
     postgres: { test: incremental_query_cosmetic_edit_is_refused_until_accepted_postgres }
     mysql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mysql }
     mssql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_query_cosmetic_edit_is_refused_until_accepted_oracle }
 
   - id: incremental_query_param_value_changes
@@ -184,7 +169,6 @@ scenarios:
     postgres: { test: incremental_query_param_value_changes_between_runs_postgres }
     mysql:    { test: incremental_query_param_value_changes_between_runs_mysql }
     mssql:    { test: incremental_query_param_value_changes_between_runs_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: incremental_query_param_value_changes_between_runs_oracle }
 
   - id: incremental_other_schema_same_table_refusal
@@ -193,7 +177,6 @@ scenarios:
     postgres: { test: same_table_in_another_schema_is_refused_twice_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
 
   - id: incremental_other_schema_same_table
@@ -202,7 +185,6 @@ scenarios:
     postgres: { test: same_table_in_another_schema_is_another_stream_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
   # Stream identity: the stored progress names the table / collection it was read from. Each cell
   # exports table A, switches the SAME export name and state to table B without a reset, requires the
@@ -216,7 +198,6 @@ scenarios:
     mysql:    { test: incremental_repointed_at_another_table_mysql }
     mssql:    { test: incremental_repointed_at_another_table_mssql }
     oracle:   { test: incremental_repointed_at_another_table_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); its stored-cursor continuation (page_size + resume) is the keyset_incremental_repointed row" }
 
   - id: incremental_query_repointed_at_another_table
     what: "the rivet init shape (query:): a column added to the SELECT keeps the cursor; another FROM table is refused twice"
@@ -263,7 +244,6 @@ scenarios:
     mysql:    { test: crashed_keyset_then_incremental_finish_the_run_mysql }
     mssql:    { test: crashed_keyset_then_incremental_finish_the_run_mssql }
     oracle:   { test: crashed_keyset_then_incremental_finish_the_run_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: crashed_keyset_then_incremental_reset
     what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; `rivet state reset` abandons the run and incremental does a full pass"
@@ -272,7 +252,6 @@ scenarios:
     mysql:    { test: crashed_keyset_then_incremental_reset_mysql }
     mssql:    { test: crashed_keyset_then_incremental_reset_mssql }
     oracle:   { test: crashed_keyset_then_incremental_reset_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: crashed_range_chunk_then_incremental_finish_the_run
     what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; the chunk settings restored finish the run, and incremental then does its MT1 full pass"
@@ -281,7 +260,6 @@ scenarios:
     mysql:    { test: crashed_range_chunk_then_incremental_finish_the_run_mysql }
     mssql:    { test: crashed_range_chunk_then_incremental_finish_the_run_mssql }
     oracle:   { test: crashed_range_chunk_then_incremental_finish_the_run_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: crashed_range_chunk_then_incremental_reset
     what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; `rivet state reset-chunks` abandons the run and incremental does a full pass"
@@ -290,7 +268,6 @@ scenarios:
     mysql:    { test: crashed_range_chunk_then_incremental_reset_mysql }
     mssql:    { test: crashed_range_chunk_then_incremental_reset_mssql }
     oracle:   { test: crashed_range_chunk_then_incremental_reset_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   # The checkpoint is part of what continues an interrupted run. Each cell crashes a checkpointed run after
   # its first unit, removes the checkpoint setting (same mode, no reset), requires the refusal (exit 5,
@@ -305,7 +282,6 @@ scenarios:
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql }
     oracle:   { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: crashed_range_chunk_then_checkpoint_removed_reset
     what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset-chunks` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
@@ -314,7 +290,6 @@ scenarios:
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_range_chunk_then_checkpoint_removed_reset_mssql }
     oracle:   { test: crashed_range_chunk_then_checkpoint_removed_reset_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   # The same two cells over a 3-row table (chunk_size 4): the planner runs the uncheckpointed stage as one
   # pass (`export_metrics.mode = full`, asserted), and the refusal must still be the checkpoint one. Open
@@ -328,7 +303,6 @@ scenarios:
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql }
     mssql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mssql }
     oracle:   { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
     what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; `rivet state reset-chunks` abandons the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run"
@@ -337,23 +311,22 @@ scenarios:
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql }
     mssql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mssql }
     oracle:   { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   - id: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run
+    needs: [mode_chunked]
     what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is"
     postgres: { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     mysql:    { test: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql }
     mssql:    { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     oracle:   { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
-    mongo:    { na: "a Mongo export has no `mode: chunked`" }
 
   - id: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
+    needs: [mode_chunked]
     what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; `rivet state reset` abandons the run; the single pass then delivers the source as it is"
     postgres: { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     mysql:    { test: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql }
     mssql:    { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     oracle:   { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
-    mongo:    { na: "a Mongo export has no `mode: chunked`" }
 
   - id: crashed_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
@@ -398,7 +371,6 @@ scenarios:
     mysql:    { test: range_chunk_shared_name_another_source_mysql }
     mssql:    { test: range_chunk_shared_name_another_source_mssql }
     oracle:   { test: range_chunk_shared_name_another_source_oracle }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
 
   # `state reset` on a `partition_by` export (tests/live/live_state_reset_partition.rs): the export's progress is held per partition child.
 

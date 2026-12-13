@@ -613,20 +613,30 @@ fn ledger_row(phase: UnitPhase) -> serde_yaml_ng::Value {
         .unwrap_or_else(|| panic!("docs/resilience-matrix.yaml has no row `{id}`"))
 }
 
-/// The ledger's `na:` reason for a runner's cell at a phase, where the runner never reaches the hook; a row with no cell for the runner is an error.
-fn ledger_na(runner: &str, phase: UnitPhase) -> Option<String> {
+/// A runner's cell at a phase in the ledger.
+enum LedgerCell {
+    /// A body grades the phase.
+    Graded,
+    /// The runner never reaches the hook, for this reason.
+    Na(String),
+    /// Absent: the capability seam refuses the runner on its engine, so the cell is derived.
+    Derived,
+}
+
+/// The ledger's cell for a runner at a phase.
+fn ledger_cell(runner: &str, phase: UnitPhase) -> LedgerCell {
     let row = ledger_row(phase);
     let cell = if row[runner].is_null() {
         &row["runners"][runner]
     } else {
         &row[runner]
     };
-    assert!(
-        !cell.is_null(),
-        "docs/resilience-matrix.yaml row `batch_crash_{}` has no cell for the runner `{runner}`",
-        phase.hook()
-    );
-    cell["na"].as_str().map(str::to_string)
+    if cell.is_null() {
+        return LedgerCell::Derived;
+    }
+    cell["na"]
+        .as_str()
+        .map_or(LedgerCell::Graded, |why| LedgerCell::Na(why.to_string()))
 }
 
 /// Whether two strings are byte-equal, usable in a const assertion.
@@ -807,7 +817,7 @@ fn hook_stays_silent<E: BatchEngine>(phase: UnitPhase, why: &str) {
 }
 
 /// A runner the engine lacks: the config is refused before the hook can fire, and the refused run writes no part.
-fn runner_is_refused<E: BatchEngine>(phase: UnitPhase, why: &str) {
+fn runner_is_refused<E: BatchEngine>(phase: UnitPhase) {
     let mut stand = LiveStand::<E>::new();
     stand.seed(3);
     let out = stand
@@ -818,7 +828,7 @@ fn runner_is_refused<E: BatchEngine>(phase: UnitPhase, why: &str) {
         out.status.code() == Some(1)
             && stderr.contains("[RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED]")
             && !stderr.contains(INJECTED),
-        "the ledger's na for {} on {} says the engine has no such runner ({why}): the run must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before the hook; stderr:\n{stderr}",
+        "the capability seam refuses the runner for {} on {}: the run must be refused by RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED before the hook; stderr:\n{stderr}",
         phase.hook(),
         E::RUNNER
     );
@@ -829,13 +839,20 @@ fn runner_is_refused<E: BatchEngine>(phase: UnitPhase, why: &str) {
     );
 }
 
-/// One live cell: the refusal or silent check where the ledger marks the runner `na:` at the phase, else the phase's body.
+/// One live cell: the refusal where the seam refuses the runner, the silent check where the ledger marks it `na:` at the phase, else the phase's body.
 fn cell<E: BatchEngine>(phase: UnitPhase, kind: SourceType) {
     println!("guarantees at stake in this cell: {:?}", guarantees(phase));
-    match ledger_na(E::RUNNER, phase) {
-        Some(why) if E::KIND.runs_on(kind) => hook_stays_silent::<E>(phase, &why),
-        Some(why) => runner_is_refused::<E>(phase, &why),
-        None => grade(phase, &mut LiveStand::<E>::new()),
+    match (ledger_cell(E::RUNNER, phase), E::KIND.runs_on(kind)) {
+        (LedgerCell::Na(why), true) => hook_stays_silent::<E>(phase, &why),
+        (LedgerCell::Graded, true) => grade(phase, &mut LiveStand::<E>::new()),
+        (LedgerCell::Derived, true) => panic!(
+            "docs/resilience-matrix.yaml row `batch_crash_{}` has no cell for the runner `{}`, which the engine has",
+            phase.hook(),
+            E::RUNNER
+        ),
+        (LedgerCell::Graded | LedgerCell::Na(_) | LedgerCell::Derived, false) => {
+            runner_is_refused::<E>(phase)
+        }
     }
 }
 

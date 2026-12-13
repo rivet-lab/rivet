@@ -40,7 +40,6 @@ scenarios:
     postgres: { test: stand_non_integer_chunk_column_bail_postgres }
     mysql:    { test: stand_non_integer_chunk_column_bail_mysql }
     mssql:    { test: stand_non_integer_chunk_column_bail_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_non_integer_chunk_column_bail_oracle }
 
   - id: sparse_key_warns_or_bails
@@ -57,7 +56,6 @@ scenarios:
     postgres: { test: stand_null_keyed_bail_postgres }
     mysql:    { test: stand_null_keyed_bail_mysql }
     mssql:    { test: stand_null_keyed_bail_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_null_keyed_bail_oracle }
 
   - id: keyset_unsigned_key_completeness
@@ -90,7 +88,6 @@ scenarios:
     postgres: { test: stand_chunk_by_days_postgres }
     mysql:    { test: stand_chunk_by_days_mysql }
     mssql:    { test: stand_chunk_by_days_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_chunk_by_days_oracle }
 
   - id: chunk_count_exact_parts
@@ -99,7 +96,6 @@ scenarios:
     postgres: { na: "PG shares the engine-agnostic generate_chunks seam (chunked/math.rs unit tests); the stand exercises it via chunk_by_days/sparse on PG instead of duplicating chunk_count." }
     mysql:    { test: stand_chunk_count_mysql }
     mssql:    { test: stand_chunk_count_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: stand_chunk_count_oracle }
 
   - id: time_window_bounded_range
@@ -108,7 +104,6 @@ scenarios:
     postgres: { na: "time_window resolution is engine-agnostic (plan/contract.rs); the stand covers it on MySQL + MSSQL, and PG time-cursor handling is exercised by the incremental live suite." }
     mysql:    { test: stand_time_window_mysql }
     mssql:    { test: stand_time_window_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: time_window_on_date_and_timestamp_reads_only_the_window }
 
   - id: keyset_key_type_extractable

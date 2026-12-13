@@ -461,7 +461,6 @@ shapes:
         delete (measured {_id:9,v:'doomed'}, not the earlier 'seed'). RED against
         `ChangeOp::Delete => cse.full_document` — and the disagreement is the finding: the
         pre-existing delete test stays GREEN against that same mutant." 
-    oracle: { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs): no __is_deleted is ever computed for an Oracle stream; the capture half, a DELETE carrying its whole before-image, is oracle_cdc_update_and_delete_carry_full_types (live_cdc_oracledb.rs)" }
 
   - id: every_reading_of_one_config_agrees
     what: >

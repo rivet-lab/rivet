@@ -14,7 +14,6 @@ scenarios:
     postgres: { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_postgres }
     mysql:    { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mysql }
     mssql:    { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_oracle }
 
   - id: run_validate_exit
@@ -55,7 +54,6 @@ scenarios:
     postgres: { test: run_validate_failure_holds_the_keyset_cursor_postgres }
     mysql:    { test: run_validate_failure_holds_the_keyset_cursor_mysql }
     mssql:    { test: run_validate_failure_holds_the_keyset_cursor_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); its resume position is the run_validate_holds_the_incremental_cursor row" }
     oracle:   { test: run_validate_failure_holds_the_keyset_cursor_oracle }
 
   - id: run_validate_holds_the_parallel_keyset_cursor
@@ -64,7 +62,6 @@ scenarios:
     postgres: { test: run_validate_failure_holds_the_parallel_keyset_cursor_postgres }
     mysql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
     mssql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); its resume position is the run_validate_holds_the_incremental_cursor row" }
     oracle:   { test: run_validate_failure_holds_the_parallel_keyset_cursor_oracle }
 
   - id: read_only_state
@@ -89,7 +86,6 @@ scenarios:
     postgres: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres }
     mysql:    { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql }
     mssql:    { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle }
 
   - id: cursor_column_case_code
@@ -98,7 +94,6 @@ scenarios:
     postgres: { test: a_cursor_column_in_another_case_is_refused_by_code_postgres }
     mysql:    { test: a_cursor_column_in_another_case_is_refused_by_code_mysql }
     mssql:    { test: a_cursor_column_in_another_case_is_refused_by_code_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_cursor_column_in_another_case_is_refused_by_code_oracle }
 
   - id: run_lease_per_source
@@ -155,7 +150,6 @@ scenarios:
     postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres }
     mysql:    { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql }
     mssql:    { test: a_run_that_failed_after_a_part_withdraws_the_marker_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_run_that_failed_after_a_part_withdraws_the_marker_oracle }
 
   - id: resume_failed_before_first_write
@@ -164,7 +158,6 @@ scenarios:
     postgres: { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_postgres }
     mysql:    { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mysql }
     mssql:    { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_oracle }
 
   - id: forced_resume_beside
@@ -181,7 +174,6 @@ scenarios:
     postgres: { test: a_forced_resume_keeps_the_marker_until_it_writes_postgres }
     mysql:    { test: a_forced_resume_keeps_the_marker_until_it_writes_mysql }
     mssql:    { test: a_forced_resume_keeps_the_marker_until_it_writes_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_forced_resume_keeps_the_marker_until_it_writes_oracle }
 
   - id: wave_retry_after_failed_before_first_write
@@ -542,7 +534,6 @@ scenarios:
     postgres: { test: the_config_init_writes_runs_incremental_postgres }
     mysql:    { test: the_config_init_writes_runs_incremental_mysql }
     mssql:    { test: the_config_init_writes_runs_incremental_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: the_config_init_writes_runs_incremental_oracle }
 
   - id: init_config_runs_chunked
@@ -551,7 +542,6 @@ scenarios:
     postgres: { test: the_config_init_writes_runs_chunked_postgres }
     mysql:    { test: the_config_init_writes_runs_chunked_mysql }
     mssql:    { test: the_config_init_writes_runs_chunked_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: the_config_init_writes_runs_chunked_oracle }
 
   - id: init_config_runs_cdc
@@ -576,7 +566,6 @@ scenarios:
     postgres: { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_postgres }
     mysql:    { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql }
     mssql:    { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle }
 
   - id: standby_refusal_leaves_nothing
@@ -601,7 +590,6 @@ scenarios:
     postgres: { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_postgres }
     mysql:    { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mysql }
     mssql:    { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_oracle }
 
   - id: keyless_table_verdict_follows_the_estimate
@@ -610,31 +598,30 @@ scenarios:
     postgres: { test: a_keyless_table_is_refused_whatever_the_row_estimate_postgres }
     mysql:    { test: a_keyless_table_is_refused_whatever_the_row_estimate_mysql }
     mssql:    { test: a_keyless_table_is_refused_whatever_the_row_estimate_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: a_keyless_table_is_refused_whatever_the_row_estimate_oracle }
 
   - id: reserved_source_column_clickhouse
+    needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into ClickHouse is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
     postgres: { test: reserved_column_is_refused_into_clickhouse_postgres }
     mysql:    { test: reserved_column_is_refused_into_clickhouse_mysql }
     mssql:    { test: reserved_column_is_refused_into_clickhouse_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only and a `cdc` stream is refused at run time for these names (src/source/cdc/mod.rs); the plan-level refusal is engine-independent and unit-tested (a_plan_pinned_to_its_run_refuses_a_reserved_source_column)" }
     oracle:   { na: "an unquoted Oracle identifier cannot start with an underscore, so the fixture helper cannot create the column; the plan-level refusal reads only the recorded column names, which the other engines' cells and the unit test exercise" }
 
   - id: reserved_source_column_bigquery
+    needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
     postgres: { test: reserved_column_is_refused_into_bigquery_postgres }
     mysql:    { test: reserved_column_is_refused_into_bigquery_mysql }
     mssql:    { test: reserved_column_is_refused_into_bigquery_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only and a `cdc` stream is refused at run time for these names (src/source/cdc/mod.rs); the plan-level refusal is engine-independent and unit-tested (a_plan_pinned_to_its_run_refuses_a_reserved_source_column)" }
     oracle:   { na: "an unquoted Oracle identifier cannot start with an underscore, so the fixture helper cannot create the column; the plan-level refusal reads only the recorded column names, which the other engines' cells and the unit test exercise" }
 
   - id: reserved_source_column_snowflake
+    needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into Snowflake is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
     postgres: { test: reserved_column_is_refused_into_snowflake_postgres }
     mysql:    { test: reserved_column_is_refused_into_snowflake_mysql }
     mssql:    { test: reserved_column_is_refused_into_snowflake_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only and a `cdc` stream is refused at run time for these names (src/source/cdc/mod.rs); the plan-level refusal is engine-independent and unit-tested (a_plan_pinned_to_its_run_refuses_a_reserved_source_column)" }
     oracle:   { na: "an unquoted Oracle identifier cannot start with an underscore, so the fixture helper cannot create the column; the plan-level refusal reads only the recorded column names, which the other engines' cells and the unit test exercise" }
 
   - id: load_cursor_landing_as_text
@@ -643,15 +630,14 @@ scenarios:
     postgres: { na: "a PostgreSQL numeric lands as an integer or a decimal and no PostgreSQL type that orders as a number lands as text; the classification of a text landing is unit-tested at the shared seam (preflight::key_admission)" }
     mysql:    { na: "a MySQL numeric lands as an integer or a decimal and no MySQL type that orders as a number lands as text; the classification is unit-tested at the shared seam (preflight::key_admission)" }
     mssql:    { na: "a SQL Server numeric lands as an integer or a decimal and no SQL Server type that orders as a number lands as text; the classification is unit-tested at the shared seam (preflight::key_admission)" }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs)" }
     oracle:   { test: an_oracle_number_cursor_is_refused_into_clickhouse }
 
   - id: load_primary_key_landing_finer_than_microsecond
+    needs: [mode_incremental]
     what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond"
     postgres: { na: "a PostgreSQL timestamp holds at most microseconds, so the landing loses nothing" }
     mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
     mssql:    { test: an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only and its key is the document _id" }
     oracle:   { test: an_oracle_sub_microsecond_key_is_refused_into_clickhouse }
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
@@ -661,7 +647,6 @@ scenarios:
     mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
     mssql:    { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
     mongo:    { na: "a MongoDB timestamp holds at most milliseconds and its key is the document _id" }
-    oracle:   { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); so no CDC key is admitted by its landing" }
 
   - id: load_key_landing_of_a_query_export
     what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table"

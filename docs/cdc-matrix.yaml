@@ -87,7 +87,6 @@ scenarios:
     needs: [cdc_multi_table]
     postgres: { test: pg_cdc_multi_table_stream_uses_one_slot_and_resumes }
     mysql:    { test: cdc_multi_table_stream_one_binlog_connection_and_resumes }
-    mssql:    { na: "RIVET_CONFIG_CDC_SHAPE_INVALID (the engine capability seam, src/config/capability.rs); one capture instance per export; mixed-txn routing is covered by mssql_cdc_mixed_transaction_and_qualified_table_conformance" }
     mongo:    { na: "db.watch() is inherently a single whole-database stream; multi-collection routing is structural (mongo_cdc_mixed_transaction_ending_on_uncaptured_table)" }
     oracle:   { test: oracle_cdc_two_tables_share_one_window_and_resume }
 
@@ -240,7 +239,6 @@ scenarios:
     needs: [cdc_multi_table]
     postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
     mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mssql:    { na: "RIVET_CONFIG_CDC_SHAPE_INVALID (the engine capability seam, src/config/capability.rs); one capture instance per export; the `table:` twin below covers it" }
     mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined }
     oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
 

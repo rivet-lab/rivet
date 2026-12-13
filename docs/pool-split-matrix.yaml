@@ -42,7 +42,6 @@ scenarios:
     postgres: { test: stand_pool_split_resume_grows_postgres }
     mysql:    { test: stand_pool_split_resume_grows_mysql }
     mssql:    { test: stand_pool_split_resume_grows_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); a decision not a stop: the giant stays whole and fans out by its own keyset/parallel path" }
     oracle:   { test: stand_pool_split_resume_grows_oracle }
 
   - id: range_split_junk_gappy_key
@@ -51,7 +50,6 @@ scenarios:
     postgres: { test: stand_pool_split_gappy_key_postgres }
     mysql:    { test: stand_pool_split_gappy_key_mysql }
     mssql:    { test: stand_pool_split_gappy_key_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); a decision not a stop: the giant stays whole and fans out by its own keyset/parallel path" }
     oracle:   { test: stand_pool_split_gappy_key_oracle }
 
   - id: keyset_split_crash_resume_completes
@@ -60,7 +58,6 @@ scenarios:
     postgres: { test: stand_pool_split_keyset_recovers_a_crash_postgres }
     mysql:    { test: stand_pool_split_keyset_recovers_a_crash_mysql }
     mssql:    { test: stand_pool_split_keyset_recovers_a_crash_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); a decision not a stop: the giant stays whole and fans out by its own keyset/parallel path" }
     oracle:   { test: stand_pool_split_keyset_recovers_a_crash_oracle }
 
   # ── Engine-AGNOSTIC split merge-back / reconstruct guarantees (post-0.24.3 review) ──
@@ -107,7 +104,6 @@ scenarios:
     postgres: { test: stand_pool_split_resume_grows_postgres }
     mysql:    { test: stand_pool_split_resume_grows_mysql }
     mssql:    { test: stand_pool_split_resume_grows_mssql }
-    mongo:    { na: "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED (the engine capability seam, src/config/capability.rs); a decision not a stop: the giant stays whole and fans out by its own keyset/parallel path" }
     oracle:   { test: stand_pool_split_resume_grows_oracle }
 
   - id: a_foreign_family_unit_never_tiles_the_range
