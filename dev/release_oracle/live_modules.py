@@ -165,12 +165,18 @@ def _need_map() -> dict[tuple[str, str], frozenset[str]]:
 
 def live_test_table() -> list[tuple[str, str, bool]]:
     """Every ignored live test as (module, test name, runs in the devbox half), read from tests/live/*.rs: a test goes to the devbox when its reason names a topology only it holds or its call graph carries a need only it meets."""
+    return list(_live_test_rows())
+
+
+@functools.cache
+def _live_test_rows() -> tuple[tuple[str, str, bool], ...]:
+    """The rows of `live_test_table`, read once per process."""
     problems = needs_problems(live_needs.need_variants())
     if problems:
         raise ValueError("; ".join(problems))
     needs = _need_map()
     hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
-    return [(m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends())]
+    return tuple((m, name, devbox_only(reason, needs.get((m, name.split("::")[0]), ()))) for m, reason, name in scan_tests(live_sources(), hooks, state_backends()))
 
 
 def unplanned_modules(sources: dict[str, str], table: list[tuple[str, str, bool]]) -> list[str]:
@@ -269,11 +275,19 @@ def _strings(node: ast.AST, consts: dict[str, set[str]]) -> set[str]:
     return out
 
 
-def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
-    """(modules, tests) the gate's dedicated stages run, read from the harness's own calls to the registrars: a string an argument carries that names a live module or test."""
-    if sources is None:
-        sources = {f.name: f.read_text() for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
-    trees = {name: ast.parse(text) for name, text in sources.items()}
+@functools.cache
+def _harness_trees() -> dict[str, ast.Module]:
+    """file name -> syntax tree of every harness module on disk but this one, parsed once per process."""
+    return {f.name: ast.parse(f.read_text()) for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
+
+
+def _parsed(sources: dict[str, str] | None) -> dict[str, ast.Module]:
+    """The syntax trees of `sources`, or of the harness modules on disk when None."""
+    return _harness_trees() if sources is None else {name: ast.parse(text) for name, text in sources.items()}
+
+
+def _registrar_strings(trees: dict[str, ast.Module]) -> frozenset[str]:
+    """Every string an argument of a registrar call in `trees` carries, a bare name read as the strings of its module constant."""
     consts: dict[str, set[str]] = {}
     for tree in trees.values():
         for n in tree.body:
@@ -289,6 +303,18 @@ def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set
             registry = isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("RAN_LIVE_TESTS", "RAN_LIVE_MODULES")
             if fname in REGISTRARS or registry:
                 named |= _strings(n, consts)
+    return frozenset(named)
+
+
+@functools.cache
+def _harness_registrar_strings() -> frozenset[str]:
+    """`_registrar_strings` of the harness modules on disk, read once per process."""
+    return _registrar_strings(_harness_trees())
+
+
+def dedicated_live(sources: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
+    """(modules, tests) the gate's dedicated stages run, read from the harness's own calls to the registrars: a string an argument carries that names a live module or test."""
+    named = _harness_registrar_strings() if sources is None else _registrar_strings(_parsed(sources))
     modules = {m for m in live_suite_modules() if m in named}
     tests = {name for _, name, _ in live_test_table() if name in named}
     return modules, tests
@@ -301,12 +327,10 @@ def dedicated_expr(modules: list[str]) -> str:
 
 def dedicated_stage_problems(sources: dict[str, str] | None = None) -> list[str]:
     """A stage that runs whole live modules (a `_run_live_modules` call with no `expr`) and is not placed in the hosted half: it filters its modules to the hosted tests, so another half would leave them to no one."""
-    if sources is None:
-        sources = {f.name: f.read_text() for f in sorted(ROOT.joinpath("dev", "release_oracle").glob("*.py")) if f.name != "live_modules.py"}
     mods = set(live_suite_modules())
     out = []
-    for name, text in sources.items():
-        for n in ast.walk(ast.parse(text)):
+    for name, tree in _parsed(sources).items():
+        for n in ast.walk(tree):
             if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_run_live_modules") or any(k.arg == "expr" for k in n.keywords):
                 continue
             label = n.args[2].value if len(n.args) > 2 and isinstance(n.args[2], ast.Constant) else None

@@ -22,11 +22,9 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 from dev.pytools import evidence
 from dev.release_oracle import stand_health
-from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, self_skipped
+from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
 from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
 from dev.seeded import run_record
 from dev.seeded.patch_seeds import PATCH_SEEDS
@@ -552,7 +550,7 @@ def recompiled(build_out: str) -> bool:
 
 def gate_ceiling(key: str, matrix: Path = GATE_MATRIX) -> int:
     """The gate matrix's integer bound `key` on the `seeded_recall` row."""
-    rows = (yaml.safe_load(matrix.read_text()) or {}).get("infra") or []
+    rows = (read_yaml(matrix) or {}).get("infra") or []
     row = next((r for r in rows if r.get("id") == "seeded_recall"), None)
     if row is None or not isinstance(row.get(key), int):
         raise SystemExit(f"{matrix}: the seeded_recall row names no integer {key}")
@@ -957,7 +955,7 @@ def pool_self_test() -> None:
 def switch_self_test() -> None:
     """The switch seam: a row and a source site must name each other, a stray RIVET_SEED never reaches a clean build, no gate flag turns the feature on."""
     import tempfile
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert any(r.switch for r in rows), "no row declares a switch"
     assert switch_problems(rows) == [], switch_problems(rows)
     with tempfile.TemporaryDirectory() as d:
@@ -1038,13 +1036,13 @@ def selector_self_test() -> None:
     gone = dict(skips)
     drop_skips(gone, "m::first::postgres")
     assert gone == {}
-    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    real = parse_manifest(read_yaml(MANIFEST))
     assert any(c == "resilience_batch_crash::after_file_write::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
 
 
 def patch_form_self_test() -> None:
     """The patch-form freeze: the real manifest matches the ledger, a new patch seed, a stale ledger line and an undated reason are each named."""
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert not patch_form_problems(rows, PATCH_SEEDS), "\n".join(patch_form_problems(rows, PATCH_SEEDS))
     assert PATCH_SEEDS, "the ledger lists no patch seed"
     new = Row("brand-new", "postgres", "brand-new/shared.patch", ("c",))
@@ -1236,10 +1234,10 @@ def self_test() -> int:
         green = record(led, [Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), status, "x"),
                              Verdict(Row("s", "mongo", na="x"), NA, "x")], ceiling=0)
         assert led.red and not green and [c.status.name for c in led.cells] == ["PASS", "FAIL", "NA"], (status, led.cells)
-    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    real = parse_manifest(read_yaml(MANIFEST))
     assert not unknown_cells(real), unknown_cells(real)
     why = "the code path does not exist on this engine"
-    grown = {"seeds": [*yaml.safe_load(MANIFEST.read_text())["seeds"],
+    grown = {"seeds": [*read_yaml(MANIFEST)["seeds"],
                        {"name": "zz-new-na-seed", "scope": "source", "engines": {e: {"na": why} for e in SCOPES["source"]}}]}
     added = [r for r in parse_manifest(grown) if r.seed == "zz-new-na-seed"]
     assert len(added) == len(SCOPES["source"]) and all(r.na == why for r in added), "a new seed of N/A rows parses with no other file edited"
@@ -1440,8 +1438,8 @@ def main(argv: list[str] | None = None) -> int:
     if ns.self_test:
         return self_test()
     if ns.build_archive:
-        return build_archive(parse_manifest(yaml.safe_load(MANIFEST.read_text())), Path(ns.build_archive))
-    rows = select(parse_manifest(yaml.safe_load(MANIFEST.read_text())), ns.seeds, ns.engines)
+        return build_archive(parse_manifest(read_yaml(MANIFEST)), Path(ns.build_archive))
+    rows = select(parse_manifest(read_yaml(MANIFEST)), ns.seeds, ns.engines)
     if ns.platform_rows:
         rows = platform_rows(rows)
     led = Ledger()
