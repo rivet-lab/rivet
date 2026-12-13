@@ -26,6 +26,7 @@ pub(crate) mod snowflake_rest;
 mod staging;
 pub(crate) mod target_range;
 
+pub use crate::plan::load_settings::LoadMode;
 pub use bigquery::BigQueryLoader;
 pub use snowflake::SnowflakeLoader;
 

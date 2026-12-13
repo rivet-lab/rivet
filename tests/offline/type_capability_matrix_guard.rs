@@ -4,10 +4,10 @@
 use std::collections::BTreeSet;
 
 use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
-use rivet::types::{RivetType, TimeUnit, derive_fidelity, rivet_type_to_arrow};
+use rivet::types::{RivetType, TextForm, TimeUnit, derive_fidelity, rivet_type_to_arrow};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{enum_variants, source_engine_variants};
+use super::chunking_matrix_guard::source_engine_variants;
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
@@ -18,18 +18,6 @@ const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY"
 #[path = "../common/canon.rs"]
 mod canon;
 use canon::CANONS;
-
-/// `IsoTimestampNanos` -> `iso_timestamp_nanos`, the label rule `TextForm::label` follows.
-fn snake(ident: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in ident.chars().enumerate() {
-        if c.is_ascii_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
-}
 
 /// The ledger parsed from the repo root.
 fn ledger() -> Value {
@@ -50,14 +38,10 @@ fn keys(v: &Value, key: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_text_form_has_exactly_one_ledger_entry_with_a_recovery_per_target() {
-    let derived: BTreeSet<String> = enum_variants(DELIVERY_RS, "TextForm")
+    let derived: BTreeSet<String> = TextForm::ALL
         .iter()
-        .map(|v| snake(v))
+        .map(|f| f.label().to_string())
         .collect();
-    assert!(
-        derived.len() >= 14 && derived.contains("decimal_plain") && derived.contains("server_text"),
-        "TextForm parse produced {derived:?}"
-    );
     let doc = ledger();
     let declared = keys(&doc, "forms");
     let missing: Vec<_> = derived.difference(&declared).collect();
@@ -67,9 +51,9 @@ fn every_text_form_has_exactly_one_ledger_entry_with_a_recovery_per_target() {
         "{LEDGER} forms: out of sync with TextForm — missing {missing:?}, no such form {unknown:?}"
     );
 
-    let targets: BTreeSet<String> = enum_variants("src/types/target.rs", "ExportTarget")
+    let targets: BTreeSet<String> = ExportTarget::ALL
         .iter()
-        .map(|v| v.to_ascii_lowercase())
+        .map(|v| format!("{v:?}").to_ascii_lowercase())
         .collect();
     let source =
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DELIVERY_RS))

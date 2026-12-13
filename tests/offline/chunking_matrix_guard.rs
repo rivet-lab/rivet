@@ -44,10 +44,15 @@
 //!    exactly one caller, which is what lets several rows of that ledger be
 //!    runner-agnostic `na` instead of a cell per runner.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rivet::config::load::LoadTargetKind;
+use rivet::config::{DestinationType, ExportMode, SourceType};
+use rivet::load::LoadMode;
 use rivet::pipeline::BatchRunner;
+use rivet::types::RivetType;
+use rivet::types::target::ExportTarget;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -930,164 +935,98 @@ fn matrix_gaps_do_not_exceed_ratchet() {
     }
 }
 
-/// The CamelCase variant idents of an enum, parsed from product source — the same
-/// "derive from authoritative product code" trick [`all_fn_names`] uses. Handles
-/// unit variants (`Postgres,`) AND struct/tuple variants (`Decimal {`, taking the
-/// leading ident), skipping doc/line comments and attributes. Brace depth is
-/// tracked so a struct variant's OWN field lines (depth 2) aren't mistaken for
-/// variants, and its `{…}` doesn't end the scan early. Adding a variant grows the
-/// derived set automatically — no hand-kept list.
-pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
-    let text = std::fs::read_to_string(repo_root().join(rel))
-        .unwrap_or_else(|e| panic!("read {rel}: {e}"));
-    enum_variants_in(&text, enum_name)
-        .unwrap_or_else(|| panic!("`enum {enum_name} {{` not found in {rel}"))
-}
-
-/// [`enum_variants`] over text already read; `None` when the enum is not declared there.
-pub(crate) fn enum_variants_in(text: &str, enum_name: &str) -> Option<HashSet<String>> {
-    let needle = format!("enum {enum_name} {{");
-    let start = text.find(&needle)?;
-    let body = &text[start + needle.len()..];
-    let mut out = HashSet::new();
-    let mut depth = 1usize; // already inside the enum's `{`
-    for line in body.lines() {
-        let t = line.trim_start();
-        let at_variant_depth = depth == 1;
-        // Update depth AFTER classifying this line (an opening `{` affects the NEXT
-        // lines, not this variant's own line). Stop at the enum's closing brace.
-        let opens = t.matches('{').count();
-        let closes = t.matches('}').count();
-        if at_variant_depth && !t.is_empty() && !t.starts_with("//") && !t.starts_with('#') {
-            let ident: String = t
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                out.insert(ident);
-            }
-        }
-        depth = depth + opens - closes.min(depth);
-        if depth == 0 {
-            break; // enum's closing brace
-        }
-    }
-    Some(out)
-}
-
-/// [`enum_variants`] lowercased — `SourceType::Postgres` → `"postgres"`,
-/// `ExportTarget::DuckDb` → `"duckdb"`, matching the matrix column labels exactly.
-/// The SourceType enum's variants, lowercased — for sibling matrix guards that
-/// hand-list engine columns and must fail if that list drifts from the enum
-/// (r5 bughunt: perf/release-gate hand-typed `const ENGINES` was ungoverned by
-/// the generative column check, which only iterates the non-EXEMPT MATRICES).
+/// The SourceType labels: for sibling matrix guards that keep an engine list and must fail if it drifts from the enum.
 pub(crate) fn source_engine_variants() -> HashSet<String> {
-    enum_variants_lowercased("src/engine.rs", "SourceType")
-}
-
-fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
-    enum_variants(rel, enum_name)
-        .into_iter()
-        .map(|v| v.to_ascii_lowercase())
+    SourceType::ALL
+        .iter()
+        .map(|s| s.label().to_string())
         .collect()
 }
 
-/// GENERATIVE column-completeness — the coverage-audit meta-fix. The other three
-/// guards are DESCRIPTIVE: they only check the columns an author already wrote
-/// down, so a matrix that silently DROPS an engine/target — or never adds one for
-/// a new enum variant — stays green (the un-enumerated-sibling hole the audit
-/// found). This derives the required column set from the `SourceType` and
-/// `ExportTarget` enums THEMSELVES: a matrix keyed on source engines must declare
-/// EVERY `SourceType`, one keyed on warehouse targets must declare EVERY
-/// `ExportTarget`. Adding a variant to either enum forces a column into every
-/// relevant matrix — a `test`/`gap`/`na` cell, never a silent omission. Composes
-/// with the gaps==0 ratchet: a forced column can be a justified `na`, but can't be
-/// papered over as a growable gap.
+/// The column labels an axis enum's `ALL` gives, lowercased as the ledgers spell them.
+fn labels<T: std::fmt::Debug>(all: &[T]) -> BTreeSet<String> {
+    all.iter()
+        .map(|v| format!("{v:?}").to_ascii_lowercase())
+        .collect()
+}
+
+const LOAD_TARGET_AXIS: &str = "LoadTargetKind";
+
+/// Every column axis a ledger can be keyed on, each read from the `ALL` of the enum that declares it.
+fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
+    vec![
+        ("SourceType", labels(&SourceType::ALL)),
+        ("ExportTarget", labels(&ExportTarget::ALL)),
+        ("DestinationType", labels(&DestinationType::ALL)),
+        (LOAD_TARGET_AXIS, labels(&LoadTargetKind::ALL)),
+        ("LoadMode", labels(&LoadMode::ALL)),
+    ]
+}
+
+/// The axis a ledger is keyed on: `LoadTargetKind` when it says `load_targets`, else the axis most of its columns belong to; `None` for a ledger whose columns name no axis.
+fn axis_of<'a>(
+    axes: &'a [(&'static str, BTreeSet<String>)],
+    matrix: &Matrix,
+) -> Option<&'a (&'static str, BTreeSet<String>)> {
+    if matrix.load_targets {
+        return axes.iter().find(|(name, _)| *name == LOAD_TARGET_AXIS);
+    }
+    let overlap =
+        |cols: &BTreeSet<String>| matrix.engines.iter().filter(|e| cols.contains(*e)).count();
+    let best = axes
+        .iter()
+        .filter(|(name, _)| *name != LOAD_TARGET_AXIS)
+        .map(|axis| overlap(&axis.1))
+        .max()
+        .filter(|n| *n > 0)?;
+    let mut tied = axes
+        .iter()
+        .filter(|(name, cols)| *name != LOAD_TARGET_AXIS && overlap(cols) == best);
+    let first = tied.next();
+    assert!(
+        tied.next().is_none(),
+        "a ledger with columns {:?} belongs to two axes equally",
+        matrix.engines
+    );
+    first
+}
+
+/// The columns missing from, and the columns not in, `want`, for a declared list (a repeated column is reported as extra).
+fn column_diff(declared: &[String], want: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let mut seen = BTreeSet::new();
+    let extra = declared
+        .iter()
+        .filter(|c| !want.contains(*c) || !seen.insert(c.as_str()))
+        .cloned()
+        .collect();
+    let missing = want
+        .iter()
+        .filter(|c| !declared.contains(c))
+        .cloned()
+        .collect();
+    (missing, extra)
+}
+
+/// GENERATIVE column-completeness: a ledger keyed on an axis enum declares exactly that enum's `ALL`. The runner ledgers are graded by their own test.
 #[test]
-fn matrix_columns_cover_every_source_and_target_enum_variant() {
-    let sources = enum_variants_lowercased("src/engine.rs", "SourceType");
-    let targets = enum_variants_lowercased("src/types/target.rs", "ExportTarget");
-    // The THIRD axis. This guard derived two of the six enums a ledger can be
-    // keyed on, so `docs/destination-matrix.yaml` — `engines: [local, gcs, s3,
-    // azure]` — matched neither predicate and was generatively ungraded: it was
-    // missing `stdout`, `DestinationType`'s fifth variant, and NO guard could
-    // see the hole. That is worse than an unproven cell, because the check that
-    // exists to find missing columns structurally could not (audit 2026-08-17).
-    let dests = enum_variants_lowercased("src/config/destination.rs", "DestinationType");
-    // Parse sanity: a drift here would silently UNDER-require, defeating the guard.
-    assert!(
-        sources.len() == 5
-            && sources.contains("postgres")
-            && sources.contains("mongo")
-            && sources.contains("oracle"),
-        "SourceType parse produced {sources:?} (expected the 5 source engines)"
-    );
-    assert!(
-        targets.len() == 4 && targets.contains("duckdb") && targets.contains("clickhouse"),
-        "ExportTarget parse produced {targets:?} (expected the 4 warehouse targets)"
-    );
-    assert!(
-        dests.len() == 5 && dests.contains("local") && dests.contains("stdout"),
-        "DestinationType parse produced {dests:?} (expected the 5 destination kinds)"
-    );
-
-    let load_targets = enum_variants_lowercased("src/config/load.rs", "LoadTargetKind");
-    assert!(
-        load_targets.len() == 3 && load_targets.contains("clickhouse"),
-        "LoadTargetKind parse produced {load_targets:?} (expected the 3 load targets)"
-    );
-
+fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
+    let axes = column_axes();
     for (path, _) in MATRICES {
-        let matrix = load_matrix(path);
-        let declared: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
-        if matrix.load_targets {
-            let want: HashSet<&str> = load_targets.iter().map(String::as_str).collect();
-            assert_eq!(
-                declared, want,
-                "{path} is keyed on LOAD targets (`load_targets: true`) and must declare exactly \
-                 the `LoadTargetKind` variants — a warehouse `rivet load` gained or lost"
-            );
+        if [RUNNER_MATRIX, DURABILITY_MATRIX].contains(path) {
             continue;
         }
-        let keyed_on_sources = matrix.engines.iter().any(|e| sources.contains(e.as_str()));
-        let keyed_on_targets = matrix.engines.iter().any(|e| targets.contains(e.as_str()));
-        // Ordered after the other two on purpose: `local`/`s3`/`gcs` are unique
-        // to DestinationType, but a ledger keyed on SOURCES must not be dragged
-        // in by a coincidental name, so this only claims a matrix no other axis
-        // claimed.
-        let keyed_on_dests = !keyed_on_sources
-            && !keyed_on_targets
-            && matrix.engines.iter().any(|e| dests.contains(e.as_str()));
-        if keyed_on_sources {
-            for s in &sources {
-                assert!(
-                    declared.contains(s.as_str()),
-                    "{path} is keyed on source engines but is MISSING the '{s}' column. Every \
-                     SourceType must be a column (a test/gap/na cell per scenario) — a \
-                     silently-absent engine is the un-enumerated-sibling hole the audit found. \
-                     Add it, or n/a it with a reason."
-                );
-            }
-        }
-        if keyed_on_dests {
-            for d in &dests {
-                assert!(
-                    declared.contains(d.as_str()),
-                    "{path} is keyed on destination kinds but is MISSING the '{d}' column. \
-                     Every DestinationType must be a column (test/gap/na per scenario) — \
-                     `stdout` was absent from this ledger and no guard could see it."
-                );
-            }
-        }
-        if keyed_on_targets {
-            for t in &targets {
-                assert!(
-                    declared.contains(t.as_str()),
-                    "{path} is keyed on warehouse targets but is MISSING the '{t}' column. Every \
-                     ExportTarget must be a column — add it (test/gap/na per scenario)."
-                );
-            }
-        }
+        let matrix = load_matrix(path);
+        let Some((axis, want)) = axis_of(&axes, &matrix) else {
+            continue;
+        };
+        let diff = column_diff(&matrix.engines, want);
+        assert_eq!(
+            diff,
+            (Vec::<String>::new(), Vec::<String>::new()),
+            "{path} is keyed on {axis} and must declare exactly {axis}::ALL; the diff is (missing, \
+             not a variant or repeated). A new variant gets a column with a test/gap/na cell per \
+             scenario"
+        );
     }
 }
 
@@ -1117,39 +1056,27 @@ const RIVET_TYPE_ROWS: &[(&str, &str)] = &[
     ("List", "type_list"),
 ];
 
-/// GENERATIVE row-completeness (the audit's row-axis sibling of the column-axis
-/// guard #5). Guard #5 forces every ENGINE column; this forces every TYPE row. The
-/// required rows are derived from the `RivetType` enum itself: every variant
-/// (except `Unsupported`) must map to a cdc-type scenario in `RIVET_TYPE_ROWS`, and
-/// every mapped scenario must EXIST in the CDC type-fidelity matrix. So a new
-/// `RivetType` cannot ship without a CDC-fidelity row — the per-type-CDC axis where
-/// findings #2/#3/#4 lived can no longer grow a silent hole.
+/// GENERATIVE row-completeness (the row-axis sibling of the column guard): `RIVET_TYPE_ROWS` names exactly the `RivetType` variants, `Unsupported` apart, and every row it maps to exists in the CDC type-fidelity matrix. A new `RivetType` cannot ship without a CDC-fidelity row.
 #[test]
 fn matrix_cdc_type_rows_cover_every_rivet_type() {
-    let variants = enum_variants("src/types/rivet_type.rs", "RivetType");
-    assert!(
-        variants.contains("Decimal") && variants.contains("List") && variants.len() >= 19,
-        "RivetType parse produced {variants:?} (expected the full type universe)"
+    let variants: BTreeSet<&str> = RivetType::VARIANT_NAMES
+        .into_iter()
+        .filter(|v| *v != "Unsupported")
+        .collect();
+    let mapped: BTreeSet<&str> = RIVET_TYPE_ROWS.iter().map(|(v, _)| *v).collect();
+    assert_eq!(
+        mapped, variants,
+        "RIVET_TYPE_ROWS must name exactly the RivetType variants (Unsupported apart). A NEW type \
+         must not ship without a CDC-fidelity row: map it to a `type_*` scenario (add the row to \
+         docs/cdc-type-fidelity-matrix.yaml if it is a new family)"
     );
-    let mapped: HashSet<&str> = RIVET_TYPE_ROWS.iter().map(|(v, _)| *v).collect();
-    for v in &variants {
-        if v == "Unsupported" {
-            continue; // not a real column type — n/a by nature
-        }
-        assert!(
-            mapped.contains(v.as_str()),
-            "RivetType::{v} has no row mapping in RIVET_TYPE_ROWS. A NEW type must not ship \
-             without a CDC-fidelity row — map it to a `type_*` scenario (add the row to \
-             docs/cdc-type-fidelity-matrix.yaml if it is a new family)."
-        );
-    }
     let matrix = load_matrix("docs/cdc-type-fidelity-matrix.yaml");
     let ids: HashSet<&str> = matrix.scenarios.iter().map(|s| s.id.as_str()).collect();
     for (variant, scenario) in RIVET_TYPE_ROWS {
         assert!(
             ids.contains(scenario),
             "RivetType::{variant} maps to cdc-type row '{scenario}', MISSING from \
-             docs/cdc-type-fidelity-matrix.yaml — add the scenario (a test/gap/na cell per engine)."
+             docs/cdc-type-fidelity-matrix.yaml: add the scenario (a test/gap/na cell per engine)"
         );
     }
 }
@@ -1159,32 +1086,16 @@ fn matrix_cdc_type_rows_cover_every_rivet_type() {
 /// new warehouse cannot ship without saying what its three cycles do on every engine.
 #[test]
 fn matrix_cycle_rows_cover_every_mode_and_target() {
-    fn snake(camel: &str) -> String {
-        let mut out = String::new();
-        for (i, c) in camel.chars().enumerate() {
-            if c.is_ascii_uppercase() && i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        }
-        out
-    }
-    let modes = enum_variants("src/config/export.rs", "ExportMode");
-    let targets = enum_variants("src/types/target.rs", "ExportTarget");
-    assert!(
-        modes.contains("Cdc") && targets.contains("BigQuery"),
-        "enum parse produced modes {modes:?} and targets {targets:?}"
-    );
-    let want: HashSet<String> = modes
+    let want: BTreeSet<String> = ExportMode::ALL
         .iter()
         .flat_map(|m| {
-            targets
-                .iter()
-                .map(move |t| format!("cycle_{}_{}", snake(m), t.to_lowercase()))
+            labels(&ExportTarget::ALL)
+                .into_iter()
+                .map(move |t| format!("cycle_{}_{t}", m.as_str()))
         })
         .collect();
     let matrix = load_matrix("docs/cycle-matrix.yaml");
-    let have: HashSet<String> = matrix.scenarios.iter().map(|s| s.id.clone()).collect();
+    let have: BTreeSet<String> = matrix.scenarios.iter().map(|s| s.id.clone()).collect();
     assert_eq!(
         have, want,
         "docs/cycle-matrix.yaml rows must be exactly ExportMode x ExportTarget: a missing row \

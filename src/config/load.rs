@@ -139,12 +139,14 @@ struct RawLoadSection {
     partition: Option<PartitionSpec>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum LoadTargetKind {
-    Bigquery,
-    Snowflake,
-    Clickhouse,
+crate::engine::enum_with_all! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum LoadTargetKind {
+        Bigquery,
+        Snowflake,
+        Clickhouse,
+    }
 }
 
 impl LoadTargetKind {
