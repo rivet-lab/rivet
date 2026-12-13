@@ -783,7 +783,7 @@ pub(crate) fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
     // file is an ERROR, not "no credentials": the old Ok(None) fell through to
     // a hint telling the operator to set the very variable they had just set,
     // never mentioning the missing file (round-6 hostile-input probe).
-    if let Ok(p) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS")
         && !std::path::Path::new(&p).exists()
     {
         crate::rivet_bail!(
@@ -819,7 +819,7 @@ fn urlenc(s: &str) -> String {
 }
 
 pub(crate) fn adc_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS") {
+    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS") {
         return Some(PathBuf::from(p));
     }
 

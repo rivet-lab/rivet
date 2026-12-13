@@ -8,9 +8,8 @@ import math
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
-import yaml
 
-from dev.release_oracle.core import DEVBOX, HOSTED
+from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
 from dev.seeded.recall import LIB, MANIFEST, Row, parse_manifest, patch_form_problems, switch_problems
 
@@ -100,7 +99,7 @@ def load() -> tuple[list[Row], set[str], set[str]]:
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
     live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.lib_live_tests()
-    return parse_manifest(yaml.safe_load(MANIFEST.read_text())), live_modules.part_tests(DEVBOX, table), live
+    return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
 
 
 def expected(rows: Sequence[Row], devbox_tests: Collection[str], only: Sequence[str] = ()) -> list[str]:
