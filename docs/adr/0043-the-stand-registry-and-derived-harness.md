@@ -106,6 +106,14 @@ No step changes product code. A step is done when a measured number shrinks and 
 
 **Order.** H0 then H1 (after #1458), H2, H3, H4. After H3: H5, H6, H7 in parallel, and H10. H12 after H1, alongside H5, H6, H7 and H10 (owner 2026-12-11). H13 after H2, H5, H7 and H12 (owner 2026-12-11). H8 after #1468 and #1459. H9 after #1458, #1468 and #1459. H11 last. About 25-30 PRs **(estimate)**.
 
+Amended 2026-12-13 (owner): H9 moves to the current phase, ahead of the full gate.
+
+Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2026-12-13, kept outside the repository, sections D and E.
+- **Axes as values, never type parameters.** A generated cell is a thin `#[test]` that calls one non-generic body per property; the runner axis of the crash cells becomes a `BatchRunner` value. Crash-cell body instantiations fall from 506 to 41 (496 to 31 without `Model`). A trait type parameter stays only for a seam with two or more adapters that differ in behaviour.
+- **Placement and timing.** Engine-specific tests stay in their engine crate; cross-engine property bodies go to one crate grown from `rivet-scenarios` that never depends on an engine or target crate (ADR-0044). Every generator PR quotes `python3 -m dev.pytools.crate_timing` before and after, under ADR-0044's timing rule. The census ratchet `tests/offline/harness_census_ratchet.rs` pins axis-generic test functions shrink-only (13 by signature, 506 by instantiation).
+- **State catalog and cross-backend equivalence (candidate 5).** `StateBackend::ALL` derives from `StateRef`. A width-aware catalog census per ladder version does not normalise INTEGER; `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) carries one dated exemption until its BIGINT migration, which is owner decision 13 of ADR-0042 D8. One typed scenario runs on every backend, reads the state through `StateDb`, and asserts equal canonical logical state across backends. It replaces the 7 PG twins in `migrations.rs`, the 16 in `live_pg_state.rs` and the 3 parity tests.
+- **PR order.** After #1516, #1515 and #1513 land: (1) `cells!` takes the engine and the runner as values; (2) the per-phase reach answer; (3) `codes::ALL` from one declaration; (4) the row axis declared; (5) the typed delivery outcome; (6) the state catalog census; (7) the state equivalence scenarios; (8) one state-test selector; (9 and later) the scenario matrices become bodies in #1512's order. Each PR is behaviour-preserving and carries the RED proof of its candidate in ADR-0042 D8.
+
 ### H0 as implemented
 
 - `tests/offline/stand_census_ratchet.rs` counts, outside `tests/offline`, the six numbers of the baseline table and fails when any differs from its pin. Each pin carries a `ratchet-pin:` marker, so `pr_ready.py pins` reports a raise.
