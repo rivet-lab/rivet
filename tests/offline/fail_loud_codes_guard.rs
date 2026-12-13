@@ -237,11 +237,11 @@ fn the_guard_names_an_uncarried_refusal_code_and_a_misspelled_row_or_refusal_cod
             .any(|l| l.contains("`RIVET_STATE_URL_TLS_REQUIRED` is a refusal")),
         "{v:?}"
     );
-    walked.insert("RIVET_STATE_URL_TLS_REQUIRD".to_string());
+    walked.insert("RIVET_STATE_URL_TLS_UNREGISTERED".to_string());
     let v = violations(codes::ALL, &rows, &walked, EXEMPT);
     assert!(
         v.iter()
-            .any(|l| l.contains("`RIVET_STATE_URL_TLS_REQUIRD`, which is not")),
+            .any(|l| l.contains("`RIVET_STATE_URL_TLS_UNREGISTERED`, which is not")),
         "{v:?}"
     );
 }
