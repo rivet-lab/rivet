@@ -156,6 +156,10 @@ mod scheduler_contract;
 
 #[path = "offline/cli_flag_coverage_guard.rs"]
 mod cli_flag_coverage_guard;
+#[path = "offline/cli_flag_matrix_guard.rs"]
+mod cli_flag_matrix_guard;
+#[path = "offline/cli_reference.rs"]
+mod cli_reference;
 #[path = "offline/compatibility_doc_guard.rs"]
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]

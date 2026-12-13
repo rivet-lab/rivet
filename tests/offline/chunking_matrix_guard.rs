@@ -451,6 +451,9 @@ struct Scenario {
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
+    /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
+    #[serde(default, rename = "kind")]
+    _kind: Option<String>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
