@@ -363,12 +363,18 @@ pub trait Source: Send {
 
 /// The key space of a parallel keyset run, read by an engine that answers it without SQL.
 pub trait KeySampler {
-    /// The highest key of `base_query`'s relation above `floor`, or `None` when it holds none.
-    fn key_ceiling(&mut self, base_query: &str, floor: Option<&str>) -> Result<Option<String>>;
+    /// The highest key of export `export`'s relation `base_query` above `floor`, or `None` when it holds none.
+    fn key_ceiling(
+        &mut self,
+        export: &str,
+        base_query: &str,
+        floor: Option<&str>,
+    ) -> Result<Option<String>>;
 
-    /// Ascending split keys cutting `(floor, ceil]` of `base_query`'s relation into at most `parts` ranges, none equal to `ceil`.
+    /// Ascending split keys cutting `(floor, ceil]` of export `export`'s relation `base_query` into at most `parts` row-balanced ranges, none equal to `ceil`.
     fn key_bounds(
         &mut self,
+        export: &str,
         base_query: &str,
         parts: usize,
         floor: Option<&str>,

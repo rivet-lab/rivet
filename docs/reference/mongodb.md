@@ -317,9 +317,10 @@ Why this is gentle on a production Mongo:
 
 ### `parallel: N` — the trade
 
-`parallel: N` splits a collection into N disjoint `_id` ranges (quantile
+`parallel: N` runs the keyset runner (`run_keyset_parallel`, the one SQL engines
+run): it splits a collection into at most N disjoint `_id` ranges (quantile
 boundaries found with `$sample`, **not** a full-scan `$bucketAuto`) and scans them
-concurrently. Same 8 heavy/medium collections, varying N:
+on N workers. Same 8 heavy/medium collections, varying N:
 
 | `parallel` | wall-time | speed-up | peak connections | docs examined ÷ returned |
 | ---------: | --------: | -------: | ---------------: | -----------------------: |
@@ -364,16 +365,17 @@ knobs straight through from the connection URL (it sets none of its own):
 | `maxIdleTimeMS` | ∞ | idle connection TTL |
 | `maxConnecting` | 2 | concurrent handshakes |
 
-The one thing to know: **`parallel: N` opens N independent clients — N pools.**
-So the connection ceiling is `N × maxPoolSize`. In practice each worker runs a
+The one thing to know: **`parallel: N` opens one client per worker — N pools —
+plus the run's own client that samples the ranges.** A worker reuses its client
+for every range it reads. So the connection ceiling is `(N + 1) × maxPoolSize`. In practice each worker runs a
 *sequential* keyset scan and holds only ~1–2 connections (the measured peak was
 20 at `parallel: 4`, not 4 × 10 = 40 — workers don't saturate their pools), but
-`N × maxPoolSize` is the ceiling to size against the server's budget:
+`(N + 1) × maxPoolSize` is the ceiling to size against the server's budget:
 
 ```yaml
 source:
   type: mongo
-  # cap each worker's pool; with parallel: 4 the ceiling is 4 × 5 = 20
+  # cap each client's pool; with parallel: 4 the ceiling is (4 + 1) × 5 = 25
   url: "mongodb://host/db?maxPoolSize=5"
 ```
 

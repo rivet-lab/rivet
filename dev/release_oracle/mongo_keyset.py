@@ -1,5 +1,5 @@
 """Mongo keyset: `source.mongo.page_size` pages `_id` sequentially, and `parallel: N` fans out
-`_id` ranges (`run_mongo_parallel`). Both must deliver every document once, and a
+`_id` ranges (`run_keyset_parallel`). Both must deliver every document once, and a
 heterogeneous `_id` must be REFUSED (`ensure_uniform_id_type`) — `$gt` is BSON-type-bracketed,
 so a keyset over int+string `_id`s would otherwise export one bracket and report success.
 """

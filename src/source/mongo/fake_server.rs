@@ -22,6 +22,7 @@ pub(super) struct Shelf {
     pub listed: usize,
     pub view: bool,
     pub finds: usize,
+    pub accepted: usize,
     pub on_find: Option<OnFind>,
 }
 
@@ -221,6 +222,7 @@ impl FakeMongo {
         let accepting = shelf.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
+                accepting.lock().unwrap().accepted += 1;
                 let shelf = accepting.clone();
                 std::thread::spawn(move || serve(client, shelf));
             }

@@ -827,7 +827,7 @@ fn seek_key(
     )
 }
 
-/// Sample the N key ranges for a FRESH parallel keyset run.
+/// Sample the key ranges for a FRESH parallel keyset run: `parallel` row-balanced ranges, or up to `RANGES_PER_WORKER` per worker on an integer key cut by key space.
 #[allow(clippy::type_complexity)]
 fn sample_parallel_ranges(
     src: &mut dyn Source,
@@ -837,10 +837,15 @@ fn sample_parallel_ranges(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<(usize, Option<String>, Option<String>, bool)>> {
-    let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
     let bounds = match src.key_sampler() {
-        Some(sampler) => sampler.key_bounds(&plan.base_query, ranges, floor, ceil)?,
-        None => sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?,
+        Some(sampler) => {
+            sampler.key_bounds(&plan.export_name, &plan.base_query, parallel, floor, ceil)?
+        }
+        None => {
+            let int_ranges =
+                (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
+            sample_key_boundaries(src, plan, key, parallel, int_ranges, floor, ceil)?
+        }
     };
     Ok(partition_ranges(&bounds, floor, ceil))
 }
@@ -856,7 +861,9 @@ fn incremental_window(
     anchor: Option<String>,
 ) -> Result<Option<KeyWindow>> {
     let ceiling = match src.key_sampler() {
-        Some(sampler) => sampler.key_ceiling(&plan.base_query, anchor.as_deref())?,
+        Some(sampler) => {
+            sampler.key_ceiling(&plan.export_name, &plan.base_query, anchor.as_deref())?
+        }
         None => sql_key_ceiling(src, plan, kp, anchor.as_deref())?,
     };
     Ok(ceiling.map(|top| (anchor, Some(top))))
@@ -895,6 +902,41 @@ fn worker_pin<'p>(src: &mut dyn Source, plan: &'p ResolvedRunPlan) -> Option<(&'
             .and_then(|sampler| sampler.sampled_incarnation(&plan.base_query))
     })?;
     Some((collection, incarnation))
+}
+
+/// The range workers' sources: one per worker, each handed on to the next range its worker runs.
+struct SourcePool<'p> {
+    plan: &'p ResolvedRunPlan,
+    pin: Option<(&'p str, String)>,
+    idle: std::sync::Mutex<Vec<Box<dyn Source>>>,
+}
+
+impl<'p> SourcePool<'p> {
+    /// An empty pool whose sources read `plan` under `pin`.
+    fn new(plan: &'p ResolvedRunPlan, pin: Option<(&'p str, String)>) -> Self {
+        Self {
+            plan,
+            pin,
+            idle: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A source a finished range handed back, else a new one.
+    fn take(&self) -> Result<Box<dyn Source>> {
+        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        match idle {
+            Some(src) => Ok(src),
+            None => open_range_source(self.plan, self.pin.as_ref()),
+        }
+    }
+
+    /// Hand back the source of a range that finished cleanly, for the worker's next range.
+    fn give_back(&self, src: Box<dyn Source>) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(src);
+    }
 }
 
 /// A range worker's own connection, pinned to the incarnation its run sampled.
@@ -1123,7 +1165,7 @@ pub(crate) fn run_keyset_parallel(
         resume_run_id,
         true,
         &key,
-        kp.incremental,
+        continued_by(plan, kp),
     )?;
 
     let incremental = kp.incremental;
@@ -1199,15 +1241,11 @@ pub(crate) fn run_keyset_parallel(
         plan.export_name,
         total_ranges,
         pending.len(),
-        if resume_run_id.is_some() {
-            " (resume)"
-        } else {
-            ""
-        },
+        resume_run_id.as_ref().map_or("", |_| " (resume)"),
         page_size
     );
 
-    let pin = worker_pin(src, plan);
+    let pool = SourcePool::new(plan, worker_pin(src, plan));
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
@@ -1241,12 +1279,12 @@ pub(crate) fn run_keyset_parallel(
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
             let (sref_r, rid_r) = (&state_ref, run_id.as_str());
-            let (sem_r, slots_r, pin_r) = (&semaphore, &slots, pin.as_ref());
+            let (sem_r, slots_r, pool_r) = (&semaphore, &slots, &pool);
             #[expect(clippy::as_conversions)]
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = open_range_source(plan_r, pin_r)?;
+                let mut wsrc = pool_r.take()?;
                 let mut cursor = lo;
                 let mut pages = 0usize;
                 let mut rmax: Option<String> = None;
@@ -1339,6 +1377,7 @@ pub(crate) fn run_keyset_parallel(
                 for c in local_checks {
                     fan_r.contribute(unit, c);
                 }
+                pool_r.give_back(wsrc);
                 Ok(())
             });
         }
@@ -1452,6 +1491,12 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
     parallel_runner == anchor_has_ranges
 }
 
+/// The setting that makes this export continue past its last key, as the source names it; `None` when every run reads the whole range.
+fn continued_by(plan: &ResolvedRunPlan, kp: &KeysetPlan) -> Option<&'static str> {
+    kp.incremental
+        .then(|| plan.source.source_type.continued_key_setting())
+}
+
 /// The crash anchor to resume, or `None` (anchor cleared) when another runner shape wrote it.
 fn resume_anchor(
     state: Option<&StateStore>,
@@ -1460,7 +1505,7 @@ fn resume_anchor(
     rid: Option<String>,
     parallel_runner: bool,
     key: &str,
-    incremental: bool,
+    continued_by: Option<&str>,
 ) -> Result<Option<String>> {
     let (Some(rid), Some(st)) = (rid.clone(), state) else {
         return Ok(rid);
@@ -1470,13 +1515,16 @@ fn resume_anchor(
     if anchor_is_own(parallel_runner, anchor_has_ranges) {
         return Ok(Some(rid));
     }
-    if parallel_runner && incremental && !st.has_keyset_ranges(export_name, &rid, None)? {
+    if parallel_runner
+        && let Some(setting) = continued_by
+        && !st.has_keyset_ranges(export_name, &rid, None)?
+    {
         crate::rivet_bail!(
             crate::error::codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
-            "export '{export_name}': interrupted run {rid} was a sequential `keyset_incremental` \
-             run whose cursor already moved past pages no manifest names — a parallel run would \
-             seek past them and lose them. Re-run once with `parallel: 1` to finish run {rid}, \
-             then raise `parallel:`."
+            "export '{export_name}': interrupted run {rid} was a sequential {setting} run whose \
+             cursor already moved past pages no manifest names — a parallel run would seek past \
+             them and lose them. Re-run once with `parallel: 1` to finish run {rid}, then raise \
+             `parallel:`."
         );
     }
     let why = if parallel_runner {
@@ -1548,7 +1596,7 @@ pub(crate) fn run_keyset(
                 progress.resume_run_id()?,
                 false,
                 &kp.key_column,
-                kp.incremental,
+                continued_by(plan, kp),
             )?,
             None => None,
         }
@@ -1796,8 +1844,16 @@ mod tests {
     fn a_parallel_incremental_run_refuses_a_sequential_anchor_whose_cursor_ran_ahead() {
         let st = StateStore::open_in_memory().unwrap();
         st.set_resume_run_id(&anchor_key(), "seq").unwrap();
-        let err =
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", true).unwrap_err();
+        let err = resume_anchor(
+            Some(&st),
+            "e",
+            "p",
+            Some("seq".into()),
+            true,
+            "id",
+            Some(crate::config::SourceType::Postgres.continued_key_setting()),
+        )
+        .unwrap_err();
         assert!(
             err.to_string()
                 .contains("Re-run once with `parallel: 1` to finish run seq"),
@@ -1823,7 +1879,7 @@ mod tests {
         };
         anchored("par", Some("id"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("par".into()), true, "id", None).unwrap(),
             Some("par".into())
         );
         assert_eq!(
@@ -1832,7 +1888,7 @@ mod tests {
             "kept"
         );
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), false, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("par".into()), false, "id", None).unwrap(),
             None
         );
         assert_eq!(
@@ -1843,11 +1899,11 @@ mod tests {
 
         anchored("seq", None);
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), false, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("seq".into()), false, "id", None).unwrap(),
             Some("seq".into())
         );
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", None).unwrap(),
             None
         );
         assert_eq!(
@@ -1858,12 +1914,12 @@ mod tests {
 
         anchored("other", Some("ts"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("other".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("other".into()), true, "id", None).unwrap(),
             None,
             "ranges on another key do not make a parallel anchor on this one"
         );
         assert_eq!(
-            resume_anchor(None, "e", "p", Some("x".into()), true, "id", false).unwrap(),
+            resume_anchor(None, "e", "p", Some("x".into()), true, "id", None).unwrap(),
             Some("x".into())
         );
     }

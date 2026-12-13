@@ -1,4 +1,4 @@
-//! ADR-0042 step 6: a parallel Mongo keyset export with `source.mongo.resume: true` is accepted and resumes a crashed run from its keyset checkpoint, every `_id` delivered once; one cell per `UnitPhase` (unfolded by `for_each_unit_phase!`) and one after a committed range, run by the built binary against the in-process fake Mongo server.
+//! ADR-0042 step 6: a parallel Mongo keyset export with `source.mongo.resume: true` resumes a crashed run with every `_id` once, opens one client per worker, and names its own setting in a refusal; run by the built binary against the in-process fake Mongo server.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -25,28 +25,36 @@ struct Cell {
     out: PathBuf,
 }
 
-/// A `parallel: 4` export of collection `t` with `resume: true` and `page_size: 25`.
-fn cell() -> Cell {
+/// The workers of the cells' export.
+const PARALLEL: usize = 4;
+
+/// The config of a `parallel`-worker export of collection `t` with `resume: true` and `page_size: 25`.
+fn config(url: &str, out: &Path, parallel: usize) -> String {
+    format!(
+        "source:\n  type: mongo\n  url: \"{url}\"\n  mongo: {{ page_size: 25, resume: true }}\nexports:\n  - name: t\n    table: t\n    mode: full\n    parallel: {parallel}\n    format: parquet\n    destination:\n      type: local\n      path: \"{}\"\n",
+        out.display()
+    )
+}
+
+/// A cell whose export runs `parallel` workers.
+fn cell_of(parallel: usize) -> Cell {
     let docs: Vec<Document> = (1..=DOCS).map(|i| doc! { "_id": i, "v": i }).collect();
     let fake = FakeMongo::serving(&UUID, docs);
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
     let cfg = dir.path().join("rivet.yaml");
-    std::fs::write(
-        &cfg,
-        format!(
-            "source:\n  type: mongo\n  url: \"{}\"\n  mongo: {{ page_size: 25, resume: true }}\nexports:\n  - name: t\n    table: t\n    mode: full\n    parallel: 4\n    format: parquet\n    destination:\n      type: local\n      path: \"{}\"\n",
-            fake.url("shop"),
-            out.display()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&cfg, config(&fake.url("shop"), &out, parallel)).unwrap();
     Cell {
         _dir: dir,
         fake,
         cfg,
         out,
     }
+}
+
+/// A `parallel: 4` cell.
+fn cell() -> Cell {
+    cell_of(PARALLEL)
 }
 
 /// `rivet run` of the cell's config with only `envs` among the `RIVET_*` variables.
@@ -167,11 +175,7 @@ fn a_resumed_run_does_not_read_the_range_the_crash_committed_again() {
         &[("RIVET_TEST_PANIC_AT", "keyset_parallel_range_committed:0")],
     );
     assert!(!crashed.status.success(), "{}", said(&crashed));
-    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Document>::new()));
-    let record = seen.clone();
-    cell.fake.shelf.lock().unwrap().on_find = Some(Box::new(move |_, find| {
-        record.lock().unwrap().push(find.clone())
-    }));
+    let seen = record_finds(&cell);
     let resumed = run(&cell, &[]);
     assert!(resumed.status.success(), "{}", said(&resumed));
     let finds = seen.lock().unwrap().clone();
@@ -225,3 +229,88 @@ macro_rules! keyset_parallel_mongo_cells {
 }
 
 rivet::for_each_unit_phase!(keyset_parallel_mongo_cells);
+
+/// Every `find` the fake server answers from now on, recorded.
+fn record_finds(cell: &Cell) -> std::sync::Arc<std::sync::Mutex<Vec<Document>>> {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Document>::new()));
+    let record = seen.clone();
+    cell.fake.shelf.lock().unwrap().on_find = Some(Box::new(move |_, find| {
+        record.lock().unwrap().push(find.clone())
+    }));
+    seen
+}
+
+/// Whether a `find` is one half of an `_id` span probe: no filter, sorted on `_id`, one document.
+fn spans_the_ids(find: &Document) -> bool {
+    let one = find
+        .get("limit")
+        .and_then(|l| l.as_i64().or_else(|| l.as_i32().map(i64::from)))
+        .is_some_and(|n| n.abs() == 1);
+    let unfiltered = find.get_document("filter").map_or(true, Document::is_empty);
+    let on_id = find
+        .get_document("sort")
+        .is_ok_and(|s| s.contains_key("_id"));
+    one && unfiltered && on_id
+}
+
+/// Connections the Mongo driver may open per client against the fake: its monitor, its RTT monitor and one pooled connection.
+const CONNECTIONS_PER_CLIENT: usize = 3;
+
+/// Clients a run opens besides its range workers, before the runner fans out.
+const CLIENTS_BESIDES_WORKERS: usize = 3;
+
+/// A `parallel: 4` run opens one client per worker and probes the `_id` span once per client, however many key ranges it cuts.
+#[test]
+fn a_parallel_run_opens_one_client_per_worker_not_one_per_range() {
+    let cell = cell();
+    let seen = record_finds(&cell);
+    let out = run(&cell, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let connections = cell.fake.shelf.lock().unwrap().accepted;
+    let spans = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|f| spans_the_ids(f))
+        .count();
+    let parts = declared_parts(&cell.out).len();
+    eprintln!(
+        "census parallel {PARALLEL}: {connections} connections, {spans} id-span finds, {parts} part files"
+    );
+    let clients = PARALLEL + CLIENTS_BESIDES_WORKERS;
+    assert!(
+        connections <= CONNECTIONS_PER_CLIENT * clients,
+        "parallel {PARALLEL} opened {connections} connections, more than {CONNECTIONS_PER_CLIENT} per client of {clients}: the clients scale with the range count"
+    );
+    assert!(
+        spans <= 2 * clients,
+        "parallel {PARALLEL} sent {spans} id-span finds, more than one span probe per client of {clients}: the `_id` check scales with the range count"
+    );
+}
+
+/// A parallel run after an unfinished sequential `resume` run is refused with a remedy that names `source.mongo.resume`, not `keyset_incremental`.
+#[test]
+fn a_parallel_run_after_an_unfinished_sequential_one_names_the_mongo_setting() {
+    let cell = cell_of(1);
+    let crashed = run(
+        &cell,
+        &[("RIVET_TEST_PANIC_AT", "keyset_after_data_complete")],
+    );
+    assert!(!crashed.status.success(), "{}", said(&crashed));
+    std::fs::write(
+        &cell.cfg,
+        config(&cell.fake.url("shop"), &cell.out, PARALLEL),
+    )
+    .unwrap();
+    let refused = run(&cell, &[]);
+    let told = said(&refused);
+    assert!(!refused.status.success(), "{told}");
+    assert!(
+        told.contains("RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED"),
+        "{told}"
+    );
+    assert!(
+        told.contains("source.mongo.resume") && !told.contains("keyset_incremental"),
+        "the remedy must name the Mongo setting: {told}"
+    );
+}

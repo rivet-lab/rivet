@@ -223,6 +223,8 @@ pub struct MongoSource {
     started_as: std::collections::HashMap<String, Vec<u8>>,
     /// The collections whose last listing this source confirmed and no read has used since.
     confirmed: std::collections::HashSet<String>,
+    /// The `_id` span each collection showed this source's first probe of it.
+    spans: std::sync::Mutex<std::collections::HashMap<String, Option<(Document, Document)>>>,
 }
 
 impl MongoSource {
@@ -245,6 +247,7 @@ impl MongoSource {
             id_guard_checked: std::collections::HashSet::new(),
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
+            spans: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -292,9 +295,15 @@ impl MongoSource {
         }
     }
 
-    /// The min and max `_id` of `collection` by BSON sort order, or `None` if it is empty.
+    /// The min and max `_id` of `collection` by BSON sort order, or `None` if it is empty, probed once per source.
     fn id_span(&self, collection: &str) -> Result<Option<(Document, Document)>> {
-        id_types::id_span_on(&self.session, collection)
+        let mut spans = self.spans.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(span) = spans.get(collection) {
+            return Ok(span.clone());
+        }
+        let span = id_types::id_span_on(&self.session, collection)?;
+        spans.insert(collection.to_string(), span.clone());
+        Ok(span)
     }
 
     /// Guard against silent loss on a heterogeneous-`_id` collection.
@@ -373,8 +382,13 @@ impl MongoSource {
 
 impl crate::source::KeySampler for MongoSource {
     /// The highest `_id` above `floor`, by one descending `find`.
-    fn key_ceiling(&mut self, base_query: &str, floor: Option<&str>) -> Result<Option<String>> {
-        let collection = sampled_collection(base_query)?;
+    fn key_ceiling(
+        &mut self,
+        export: &str,
+        base_query: &str,
+        floor: Option<&str>,
+    ) -> Result<Option<String>> {
+        let collection = sampled_collection(export, base_query)?;
         self.confirm_collection(collection)?;
         let filter = id_window(floor, None)?;
         let coll = self
@@ -397,12 +411,13 @@ impl crate::source::KeySampler for MongoSource {
     /// Split keys at even quantiles of a `$sample` of the `_id`s inside `(floor, ceil]`.
     fn key_bounds(
         &mut self,
+        export: &str,
         base_query: &str,
         parts: usize,
         floor: Option<&str>,
         ceil: Option<&str>,
     ) -> Result<Vec<String>> {
-        let collection = sampled_collection(base_query)?;
+        let collection = sampled_collection(export, base_query)?;
         self.confirm_collection(collection)?;
         self.ensure_uniform_id_type(collection)?;
         let top = ceil.map(decode_id_cursor).transpose()?;
@@ -422,14 +437,14 @@ impl crate::source::KeySampler for MongoSource {
     }
 }
 
-/// The collection a parallel `_id`-range read samples: the bare collection of a `table:` shortcut.
-fn sampled_collection(base_query: &str) -> Result<&str> {
+/// The collection export `export`'s parallel `_id`-range read samples: the bare collection of a `table:` shortcut.
+fn sampled_collection<'q>(export: &str, base_query: &'q str) -> Result<&'q str> {
     crate::sql::strip_select_star_from(base_query).ok_or_else(|| {
         crate::error::coded(
             crate::error::codes::CONFIG_MODE_SETTING_INVALID,
             format!(
-                "parallel `_id`-range reads need a `table:` shortcut (a bare collection), not a \
-                 hand-written `query:` ({base_query})."
+                "export '{export}': parallel `_id`-range reads need a `table:` shortcut (a bare \
+                 collection), not a hand-written `query:`."
             ),
         )
     })

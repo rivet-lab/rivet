@@ -86,7 +86,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
     ("src/pipeline/job.rs::run_export_job_inner#1", 204),
     ("src/pipeline/keyset.rs::run_keyset#1", 165),
-    ("src/pipeline/keyset.rs::run_keyset_parallel#1", 288),
+    ("src/pipeline/keyset.rs::run_keyset_parallel#1", 285),
     (
         "src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
         310,
