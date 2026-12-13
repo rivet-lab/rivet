@@ -543,6 +543,23 @@ mod child_reaper {
             assert!(super::holds_child(1));
             assert!(super::holds_child(i32::MAX));
         }
+
+        /// A registered pid holds a slot until it is deregistered.
+        #[test]
+        fn a_registered_pid_holds_a_slot_until_deregistered() {
+            const PID: i32 = 4_194_301;
+            let held = || {
+                super::SLOTS
+                    .iter()
+                    .map(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                    .any(|v| v == PID && super::holds_child(v))
+            };
+            let pid = u32::try_from(PID).unwrap();
+            super::register(pid);
+            assert!(held());
+            super::deregister(pid);
+            assert!(!held());
+        }
     }
 }
 

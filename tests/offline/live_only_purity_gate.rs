@@ -81,13 +81,13 @@ impl Decisions {
     fn exceeds(self, cap: Decisions) -> bool {
         self.and > cap.and || self.or > cap.or || self.not > cap.not || self.cmp > cap.cmp
     }
-    /// The larger of each counter: twin `cfg` items of one name grade as the heavier twin.
-    fn most(self, other: Decisions) -> Decisions {
+    /// Element-wise sum: the twin `cfg` items of one name add up, an empty twin adds nothing.
+    fn add(self, other: Decisions) -> Decisions {
         Decisions {
-            and: self.and.max(other.and),
-            or: self.or.max(other.or),
-            not: self.not.max(other.not),
-            cmp: self.cmp.max(other.cmp),
+            and: self.and + other.and,
+            or: self.or + other.or,
+            not: self.not + other.not,
+            cmp: self.cmp + other.cmp,
         }
     }
     fn under(self, cap: Decisions) -> bool {
@@ -106,6 +106,8 @@ impl Decisions {
 /// extractions this ledger was born from ended up as.
 const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // ratchet-pin: live-only-purity (review 2027-02-01) sum
+    // 2026-12-13: macOS task_info result check, cfg macos, not built on the Linux mutation runner; closes when resource sampling moves behind a graded seam
+    ("src/resource.rs::macos_rss_mb", 0, 0, 0, 1),
     // ── qualified exclusions (`Type::f`, `<impl Tr for T>::f`) ─────────────
     // Visible to this gate since 2026-09-23: the parser read only a bare leading
     // identifier, so every qualified whole-function exclusion was skipped and
@@ -775,7 +777,7 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
                 hits += 1;
                 let found = decisions(&body);
                 let at_site = sites.entry(format!("{rel}::{name}")).or_default();
-                *at_site = at_site.most(found);
+                *at_site = at_site.add(found);
             }
         }
         // NON-VACUITY, per name: an exclusion whose function was renamed,
