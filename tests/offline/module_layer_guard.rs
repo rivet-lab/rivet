@@ -82,7 +82,7 @@ const LAYERS: &[(&str, &str)] = &[
 /// Upward references measured 2026-10-10 on main 3994d3ca, as `from -> to::item`. Shrink-only.
 const EXCEPTIONS: &[&str] = &[
     // ratchet-pin: module-layer-exceptions (review 2027-02-01) strings
-    // 2026-12-12: error calls the `#[macro_use]` seeded macros; closes when seeded switches move to the testkit seam (ADR-0044)
+    // 2026-12-12: error calls the `#[macro_use]` seeded macros and seeded.rs uses error (seeded.rs:39-40, :73); both move to rivet-core at step 1; closes when both seeded.rs uses are cut (ADR-0044)
     "error -> seeded::seeded",
     "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
@@ -166,7 +166,7 @@ const CYCLES: &[PinnedCycle] = &[
         a: "error",
         b: "seeded",
         kind: CycleKind::Code,
-        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses error::names_unresolved_host and codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:40); closes when seeded switches move to the testkit seam (ADR-0044)",
+        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
     },
     PinnedCycle {
         a: "gcp_auth",

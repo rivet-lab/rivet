@@ -41,12 +41,12 @@ pub fn run_binary() {
 
 #[cfg(test)]
 mod logger_tests {
-    use crate::redact::{UiRoutedLogger, errors_logged};
+    use crate::redact::{errors_logged, routed_logger_for_test};
     use log::Log as _;
     use std::sync::{Arc, Mutex};
 
     /// An `env_logger` at `warn` whose stderr is this buffer, routed as the binary routes it.
-    fn logger(sink: Arc<Mutex<Vec<u8>>>) -> UiRoutedLogger {
+    fn logger(sink: Arc<Mutex<Vec<u8>>>) -> impl log::Log {
         struct Sink(Arc<Mutex<Vec<u8>>>);
         impl std::io::Write for Sink {
             fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -61,7 +61,7 @@ mod logger_tests {
             .filter_level(log::LevelFilter::Warn)
             .target(env_logger::Target::Pipe(Box::new(Sink(sink))))
             .build();
-        UiRoutedLogger::for_test(inner, crate::cli::LOG_ROUTE)
+        routed_logger_for_test(inner, crate::cli::LOG_ROUTE)
     }
 
     /// Every ERROR line the logger writes is counted, a WARN line is not.
