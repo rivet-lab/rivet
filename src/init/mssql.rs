@@ -183,11 +183,7 @@ pub(super) fn scan(
     req: &super::engine::ScanRequest<'_>,
     unreadable: &mut Vec<String>,
 ) -> Result<Vec<TableInfo>> {
-    let sch = req
-        .schema
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("dbo");
+    let sch = super::named_schema(req.schema).unwrap_or("dbo");
     let mut conn = connect(req.url, req.tls)?;
     let names = super::retain_filtered(
         super::catalog_order(list_tables(&mut conn, sch)?),
@@ -205,10 +201,7 @@ pub(super) fn scan(
 
 /// The scope a schema scan reports: the schema, `dbo` when none is named.
 pub(super) fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
-    let sch = schema
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("dbo");
+    let sch = super::named_schema(schema).unwrap_or("dbo");
     Ok(format!("SQL Server schema \"{sch}\""))
 }
 

@@ -291,6 +291,9 @@ exclude_re = [
     # `(Ok(()), Default::default())` is CAUGHT under `--lib --bins` by
     # a_reusable_plan_extracts_on_every_replay_from_the_stored_cursor and
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
+    # 2026-12-13: the inline `mod oracle` of src/init/mod.rs is compiled only WITHOUT feature `oracle`, and the graded build has it on (default features), so these stubs are not in the binary the gate tests and are born MISSED; `cargo clippy --all-targets --no-default-features --features jemalloc` compiles them, and each body is the one coded `oracle_feature_missing()` refusal `source::connect` also returns; closes never.
+    "^src/init/mod\\.rs:\\d+:\\d+: replace oracle::introspect_table -> ",
+    "^src/init/mod\\.rs:\\d+:\\d+: replace oracle::scan -> ",
     # density_probe (init/mysql.rs, init/postgres.rs) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
     # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is

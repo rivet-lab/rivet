@@ -200,10 +200,7 @@ fn quoted_schema_table(info: &TableInfo) -> String {
 
 /// The discovery scope of an Oracle schema scan; needs no connection, so it stands without the `oracle` feature.
 fn oracle_schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
-    let owner = schema
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("(current schema)");
+    let owner = super::named_schema(schema).unwrap_or("(current schema)");
     Ok(format!("Oracle schema \"{owner}\""))
 }
 
@@ -276,6 +273,51 @@ mod tests {
         assert_eq!(
             super::super::mongo::schema_scope("mongodb+srv://u:p@h", None).unwrap(),
             "MongoDB database \"(default)\""
+        );
+    }
+
+    fn scan(engine: SourceType, url: &str, schema: Option<&str>) -> Result<Vec<TableInfo>> {
+        let filter = TableFilter::default();
+        let request = ScanRequest {
+            tls: None,
+            url,
+            schema,
+            filter: &filter,
+            cdc: false,
+        };
+        (of(engine).scan)(&request, &mut Vec::new())
+    }
+
+    #[test]
+    fn a_schema_scan_of_a_server_that_does_not_answer_is_an_error_not_an_empty_list() {
+        for (engine, url) in [
+            (SourceType::Postgres, "postgresql://u:p@127.0.0.1:1/d"),
+            (SourceType::Mysql, "mysql://u:p@127.0.0.1:1/shop"),
+            (SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/db"),
+        ] {
+            let got = scan(engine, url, Some("  "));
+            assert!(got.is_err(), "{engine:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_mysql_schema_scan_refuses_a_schema_that_is_not_the_urls_database_before_it_connects() {
+        let url = "mysql://u:p@127.0.0.1:1/shop";
+        let other = scan(SourceType::Mysql, url, Some(" other ")).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&other),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{other:#}"
+        );
+        assert!(
+            format!("{other:#}").contains("--schema 'other'"),
+            "{other:#}"
+        );
+        let same = scan(SourceType::Mysql, url, Some("shop")).unwrap_err();
+        assert_ne!(
+            crate::error::code_of(&same),
+            Some(crate::error::codes::CLI_OPTION_UNSUPPORTED),
+            "{same:#}"
         );
     }
 }

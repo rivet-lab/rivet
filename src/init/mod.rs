@@ -555,6 +555,11 @@ pub(super) fn source_type_of(source_url: &str) -> Result<crate::config::SourceTy
     )
 }
 
+/// The `--schema` the operator named, trimmed; `None` when it is absent or blank.
+fn named_schema(schema: Option<&str>) -> Option<&str> {
+    schema.map(str::trim).filter(|s| !s.is_empty())
+}
+
 /// Default SQL Server schema when the user passes a bare table name.
 fn mssql_table_schema(parsed_schema: &str) -> String {
     if parsed_schema == "public" {
