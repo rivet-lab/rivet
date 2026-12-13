@@ -402,7 +402,11 @@ fn violations(
 fn every_fail_loud_code_is_registered_and_every_refusal_code_has_a_row() {
     let rows = rows();
     let v = violations(codes::ALL, &rows, EXEMPT);
-    assert!(v.is_empty(), "{}", v.join("\n"));
+    assert_eq!(
+        v.join("\n"),
+        "",
+        "the fail-loud row-to-code contract is broken"
+    );
 }
 
 #[test]
