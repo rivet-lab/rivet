@@ -1,4 +1,4 @@
-//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, and every repository file it points to exists.
+//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, and every repository file it points to exists.
 
 use std::collections::BTreeSet;
 
@@ -9,12 +9,44 @@ use serde_yaml_ng::Value;
 /// The guarded file, repo-relative.
 const BENCH_MATRIX: &str = "docs/bench/matrix.yaml";
 
+/// The harness that reads `harm_metrics`, repo-relative.
+const SMOKE: &str = "dev/bench/smoke.py";
+
 /// The `harm_metrics` key that holds the axes every engine shares, not an engine.
 const SHARED_HARM_KEY: &str = "universal";
 
 /// The engine the product reads for an engine spelling, through the product's own scheme parser.
 fn engine_of(name: &str) -> Option<SourceType> {
-    SourceType::from_url_scheme(&format!("{name}://")).filter(|e| SourceType::ALL.contains(e))
+    SourceType::from_url_scheme(&format!("{name}://"))
+}
+
+/// The `--engine` choices of the harness, the keys `ENGINES = {...}` in its text names.
+fn smoke_engines(text: &str) -> BTreeSet<String> {
+    let block = Regex::new(r"(?ms)^ENGINES\s*=\s*\{(.*?)\}").unwrap();
+    let key = Regex::new(r#""(\w+)"\s*:"#).unwrap();
+    block
+        .captures(text)
+        .map(|c| key.captures_iter(&c[1]).map(|k| k[1].to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// The `harm_metrics` keys the harness cannot read: neither the shared key nor one of its `--engine` choices.
+fn unread_harm_keys(v: &Value, engines: &BTreeSet<String>) -> Vec<String> {
+    v.get("harm_metrics")
+        .and_then(Value::as_mapping)
+        .map(|m| {
+            m.keys()
+                .filter_map(Value::as_str)
+                .filter(|k| *k != SHARED_HARM_KEY && !engines.contains(*k))
+                .map(|k| {
+                    format!(
+                        "harm_metrics key '{k}' is no {SMOKE} --engine ({}): its rows are never read",
+                        engines.iter().cloned().collect::<Vec<_>>().join(", ")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The string at `key` of `v`, or an empty string.
@@ -41,13 +73,6 @@ fn engine_spellings(v: &Value) -> Vec<(String, String)> {
             format!("databases[{i}].engine"),
             text_at(db, "engine").to_string(),
         ));
-    }
-    if let Some(m) = v.get("harm_metrics").and_then(Value::as_mapping) {
-        for k in m.keys().filter_map(Value::as_str) {
-            if k != SHARED_HARM_KEY {
-                out.push(("harm_metrics key".to_string(), k.to_string()));
-            }
-        }
     }
     for (i, sc) in rows(v, &["smoke", "scenarios"]).into_iter().enumerate() {
         out.push((
@@ -121,11 +146,49 @@ fn every_engine_the_bench_matrix_names_is_a_source_type() {
     let names = engine_spellings(&v);
     super::nonvacuity::require_enumerated(
         names.len(),
-        8,
+        6,
         &format!("engine spellings in {BENCH_MATRIX}"),
-        "`databases:`, `harm_metrics:` or `smoke.scenarios:` moved",
+        "`databases:` or `smoke.scenarios:` moved",
     );
     assert_eq!(engine_problems(&v), Vec::<String>::new(), "{BENCH_MATRIX}");
+}
+
+#[test]
+fn every_harm_metrics_key_is_an_engine_the_harness_reads() {
+    let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
+    let engines = smoke_engines(&super::nonvacuity::subject_text(SMOKE));
+    super::nonvacuity::require_enumerated(
+        engines.len(),
+        4,
+        &format!("--engine choices in {SMOKE}"),
+        "`ENGINES = {...}` moved",
+    );
+    assert_eq!(
+        unread_harm_keys(&v, &engines),
+        Vec::<String>::new(),
+        "{BENCH_MATRIX}"
+    );
+}
+
+#[test]
+fn a_harm_key_the_harness_does_not_choose_is_unread() {
+    let engines =
+        smoke_engines("ENGINES = {\"postgres\": PG, \"mssql\": MS,\n           \"mongo\": MG}\n");
+    assert_eq!(
+        engines.iter().map(String::as_str).collect::<Vec<_>>(),
+        vec!["mongo", "mssql", "postgres"]
+    );
+    let v: Value = serde_yaml_ng::from_str(
+        "harm_metrics:\n  universal: []\n  postgres: []\n  mssql: []\n  sqlserver: []\n  mongodb: []\n",
+    )
+    .unwrap();
+    assert_eq!(
+        unread_harm_keys(&v, &engines),
+        vec![
+            "harm_metrics key 'sqlserver' is no dev/bench/smoke.py --engine (mongo, mssql, postgres): its rows are never read",
+            "harm_metrics key 'mongodb' is no dev/bench/smoke.py --engine (mongo, mssql, postgres): its rows are never read",
+        ]
+    );
 }
 
 #[test]

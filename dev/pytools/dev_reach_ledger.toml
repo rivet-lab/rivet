@@ -1,13 +1,6 @@
 # Dev code no entry point reaches: one dated row each; a reached, gone or expired row fails dev_reach.py.
 
 [[row]]
-path = "dev/bench/smoke.py"
-kind = "manual"
-reason = "2026-12-07: the 8-tool benchmark runner, documented in docs/bench/README.md"
-runner = "owner, by hand: python3 dev/bench/smoke.py --engine ENGINE --table TABLE"
-review = "2027-03-07"
-
-[[row]]
 path = "dev/cdc/harm_heavy.py"
 kind = "manual"
 reason = "2026-12-07: PG pgbench CDC harm cell named by docs/perf-matrix.yaml"

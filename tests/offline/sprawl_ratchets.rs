@@ -112,7 +112,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
 ];
 
-/// Sum of the measured lengths of the functions over `LONG_FUNCTION_LINES`, so one row cannot grow while another shrinks.
+/// Sum of the measured lengths of the functions over `LONG_FUNCTION_LINES`, so the ledger total cannot grow; a row may still grow by what another shrinks.
 // 0 -> 6527 (2026-12-13): first measurement on main 2e48728, ADR-0042 amendment item 5.
 const LONG_FUNCTION_LINE_SUM_CEILING: usize = 6527; // ratchet-pin: long-function-line-sum (review 2027-02-01)
 
