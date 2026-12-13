@@ -206,3 +206,76 @@ fn oracle_schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
         .unwrap_or("(current schema)");
     Ok(format!("Oracle schema \"{owner}\""))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(schema: &str, name: &str) -> TableInfo {
+        TableInfo {
+            cdc_capture_instance: None,
+            cdc_unmineable: None,
+            density: None,
+            schema: schema.into(),
+            table: name.into(),
+            row_estimate: 0,
+            total_bytes: None,
+            columns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn every_engine_names_its_discovery_scope_in_its_own_words() {
+        let info = table("sales", "orders");
+        for engine in SourceType::ALL {
+            let (url, named, defaulted, one) = match engine {
+                SourceType::Postgres => (
+                    "postgresql://u:p@h/d",
+                    "PostgreSQL schema \"sales\"",
+                    "PostgreSQL schema \"public\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mysql => (
+                    "mysql://u:p@h/shop",
+                    "MySQL database \"sales\"",
+                    "MySQL database \"shop\"",
+                    "table `orders`",
+                ),
+                SourceType::Mssql => (
+                    "sqlserver://u:p@h/db",
+                    "SQL Server schema \"sales\"",
+                    "SQL Server schema \"dbo\"",
+                    "table [sales].[orders]",
+                ),
+                SourceType::Oracle => (
+                    "oracle://u:p@h/ORCL",
+                    "Oracle schema \"sales\"",
+                    "Oracle schema \"(current schema)\"",
+                    "table \"sales\".\"orders\"",
+                ),
+                SourceType::Mongo => (
+                    "mongodb://u:p@h/appdb?x=1",
+                    "MongoDB database \"appdb\"",
+                    "MongoDB database \"appdb\"",
+                    "collection orders",
+                ),
+            };
+            let answers = of(engine);
+            assert_eq!(
+                (answers.schema_scope)(url, Some(" sales ")).unwrap(),
+                named,
+                "{engine:?}"
+            );
+            assert_eq!(
+                (answers.schema_scope)(url, Some("  ")).unwrap(),
+                defaulted,
+                "{engine:?}"
+            );
+            assert_eq!((answers.table_scope)(&info), one, "{engine:?}");
+        }
+        assert_eq!(
+            super::super::mongo::schema_scope("mongodb+srv://u:p@h", None).unwrap(),
+            "MongoDB database \"(default)\""
+        );
+    }
+}
