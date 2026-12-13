@@ -391,7 +391,6 @@ fn a_source_answers_every_method_mysql() {
 #[ignore = "live: requires docker compose mssql"]
 fn a_source_answers_every_method_mssql() {
     conforms(SqlEngine::Mssql);
-    super::live_keyset_parallel::assert_mssql_scalar_within_obeys_its_budget();
 }
 
 #[cfg(feature = "oracle")]

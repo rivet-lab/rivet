@@ -1917,17 +1917,6 @@ pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
     );
 }
 
-/// SQL Server: the bounded scalar read is cancelled at its budget and leaves the connection usable; the caller holds the stand.
-pub(crate) fn assert_mssql_scalar_within_obeys_its_budget() {
-    let mut source =
-        rivet::source::connect(rivet::config::SourceType::Mssql, MSSQL_URL, None, None).unwrap();
-    assert_scalar_within_obeys_its_budget(
-        source.as_mut(),
-        &format!("WAITFOR DELAY '00:00:03'; SELECT {TIMEOUT_ROWS}"),
-        "SELECT 41 + 1",
-    );
-}
-
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.
 const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.

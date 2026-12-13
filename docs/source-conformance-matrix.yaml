@@ -94,7 +94,7 @@ scenarios:
     what: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value"
     postgres: { test: a_bounded_scalar_read_is_cancelled_at_its_budget_postgres }
     mysql:    { test: a_bounded_scalar_read_is_cancelled_at_its_budget_mysql }
-    mssql:    { test: a_source_answers_every_method_mssql }
+    mssql:    { gap: "2026-12-13: query_scalar_within on SQL Server does not cancel a read past its budget, the cancel fails with Never got a DONE token acknowledging the Attention signal and the stop is RIVET_SOURCE_QUERY_FAILED, not RIVET_SOURCE_STATEMENT_TIMEOUT; closes when the cancel is fixed and a cell asserts the timeout code" }
     mongo:    { na: "MongoDB keeps the default query_scalar_within, which is query_scalar, and its one scalar is a reconcile count that is not a timed statement" }
     oracle:   { test: a_source_answers_every_method_oracle }
 
