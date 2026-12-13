@@ -69,7 +69,7 @@ Target crates, lowest first:
 
 | Crate | Holds | Depends on |
 |---|---|---|
-| `rivet-core` | `error` (with its verdicts, including `categorize_source_error` and `source_error_hint` from preflight), `Secret`, `types` (without `ExportDiagnostic` and `HealthVerdict`, which go to `rivet-plan`), the SQL dialect (`sql`), `engine` (`SourceType` and its pure methods), `scalar` | no internal crate |
+| `rivet-core` | `error` (with its verdicts, including `categorize_source_error` and `source_error_hint` from preflight), `Secret`, `types` (without `ExportDiagnostic` and `HealthVerdict`, which go to `rivet-plan`), the SQL dialect (`sql`), `engine` (`SourceType` and its pure methods), `scalar`, and the pure enums `UnitPhase` and `BatchRunner`, moved from `rivet-pipeline` (amended 2026-12-13, owner: ADR-0042 D8 decision 11) | no internal crate |
 | `rivet-config` | `config`, `tuning` (profiles and the resolved `SourceTuning`) | `rivet-core` |
 | `rivet-state` | `state` | `rivet-core` |
 | `rivet-source` | the `Source` trait and the shared source code (`source` without the engine modules), and `connect` | `rivet-core`, `rivet-config` |
