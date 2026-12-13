@@ -20,13 +20,6 @@
 # (tests/offline/chunking_matrix_guard.rs): every `test:` fn must exist, every
 # scenario covers every engine column, gaps ratcheted (shrink-only).
 #
-# ROW KINDS. `kind: flag` rows are DERIVED (ADR-0040 D2): their ids equal the
-# export-strategy flags the clap tree defines on `rivet init` / `plan` / `run`,
-# read from docs/reference/cli-reference.md; every other flag of those
-# subcommands sits in the EXEMPT list of tests/offline/cli_flag_matrix_guard.rs
-# with its reason. `kind: behaviour` rows are strategy behaviours driven by
-# config keys, not flags, and stay hand-written.
-#
 # `engines:` is the guard's generic column axis. Mongo pages `_id` and has no
 # SQL range/keyset knob, so the SQL-chunking rows are `na` there.
 
@@ -41,6 +34,15 @@ scenarios:
     mssql:    { test: the_config_init_writes_runs_chunked_mssql }
     mongo:    { test: the_config_init_writes_runs_full_mongo }
     oracle:   { test: the_config_init_writes_runs_chunked_oracle }
+
+  - id: "--split"
+    kind: flag
+    what: "`rivet apply --pool N --split` splits a dominant export into range sub-exports; a crashed unit resumes after the source grows and every original id is delivered."
+    postgres: { test: stand_pool_split_resume_grows_postgres }
+    mysql:    { test: stand_pool_split_resume_grows_mysql }
+    mssql:    { test: stand_pool_split_resume_grows_mssql }
+    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — the engine capability seam (Capability::RangeSplit) leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
+    oracle:   { test: stand_pool_split_resume_grows_oracle }
 
   - id: strategy_selection_on_garbage_profile
     kind: behaviour
