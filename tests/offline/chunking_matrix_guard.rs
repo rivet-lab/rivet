@@ -1789,6 +1789,15 @@ fn refusal_row_code(id: &str) -> Option<String> {
         .map(|c| format!("RIVET_{}", c.to_uppercase()))
 }
 
+/// The registry codes the `refusal_*` rows of the sabotage matrix name.
+pub(super) fn sabotage_refusal_row_codes() -> std::collections::BTreeSet<String> {
+    load_matrix(SABOTAGE_MATRIX)
+        .scenarios
+        .iter()
+        .filter_map(|s| refusal_row_code(&s.id))
+        .collect()
+}
+
 /// Why the `refusal_*` rows and the registry's refusal codes are not one to one, else empty.
 fn refusal_rows_vs_registry(
     rows: &std::collections::BTreeSet<String>,
@@ -1812,12 +1821,7 @@ fn sabotage_matrix_has_one_refusal_row_per_registry_refusal_code() {
         "read only {} refusal codes from docs/reference/errors.md — the parse is broken",
         codes.len()
     );
-    let rows = load_matrix(SABOTAGE_MATRIX)
-        .scenarios
-        .iter()
-        .filter_map(|s| refusal_row_code(&s.id))
-        .collect();
-    let off = refusal_rows_vs_registry(&rows, &codes);
+    let off = refusal_rows_vs_registry(&sabotage_refusal_row_codes(), &codes);
     assert!(off.is_empty(), "{SABOTAGE_MATRIX}:\n  {}", off.join("\n  "));
 }
 

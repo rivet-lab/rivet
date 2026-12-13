@@ -1,185 +1,19 @@
-//! The fail-loud matrix's `code:` keys are read against `error::codes::ALL`: each names a registered code, and every code whose exit class is a refusal or a failure sits in a fail-loud row or in [`EXEMPT`].
+//! The fail-loud matrix's `code:` keys are read against `error::codes::ALL`: each names a registered code, and every code whose exit class is a refusal or a failure sits in a fail-loud row, a `refusal_<code>` row of docs/sabotage-matrix.yaml, or [`EXEMPT`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::error::{Code, ExitClass, classify_exit, coded, codes};
 use serde::Deserialize;
 
+use super::chunking_matrix_guard::sabotage_refusal_row_codes;
+
 const MATRIX: &str = "docs/fail-loud-matrix.yaml";
 
-/// In-scope codes no fail-loud row carries, keyed by the code id, each with a one-line reason.
+/// In-scope codes neither a fail-loud row nor a sabotage `refusal_` row carries, each with a one-line reason.
 const EXEMPT: &[(&str, &str)] = &[
-    (
-        "RIVET_STATE_URL_TLS_REQUIRED",
-        "a state-URL policy stop before any read, not a data degradation; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_URL_LEAVES_STATE_BEHIND",
-        "a state-location stop before any read, not a data degradation; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED",
-        "a session-setup stop before any row is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_SCHEMA_NEWER",
-        "a binary-versus-state-version stop, not a data degradation; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED",
-        "a resume-state ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_OWNER_MISMATCH",
-        "a stored-cursor ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_INCOMPARABLE",
-        "a stored-cursor type stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_PAST_MANIFEST",
-        "a stored-cursor versus manifest stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_STREAM_MISMATCH",
-        "a stored-progress identity stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_DESTINATION_MISMATCH",
-        "a stored-cursor destination stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CURSOR_SOURCE_RESPELLED",
-        "a stored-cursor source identity stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH",
-        "an interrupted-run ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CDC_TABLE_REJOINED",
-        "a CDC baseline-state stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN",
-        "a chunk-run ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_RUN_SUPERSEDED",
-        "a chunk-run ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_PLAN_CHANGED",
-        "a chunk-plan identity stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_WINDOWS_BROKEN",
-        "a damaged chunk-state stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_CHECKPOINT_GONE",
-        "a lost chunk-run row stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND",
-        "a cursor-precision config stop before any read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT",
-        "a CDC checkpoint ownership stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_CDC_CHECKPOINT_SHARED",
-        "a CDC checkpoint sharing stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_CDC_CHECKPOINT_INVALID",
-        "a damaged CDC checkpoint stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_CDC_UNDECODABLE",
-        "a CDC log span no reader decodes; its cells live in docs/cdc-matrix.yaml; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_PROBE_UNREADABLE",
-        "a planner-probe type stop before any row is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_DEST_RELATIVE_PATH_MOVED",
-        "a destination-location stop before any write; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_DEST_ALREADY_COMPLETE",
-        "a resume over a complete prefix, nothing to lose; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE",
-        "a warehouse-target type stop graded in docs/type-capability-matrix.yaml; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
     (
         "RIVET_LOAD_COUNT_MISMATCH",
         "a load verification failure on the warehouse axis, not a source-engine condition",
-    ),
-    (
-        "RIVET_LOAD_ADOPTION_COLUMN_MISMATCH",
-        "a warehouse-table adoption stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_TARGET_NOT_RIVETS",
-        "a warehouse ownership stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT",
-        "a keyed-load target type stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_EMPTY_RUN_UNSUPPORTED",
-        "an empty-run load stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_RUN_NOT_LOADABLE",
-        "an incomplete-run load stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_STAGING_OBJECT_UNSAFE",
-        "a foreign staging object stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_SOURCES_SHARED",
-        "a shared prefix or target stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_COLUMN_RESPELLED",
-        "a renamed-column load stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_COLUMN_UNIT_CHANGED",
-        "a time-unit change load stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
-        "a warehouse object conflict stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_COMPACT_BASE_MISSING",
-        "a compact-without-base stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_CHANGELOG_PARTITION_CHANGED",
-        "a change-log partitioning stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_BUFFER_NOT_COMPACTED",
-        "an uncompacted-buffer stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_REBASELINE_OVER_CHANGES",
-        "a re-baseline over a change log stop graded in docs/load-mode-matrix.yaml; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_CDC_POSITION_UNORDERABLE",
-        "an old-part position stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
     ),
     (
         "RIVET_LOAD_MANIFEST_INCONSISTENT",
@@ -218,34 +52,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "an invariant breach is a bug report, not a degradation condition",
     ),
     (
-        "RIVET_PLAN_ARTIFACT_STALE",
-        "a stale plan-artifact stop before any read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_PLAN_CHUNK_KEY_NULL",
-        "a nullable chunk-key plan stop; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_PLAN_CURSOR_NULLABLE",
-        "a nullable cursor plan stop; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_SOURCE_KEYSET_KEY_COARSE",
-        "a keyset seek that cannot advance; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_CHUNK_RUN_UNFINISHED",
-        "an unfinished chunk-run stop on rivet's own progress; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_DEST_COMMITTED_PART_GONE",
-        "a committed part missing from the destination; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_DEST_CONTROL_ARTIFACT_INVALID",
-        "a damaged destination manifest stop; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
         "RIVET_DEST_PART_ROWS_MISMATCH",
         "a written-part self-check failure, a writer bug or damaged disk, not a source condition",
     ),
@@ -256,38 +62,6 @@ const EXEMPT: &[(&str, &str)] = &[
     (
         "RIVET_INTERNAL_SOURCE_INVARIANT",
         "an invariant breach is a bug report, not a degradation condition",
-    ),
-    (
-        "RIVET_SOURCE_ID_TYPES_MIXED",
-        "a keyed Mongo load over mixed _id types, pinned offline by mongo_keyed_id_types_refusal; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_DEST_PREFIX_FOREIGN_EXPORT",
-        "a prefix owned by another export; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_INIT_CDC_NAME_TAKEN",
-        "a scaffold-writing stop in rivet init, no data is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_INIT_CONFIG_EXISTS",
-        "a scaffold-writing stop in rivet init, no data is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_INIT_NOTHING_EXPORTABLE",
-        "a scaffold-writing stop in rivet init, no data is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_SPLIT_GENERATIONS_MIXED",
-        "a mixed split-generation stop on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_LOAD_SPEC_MISSING",
-        "a load with no recorded column types on the load axis; walked by its refusal_ row in docs/sabotage-matrix.yaml",
-    ),
-    (
-        "RIVET_STATE_COPY_TARGET_NOT_EMPTY",
-        "a state-migration stop, no export data is read; walked by its refusal_ row in docs/sabotage-matrix.yaml",
     ),
     (
         "RIVET_STATE_COPY_COUNT_MISMATCH",
@@ -343,10 +117,11 @@ fn owes_a_row(class: ExitClass) -> bool {
     }
 }
 
-/// Every violation of the row-to-code contract over `all`, `rows` and `exempt`, one line each.
+/// Every violation of the row-to-code contract over `all`, `rows`, the sabotage-walked codes and `exempt`, one line each.
 fn violations(
     all: &[Code],
     rows: &[(String, Vec<String>)],
+    walked: &BTreeSet<String>,
     exempt: &[(&str, &str)],
 ) -> Vec<String> {
     let registered: BTreeMap<&str, Code> = all.iter().map(|c| (c.id, *c)).collect();
@@ -368,6 +143,13 @@ fn violations(
             }
         }
     }
+    for code in walked {
+        if !registered.contains_key(code.as_str()) {
+            out.push(format!(
+                "a docs/sabotage-matrix.yaml `refusal_` row names `{code}`, which is not in error::codes::ALL"
+            ));
+        }
+    }
     let mut seen = BTreeSet::new();
     for (code, why) in exempt {
         if !seen.insert(*code) {
@@ -386,12 +168,18 @@ fn violations(
                 "EXEMPT entry `{code}` is carried by a fail-loud row; delete the exemption"
             ));
         }
+        if walked.contains(*code) {
+            out.push(format!(
+                "EXEMPT entry `{code}` is walked by its docs/sabotage-matrix.yaml `refusal_` row; delete the exemption"
+            ));
+        }
     }
     for code in owed {
-        if !carried.contains(code) && !seen.contains(code) {
+        if !carried.contains(code) && !walked.contains(code) && !seen.contains(code) {
             out.push(format!(
-                "`{code}` is a refusal or failure code that no {MATRIX} row names under `code:` \
-                 and EXEMPT does not list: add the row (or the code to a row) or an exemption with its reason"
+                "`{code}` is a refusal or failure code that no {MATRIX} row names under `code:`, \
+                 no docs/sabotage-matrix.yaml `refusal_` row walks and EXEMPT does not list: \
+                 add the row (or the code to a row) or an exemption with its reason"
             ));
         }
     }
@@ -401,7 +189,13 @@ fn violations(
 #[test]
 fn every_fail_loud_code_is_registered_and_every_refusal_code_has_a_row() {
     let rows = rows();
-    let v = violations(codes::ALL, &rows, EXEMPT);
+    let walked = sabotage_refusal_row_codes();
+    assert!(
+        walked.len() >= 20,
+        "read only {} refusal_ rows",
+        walked.len()
+    );
+    let v = violations(codes::ALL, &rows, &walked, EXEMPT);
     assert_eq!(
         v.join("\n"),
         "",
@@ -410,7 +204,7 @@ fn every_fail_loud_code_is_registered_and_every_refusal_code_has_a_row() {
 }
 
 #[test]
-fn the_guard_names_a_refusal_code_with_no_row_and_a_misspelled_row_code() {
+fn the_guard_names_an_uncarried_refusal_code_and_a_misspelled_row_or_refusal_code() {
     let fresh = Code {
         id: "RIVET_GUARD_PROBE_REFUSAL",
         kind: rivet::error::ErrorKind::Refusal,
@@ -419,7 +213,8 @@ fn the_guard_names_a_refusal_code_with_no_row_and_a_misspelled_row_code() {
     let mut all = codes::ALL.to_vec();
     all.push(fresh);
     let mut rows = rows();
-    let v = violations(&all, &rows, EXEMPT);
+    let mut walked = sabotage_refusal_row_codes();
+    let v = violations(&all, &rows, &walked, EXEMPT);
     assert!(
         v.iter()
             .any(|l| l.contains("`RIVET_GUARD_PROBE_REFUSAL` is a refusal")),
@@ -429,10 +224,24 @@ fn the_guard_names_a_refusal_code_with_no_row_and_a_misspelled_row_code() {
         "probe".to_string(),
         vec!["RIVET_SOURCE_CDC_LOG_GAPP".to_string()],
     ));
-    let v = violations(codes::ALL, &rows, EXEMPT);
+    let v = violations(codes::ALL, &rows, &walked, EXEMPT);
     assert!(
         v.iter()
             .any(|l| l.contains("`RIVET_SOURCE_CDC_LOG_GAPP`, which is not")),
+        "{v:?}"
+    );
+    rows.pop();
+    let v = violations(codes::ALL, &rows, &BTreeSet::new(), EXEMPT);
+    assert!(
+        v.iter()
+            .any(|l| l.contains("`RIVET_STATE_URL_TLS_REQUIRED` is a refusal")),
+        "{v:?}"
+    );
+    walked.insert("RIVET_STATE_URL_TLS_REQUIRD".to_string());
+    let v = violations(codes::ALL, &rows, &walked, EXEMPT);
+    assert!(
+        v.iter()
+            .any(|l| l.contains("`RIVET_STATE_URL_TLS_REQUIRD`, which is not")),
         "{v:?}"
     );
 }

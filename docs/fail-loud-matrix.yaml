@@ -12,10 +12,6 @@
 # tests/cdc_conformance_gate.rs; sparse/keyset guards are in docs/chunking-matrix.yaml;
 # destination-outage + state-store-write-fail are in docs/resilience-matrix.yaml;
 # UInt64 overflow is a target-axis WARN (not a bail) in docs/warehouse-load-matrix.yaml.
-#
-# `code:` names the registered codes (error::codes::ALL ids) a row's loud outcome
-# carries; tests/offline/fail_loud_codes_guard.rs resolves each one and requires every
-# refusal, integrity or internal code to sit in a row or in its exempt list.
 
 engines: [postgres, mysql, mssql, mongo, oracle]
 
