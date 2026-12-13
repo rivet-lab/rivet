@@ -816,7 +816,10 @@ fn refuse_a_cursor_case_miss(
     let Some(cursor) = plan.strategy.cursor_extract_column() else {
         return err;
     };
-    let Ok(columns) = src.type_mappings(&plan.base_query, &plan.column_overrides) else {
+    let Ok(columns) = src
+        .catalog()
+        .type_mappings(&plan.base_query, &plan.column_overrides)
+    else {
         return err;
     };
     let names: Vec<&str> = columns.iter().map(|c| c.column_name.as_str()).collect();
@@ -1102,13 +1105,8 @@ mod tests {
     }
 
     /// A source whose page is three rows over three distinct days of `d`.
-    struct ThreeDays;
-    impl Source for ThreeDays {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
+    fn three_days() -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(|_, sink| {
             use arrow::datatypes::{DataType, Field, Schema};
             let schema =
                 std::sync::Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
@@ -1118,52 +1116,33 @@ mod tests {
                 schema,
                 vec![std::sync::Arc::new(days)],
             )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
-    struct CompositePage(Vec<String>, bool);
-    impl Source for CompositePage {
-        fn export(
-            &mut self,
-            request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
-            use arrow::datatypes::{DataType, Field, Schema};
-            self.0 = request.key_rest.to_vec();
-            self.1 = request.key_range;
-            let schema = std::sync::Arc::new(Schema::new(vec![
-                Field::new("id", DataType::Int64, false),
-                Field::new("kind", DataType::Utf8, false),
-            ]));
-            sink.on_schema(schema.clone())?;
-            sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
-                schema,
-                vec![
-                    std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
-                    std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
-                ],
-            )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+    /// What the composite page asked the source for: the rest of the key, and whether the read was range-bounded.
+    type PageAsk = std::sync::Arc<std::sync::Mutex<(Vec<String>, bool)>>;
+
+    /// A source that streams two `(id, kind)` rows and records what the page asked for into `ask`.
+    fn composite_page(ask: &PageAsk) -> crate::source::catalog::scripted::ScriptedSource {
+        let ask = std::sync::Arc::clone(ask);
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(
+            move |request, sink| {
+                use arrow::datatypes::{DataType, Field, Schema};
+                *ask.lock().unwrap() = (request.key_rest.to_vec(), request.key_range);
+                let schema = std::sync::Arc::new(Schema::new(vec![
+                    Field::new("id", DataType::Int64, false),
+                    Field::new("kind", DataType::Utf8, false),
+                ]));
+                sink.on_schema(schema.clone())?;
+                sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
+                    schema,
+                    vec![
+                        std::sync::Arc::new(arrow::array::Int64Array::from(vec![1, 2])),
+                        std::sync::Arc::new(arrow::array::StringArray::from(vec!["a", "z"])),
+                    ],
+                )?)
+            },
+        )
     }
 
     /// A composite-key page asks the source for the rest of the key and stores the last row's key tuple.
@@ -1184,7 +1163,8 @@ mod tests {
             mode: crate::config::IncrementalCursorMode::SingleColumn,
             settle: None,
         };
-        let mut src = CompositePage(Vec::new(), true);
+        let ask: PageAsk = Default::default();
+        let mut src = composite_page(&ask);
         let spec = |cursor, upper| PageSpec {
             key_plan: &key,
             size: 10,
@@ -1195,14 +1175,20 @@ mod tests {
             .unwrap()
             .expect("a page with rows");
         let sink = read.sink;
-        assert_eq!(src.0, vec!["kind".to_string()]);
-        assert!(!src.1, "a sequential page is not a range worker's");
+        assert_eq!(ask.lock().unwrap().0, vec!["kind".to_string()]);
+        assert!(
+            !ask.lock().unwrap().1,
+            "a sequential page is not a range worker's"
+        );
         assert_eq!(sink.effective_cursor().as_deref(), Some(r#"["2","z"]"#));
         if let ExtractionStrategy::Keyset(k) = &mut plan.strategy {
             k.parallel = 4;
         }
         read_page(&mut src, &plan, spec(Some(r#"["0"]"#), Some(r#"["9"]"#))).unwrap();
-        assert!(src.1, "a parallel worker's page reads a lead-bounded range");
+        assert!(
+            ask.lock().unwrap().1,
+            "a parallel worker's page reads a lead-bounded range"
+        );
     }
 
     /// A page the sink rotated hands back the part that landed before a later part failed.
@@ -1222,7 +1208,7 @@ mod tests {
         };
         let dest = crate::pipeline::commit::tests::NthWriteFails::after(1);
         let (parts, page) = drive_page(
-            &mut ThreeDays,
+            &mut three_days(),
             &plan,
             PageSpec {
                 key_plan: &key,
@@ -1263,35 +1249,19 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
 
     /// A source that streams `n` `id` rows whatever the query.
-    struct Rows(i64);
-
-    impl Source for Rows {
-        fn export(
-            &mut self,
-            _request: &source::ExportRequest<'_>,
-            sink: &mut dyn source::BatchSink,
-        ) -> Result<()> {
+    fn streaming(n: i64) -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(move |_, sink| {
             let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
             sink.on_schema(Arc::clone(&schema))?;
-            if self.0 == 0 {
+            if n == 0 {
                 return Ok(());
             }
-            let ids = Int64Array::from_iter_values(1..=self.0);
+            let ids = Int64Array::from_iter_values(1..=n);
             sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
                 schema,
                 vec![Arc::new(ids)],
             )?)
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     fn chunked_plan_for_tests() -> ChunkedPlan {
@@ -1316,7 +1286,7 @@ mod tests {
         plan.destination.path = Some(dir.to_string_lossy().into_owned());
         let progress = ChunkProgress::new("orders", 1);
         drive_chunk(
-            &mut Rows(rows),
+            &mut streaming(rows),
             &plan,
             &chunked_plan_for_tests(),
             ChunkSpec {
@@ -1412,7 +1382,7 @@ mod tests {
         };
         let frame = super::RunnerFrame::open(&plan).unwrap();
         drive_page(
-            &mut Rows(rows),
+            &mut streaming(rows),
             &plan,
             PageSpec {
                 key_plan: &key,

@@ -2481,10 +2481,10 @@ mod load_ledger_tests {
     #[test]
     fn pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let state = StateStore::open_at_ref(&crate::state::StateRef::Postgres(url.into())).unwrap();
         let table = format!("orders_split_{}", std::process::id());

@@ -209,7 +209,7 @@ fn a_live_test_that_skips_says_so_through_the_one_marker() {
                 continue;
             }
             // The helper's own definition and this guard both mention the token.
-            if p.ends_with("common/mod.rs") || p.ends_with("skip_is_not_a_pass_guard.rs") {
+            if p.ends_with("common/skip.rs") || p.ends_with("skip_is_not_a_pass_guard.rs") {
                 continue;
             }
             let src = std::fs::read_to_string(&p).expect("read a test file");

@@ -932,7 +932,7 @@ mod tests {
         let manifest_path = prefix.join(crate::manifest::MANIFEST_FILENAME);
         std::fs::set_permissions(&manifest_path, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read(&manifest_path).is_ok() {
-            return crate::test_hook::skip_live("running as root: file modes are ignored");
+            return crate::skip_log::skip_live("running as root: file modes are ignored");
         }
 
         let report = dir.path().join("report.json");

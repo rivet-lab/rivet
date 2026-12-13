@@ -901,7 +901,7 @@ fn export_fixture(loader: &BigQueryLoader, bucket: &str, name: &str, select: &st
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_load_round_trips() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
     let table = format!("rivet_bq_live_test_{}_0", std::process::id());
@@ -939,7 +939,7 @@ fn bigquery_live_load_round_trips() {
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
 fn bigquery_rest_transport_live_round_trips_a_query_job() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
     let region = std::env::var("BIGQUERY_TEST_LOCATION")
@@ -1025,7 +1025,7 @@ fn bigquery_rest_transport_live_round_trips_a_query_job() {
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_cdc_view_dedups_at_least_once() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
     let specs: Vec<TargetColumnSpec> = [("id", "INT64"), ("val", "STRING")]
@@ -1112,7 +1112,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT"]
 fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
     let loader = BigQueryLoader::new(&project, &dataset);
