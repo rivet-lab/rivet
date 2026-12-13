@@ -217,8 +217,6 @@ pub struct MongoSource {
     snapshot: bool,
     /// Set `noCursorTimeout` on the scan cursor.
     no_cursor_timeout: bool,
-    /// A disjoint `_id` slice `[lo, hi)` for ONE parallel worker.
-    id_range: Option<(Bson, Bson)>,
     /// Collections already vetted by [`Self::ensure_uniform_id_type`] this run.
     id_guard_checked: std::collections::HashSet<String>,
     /// The UUID each collection was listed under when this source first read it.
@@ -244,7 +242,6 @@ impl MongoSource {
             canonical_json,
             snapshot,
             no_cursor_timeout,
-            id_range: None,
             id_guard_checked: std::collections::HashSet::new(),
             started_as: std::collections::HashMap::new(),
             confirmed: std::collections::HashSet::new(),
@@ -293,26 +290,6 @@ impl MongoSource {
                 .entry(collection.to_string())
                 .or_insert(uuid);
         }
-    }
-
-    /// The UUIDs this source has pinned, by collection.
-    pub(crate) fn pinned(&self) -> std::collections::HashMap<String, Vec<u8>> {
-        self.started_as.clone()
-    }
-
-    /// Read under the UUIDs another source pinned, so a worker never pins a collection created after its run began.
-    pub(crate) fn with_pinned(
-        mut self,
-        pinned: std::collections::HashMap<String, Vec<u8>>,
-    ) -> Self {
-        self.started_as = pinned;
-        self
-    }
-
-    /// Bind this reader to one disjoint `_id` slice `[lo, hi)` (a parallel worker).
-    pub fn with_id_range(mut self, lo: Bson, hi: Bson) -> Self {
-        self.id_range = Some((lo, hi));
-        self
     }
 
     /// The min and max `_id` of `collection` by BSON sort order, or `None` if it is empty.
@@ -366,25 +343,19 @@ impl MongoSource {
         }
     }
 
-    /// Split the collection's `_id` space into `n` disjoint, size-balanced ranges `[lo, hi)` whose union tiles the whole BSON key space (so the union read is the complete collection, no overlap).
-    pub fn sample_id_ranges(&self, collection: &str, n: usize) -> Result<Vec<(Bson, Bson)>> {
-        self.ensure_uniform_id_type(collection)?;
-        let n = n.max(1);
-        let full_range = || vec![(Bson::MinKey, Bson::MaxKey)];
-        if n == 1 {
-            return Ok(full_range());
-        }
-        let sample_size = (n * 250).clamp(2000, 50_000);
+    /// The `_id`s of a `$sample` of `collection` under `filter`, in `_id` order.
+    fn sample_ids(&self, collection: &str, filter: Document, parts: usize) -> Result<Vec<Bson>> {
+        let size = i64::try_from(parts.saturating_mul(250).clamp(2000, 50_000)).unwrap_or(50_000);
         let coll = self
             .session
             .client()
             .database(self.session.db())
             .collection::<Document>(collection);
-        let ids: Vec<Bson> = self.session.block_on(async move {
-            #[expect(clippy::as_conversions)]
+        self.session.block_on(async move {
             let mut cursor = coll
                 .aggregate(vec![
-                    doc! { "$sample": { "size": sample_size as i64 } },
+                    doc! { "$match": filter },
+                    doc! { "$sample": { "size": size } },
                     doc! { "$sort": { "_id": 1 } },
                     doc! { "$project": { "_id": 1 } },
                 ])
@@ -396,21 +367,105 @@ impl MongoSource {
                 }
             }
             Ok::<_, anyhow::Error>(ids)
+        })
+    }
+}
+
+impl crate::source::KeySampler for MongoSource {
+    /// The highest `_id` above `floor`, by one descending `find`.
+    fn key_ceiling(&mut self, base_query: &str, floor: Option<&str>) -> Result<Option<String>> {
+        let collection = sampled_collection(base_query)?;
+        self.confirm_collection(collection)?;
+        let filter = id_window(floor, None)?;
+        let coll = self
+            .session
+            .client()
+            .database(self.session.db())
+            .collection::<Document>(collection);
+        let top = self.session.block_on(async move {
+            coll.find_one(filter)
+                .sort(doc! { "_id": -1 })
+                .projection(doc! { "_id": 1 })
+                .await
         })?;
-        if ids.len() < 2 {
-            return Ok(full_range());
-        }
-        let mut bounds = vec![Bson::MinKey];
-        for i in 1..n {
-            bounds.push(ids[i * ids.len() / n].clone());
-        }
-        bounds.push(Bson::MaxKey);
-        Ok(bounds
-            .windows(2)
-            .filter(|w| w[0] != w[1])
-            .map(|w| (w[0].clone(), w[1].clone()))
+        Ok(top
+            .as_ref()
+            .and_then(|d| d.get("_id"))
+            .map(encode_id_cursor))
+    }
+
+    /// Split keys at even quantiles of a `$sample` of the `_id`s inside `(floor, ceil]`.
+    fn key_bounds(
+        &mut self,
+        base_query: &str,
+        parts: usize,
+        floor: Option<&str>,
+        ceil: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let collection = sampled_collection(base_query)?;
+        self.confirm_collection(collection)?;
+        self.ensure_uniform_id_type(collection)?;
+        let top = ceil.map(decode_id_cursor).transpose()?;
+        let ids = self.sample_ids(collection, id_window(floor, ceil)?, parts)?;
+        Ok(quantile_ids(&ids, parts, top.as_ref())
+            .iter()
+            .map(encode_id_cursor)
             .collect())
     }
+
+    /// The UUID this source pinned the collection under, in hex.
+    fn sampled_incarnation(&self, base_query: &str) -> Option<String> {
+        crate::sql::strip_select_star_from(base_query)
+            .and_then(|c| self.started_as.get(c))
+            .filter(|uuid| !uuid.is_empty())
+            .map(|uuid| crate::types::hex_bytes(uuid))
+    }
+}
+
+/// The collection a parallel `_id`-range read samples: the bare collection of a `table:` shortcut.
+fn sampled_collection(base_query: &str) -> Result<&str> {
+    crate::sql::strip_select_star_from(base_query).ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            format!(
+                "parallel `_id`-range reads need a `table:` shortcut (a bare collection), not a \
+                 hand-written `query:` ({base_query})."
+            ),
+        )
+    })
+}
+
+/// The `_id` filter of the keys inside `(floor, ceil]`, each bound a keyset cursor token.
+fn id_window(floor: Option<&str>, ceil: Option<&str>) -> Result<Document> {
+    let mut cond = Document::new();
+    if let Some(token) = floor {
+        cond.insert("$gt", decode_id_cursor(token)?);
+    }
+    if let Some(token) = ceil {
+        cond.insert("$lte", decode_id_cursor(token)?);
+    }
+    Ok(if cond.is_empty() {
+        doc! {}
+    } else {
+        doc! { "_id": cond }
+    })
+}
+
+/// The ascending, distinct `_id`s at the `parts` even quantiles of the sorted `ids`, none equal to `top`.
+fn quantile_ids(ids: &[Bson], parts: usize, top: Option<&Bson>) -> Vec<Bson> {
+    let mut bounds: Vec<Bson> = Vec::new();
+    if ids.len() < 2 {
+        return bounds;
+    }
+    for i in 1..parts {
+        let Some(id) = ids.get(i.saturating_mul(ids.len()) / parts.max(1)) else {
+            continue;
+        };
+        if bounds.last() != Some(id) && Some(id) != top {
+            bounds.push(id.clone());
+        }
+    }
+    bounds
 }
 
 /// The two fixed columns of the JSON-blob model, each retyped by its `columns:` override where the override table reads that pair.
@@ -661,6 +716,11 @@ impl Source for MongoSource {
         self
     }
 
+    /// Its own sampler: `_id` ranges come from a `$sample` of the collection, not SQL seeks.
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        Some(self)
+    }
+
     fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
         MongoSource::pin_incarnation(self, collection, incarnation);
     }
@@ -709,49 +769,25 @@ impl Source for MongoSource {
         let canonical = self.canonical_json;
         let no_cursor_timeout =
             sets_no_cursor_timeout(self.no_cursor_timeout, self.started_as.get(coll_name));
-        let id_range = self.id_range.clone();
         let batch_rows = request.tuning.effective_batch_size(Some(&schema)).max(1);
         let batch_byte_cap = mongo_batch_byte_cap(request.tuning.max_batch_memory_mb);
 
         let page_limit = request.page_limit;
-        let after_id: Option<Bson> =
-            match request.cursor.and_then(|c| c.last_cursor_value.as_deref()) {
-                Some(token) => Some(decode_id_cursor(token)?),
-                None => None,
-            };
+        let filter = id_window(
+            request.cursor.and_then(|c| c.last_cursor_value.as_deref()),
+            request.upper_bound,
+        )?;
 
-        if page_limit.is_some() && id_range.is_none() && !self.id_guard_checked.contains(coll_name)
-        {
+        if page_limit.is_some() && !self.id_guard_checked.contains(coll_name) {
             self.ensure_uniform_id_type(coll_name)?;
             self.id_guard_checked.insert(coll_name.to_string());
         }
 
-        if page_limit.is_none() && id_range.is_none() {
+        if page_limit.is_none() {
             self.warn_if_heterogeneous_id(coll_name);
         }
 
         let total = self.session.block_on(async {
-            let filter = {
-                let mut cond = Document::new();
-                match &after_id {
-                    Some(id) => {
-                        cond.insert("$gt", id.clone());
-                    }
-                    None => {
-                        if let Some((lo, _)) = &id_range {
-                            cond.insert("$gte", lo.clone());
-                        }
-                    }
-                }
-                if let Some((_, hi)) = &id_range {
-                    cond.insert("$lt", hi.clone());
-                }
-                if cond.is_empty() {
-                    doc! {}
-                } else {
-                    doc! { "_id": cond }
-                }
-            };
             let mut find = coll.find(filter);
             #[expect(clippy::as_conversions)]
             if let Some(page) = page_limit {
@@ -1536,12 +1572,15 @@ mod collection_identity_tests {
 
     #[test]
     fn a_worker_reads_under_the_uuid_its_run_pinned_not_the_one_it_finds() {
+        use crate::source::KeySampler;
         let fake = FakeMongo::serving(&FIRST, documents(3));
         let mut probe = source(&fake);
         probe.confirm_collection("t").expect("the probe pins");
-        assert_eq!(probe.pinned().get("t").map(Vec::as_slice), Some(&FIRST[..]));
+        let pin = probe.sampled_incarnation("SELECT * FROM t");
+        assert_eq!(pin, Some(crate::types::hex_bytes(&FIRST)));
         fake.shelf.lock().unwrap().uuid = Some(SECOND.to_vec());
-        let mut worker = source(&fake).with_pinned(probe.pinned());
+        let mut worker = source(&fake);
+        Source::pin_incarnation(&mut worker, "t", pin.as_deref().unwrap());
         let (outcome, rows) = read(&mut worker, None);
         assert_eq!(code(outcome), Some("RIVET_SOURCE_COLLECTION_NOT_FOUND"));
         assert_eq!((rows, fake.shelf.lock().unwrap().finds), (0, 0));
@@ -1549,24 +1588,20 @@ mod collection_identity_tests {
 
     #[test]
     fn a_source_without_a_pin_pins_the_collection_it_first_lists() {
+        use crate::source::KeySampler;
         let fake = FakeMongo::serving(&FIRST, documents(1));
         let mut reader = source(&fake);
-        assert!(reader.pinned().is_empty());
+        let first = Some(crate::types::hex_bytes(&FIRST));
+        assert_eq!(reader.sampled_incarnation("SELECT * FROM t"), None);
         reader
             .confirm_collection("t")
             .expect("the collection is listed");
-        assert_eq!(
-            reader.pinned().get("t").map(Vec::as_slice),
-            Some(&FIRST[..])
-        );
+        assert_eq!(reader.sampled_incarnation("SELECT * FROM t"), first);
         fake.shelf.lock().unwrap().uuid = Some(SECOND.to_vec());
         reader
             .confirm_collection("t")
             .expect_err("the second listing differs from the pin");
-        assert_eq!(
-            reader.pinned().get("t").map(Vec::as_slice),
-            Some(&FIRST[..])
-        );
+        assert_eq!(reader.sampled_incarnation("SELECT * FROM t"), first);
     }
 
     #[test]

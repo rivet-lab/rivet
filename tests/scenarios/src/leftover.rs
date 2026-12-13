@@ -149,7 +149,6 @@ pub const fn failed_run_manifest_files(runner: BatchRunner) -> Option<usize> {
         BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::ChunkedParallelCheckpoint
         | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => None,
+        | BatchRunner::KeysetParallel => None,
     }
 }

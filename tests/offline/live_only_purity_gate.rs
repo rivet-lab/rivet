@@ -128,13 +128,6 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     ("src/state/load_lease.rs::drop", 0, 0, 0, 0),
-    (
-        "src/pipeline/mongo_parallel.rs::run_mongo_parallel",
-        0,
-        0,
-        0,
-        0,
-    ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger

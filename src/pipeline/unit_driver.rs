@@ -103,10 +103,8 @@ define_batch_runner! {
     ChunkedParallelCheckpoint => "chunked_parallel_checkpoint";
     /// Keyset (seek) pages, one after another.
     KeysetSequential => "keyset_sequential";
-    /// Keyset pages across `parallel` key-range workers on a SQL engine.
+    /// Keyset pages across `parallel` key-range workers.
     KeysetParallel => "keyset_parallel";
-    /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
-    MongoParallel => "mongo_parallel";
 }
 
 impl BatchRunner {
@@ -127,13 +125,8 @@ impl BatchRunner {
                     (true, true) => BatchRunner::ChunkedParallelCheckpoint,
                 }
             }
-            ExtractionStrategy::Keyset(kp) => {
-                match (plan.source.source_type.is_sql(), kp.fans_out()) {
-                    (false, true) => BatchRunner::MongoParallel,
-                    (true, true) => BatchRunner::KeysetParallel,
-                    (_, false) => BatchRunner::KeysetSequential,
-                }
-            }
+            ExtractionStrategy::Keyset(kp) if kp.fans_out() => BatchRunner::KeysetParallel,
+            ExtractionStrategy::Keyset(_) => BatchRunner::KeysetSequential,
         }
     }
 
@@ -146,8 +139,7 @@ impl BatchRunner {
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
             | BatchRunner::KeysetSequential
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => false,
+            | BatchRunner::KeysetParallel => false,
         }
     }
 
@@ -155,13 +147,13 @@ impl BatchRunner {
     pub fn runs_on(self, source: SourceType) -> bool {
         let answers = |mode| source.refusal(Capability::Mode(mode)).is_none();
         match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => answers(ExportMode::Full),
+            BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => {
+                answers(ExportMode::Full)
+            }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint => answers(ExportMode::Chunked),
-            BatchRunner::KeysetParallel => source.is_sql(),
-            BatchRunner::MongoParallel => !source.is_sql(),
         }
     }
 }
@@ -980,17 +972,13 @@ mod tests {
             SourceType::Oracle,
         ] {
             for &runner in BatchRunner::ALL {
-                assert_eq!(
-                    runner.runs_on(kind),
-                    runner != BatchRunner::MongoParallel,
-                    "{kind:?} {runner:?}"
-                );
+                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
             }
         }
         for &runner in BatchRunner::ALL {
             let on_mongo = matches!(
                 runner,
-                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel
             );
             assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
         }
@@ -1062,7 +1050,7 @@ mod tests {
             (keyset(1), sql, BatchRunner::KeysetSequential),
             (keyset(2), sql, BatchRunner::KeysetParallel),
             (keyset(1), SourceType::Mongo, BatchRunner::KeysetSequential),
-            (keyset(2), SourceType::Mongo, BatchRunner::MongoParallel),
+            (keyset(2), SourceType::Mongo, BatchRunner::KeysetParallel),
         ];
         for (strategy, engine, want) in cases {
             assert_eq!(

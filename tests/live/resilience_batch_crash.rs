@@ -701,8 +701,7 @@ impl<E: BatchEngine> Stand for LiveStand<E> {
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
             | BatchRunner::KeysetSequential
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => {
+            | BatchRunner::KeysetParallel => {
                 unreachable!("a runner without crash cells: its recovery cells grade it")
             }
         }

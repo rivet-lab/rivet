@@ -838,8 +838,80 @@ fn sample_parallel_ranges(
     ceil: Option<&str>,
 ) -> Result<Vec<(usize, Option<String>, Option<String>, bool)>> {
     let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
-    let bounds = sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?;
+    let bounds = match src.key_sampler() {
+        Some(sampler) => sampler.key_bounds(&plan.base_query, ranges, floor, ceil)?,
+        None => sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?,
+    };
     Ok(partition_ranges(&bounds, floor, ceil))
+}
+
+/// The exclusive floor and inclusive ceiling of the keys a pass reads.
+type KeyWindow = (Option<String>, Option<String>);
+
+/// The `(anchor, ceiling]` a fresh incremental parallel pass reads; `None` when no key lies past the anchor.
+fn incremental_window(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    anchor: Option<String>,
+) -> Result<Option<KeyWindow>> {
+    let ceiling = match src.key_sampler() {
+        Some(sampler) => sampler.key_ceiling(&plan.base_query, anchor.as_deref())?,
+        None => sql_key_ceiling(src, plan, kp, anchor.as_deref())?,
+    };
+    Ok(ceiling.map(|top| (anchor, Some(top))))
+}
+
+/// The highest key past `anchor`, by one SQL index seek.
+fn sql_key_ceiling(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    anchor: Option<&str>,
+) -> Result<Option<String>> {
+    let st = plan.sql_engine()?;
+    let key_q = crate::sql::quote_ident(st, &kp.key_column);
+    let of = crate::source::query::KeyOf {
+        base: &plan.base_query,
+        expr: &key_q,
+    };
+    let past_anchor: Vec<String> = anchor
+        .map(|a| {
+            format!(
+                "{key_q} > {}",
+                crate::source::query::inline_literal(st, a, of)
+            )
+        })
+        .into_iter()
+        .collect();
+    seek_key(src, plan, &key_q, &past_anchor, true)
+}
+
+/// The collection and incarnation every range worker reads under: the run's bound one, else the one its sampler read.
+fn worker_pin<'p>(src: &mut dyn Source, plan: &'p ResolvedRunPlan) -> Option<(&'p str, String)> {
+    let collection = crate::sql::strip_select_star_from(&plan.base_query)?;
+    let incarnation = plan.collection_incarnation.clone().or_else(|| {
+        src.key_sampler()
+            .and_then(|sampler| sampler.sampled_incarnation(&plan.base_query))
+    })?;
+    Some((collection, incarnation))
+}
+
+/// A range worker's own connection, pinned to the incarnation its run sampled.
+fn open_range_source(
+    plan: &ResolvedRunPlan,
+    pin: Option<&(&str, String)>,
+) -> Result<Box<dyn Source>> {
+    let mut wsrc = source::create_source(&plan.source)
+        .map_err(|e| super::single::attach_connect_hint(e, &plan.source))?;
+    if let Some((collection, incarnation)) = pin {
+        seeded!(
+            "mongo-parallel-worker-pins-its-own-uuid",
+            (),
+            wsrc.pin_incarnation(collection, incarnation)
+        );
+    }
+    Ok(wsrc)
 }
 
 /// Pure partitioning half of [`sample_parallel_ranges`] (#161).
@@ -1055,34 +1127,16 @@ pub(crate) fn run_keyset_parallel(
     )?;
 
     let incremental = kp.incremental;
-    let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
-    {
+    let (floor, ceil): KeyWindow = if incremental && resume_run_id.is_none() {
         let anchor = progress.cursor()?.last_cursor_value;
-        let st = plan.sql_engine()?;
-        let key_q = crate::sql::quote_ident(st, &kp.key_column);
-        let of = crate::source::query::KeyOf {
-            base: &plan.base_query,
-            expr: &key_q,
-        };
-        let past_anchor: Vec<String> = anchor
-            .as_deref()
-            .map(|a| {
-                format!(
-                    "{key_q} > {}",
-                    crate::source::query::inline_literal(st, a, of)
-                )
-            })
-            .into_iter()
-            .collect();
-        let cur_max = seek_key(src, plan, &key_q, &past_anchor, true)?;
-        if cur_max.is_none() {
+        let Some(window) = incremental_window(src, plan, kp, anchor)? else {
             log::info!(
                 "export '{}': parallel keyset incremental — no new rows past the anchor, nothing to export",
                 plan.export_name
             );
             return Ok(());
-        }
-        (anchor, cur_max)
+        };
+        window
     } else {
         (None, None)
     };
@@ -1153,6 +1207,7 @@ pub(crate) fn run_keyset_parallel(
         page_size
     );
 
+    let pin = worker_pin(src, plan);
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
@@ -1186,13 +1241,12 @@ pub(crate) fn run_keyset_parallel(
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
             let (sref_r, rid_r) = (&state_ref, run_id.as_str());
-            let (sem_r, slots_r) = (&semaphore, &slots);
+            let (sem_r, slots_r, pin_r) = (&semaphore, &slots, pin.as_ref());
             #[expect(clippy::as_conversions)]
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = source::create_source(&plan_r.source)
-                    .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
+                let mut wsrc = open_range_source(plan_r, pin_r)?;
                 let mut cursor = lo;
                 let mut pages = 0usize;
                 let mut rmax: Option<String> = None;

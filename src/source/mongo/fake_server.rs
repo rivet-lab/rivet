@@ -113,12 +113,84 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                 hook(shelf, command);
                 shelf.on_find = Some(hook);
             }
-            let rows: Vec<Bson> = shelf.docs.iter().cloned().map(Bson::Document).collect();
+            let window = command.get_document("filter").ok().cloned();
+            let descending = command
+                .get_document("sort")
+                .ok()
+                .and_then(|s| s.get("_id"))
+                .and_then(int_key)
+                .is_some_and(|d| d < 0);
+            let limit = command.get("limit").and_then(int_key).filter(|n| *n > 0);
+            let rows = found(&shelf.docs, window.as_ref(), descending, limit);
             let coll = command.get_str("find").unwrap_or("t").to_string();
+            doc! { "cursor": { "id": 0i64, "ns": format!("{db}.{coll}"), "firstBatch": rows }, "ok": 1.0 }
+        }
+        "aggregate" => {
+            let window = command
+                .get_array("pipeline")
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(Bson::as_document)
+                .find_map(|stage| stage.get_document("$match").ok().cloned());
+            let rows: Vec<Bson> = found(&shelf.docs, window.as_ref(), false, None)
+                .into_iter()
+                .filter_map(|d| d.as_document().and_then(|d| d.get("_id")).cloned())
+                .map(|id| Bson::Document(doc! { "_id": id }))
+                .collect();
+            let coll = command.get_str("aggregate").unwrap_or("t").to_string();
             doc! { "cursor": { "id": 0i64, "ns": format!("{db}.{coll}"), "firstBatch": rows }, "ok": 1.0 }
         }
         _ => doc! { "ok": 1.0 },
     }
+}
+
+/// An integer `_id` or bound as `i64`; any other BSON type has no key here.
+fn int_key(value: &Bson) -> Option<i64> {
+    value.as_i32().map(i64::from).or_else(|| value.as_i64())
+}
+
+/// Whether `id` lies inside the `_id` window of `filter` (`$gt`, `$gte`, `$lt`, `$lte` over integer keys).
+fn in_window(id: Option<i64>, filter: Option<&Document>) -> bool {
+    let Some(cond) = filter.and_then(|f| f.get_document("_id").ok()) else {
+        return true;
+    };
+    let Some(id) = id else {
+        return false;
+    };
+    cond.iter()
+        .all(|(op, bound)| match (op.as_str(), int_key(bound)) {
+            ("$gt", Some(b)) => id > b,
+            ("$gte", Some(b)) => id >= b,
+            ("$lt", Some(b)) => id < b,
+            ("$lte", Some(b)) => id <= b,
+            _ => true,
+        })
+}
+
+/// The documents of `docs` inside `filter`'s `_id` window, in `_id` order (reversed when `descending`), at most `limit`.
+fn found(
+    docs: &[Document],
+    filter: Option<&Document>,
+    descending: bool,
+    limit: Option<i64>,
+) -> Vec<Bson> {
+    let mut hits: Vec<&Document> = docs
+        .iter()
+        .filter(|d| in_window(d.get("_id").and_then(int_key), filter))
+        .collect();
+    hits.sort_by_key(|d| d.get("_id").and_then(int_key));
+    if descending {
+        hits.reverse();
+    }
+    let take = limit
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(hits.len());
+    hits.into_iter()
+        .take(take)
+        .cloned()
+        .map(Bson::Document)
+        .collect()
 }
 
 /// Serve one client connection until it closes.

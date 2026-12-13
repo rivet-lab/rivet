@@ -405,8 +405,7 @@ fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
         | BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::ChunkedParallelCheckpoint
         | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => {
+        | BatchRunner::KeysetParallel => {
             &row["runners"][format!("{}_{}", kind.label(), runner.label())]
         }
     }

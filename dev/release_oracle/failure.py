@@ -333,7 +333,7 @@ def _pg_drift_case(led: Ledger, tok: str) -> None:
 
 
 def _mongo_case(led: Ledger, tok: str) -> None:
-    """(f) parallel Mongo keyset failed by `mongo_parallel_worker:1`."""
+    """(f) parallel Mongo keyset failed by `keyset_parallel_worker:1`."""
     key = "f_mongo_par"
     t0 = time.perf_counter()
     try:
@@ -353,14 +353,14 @@ def _mongo_case(led: Ledger, tok: str) -> None:
                 f"source:\n  type: mongo\n  url: \"{MONGO_URL}/{db}\"\n  mongo: {{ page_size: 500 }}",
                 f"table: {coll}", ["mode: full", "parallel: 4"])
             before = _parquet(out)
-            p = _rivet_run(cfg, {"RIVET_TEST_ERROR_AT": "mongo_parallel_worker:1"})
+            p = _rivet_run(cfg, {"RIVET_TEST_ERROR_AT": "keyset_parallel_worker:1"})
             g = _grade_failed(p, cfg, out, f"frt_mongo_{tok}", before, "RIVET_TEST_ERROR_AT")
             g.need(len(_parquet(out) - before) > 0,
                    "fixture inert: the surviving workers wrote no part")
             src = (client[db][coll].count_documents({}), len(client[db][coll].distinct("_id")))
             g.problems += _clean_rerun(cfg, out, src, "_id")
             _finish(led, "mongo", "failed_run_tail", key, g.problems,
-                    "mongo_parallel_worker:1 — exit≠0, manifest failed, validate names "
+                    "keyset_parallel_worker:1 — exit≠0, manifest failed, validate names "
                     "RUN_NOT_SUCCESSFUL, files_committed == disk; clean re-run == source", t0)
         finally:
             client.drop_database(db)
