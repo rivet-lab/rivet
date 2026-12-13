@@ -4,7 +4,22 @@ use super::ExportMode;
 use crate::engine::SourceType;
 use crate::error::{Code, codes};
 
-/// Declares `Capability`: each export mode, then the standalone capabilities, whose list (`Capability::STANDALONE`) is read from this declaration.
+/// Hands the one list of standalone capabilities, each a variant of `Capability`, to the macro named by `$cb`.
+macro_rules! standalone_capabilities {
+    ($cb:ident) => {
+        $cb! {
+            RangeSplit,
+            CdcLoad,
+            ContinuousCdc,
+            CdcResumeWithoutCheckpoint,
+            BaselineWithoutCheckpoint,
+            CdcPublication,
+            CdcMultiTable,
+        }
+    };
+}
+
+/// Declares `Capability`: each export mode, then the standalone capabilities.
 macro_rules! capabilities {
     ($($variant:ident),+ $(,)?) => {
         /// What an engine can be asked to do; a variant added without an answer below fails to compile.
@@ -13,24 +28,23 @@ macro_rules! capabilities {
             Mode(ExportMode),
             $($variant),+
         }
+    };
+}
 
+standalone_capabilities!(capabilities);
+
+/// Declares `Capability::STANDALONE`, the standalone capabilities in declaration order, for the tests.
+#[cfg(test)]
+macro_rules! standalone_list {
+    ($($variant:ident),+ $(,)?) => {
         impl Capability {
-            /// Every standalone capability, in declaration order.
-            #[allow(dead_code)]
             const STANDALONE: [Capability; [$(stringify!($variant)),+].len()] = [$(Capability::$variant),+];
         }
     };
 }
 
-capabilities! {
-    RangeSplit,
-    CdcLoad,
-    ContinuousCdc,
-    CdcResumeWithoutCheckpoint,
-    BaselineWithoutCheckpoint,
-    CdcPublication,
-    CdcMultiTable,
-}
+#[cfg(test)]
+standalone_capabilities!(standalone_list);
 
 /// An engine's stop for one capability: its code and the engine-specific reason, without the export it is raised on.
 #[derive(Debug, Clone, PartialEq, Eq)]
