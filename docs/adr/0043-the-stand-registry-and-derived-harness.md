@@ -108,6 +108,8 @@ No step changes product code. A step is done when a measured number shrinks and 
 
 2026-12-13 (owner): H9 moves to the current phase, ahead of the full gate; H9 PR 1 (`cells!` folds the runner, phase and state generators; the census and its shrink-only ratchet) is delivered.
 
+2026-12-13 (measured): H9 census baseline pinned by the ratchet, measured by `dev/pytools/harness_census.py`: `cell_macros` 1, `engine_lists` 199, `sibling_families` 14, `copied_lines` 3528, `copied_crash_lines` 1654; targets unchanged.
+
 ### H0 as implemented
 
 - `tests/offline/stand_census_ratchet.rs` counts, outside `tests/offline`, the six numbers of the baseline table and fails when any differs from its pin. Each pin carries a `ratchet-pin:` marker, so `pr_ready.py pins` reports a raise.
