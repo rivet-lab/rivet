@@ -194,6 +194,21 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/source/postgres/mod.rs::pg_run_export", 0, 0, 1, 2),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     ("src/source/mysql/mod.rs::mysql_run_export", 1, 0, 1, 2),
+    // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
+    (
+        "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
+        0,
+        0,
+        2,
+        0,
+    ),
+    (
+        "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint",
+        1,
+        0,
+        3,
+        0,
+    ),
 ]; // ratchet-pin: end
 
 // ── reading the live-only set out of the mutation config ─────────────────
@@ -226,132 +241,100 @@ type Claim = (Option<String>, String, Option<String>, Option<String>);
 /// per-operator triage, not a body claim, and are skipped — they are, in fact,
 /// the symptom this gate exists to make unnecessary.
 fn live_only_functions() -> Vec<Claim> {
-    let mut out = Vec::new();
-    let mut malformed = Vec::new();
-    for pat in super::mutation_gate_config::exclude_patterns() {
-        match parse_exclusion(&pat) {
-            Ok(Some(claim)) => out.push(claim),
-            Ok(None) => {}
-            Err(e) => malformed.push(e),
-        }
-    }
+    let read = read_exclusions(None);
     assert!(
-        malformed.is_empty(),
+        read.malformed.is_empty(),
         "whole-function `with \\(\\)` exclusions this gate cannot grade:\n{}",
-        malformed.join("\n")
+        read.malformed.join("\n")
     );
-    out.sort();
-    out.dedup();
-    out
+    read.claims
 }
 
-/// One `exclude_re` entry as a claim, `Ok(None)` when not a whole-function stub, `Err` when a `with \(\)` entry fits no shape.
-fn parse_exclusion(pat: &str) -> Result<Option<Claim>, String> {
-    let unit = pat.contains(r"with \(\)");
-    let refuse = || {
-        if unit {
-            Err(format!(
-                "`{pat}`: expected `[^<path>:\\d+:\\d+: ]replace <fn> with \\(\\)$`"
-            ))
-        } else {
-            Ok(None)
-        }
-    };
-    let (file, body) = match pat.strip_prefix('^') {
-        Some(anchored) => match split_anchor(anchored) {
-            Some((file, body)) => (Some(file), body),
-            None => return refuse(),
-        },
-        None => (None, pat),
-    };
-    let Some((name, ret, owner, tail)) = parse_stub(body) else {
-        return refuse();
-    };
-    if file.is_some() && tail != r" with \(\)$" {
-        return refuse();
+/// The shared reader of `.cargo/mutants.toml` claims, the one `dev/pytools/live_only_cov.py` imports.
+const CLAIM_READER: &str = "dev/pytools/mutants_claims.py";
+
+/// What the shared reader made of the exclusions.
+struct Exclusions {
+    claims: Vec<Claim>,
+    ungraded: Vec<String>,
+    malformed: Vec<String>,
+}
+
+/// The shared reader's verdict on `.cargo/mutants.toml`, or on `patterns` (one per line) when given.
+fn read_exclusions(patterns: Option<&str>) -> Exclusions {
+    use std::io::Write;
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg(CLAIM_READER)
+        .current_dir(super::nonvacuity::repo_root())
+        .stdout(std::process::Stdio::piped());
+    if patterns.is_some() {
+        cmd.arg("--stdin").stdin(std::process::Stdio::piped());
     }
-    if unit && !(ret.is_none() && (tail == r" with \(\)" || tail == r" with \(\)$")) {
-        return refuse();
+    let mut child = cmd
+        .spawn()
+        .unwrap_or_else(|e| panic!("run {CLAIM_READER}: {e}"));
+    if let (Some(text), Some(mut stdin)) = (patterns, child.stdin.take()) {
+        stdin.write_all(text.as_bytes()).unwrap();
     }
-    Ok(Some((file, name, ret, owner)))
-}
-
-/// The file an anchored entry names (`src/main\.rs:\d+:\d+: ` → `src/main.rs`) and the entry after it.
-fn split_anchor(anchored: &str) -> Option<(String, &str)> {
-    let (path, body) = anchored.split_once(r":\d+:\d+: ")?;
-    let path = unescape(path);
-    let ok = path.starts_with("src/")
-        && path.ends_with(".rs")
-        && path
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'));
-    ok.then_some((path, body))
-}
-
-/// A `replace <fn> [-> <ret>] with <val>` entry as `(name, ret, owner, tail)`.
-fn parse_stub(pat: &str) -> Option<(String, Option<String>, Option<String>, &str)> {
-    let rest = pat.strip_prefix("replace ")?;
-    let (path, tail) = split_path(rest);
-    let name: String = path.rsplit("::").next().unwrap_or(path).to_string();
-    let owner = self_type(path);
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
-    let ret = if let Some(after) = tail.strip_prefix(" -> ") {
-        let ret = unescape(after.split(" with ").next().unwrap_or(after).trim());
-        if ret.is_empty() { None } else { Some(ret) }
-    } else if tail.starts_with(" with ") || tail == " with" || tail.starts_with(" ->") {
-        None
-    } else {
-        return None;
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{CLAIM_READER} failed: {}",
+        out.status
+    );
+    let mut read = Exclusions {
+        claims: Vec::new(),
+        ungraded: Vec::new(),
+        malformed: Vec::new(),
     };
-    Some((name, ret, owner, tail))
-}
-
-/// Regex text with its backslash escapes dropped (`Result<\(\)>` → `Result<()>`).
-fn unescape(re: &str) -> String {
-    let mut s = String::new();
-    let mut chars = re.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(n) = chars.next() {
-                s.push(n);
+    for line in String::from_utf8(out.stdout).unwrap().lines() {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let some = |c: &str| (!c.is_empty()).then(|| c.to_string());
+        match cells.as_slice() {
+            ["claim", file, name, ret, owner] => {
+                read.claims
+                    .push((some(file), name.to_string(), some(ret), some(owner)))
             }
-        } else {
-            s.push(c);
+            ["ungraded", pat] => read.ungraded.push(pat.to_string()),
+            ["malformed", why] => read.malformed.push(why.to_string()),
+            _ => panic!("{CLAIM_READER} printed an unknown row: {line:?}"),
         }
     }
-    s
+    read.claims.sort();
+    read.claims.dedup();
+    read
 }
 
-/// The item path of a stub entry (`f`, `Type::f`, `<impl Tr for T>::f`) and what follows it.
-fn split_path(rest: &str) -> (&str, &str) {
-    let mut depth = 0i32;
-    for (i, c) in rest.char_indices() {
-        match c {
-            '<' => depth += 1,
-            '>' => depth -= 1,
-            ' ' if depth == 0 => return (&rest[..i], &rest[i..]),
-            _ => {}
-        }
+/// Anchored whole-function exclusions (`^src/…: replace f -> T with …$`) the gate cannot grade.
+// 0 -> 60 (2026-12-13): first count; the gate grades only anchored `with \(\)$` stubs, so these bodies go unread; closes when each is reshaped to a gradable claim.
+const ANCHORED_UNGRADED_CEILING: usize = 60; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
+
+/// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
+fn anchored_ungraded_problem(found: &[String]) -> Option<String> {
+    let n = found.len();
+    if n > ANCHORED_UNGRADED_CEILING {
+        Some(format!(
+            "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: \
+             unanchor the entry or write it as `^<path>:\\d+:\\d+: replace <fn> with \\(\\)$`:\n{}",
+            found.join("\n")
+        ))
+    } else if n < ANCHORED_UNGRADED_CEILING {
+        Some(format!(
+            "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: lower the pin to {n}"
+        ))
+    } else {
+        None
     }
-    (rest, "")
 }
 
-/// The type a qualified path names (`<impl Tr for T<'_>>::f` → `T`, `T<'_>::f` → `T`), or None.
-fn self_type(path: &str) -> Option<String> {
-    let (head, _) = path.rsplit_once("::")?;
-    let head = head
-        .strip_prefix('<')
-        .and_then(|h| h.strip_suffix('>'))
-        .unwrap_or(head);
-    let ty = head.rsplit(" for ").next().unwrap_or(head);
-    let ty: String = ty
-        .trim_start_matches("impl ")
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    (!ty.is_empty()).then_some(ty)
+/// One entry through the shared reader: `Ok(Some)` a claim, `Ok(None)` not a gradable claim, `Err` malformed.
+fn parse_exclusion(pat: &str) -> Result<Option<Claim>, String> {
+    let read = read_exclusions(Some(pat));
+    match (read.claims.as_slice(), read.malformed.as_slice()) {
+        ([claim], []) => Ok(Some(claim.clone())),
+        ([], [why]) => Err(why.clone()),
+        _ => Ok(None),
+    }
 }
 
 /// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }`
@@ -1108,4 +1091,32 @@ fn anchored_and_unanchored_unit_stubs_parse_alike_and_malformed_ones_fail() {
             "`{malformed}` was not refused"
         );
     }
+}
+
+/// The blind set of anchored non-unit exclusions holds its pin: it may shrink, never grow.
+#[test]
+fn anchored_exclusions_the_gate_cannot_grade_never_grow() {
+    let read = read_exclusions(None);
+    super::nonvacuity::require_enumerated(
+        read.claims.len(),
+        50,
+        "whole-function claims in .cargo/mutants.toml",
+        "the shared reader or `exclude_re` moved",
+    );
+    assert_eq!(anchored_ungraded_problem(&read.ungraded), None);
+}
+
+/// An anchored non-unit stub is counted as ungraded, and the pin fails one entry above it and asks to lower one below.
+#[test]
+fn an_anchored_non_unit_stub_is_ungraded_and_the_pin_holds_both_ways() {
+    let read = read_exclusions(Some(
+        r"^src/a\.rs:\d+:\d+: replace f -> Result<\(\)> with Ok\(\(\)\)$",
+    ));
+    assert_eq!((read.claims.len(), read.ungraded.len()), (0, 1));
+    let at = vec![String::new(); ANCHORED_UNGRADED_CEILING];
+    assert_eq!(anchored_ungraded_problem(&at), None);
+    let above = vec![String::new(); ANCHORED_UNGRADED_CEILING + 1];
+    assert!(anchored_ungraded_problem(&above).is_some_and(|p| p.contains("unanchor")));
+    let below = vec![String::new(); ANCHORED_UNGRADED_CEILING - 1];
+    assert!(anchored_ungraded_problem(&below).is_some_and(|p| p.contains("lower the pin")));
 }
