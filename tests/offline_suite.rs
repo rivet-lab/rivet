@@ -13,6 +13,8 @@
 mod attestation_matrix_guard;
 #[path = "offline/audit_validate_warning_label.rs"]
 mod audit_validate_warning_label;
+#[path = "offline/bench_matrix_guard.rs"]
+mod bench_matrix_guard;
 #[path = "offline/cargo_manifest_chef.rs"]
 mod cargo_manifest_chef;
 #[path = "offline/cdc_axis_matrix_guard.rs"]
