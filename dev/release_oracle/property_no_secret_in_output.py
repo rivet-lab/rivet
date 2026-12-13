@@ -41,6 +41,8 @@ try:
 except ImportError:  # pragma: no cover
     import property_no_secret_in_output_known  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
 
@@ -1403,7 +1405,7 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard if hard != resource.RLIM_INFINITY else 8192, hard))
     binary = (binary or rivet_bin()).resolve()
     cmds = command_tree(binary)
-    engines, modes = schema_enum("SourceType"), schema_enum("ExportMode")
+    engines, modes = list(source_keys()), schema_enum("ExportMode")
     dests, loads = schema_enum("DestinationType"), schema_enum("LoadTargetKind")
     live = {e: t for e in SCHEME if live_tier and (t := stand_target(e)) is not None}
     state_cm: contextlib.AbstractContextManager = contextlib.nullcontext()

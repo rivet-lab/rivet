@@ -316,10 +316,10 @@ def copied_lines(files: dict[str, str], table: dict[str, str]) -> tuple[int, int
     return total, crash, detail
 
 
-def macro_bodies(text: str) -> dict[str, list[Tok]]:
-    """The token body of each `macro_rules!` in a Rust file, by name."""
+def macro_bodies(text: str) -> list[tuple[str, list[Tok]]]:
+    """The name and token body of each `macro_rules!` definition in a Rust file, in order."""
     toks = lex(text, "rust")
-    out: dict[str, list[Tok]] = {}
+    out: list[tuple[str, list[Tok]]] = []
     for i in range(len(toks) - 3):
         if toks[i].text != "macro_rules" or toks[i + 1].text != "!" or toks[i + 2].kind != "word" or toks[i + 3].kind != "open":
             continue
@@ -327,7 +327,7 @@ def macro_bodies(text: str) -> dict[str, list[Tok]]:
         for j in range(i + 3, len(toks)):
             depth += (toks[j].kind == "open") - (toks[j].kind == "close")
             if depth == 0:
-                out[toks[i + 2].text] = toks[i + 3 : j + 1]
+                out.append((toks[i + 2].text, toks[i + 3 : j + 1]))
                 break
     return out
 
@@ -350,26 +350,27 @@ def emits_test_attr(body: list[Tok]) -> bool:
 
 
 def cell_macros(files: dict[str, str]) -> list[str]:
-    """`name: path` of each cell generator in Rust `files`: named `*cells`, `*cell` or `*axis`, or emitting a test, itself or through the macros it calls, once per value of a `$(..)` repetition or per call at two or more sites."""
-    bodies: dict[str, tuple[str, list[Tok]]] = {}
+    """`name: path` of each cell generator definition in Rust `files`: named `*cells`, `*cell` or `*axis`, or emitting a test, itself or through the macros it calls, once per value of a `$(..)` repetition or per call at two or more sites."""
+    defs: list[tuple[str, str, list[Tok]]] = []
     calls: collections.Counter = collections.Counter()
     for path, text in sorted(files.items()):
-        found = macro_bodies(text)
-        bodies.update({name: (path, body) for name, body in found.items()})
+        defs += [(path, name, body) for name, body in macro_bodies(text)]
         calls += calls_in(lex(text, "rust"))
-    emits = {name for name, (_, body) in bodies.items() if emits_test_attr(body)}
+    emits = {name for _, name, body in defs if emits_test_attr(body)}
     grew = True
     while grew:
         grew = False
-        for name, (_, body) in bodies.items():
+        for _, name, body in defs:
             if name not in emits and any(c in emits for c in calls_in(body)):
                 emits.add(name)
                 grew = True
+    inner = collections.Counter()
+    for _, name, body in defs:
+        inner[name] += calls_in(body)[name]
     out = []
-    for name, (path, body) in sorted(bodies.items(), key=lambda kv: (kv[1][0], kv[0])):
+    for path, name, body in sorted(defs, key=lambda d: (d[0], d[1])):
         repeats = any(body[i].text == "$" and body[i + 1].text == "(" for i in range(len(body) - 1))
-        outside = calls[name] - calls_in(body)[name]
-        if CELL_MACRO.match(f"macro_rules! {name}") or name in emits and (repeats or outside >= 2):
+        if CELL_MACRO.match(f"macro_rules! {name}") or name in emits and (repeats or calls[name] - inner[name] >= 2):
             out.append(f"{name}: {path}")
     return out
 
@@ -463,6 +464,10 @@ def self_test() -> None:
     macro_files = {"tests/live/p.rs": per_engine, "tests/live/l.rs": via_leaf, "tests/live/t.rs": twice, "tests/live/o.rs": once, "tests/live/n.rs": no_test}
     found = cell_macros(macro_files)
     assert found == ["fan: tests/live/l.rs", "state_cells: tests/live/n.rs", "per_engine: tests/live/p.rs", "one: tests/live/t.rs"], found
+    copy = {"tests/common/cells.rs": "macro_rules! cells {\n    () => {};\n}\n", "tests/live/zz.rs": "macro_rules! cells {\n    () => {};\n}\n"}
+    assert cell_macros(copy) == ["cells: tests/common/cells.rs", "cells: tests/live/zz.rs"], cell_macros(copy)
+    twin = "mod a {\n" + per_engine + "}\nmod b {\n" + per_engine + "}\n"
+    assert cell_macros({"tests/live/w.rs": twin}) == ["per_engine: tests/live/w.rs"] * 2, cell_macros({"tests/live/w.rs": twin})
 
     scoped = {
         "tests/live/m.rs": per_engine,
@@ -491,13 +496,15 @@ def self_test() -> None:
         (root / "src/engine.rs").write_text('impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n            SourceType::My => "mysql",\n        }\n    }\n}\n')
         assert source_keys(root) == ("postgres", "mysql"), source_keys(root)
         assert engines(root) == {"postgres": "postgres", "mysql": "mysql", "postgresql": "postgres", "pg": "postgres"}, engines(root)
-        (root / "src/engine.rs").write_text("pub enum SourceType { Pg }\n")
-        try:
-            source_keys(root)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("an engine table with no key_name is accepted")
+        unclosed = 'impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n}\nfn other() -> &\'static str { match x { SourceType::My => "mysql" } }\n'
+        for bad in ("pub enum SourceType { Pg }\n", unclosed):
+            (root / "src/engine.rs").write_text(bad)
+            try:
+                source_keys(root)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"an engine table with no closed key_name is accepted: {bad!r}")
     print("harness_census self-test: ok")
 
 

@@ -16,7 +16,10 @@ def source_keys(root: Path = ROOT) -> tuple[str, ...]:
     start = text.find("fn key_name")
     if start < 0:
         raise ValueError(f"{ENGINE_TABLE} has no `fn key_name`")
-    names = tuple(key for _, key in KEY_ARM.findall(text[start : text.find("\n    }\n", start)]))
+    end = text.find("\n    }\n", start)
+    if end < 0:
+        raise ValueError(f"{ENGINE_TABLE} has no end to `fn key_name`")
+    names = tuple(key for _, key in KEY_ARM.findall(text[start:end]))
     if not names:
         raise ValueError(f"{ENGINE_TABLE} has no `SourceType::X => \"name\"` arm in key_name")
     return names
