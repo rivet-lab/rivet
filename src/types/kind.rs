@@ -3,6 +3,7 @@
 use super::{RivetType, TimeUnit};
 
 crate::engine::enum_with_all! {
+    test_only
     /// A type that means the same on every engine that carries it; a type with engine-only meaning stays in that engine's own table.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum CommonKind {

@@ -7,7 +7,7 @@ use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
 use rivet::types::{RivetType, TextForm, TimeUnit, derive_fidelity, rivet_type_to_arrow};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::source_engine_variants;
+use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
@@ -51,10 +51,7 @@ fn every_text_form_has_exactly_one_ledger_entry_with_a_recovery_per_target() {
         "{LEDGER} forms: out of sync with TextForm — missing {missing:?}, no such form {unknown:?}"
     );
 
-    let targets: BTreeSet<String> = ExportTarget::ALL
-        .iter()
-        .map(|v| format!("{v:?}").to_ascii_lowercase())
-        .collect();
+    let targets = export_target_labels();
     let source =
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DELIVERY_RS))
             .expect("read delivery.rs");

@@ -14,10 +14,9 @@
 //! 4. The number of `gap:` cells MUST NOT exceed the ratchet baseline — you
 //!    cannot ADD a gap. Filling a gap (gap → test) lets you lower the baseline;
 //!    the ratchet only ever tightens.
-//! 5. GENERATIVE column-completeness: a matrix keyed on source engines must
-//!    declare EVERY `SourceType`, one keyed on warehouse targets must declare
-//!    EVERY `ExportTarget` — the required set is derived from the enums THEMSELVES
-//!    (parsed from product source), so a new engine/target, or a silently-dropped
+//! 5. GENERATIVE column-completeness: a matrix names the enum it is keyed on in
+//!    `axis:` and must declare EVERY variant of it — the required set is the enum's
+//!    own `ALL`, spelled by its own label, so a new engine/target, or a silently-dropped
 //!    column, forces a `test`/`gap`/`na` cell instead of an invisible hole. Guards
 //!    1-4 are DESCRIPTIVE (they only check what an author wrote down); this one is
 //!    GENERATIVE (product code enumerates what MUST be there) — the coverage-audit
@@ -429,12 +428,9 @@ struct Matrix {
     /// per-matrix so a ledger can be keyed on engines (postgres/mysql/…) or on
     /// warehouse targets (duckdb/bigquery/…) with the same guard.
     engines: Vec<String>,
-    /// Keyed on the warehouses `rivet load` writes (`LoadTargetKind`), not on every
-    /// `ExportTarget` the type resolver knows: the completeness check then demands
-    /// exactly the load targets, so a ledger about loading carries no `na` column
-    /// for a warehouse nothing can load into.
+    /// The enum whose `ALL` the columns equal; absent for a ledger listed in `NOT_ENUM_KEYED`.
     #[serde(default)]
-    load_targets: bool,
+    axis: Option<String>,
     scenarios: Vec<Scenario>,
 }
 
@@ -943,53 +939,66 @@ pub(crate) fn source_engine_variants() -> HashSet<String> {
         .collect()
 }
 
-/// The column labels an axis enum's `ALL` gives, lowercased as the ledgers spell them.
-fn labels<T: std::fmt::Debug>(all: &[T]) -> BTreeSet<String> {
-    all.iter()
-        .map(|v| format!("{v:?}").to_ascii_lowercase())
+/// The `ExportTarget` labels: for sibling matrix guards keyed on warehouse targets.
+pub(crate) fn export_target_labels() -> BTreeSet<String> {
+    ExportTarget::ALL
+        .iter()
+        .map(|t| t.label().to_string())
         .collect()
 }
 
-const LOAD_TARGET_AXIS: &str = "LoadTargetKind";
-
-/// Every column axis a ledger can be keyed on, each read from the `ALL` of the enum that declares it.
+/// Every column axis a ledger can name in `axis:`, each read from the `ALL` of the enum that declares it, spelled by that enum's own label.
 fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
     vec![
-        ("SourceType", labels(&SourceType::ALL)),
-        ("ExportTarget", labels(&ExportTarget::ALL)),
-        ("DestinationType", labels(&DestinationType::ALL)),
-        (LOAD_TARGET_AXIS, labels(&LoadTargetKind::ALL)),
-        ("LoadMode", labels(&LoadMode::ALL)),
+        ("SourceType", source_engine_variants().into_iter().collect()),
+        ("ExportTarget", export_target_labels()),
+        (
+            "DestinationType",
+            DestinationType::ALL
+                .iter()
+                .map(|d| d.label().to_string())
+                .collect(),
+        ),
+        (
+            "LoadTargetKind",
+            LoadTargetKind::ALL
+                .iter()
+                .map(|k| format!("{k:?}").to_ascii_lowercase())
+                .collect(),
+        ),
+        (
+            "LoadMode",
+            LoadMode::ALL
+                .iter()
+                .map(|m| m.ledger_str().to_string())
+                .collect(),
+        ),
     ]
 }
 
-/// The axis a ledger is keyed on: `LoadTargetKind` when it says `load_targets`, else the axis most of its columns belong to; `None` for a ledger whose columns name no axis.
-fn axis_of<'a>(
-    axes: &'a [(&'static str, BTreeSet<String>)],
-    matrix: &Matrix,
-) -> Option<&'a (&'static str, BTreeSet<String>)> {
-    if matrix.load_targets {
-        return axes.iter().find(|(name, _)| *name == LOAD_TARGET_AXIS);
-    }
-    let overlap =
-        |cols: &BTreeSet<String>| matrix.engines.iter().filter(|e| cols.contains(*e)).count();
-    let best = axes
-        .iter()
-        .filter(|(name, _)| *name != LOAD_TARGET_AXIS)
-        .map(|axis| overlap(&axis.1))
-        .max()
-        .filter(|n| *n > 0)?;
-    let mut tied = axes
-        .iter()
-        .filter(|(name, cols)| *name != LOAD_TARGET_AXIS && overlap(cols) == best);
-    let first = tied.next();
-    assert!(
-        tied.next().is_none(),
-        "a ledger with columns {:?} belongs to two axes equally",
-        matrix.engines
-    );
-    first
-}
+/// The ledgers in `MATRICES` whose columns are not an enum's `ALL`, each with why.
+const NOT_ENUM_KEYED: &[(&str, &str)] = &[
+    (
+        RUNNER_MATRIX,
+        "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
+    ),
+    (
+        DURABILITY_MATRIX,
+        "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
+    ),
+    (
+        "docs/cli-surface-matrix.yaml",
+        "columns are the state tables a command reads, not an enum",
+    ),
+    (
+        "docs/config-validation-matrix.yaml",
+        "columns are the two verdicts a config gets, not an enum",
+    ),
+    (
+        "docs/csv-fidelity-matrix.yaml",
+        "columns are the two CSV properties, not an enum",
+    ),
+];
 
 /// The columns missing from, and the columns not in, `want`, for a declared list (a repeated column is reported as extra).
 fn column_diff(declared: &[String], want: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
@@ -1007,23 +1016,42 @@ fn column_diff(declared: &[String], want: &BTreeSet<String>) -> (Vec<String>, Ve
     (missing, extra)
 }
 
-/// GENERATIVE column-completeness: a ledger keyed on an axis enum declares exactly that enum's `ALL`. The runner ledgers are graded by their own test.
+/// GENERATIVE column-completeness: a ledger declares the enum it is keyed on in `axis:` and its columns equal that enum's `ALL`; a ledger without `axis:` is listed in `NOT_ENUM_KEYED`.
 #[test]
 fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
     let axes = column_axes();
+    for (path, _) in NOT_ENUM_KEYED {
+        assert!(
+            MATRICES.iter().any(|(m, _)| m == path),
+            "{path} is listed in NOT_ENUM_KEYED but is not a ledger in MATRICES"
+        );
+    }
     for (path, _) in MATRICES {
-        if [RUNNER_MATRIX, DURABILITY_MATRIX].contains(path) {
-            continue;
-        }
         let matrix = load_matrix(path);
-        let Some((axis, want)) = axis_of(&axes, &matrix) else {
+        let unkeyed = NOT_ENUM_KEYED.iter().any(|(p, _)| p == path);
+        let Some(name) = matrix.axis.as_deref() else {
+            assert!(
+                unkeyed,
+                "{path} declares no `axis:` and is not listed in NOT_ENUM_KEYED: name the enum its \
+                 columns are, or list the ledger with the reason it is not enum-keyed"
+            );
             continue;
+        };
+        assert!(
+            !unkeyed,
+            "{path} is listed in NOT_ENUM_KEYED and also declares `axis: {name}`: drop one"
+        );
+        let Some((_, want)) = axes.iter().find(|(axis, _)| *axis == name) else {
+            let known: Vec<&str> = axes.iter().map(|(axis, _)| *axis).collect();
+            panic!(
+                "{path} declares `axis: {name}`, an enum this guard does not know; known: {known:?}"
+            );
         };
         let diff = column_diff(&matrix.engines, want);
         assert_eq!(
             diff,
             (Vec::<String>::new(), Vec::<String>::new()),
-            "{path} is keyed on {axis} and must declare exactly {axis}::ALL; the diff is (missing, \
+            "{path} is keyed on {name} and must declare exactly {name}::ALL; the diff is (missing, \
              not a variant or repeated). A new variant gets a column with a test/gap/na cell per \
              scenario"
         );
@@ -1089,7 +1117,7 @@ fn matrix_cycle_rows_cover_every_mode_and_target() {
     let want: BTreeSet<String> = ExportMode::ALL
         .iter()
         .flat_map(|m| {
-            labels(&ExportTarget::ALL)
+            export_target_labels()
                 .into_iter()
                 .map(move |t| format!("cycle_{}_{t}", m.as_str()))
         })
