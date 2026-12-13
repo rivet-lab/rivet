@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn manifest_inconsistency_classifies_to_3() {
         use crate::error::classify_exit;
-        let err: anyhow::Error = crate::manifest::ManifestInconsistency::DuplicatePartId(1).into();
+        let err: anyhow::Error = super::ManifestInconsistency::DuplicatePartId(1).into();
         assert_eq!(
             classify_exit(&err),
             3,

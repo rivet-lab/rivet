@@ -192,7 +192,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 - **`rivet-state` depends on `rivet-config`.** `state/mod.rs:116` and `state/checkpoint.rs`, `state/cursor.rs`, `state/run_status_store.rs` use `crate::config`, so the crate table is wrong to list `rivet-core` alone. The layer order is unchanged.
 - **`connect/postgres.rs` is engine code in the shared crate.** It uses the `postgres` driver directly (`connect/postgres.rs:3`), but the table puts `connect` into `rivet-source`. It belongs to `rivet-source-pg` (its `read_pinned` is the one `mcp.rs:10` calls).
-- **Step 1 cut list grew.** The step-1 cut PR (2026-12-13) cut `error -> quality`, `redact -> cli/pipeline` and `gcp_auth -> destination` as the table's step 1 row lists; `error -> load`, `error -> manifest` and `error <-> seeded` stay open (the last is inside `rivet-core`, see the table). Step 2 adds `enrich -> load` (`enrich.rs:599`, `:636`) and `url_text -> config` tests (`url_text.rs:241-353`).
+- **Step 1 cut list grew.** The step-1 cut PR (2026-12-13) cut `error -> quality`, `redact -> cli/pipeline` and `gcp_auth -> destination` as the table's step 1 row lists; it also cut `error -> load` and `error -> manifest` by moving their tests to `load` and `manifest` tests; only `error <-> seeded` stays open (inside `rivet-core`, see the table). Step 2 adds `enrich -> load` (`enrich.rs:599`, `:636`) and `url_text -> config` tests (`url_text.rs:241-353`).
 - **Cross-crate macro and test helpers need a seam.** `seeded!` needs `#[macro_export]`, and the `testkit` feature needs a dev-dependency line in each crate. Both are per-crate feature declarations under ADR Decision 5.
 
 ## Open items (owner 2026-12-13)
