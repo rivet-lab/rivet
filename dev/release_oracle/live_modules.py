@@ -107,17 +107,19 @@ def exclusive_tests(modules: set[str] | None = None) -> list[str]:
 #: A live test's `#[ignore = "<reason>"]` (or a bare `#[ignore]`, reason "") followed by its fn: (reason, fn name).
 IGNORED_TEST = re.compile(r'^\s*#\[ignore(?: = "([^"\n]*)")?\]\s*(?:(?:#\[|//)[^\n]*\n\s*)*(?:pub )?(?:async )?fn ([a-z0-9_]+)', re.M)
 IGNORE_ATTR = re.compile(r'^\s*#\[ignore(?: = "|\])', re.M)
-IGNORE_ANY = re.compile(r'^\s*(?:#\[ignore\b|state_cells!\()', re.M)
+IGNORE_ANY = re.compile(r'^\s*(?:#\[ignore\b|(?:state_)?cells!\s*[({])', re.M)
+#: The runner table of `cells! { body: .., engine: ..; rows }`: a module that holds it unfolds `<phase hook>::<runner>` cells.
+RUNNER_CELLS = re.compile(r'\bcells!\s*\{\s*body:')
 #: One phase of the product's `for_each_unit_phase!` table: its hook name.
 UNIT_PHASE_HOOK = re.compile(r'^\s*[A-Z]\w* => (\w+), parks: (?:true|false);', re.M)
 #: One engine entry of a generated cell set: `Kind => "<ignore reason>" [runner: Adapter, ..];`.
 GENERATED_RUNNERS = re.compile(r'^\s*(?:#\[cfg[^\n]*\n\s*)?[A-Z]\w* => "([^"\n]*)" \[((?:\w+: \w+(?:, )?)+)\];', re.M)
 UNIT_DRIVER = Path("src") / "pipeline" / "unit_driver.rs"
-#: A `state_cells!(fn <body>);` invocation: one cell per state backend, `<body>::<label>`.
-STATE_CELLS = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
+#: A `cells!(fn <body>);` invocation (or its `state_cells!` spelling): one cell per state backend, `<body>::<label>`.
+STATE_CELLS = re.compile(r"\b(?:state_)?cells!\(\s*fn\s+(\w+)")
 STATE_LABEL_FN = re.compile(r"fn label\(self\)[^{]*\{\s*match self \{(.*?)\n\s*\}", re.S)
 STATE_LABEL = re.compile(r'StateBackend::\w+ => "(\w+)"')
-CELL_IGNORE = re.compile(r'#\[ignore = "([^"\n]*)"\]\s*fn \$label')
+CELL_IGNORE = re.compile(r'@leaf \$label,\s*"([^"\n]*)"')
 STATE_DB, CELLS_RS = Path("tests") / "common" / "state_db.rs", Path("tests") / "common" / "cells.rs"
 BASE_REF = "origin/main"
 
@@ -128,21 +130,21 @@ def unit_phase_hooks(text: str) -> list[str]:
 
 
 def state_backends(root: Path = ROOT) -> list[tuple[str, str]]:
-    """(label, ignore reason) of each state backend a `state_cells!` body is graded over, read from `StateBackend::label` and the cell macro."""
+    """(label, ignore reason) of each state backend a `cells!(fn ..)` body is graded over, read from `StateBackend::label` and the cell macro."""
     reason = CELL_IGNORE.search((root / CELLS_RS).read_text())
-    assert reason, f"no `#[ignore = ..] fn $label` cell in {CELLS_RS}"
+    assert reason, f"no `@leaf $label` cell with an ignore reason in {CELLS_RS}"
     labels = STATE_LABEL_FN.search((root / STATE_DB).read_text())
     assert labels, f"no `fn label` match in {STATE_DB}"
     return [(label, reason.group(1)) for label in STATE_LABEL.findall(labels.group(1))]
 
 
 def scan_tests(sources: dict[str, str], hooks: list[str], backends: list[tuple[str, str]] = ()) -> list[tuple[str, str, str]]:
-    """(module, ignore reason, test name) of every ignored live test in `sources` (module -> text): each `#[ignore = ".."] fn`, the `<phase hook>::<runner>` cells a module unfolds from `for_each_unit_phase!` over `hooks`, and the `<body>::<label>` cells of each `state_cells!` body over `backends`."""
+    """(module, ignore reason, test name) of every ignored live test in `sources` (module -> text): each `#[ignore = ".."] fn`, the `<phase hook>::<runner>` cells a module unfolds from its `cells! { body: .. }` table over `hooks`, and the `<body>::<label>` cells of each `cells!(fn ..)` body over `backends`."""
     out = []
     for module, text in sources.items():
         out += [(module, reason, name) for reason, name in IGNORED_TEST.findall(text)]
         out += [(module, reason, f"{body}::{label}") for body in STATE_CELLS.findall(text) for label, reason in backends]
-        if "for_each_unit_phase!(" in text:
+        if RUNNER_CELLS.search(text):
             for reason, runners in GENERATED_RUNNERS.findall(text):
                 out += [(module, reason, f"{hook}::{runner.split(':')[0]}") for hook in hooks for runner in runners.split(", ")]
     return out
@@ -515,11 +517,11 @@ def _plan_pin_self_test(sources: dict[str, str], real: list[tuple[str, str, bool
     """A module of generated cells is planned, a module the planner reads nothing of is named, and no module the base plans tests for drops to none at the head."""
     hooks = unit_phase_hooks((ROOT / UNIT_DRIVER).read_text())
     assert hooks, "no phase hook read from the unit-phase table"
-    gen = 'for_each_unit_phase!(c, {\n    Postgres => "live: stand" [postgres: Postgres];\n    #[cfg(feature = "x")]\n    Mongo => "live: mongo" [mongo: K, mongo_single: S];\n});\n#[ignore = $why]\nfn $t() {}\n'
+    gen = 'cells! {\n    body: c, engine: E;\n    Postgres => "live: stand" [postgres: Postgres];\n    #[cfg(feature = "x")]\n    Mongo => "live: mongo" [mongo: K, mongo_single: S];\n}\n'
     cells = scan_tests({"g": gen}, ["a", "b"])
     assert sorted(n for _, _, n in cells) == sorted(f"{h}::{r}" for h in "ab" for r in ("postgres", "mongo", "mongo_single")), cells
-    cells = scan_tests({"s": "state_cells!(fn a);\nstate_cells!(fn b);\n"}, [], [("x", "why"), ("y", "why")])
-    assert sorted(n for _, _, n in cells) == ["a::x", "a::y", "b::x", "b::y"], "a state_cells! body is planned once per backend"
+    cells = scan_tests({"s": "state_cells!(fn a);\ncells!(fn b);\n"}, [], [("x", "why"), ("y", "why")])
+    assert sorted(n for _, _, n in cells) == ["a::x", "a::y", "b::x", "b::y"], "a cells!(fn ..) body is planned once per backend"
     assert [label for label, _ in state_backends()] and all(reason for _, reason in state_backends()), "no state backend read from StateBackend::label"
     assert unplanned_modules({"g": gen}, []) == ["g"] and unplanned_modules({"g": gen}, [("g", "a::postgres", False)]) == [], "a module with no planned test is not named"
     assert plan_count_drops({"m": 3, "n": 2}, {"m": 3}, {"m", "n"}) == ["n: 2 planned test(s) at base, 0 at head"], "a module dropping to none is not named"
