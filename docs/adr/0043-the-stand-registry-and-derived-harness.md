@@ -106,6 +106,8 @@ No step changes product code. A step is done when a measured number shrinks and 
 
 **Order.** H0 then H1 (after #1458), H2, H3, H4. After H3: H5, H6, H7 in parallel, and H10. H12 after H1, alongside H5, H6, H7 and H10 (owner 2026-12-11). H13 after H2, H5, H7 and H12 (owner 2026-12-11). H8 after #1468 and #1459. H9 after #1458, #1468 and #1459. H11 last. About 25-30 PRs **(estimate)**.
 
+Amended 2026-12-13 (owner): H9 moves to the current phase, ahead of the full gate.
+
 ### H0 as implemented
 
 - `tests/offline/stand_census_ratchet.rs` counts, outside `tests/offline`, the six numbers of the baseline table and fails when any differs from its pin. Each pin carries a `ratchet-pin:` marker, so `pr_ready.py pins` reports a raise.
