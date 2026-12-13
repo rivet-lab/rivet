@@ -49,6 +49,7 @@ TYPE_SKIPPED = frozenset({"mut", "const", "dyn"})
 TYPE_KINDS = frozenset({"struct", "enum", "union", "trait", "type"})
 VALUE_KINDS = frozenset({"const", "static"})
 MEMBER_KINDS = frozenset({"const", "static", "type", "variant"})
+DECLARING = {"enum_with_all": "ALL", "enum_with_variant_names": "VARIANT_NAMES"}
 KINDS = {
     ".rs": {"const": VALUE_KINDS, "type": TYPE_KINDS, "fn": frozenset({"fn"}), "plain": frozenset({"mod"})},
     ".py": {"const": frozenset({"assign"}), "type": frozenset({"class"}), "fn": frozenset({"def"}), "plain": frozenset({"assign"})},
@@ -390,7 +391,16 @@ class Scan:
             site = (tuple(self.inline), gate)
             self.invoked.setdefault(self.t[i].text, set()).add(site)
             self.passed.append((self.t[i].text, {x.text for x in self.t[i + 3 : stop - 1] if x.kind == "id"}, site))
+        if self.t[i].text in DECLARING:
+            self.declared(i, stop, gate)
         return stop + self.is_p(stop, ";")
+
+    def declared(self, i: int, stop: int, gate: bool | None) -> None:
+        """Read the enum an `enum_with_all!` or `enum_with_variant_names!` invocation at `i` declares, and the associated const the macro gives it."""
+        first = len(self.defs)
+        self.items(i + 3, stop - 1, None, gate)
+        for made in [d for d in self.defs[first:] if d.kind == "enum" and "::" not in d.name]:
+            self.record(made.name, DECLARING[self.t[i].text], "const", made.gate)
 
     def qualified(self, j: int, end: int) -> int:
         """The index of the keyword that follows the visibility and qualifiers from `j`."""
@@ -993,6 +1003,11 @@ def self_test_rust() -> None:
     for expect in (("SourceType", "enum", ()), ("SourceType::Alpha", "variant", ()), ("SourceType::ALL", "const", ()), ("NOTE", "const", ()), ("helper", "fn", ()),
                    ("codes", "mod", ()), ("BAD", "const", ("codes",)), ("Seam", "trait", ()), ("Seam::needed", "fn", ()), ("used", "macro", ()), ("Other", "struct", ())):
         assert expect in kinds, f"{expect} is a definition of that kind in that module"
+    declaring = "enum_with_all! {\n#[derive(Debug)]\npub enum E { A, B }\n}\ncrate::engine::enum_with_variant_names! { enum D { X, Y { n: u8 } } }\n"
+    assert names_of(declaring) == {"E", "E::A", "E::B", "E::ALL", "D", "D::X", "D::Y", "D::VARIANT_NAMES"}, "an enum declared through a declaring macro is an enum with its const"
+    assert names_of("enum_with_all! { test_only enum K { A } }") == {"K", "K::A", "K::ALL"}, "a test_only declaration is the same enum"
+    assert names_of("other! { enum Q { A } }") == set(), "an enum inside any other macro invocation is not read"
+    assert names_of("#[cfg(test)]\nenum_with_all! { enum T { Z } }\nmod m { enum_with_all! { enum U { A } } }") == {"m", "U", "U::A", "U::ALL"}, "a declaring invocation follows the gate and the module around it"
     lone = names_of("fn x() {}\nmacro_rules! m { () => { fn y() {} }; }\nfn z() { m!(); }\n")
     assert lone == {"x", "m", "z"}, f"a macro invoked only inside a fn body is not instantiated: {lone}"
     assert names_of("br\"\\\"; fn a() {} /* \" */ fn b() {}") == {"a", "b"}, "a raw byte string with a backslash closes at its quote"
