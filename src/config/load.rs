@@ -150,7 +150,8 @@ crate::engine::enum_with_all! {
 }
 
 impl LoadTargetKind {
-    fn name(self) -> &'static str {
+    /// The warehouse name as spelled in `load: target:`.
+    pub fn label(self) -> &'static str {
         match self {
             LoadTargetKind::Bigquery => "bigquery",
             LoadTargetKind::Snowflake => "snowflake",
@@ -164,7 +165,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
 
     /// The target's own fields must be present and the other warehouse's absent.
     fn try_from(r: RawLoadSection) -> Result<Self, String> {
-        let name = r.target.name();
+        let name = r.target.label();
         let fields: [(&str, bool, &[LoadTargetKind]); 11] = [
             ("project", r.project.is_some(), &[LoadTargetKind::Bigquery]),
             ("dataset", r.dataset.is_some(), &[LoadTargetKind::Bigquery]),
@@ -219,7 +220,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             return Err(format!(
                 "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)",
-                r.target.name()
+                r.target.label()
             ));
         }
         let foreign = fields
@@ -227,7 +228,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             .chain(optional.iter())
             .find(|(_, set, of)| *set && !of.contains(&r.target));
         if let Some((field, _, of)) = foreign {
-            let other = of.iter().map(|k| k.name()).collect::<Vec<_>>().join("`/`");
+            let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
             return Err(format!(
                 "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)"

@@ -963,7 +963,7 @@ fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
             "LoadTargetKind",
             LoadTargetKind::ALL
                 .iter()
-                .map(|k| format!("{k:?}").to_ascii_lowercase())
+                .map(|k| k.label().to_string())
                 .collect(),
         ),
         (
@@ -988,7 +988,7 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     ),
     (
         "docs/cli-surface-matrix.yaml",
-        "columns are the state tables a command reads, not an enum",
+        "columns are the state-inspect report commands, a subset of the Role::Report leaves in src/cli/roles.rs, not one enum (2026-12-13)",
     ),
     (
         "docs/config-validation-matrix.yaml",

@@ -38,20 +38,13 @@ crate::engine::enum_with_all! {
     /// set; chosen at runtime from `--target X`, one per run.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ExportTarget {
-        /// Reference consumer of Rivet Parquet — honors every native logical type
-        /// (JSON, UUID, decimal, list) on autoload.
+        /// Reference consumer of Rivet Parquet.
         DuckDb,
-        /// Cloud warehouse. Its Parquet autoloader is weaker than DuckDB's: see
-        /// the per-type `autoload_type` notes in [`bigquery`].
+        /// Cloud warehouse.
         BigQuery,
-        /// Cloud warehouse. Like BigQuery, its Parquet autoload degrades JSON,
-        /// UUID, naive timestamps and TIME — see [`snowflake`]. Verified live.
+        /// Cloud warehouse.
         Snowflake,
-        /// Columnar warehouse with the most faithful Parquet autoload of the
-        /// warehouse targets: native `UInt64`, `Decimal`, `DateTime64` (naive *and*
-        /// tz), and `Array`, so most types autoload exactly. Diverges only on `UUID`
-        /// (lands as `FixedString(16)`), `JSON` (lands as `String`) and `TIME` (no
-        /// native type) — see [`clickhouse`]. Verified live against `clickhouse_load`.
+        /// Columnar warehouse with the most faithful Parquet autoload of the warehouse targets.
         ClickHouse,
     }
 }
