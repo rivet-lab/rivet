@@ -35,3 +35,21 @@ exports:
       slot: rivet_state_identity
       until_current: true
     destination: {type: local, path: ./out/e_cdc}
+  - name: e_keyset
+    table: orders
+    mode: chunked
+    chunk_by_key: id
+    chunk_size: 10
+    parallel: 1
+    chunk_checkpoint: true
+    format: parquet
+    destination: {type: local, path: ./out/e_keyset}
+  - name: e_snap
+    table: orders
+    mode: cdc
+    format: parquet
+    cdc:
+      slot: rivet_state_identity_snap
+      initial: snapshot
+      until_current: true
+    destination: {type: local, path: ./out/e_snap}

@@ -60,16 +60,25 @@ fn loaded() -> (tempfile::TempDir, PathBuf) {
     (dir, config)
 }
 
-/// Every distinct value of `column` in `table` of the state beside `config`.
-fn cells(config: &Path, table: &str, column: &str) -> Vec<String> {
+/// Every distinct non-null value of `column` in `table` of the state beside `config`, only in the rows of `export` when one is named.
+fn cells(config: &Path, table: &str, column: &str, export: Option<&str>) -> Vec<String> {
     let db = rusqlite::Connection::open(config.with_file_name(".rivet_state.db")).unwrap();
-    let mut stmt = db
-        .prepare(&format!("SELECT DISTINCT {column} FROM {table} ORDER BY 1"))
-        .unwrap();
-    stmt.query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
+    let filter = if export.is_some() {
+        "AND export_name = ?1"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL {filter} ORDER BY 1"
+    );
+    let mut stmt = db.prepare(&sql).unwrap();
+    let params: Vec<&str> = export.into_iter().collect();
+    stmt.query_map(rusqlite::params_from_iter(params), |r| {
+        r.get::<_, String>(0)
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
 }
 
 #[test]
@@ -104,36 +113,50 @@ fn the_binary_reads_the_rows_a_real_cycle_wrote_as_main_read_them() {
 fn the_keys_the_config_derives_are_the_keys_a_real_cycle_wrote() {
     let (_dir, config) = loaded();
     let cfg = rivet::config::Config::load(&config.display().to_string()).unwrap();
-    let source = vec![cfg.source.state_key()];
-    for (table, column) in [
-        ("run_status", "source"),
-        ("export_state", "prefix"),
-        ("export_load_spec", "source"),
-        ("chunk_run", "source"),
-    ] {
-        assert_eq!(
-            cells(&config, table, column),
-            source,
-            "{table}.{column} holds the source key a real cycle on main wrote; this build derives another from cycle.yaml"
-        );
-    }
-    let db = rusqlite::Connection::open(config.with_file_name(".rivet_state.db")).unwrap();
+    let keys = std::fs::read_to_string(fixture("keys.txt")).unwrap();
     let mut checked = 0;
-    for export in cfg.exports.iter().filter(|e| e.partition_by.is_none()) {
-        let prefixes: Vec<String> = db
-            .prepare("SELECT DISTINCT prefix FROM run_status WHERE export_name = ?1")
-            .unwrap()
-            .query_map([&export.name], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+    for line in keys.lines() {
+        let [kind, at, export] = line.split_whitespace().collect::<Vec<_>>()[..] else {
+            panic!("keys.txt: `{line}` is not `kind table.column export`")
+        };
+        let (table, column) = at.split_once('.').unwrap();
+        let declared = cfg.exports.iter().find(|e| e.name == export);
+        let want = match (kind, declared) {
+            ("source", _) => cfg.source.state_key(),
+            ("uri", Some(e)) => e.destination.uri(),
+            ("store", Some(e)) => e.destination.state_key(),
+            ("uri" | "store", None) => continue,
+            _ => panic!("keys.txt: `{line}` names no kind this test derives"),
+        };
         assert_eq!(
-            prefixes,
-            vec![export.destination.uri()],
-            "run_status.prefix of {} holds the destination a real cycle on main wrote; this build derives another from cycle.yaml",
-            export.name
+            cells(&config, table, column, (export != "*").then_some(export)),
+            vec![want],
+            "{at} of {export} holds the {kind} key a real cycle on main wrote; this build derives another from cycle.yaml"
         );
         checked += 1;
     }
-    assert_eq!(checked, 4, "cycle.yaml has four unpartitioned exports");
+    assert!(
+        checked >= 10,
+        "keys.txt names {checked} key cells this test derives; {REBLESS}"
+    );
+}
+
+#[test]
+fn a_run_reads_the_cursor_a_real_cycle_stored_under_the_key_the_config_derives() {
+    let (_dir, config) = loaded();
+    let cfg = rivet::config::Config::load(&config.display().to_string()).unwrap();
+    let store = rivet::state::StateStore::open(&config.display().to_string()).unwrap();
+    for export in ["e_inc", "e_keyset"] {
+        let stored = cells(&config, "export_state", "last_cursor_value", Some(export));
+        assert_eq!(stored.len(), 1, "the cycle stored one cursor for {export}");
+        let read = store
+            .get(export, &cfg.source.state_key())
+            .unwrap()
+            .last_cursor_value;
+        assert_eq!(
+            read.as_deref(),
+            Some(stored[0].as_str()),
+            "a run of {export} would not resume from the cursor a real cycle on main stored"
+        );
+    }
 }
