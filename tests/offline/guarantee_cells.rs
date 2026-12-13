@@ -7,7 +7,6 @@ use rivet::pipeline::BatchRunner;
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::enum_variants_in;
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const BODIES: &str = "tests/scenarios/src/lib.rs";
@@ -50,12 +49,36 @@ fn row_of(phase: UnitPhase) -> String {
     format!("{ROW_PREFIX}{}", phase.hook())
 }
 
+/// The variant idents of `enum {enum_name} {` in `text`, or `None` when it is not declared there.
+fn enum_variants_in(text: &str, enum_name: &str) -> Option<BTreeSet<String>> {
+    let needle = format!("enum {enum_name} {{");
+    let body = &text[text.find(&needle)? + needle.len()..];
+    let mut out = BTreeSet::new();
+    let mut depth = 1usize;
+    for line in body.lines() {
+        let t = line.trim_start();
+        let opens = t.matches('{').count();
+        let closes = t.matches('}').count();
+        if depth == 1 && !t.starts_with("//") && !t.starts_with('#') {
+            let ident: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                out.insert(ident);
+            }
+        }
+        depth = depth + opens - closes.min(depth);
+        if depth == 0 {
+            break;
+        }
+    }
+    Some(out)
+}
+
 /// The ids the enum declares.
 pub fn declared(text: &str) -> BTreeSet<String> {
-    enum_variants_in(text, ENUM)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+    enum_variants_in(text, ENUM).unwrap_or_default()
 }
 
 /// The ids each phase's body declares, keyed by the ledger row that pins them.

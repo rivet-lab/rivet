@@ -81,6 +81,15 @@ impl Decisions {
     fn exceeds(self, cap: Decisions) -> bool {
         self.and > cap.and || self.or > cap.or || self.not > cap.not || self.cmp > cap.cmp
     }
+    /// Element-wise sum: the twin `cfg` items of one name add up, an empty twin adds nothing.
+    fn add(self, other: Decisions) -> Decisions {
+        Decisions {
+            and: self.and + other.and,
+            or: self.or + other.or,
+            not: self.not + other.not,
+            cmp: self.cmp + other.cmp,
+        }
+    }
     fn under(self, cap: Decisions) -> bool {
         self.and < cap.and || self.or < cap.or || self.not < cap.not || self.cmp < cap.cmp
     }
@@ -294,21 +303,28 @@ fn self_type(path: &str) -> Option<String> {
     (!ty.is_empty()).then_some(ty)
 }
 
-/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }`
-/// (cargo-mutants names a trait's default method `Trait::f`).
+/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }` and `mod ty { }`.
 fn impl_ranges(code: &str, ty: &str) -> Vec<(usize, usize)> {
     let b: Vec<char> = code.chars().collect();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 5 < b.len() {
         let word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '_');
-        if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
-            let named: String = b[i + 6..]
+        let kw_len = if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
+            6
+        } else if word && b[i..].starts_with(&['m', 'o', 'd', ' ']) {
+            4
+        } else {
+            0
+        };
+        if kw_len > 0 {
+            let named: String = b[i + kw_len..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
                 .collect();
             if named == ty
-                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{')
+                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{' || b[k] == ';')
+                && b[open] == '{'
                 && let Some(end) = match_brace(&b, open)
             {
                 out.push((open, end));
@@ -750,7 +766,9 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
                     continue;
                 }
                 hits += 1;
-                sites.insert(format!("{rel}::{name}"), decisions(&body));
+                let found = decisions(&body);
+                let at_site = sites.entry(format!("{rel}::{name}")).or_default();
+                *at_site = at_site.add(found);
             }
         }
         // NON-VACUITY, per name: an exclusion whose function was renamed,

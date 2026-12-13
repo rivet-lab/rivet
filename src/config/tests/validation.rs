@@ -524,7 +524,7 @@ exports:
 
 #[test]
 fn url_env_missing_var_lists_export_command_and_alternative() {
-    crate::test_env::remove("RIVET_DOCTEST_DATABASE_URL_X");
+    crate::host_env::remove("RIVET_DOCTEST_DATABASE_URL_X");
     let yaml = r#"
 source:
   type: postgres
@@ -556,7 +556,7 @@ exports:
 
 #[test]
 fn password_env_missing_var_includes_export_hint() {
-    crate::test_env::remove("RIVET_DOCTEST_PASSWORD_Y");
+    crate::host_env::remove("RIVET_DOCTEST_PASSWORD_Y");
     let yaml = r#"
 source:
   type: postgres

@@ -304,16 +304,14 @@ fn parked_and_signalled(
         ));
     }
     let sig = match how {
-        axes::Stop::Kill => libc::SIGKILL,
-        axes::Stop::Term => libc::SIGTERM,
+        axes::Stop::Kill => rustix::process::Signal::KILL,
+        axes::Stop::Term => rustix::process::Signal::TERM,
         axes::Stop::Fault | axes::Stop::HostCrash | axes::Stop::SourceEvent => {
             unreachable!("only a parked run takes a signal")
         }
     };
-    // SAFETY: the pid is a child this test spawned and has not reaped.
-    let rc = unsafe { libc::kill(i32::try_from(run.id()).unwrap(), sig) };
-    if rc != 0 {
-        return Err("the signal was not delivered".into());
+    if let Err(e) = crate::common::signal::signal_pid(run.id(), sig) {
+        return Err(format!("the signal was not delivered: {e}"));
     }
     run.wait().map(|_| note).map_err(|e| format!("reap: {e}"))
 }

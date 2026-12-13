@@ -2980,7 +2980,7 @@ mod tests {
     fn every_dialect_samples_by_seeks_to_the_same_boundaries() {
         let mut plan = crate::plan::test_support::test_plan();
         let text = || keys(["a'0", "a'5", "b\\1", "c", "d", "e'x", "f", "g", "h"]);
-        for st in SqlEngine::all() {
+        for st in SqlEngine::ALL {
             plan.source.source_type = st.source_type();
             for (keys, numeric, want) in [
                 (keys(1..=1000), true, keys([250, 500, 750])),

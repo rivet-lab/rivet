@@ -71,7 +71,6 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "src/load/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
     "src/notify.rs::degraded_triggers_degraded_event": "unchecked",
     "src/notify.rs::error_message_included_in_stub": "unchecked",
-    "src/notify.rs::missing_webhook_url_env_skips_silently": "unchecked",
     "src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
     "src/notify.rs::no_config_does_nothing": "unchecked",
     "src/notify.rs::no_slack_does_nothing": "unchecked",

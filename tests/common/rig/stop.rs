@@ -8,6 +8,8 @@
 
 use super::sabotage::Survived;
 use super::*;
+use crate::common::signal::signal_pid;
+use rustix::process::Signal;
 
 /// The signal that stops the run.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,33 +23,31 @@ pub enum Stop {
 }
 
 impl Stop {
-    /// The signal number.
-    fn signal(self) -> i32 {
+    /// The signal.
+    fn signal(self) -> Signal {
         match self {
-            Stop::Kill => libc::SIGKILL,
-            Stop::Term => libc::SIGTERM,
-            Stop::Int => libc::SIGINT,
+            Stop::Kill => Signal::KILL,
+            Stop::Term => Signal::TERM,
+            Stop::Int => Signal::INT,
         }
     }
 }
 
 /// A process held still by SIGSTOP; dropping this sends SIGCONT, on a panic too.
-pub struct Held(i32);
+pub struct Held(u32);
 
 impl Held {
     /// Stop the child `pid` this test started.
     pub fn stop(pid: u32) -> Self {
-        // SAFETY: the pid is a child this test spawned and has not reaped.
-        let rc = unsafe { libc::kill(i32::try_from(pid).unwrap(), libc::SIGSTOP) };
-        assert_eq!(rc, 0, "SIGSTOP was not delivered to {pid}");
-        Self(i32::try_from(pid).unwrap())
+        signal_pid(pid, Signal::STOP)
+            .unwrap_or_else(|e| panic!("SIGSTOP was not delivered to {pid}: {e}"));
+        Self(pid)
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: the pid is the child Held stopped and it is still alive.
-        unsafe { libc::kill(self.0, libc::SIGCONT) };
+        let _ = signal_pid(self.0, Signal::CONT);
     }
 }
 
@@ -89,8 +89,8 @@ pub struct StoppedRun {
 /// Why `left` is not what a stopped run may leave, else `None`.
 pub(crate) fn not_a_stop(left: &Left, how: Stop) -> Option<String> {
     let class = match (left.exit, left.signal) {
-        (None, Some(s)) if s == how.signal() => None,
-        (Some(c), None) if (1..=5).contains(&c) || c == 128 + how.signal() => None,
+        (None, Some(s)) if s == how.signal().as_raw() => None,
+        (Some(c), None) if (1..=5).contains(&c) || c == 128 + how.signal().as_raw() => None,
         (Some(0), _) => Some("exited 0: a stopped run reported success".to_string()),
         (exit, signal) => Some(format!(
             "ended outside the exit-class table (exit {exit:?}, signal {signal:?})"
@@ -175,9 +175,8 @@ impl Rig {
             "stop: the run ended before the signal"
         );
         let pid = run.id();
-        // SAFETY: the pid is a child this test spawned and has not reaped.
-        let rc = unsafe { libc::kill(i32::try_from(pid).unwrap(), how.signal()) };
-        assert_eq!(rc, 0, "stop: the signal was not delivered");
+        signal_pid(pid, how.signal())
+            .unwrap_or_else(|e| panic!("stop: the signal was not delivered: {e}"));
         assert!(
             seen.elapsed().as_millis() < u128::from(WINDOW_MS / 2),
             "stop: the signal went {:?} after the run was seen parked, past half its window",
@@ -233,19 +232,22 @@ mod tests {
     #[test]
     fn a_stop_is_the_signal_itself_or_an_exit_of_the_class_table_and_never_a_success() {
         assert_eq!(
-            not_a_stop(&left(None, Some(libc::SIGKILL)), Stop::Kill),
+            not_a_stop(&left(None, Some(Signal::KILL.as_raw())), Stop::Kill),
             None
         );
         assert_eq!(not_a_stop(&left(Some(1), None), Stop::Term), None);
         assert_eq!(
-            not_a_stop(&left(Some(128 + libc::SIGINT), None), Stop::Int),
+            not_a_stop(&left(Some(128 + Signal::INT.as_raw()), None), Stop::Int),
             None
         );
         assert_eq!(
             not_a_stop(&left(Some(0), None), Stop::Term).as_deref(),
             Some("exited 0: a stopped run reported success")
         );
-        for other in [left(Some(101), None), left(None, Some(libc::SIGSEGV))] {
+        for other in [
+            left(Some(101), None),
+            left(None, Some(Signal::SEGV.as_raw())),
+        ] {
             let why = not_a_stop(&other, Stop::Term).expect("outside the table");
             assert!(
                 why.starts_with("ended outside the exit-class table"),
@@ -254,7 +256,7 @@ mod tests {
         }
         let marked = Left {
             success: true,
-            ..left(None, Some(libc::SIGTERM))
+            ..left(None, Some(Signal::TERM.as_raw()))
         };
         assert_eq!(
             not_a_stop(&marked, Stop::Term).as_deref(),
@@ -264,8 +266,8 @@ mod tests {
 
     #[test]
     fn a_graceful_stop_is_worse_when_it_leaves_more_or_the_next_run_no_longer_delivers() {
-        let killed = stopped(left(None, Some(libc::SIGKILL)), Survived::Delivered);
-        let same = stopped(left(None, Some(libc::SIGTERM)), Survived::Delivered);
+        let killed = stopped(left(None, Some(Signal::KILL.as_raw())), Survived::Delivered);
+        let same = stopped(left(None, Some(Signal::TERM.as_raw())), Survived::Delivered);
         assert_eq!(graceful_is_worse(&same, &killed), None);
         let cleaner = Left {
             staged: 0,
@@ -276,7 +278,7 @@ mod tests {
             graceful_is_worse(&stopped(cleaner, Survived::Delivered), &killed),
             None
         );
-        let term = || left(None, Some(libc::SIGTERM));
+        let term = || left(None, Some(Signal::TERM.as_raw()));
         let more = [
             (
                 Left {
@@ -307,7 +309,7 @@ mod tests {
             );
         }
         let refused = stopped(
-            left(None, Some(libc::SIGTERM)),
+            left(None, Some(Signal::TERM.as_raw())),
             Survived::Refused("Error: [RIVET_X] no".to_string()),
         );
         assert_eq!(
