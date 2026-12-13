@@ -1,4 +1,5 @@
 mod anchor;
+pub(crate) mod capability;
 mod cdc;
 pub(crate) mod credential_file;
 pub mod cursor;
@@ -30,6 +31,7 @@ pub use resolve::{parse_file_size, resolve_vars};
 pub use schema::generate_config_schema_pretty;
 pub use source::*;
 
+use capability::Capability;
 use quantity::Knob;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -529,17 +531,12 @@ impl Config {
         let refusal = self
             .load
             .as_ref()
-            .and_then(|l| l.target.cdc_refusal(self.source.source_type));
+            .and_then(|_| self.source.source_type.refusal(Capability::CdcLoad));
         let cdc = self.exports.iter().find(|e| e.mode == ExportMode::Cdc);
-        if let (Some(why), Some(e)) = (refusal, cdc) {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "export '{}': {}",
-                e.name,
-                why
-            );
+        match (refusal, cdc) {
+            (Some(r), Some(e)) => Err(r.raise_in_export(&e.name)),
+            (Some(_), None) | (None, Some(_) | None) => Ok(()),
         }
-        Ok(())
     }
 
     /// `layout: base_buffer` promises a `rivet compact`, which ClickHouse has none of.
@@ -672,12 +669,8 @@ impl Config {
     /// Every export's mode must be one its engine supports; a non-SQL source carries further source rules.
     fn validate_source_modes(&self) -> crate::error::Result<()> {
         for e in &self.exports {
-            if let Some(why) = self.source.source_type.mode_refusal(e.mode) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': {why}",
-                    e.name
-                );
+            if let Some(r) = self.source.source_type.refusal(Capability::Mode(e.mode)) {
+                return Err(r.raise_in_export(&e.name));
             }
             if self.source.source_type.is_sql() {
                 continue;
@@ -1551,7 +1544,12 @@ mod audit_csv_compression {
         let err =
             Config::from_yaml(&cfg("cdc", "    cdc: { checkpoint: ./c.ckpt }\n")).unwrap_err();
         assert!(
-            format!("{err:#}").contains(crate::config::load::ORACLE_CDC_NOT_LOADABLE),
+            format!("{err:#}").contains(
+                &SourceType::Oracle
+                    .refusal(Capability::CdcLoad)
+                    .expect("Oracle refuses a CDC load")
+                    .why
+            ),
             "{err:#}"
         );
         assert!(

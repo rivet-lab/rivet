@@ -502,11 +502,10 @@ fn refuse_unsupported_forced_mode(source_url: &str, mode: Option<&str>) -> Resul
         _ => None,
     };
     match refusal {
-        Some(why) => crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "init: --mode {}: {why}",
-            mode.unwrap_or_default()
-        ),
+        Some(r) => Err(crate::error::coded(
+            r.code,
+            format!("init: --mode {}: {}", mode.unwrap_or_default(), r.why),
+        )),
         None => Ok(()),
     }
 }

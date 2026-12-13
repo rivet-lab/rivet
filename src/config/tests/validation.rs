@@ -948,37 +948,94 @@ exports:
     }
 }
 
-/// The config check refuses an export's mode exactly when `SourceType::supports_mode` says the engine cannot run it, on every engine.
-#[test]
-fn the_config_check_refuses_a_mode_exactly_when_the_engine_does_not_support_it() {
-    let engines = [
-        (
-            SourceType::Postgres,
-            "postgres",
-            "postgresql://localhost/db",
-        ),
-        (SourceType::Mysql, "mysql", "mysql://localhost/db"),
-        (SourceType::Mssql, "mssql", "sqlserver://localhost/db"),
-        (SourceType::Oracle, "oracle", "oracle://localhost/db"),
-        (SourceType::Mongo, "mongo", "mongodb://localhost/db"),
-    ];
-    for (engine, label, url) in engines {
-        assert_eq!(engine.label(), label);
-        for mode in ExportMode::ALL {
-            let yaml = format!(
-                "source: {{ type: {label}, url: \"{url}\" }}\nexports:\n  - name: t\n    table: t\n    \
-                 mode: {}\n    format: parquet\n    destination: {{ type: local, path: ./out }}\n",
-                mode.as_str()
-            );
-            let refused = Config::from_yaml(&yaml).err().is_some_and(|e| {
-                format!("{e:#}").contains(&format!("(got `mode: {}`)", mode.as_str()))
-            });
-            assert_eq!(
-                refused,
-                !engine.supports_mode(mode),
-                "{engine:?} x {mode:?}: the config check and supports_mode must agree"
-            );
+/// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
+fn capability_probe(engine: SourceType, capability: Capability) -> Option<String> {
+    let label = engine.label();
+    let build = |mode: &str, cdc: &str, load: &str| {
+        format!(
+            "source: {{ type: {label}, host: localhost, user: u, database: db }}\n{load}exports:\n  \
+             - name: t\n    table: t\n    mode: {mode}\n    format: parquet\n{cdc}    \
+             destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
+        )
+    };
+    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
+    match capability {
+        Capability::Mode(mode) => Some(build(mode.as_str(), "", "")),
+        Capability::RangeSplit => None,
+        Capability::CdcLoad => Some(build(
+            "cdc",
+            checkpointed,
+            "load: { target: bigquery, project: p, dataset: d }\n",
+        )),
+        Capability::ContinuousCdc => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
+            "",
+        )),
+        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
+        Capability::BaselineWithoutCheckpoint => {
+            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
         }
+        Capability::CdcPublication => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
+            "",
+        )),
+        Capability::CdcMultiTable => {
+            Some(build("cdc", checkpointed, "").replace("    table: t\n", "    tables: [a, b]\n"))
+        }
+    }
+}
+
+/// The engine x capability matrix, generated from `SourceType::ALL` and `Capability::every()`: the config check refuses a capability exactly where the seam does, with the seam's code and words.
+#[test]
+fn the_config_check_reads_the_capability_answer_on_every_engine() {
+    let mut cells = 0;
+    for engine in SourceType::ALL {
+        for capability in Capability::every() {
+            let Some(yaml) = capability_probe(engine, capability) else {
+                continue;
+            };
+            cells += 1;
+            let got = Config::from_yaml(&yaml);
+            let cell = format!("{engine:?} x {capability:?}\n{yaml}");
+            match engine.refusal(capability) {
+                Some(r) => {
+                    let err = got
+                        .err()
+                        .unwrap_or_else(|| panic!("{cell}: must be refused"));
+                    assert_eq!(crate::error::code_of(&err), Some(r.code), "{cell}: {err:#}");
+                    assert!(format!("{err:#}").contains(&r.why), "{cell}: {err:#}");
+                }
+                None => {
+                    let said = got.err().map(|e| format!("{e:#}")).unwrap_or_default();
+                    for other in SourceType::ALL {
+                        if let Some(r) = other.refusal(capability) {
+                            assert!(!said.contains(&r.why), "{cell}: {said}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        cells,
+        SourceType::ALL.len() * (Capability::every().len() - 1),
+        "every capability but the range split has a config probe on every engine"
+    );
+}
+
+#[test]
+fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
+    for engine in [SourceType::Mysql, SourceType::Oracle, SourceType::Mongo] {
+        let yaml = capability_probe(engine, Capability::CdcResumeWithoutCheckpoint)
+            .expect("every engine has the probe");
+        let said = format!(
+            "{:#}",
+            Config::from_yaml(&yaml).expect_err("must be refused")
+        );
+        let lead = format!("{engine:?} `mode: cdc` requires `cdc.checkpoint:` — ");
+        assert!(said.contains(&lead), "{said}");
     }
 }
 
