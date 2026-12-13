@@ -58,15 +58,19 @@ fn the_good_fixture_parses_and_reads_its_variable_default() {
 
 #[test]
 fn a_source_flag_and_a_known_profile_are_read() {
-    let text = add("source: true").replace(
-        "    image: x\n",
-        "    image: x\n    profiles: [\"pool\"]\n",
-    );
+    let text =
+        add("source: true").replace("    image: x\n", "    image: x\n    profiles: [\"pool\"]\n");
     let stand = parse(&text).expect("a source on a known profile parses");
     let entry = stand.entry("pg").expect("entry");
     assert!(entry.source);
     assert_eq!(entry.profile, "pool");
-    assert!(!parse(GOOD).expect("good").entry("pg").expect("entry").source);
+    assert!(
+        !parse(GOOD)
+            .expect("good")
+            .entry("pg")
+            .expect("entry")
+            .source
+    );
 }
 
 #[test]

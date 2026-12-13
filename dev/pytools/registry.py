@@ -30,7 +30,7 @@ def stand_entries() -> dict[str, dict]:
     return json.loads((PATH.parent / "stand.json").read_text())["entries"]
 
 
-PORT_ROWS = PATH.parent / "port_resolution.json"
+PORT_ROWS = ROOT / "tests/fixtures/stand_port_resolution.json"
 _DOTENV_NAME = re.compile(r"[A-Za-z0-9_]+")
 _PORT = re.compile(r"\+?[0-9]+")
 
@@ -198,7 +198,7 @@ def orphaned_here(name: str) -> bool:
 
 
 def _port_rows_self_test() -> None:
-    """The shared rows of dev/stand/port_resolution.json, the ones tests/offline/stand_registry_guard.rs grades Rust by."""
+    """The shared rows of tests/fixtures/stand_port_resolution.json, the ones tests/offline/stand_registry_guard.rs grades Rust by."""
     rows = json.loads(PORT_ROWS.read_text())["rows"]
     assert len(rows) >= 10, "the port rows file lost its rows"
     for row in rows:

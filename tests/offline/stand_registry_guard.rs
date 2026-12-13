@@ -270,8 +270,10 @@ fn the_stand_sources_are_the_pinned_set() {
 /// The rows dev/pytools/registry.py's self-test grades the Python resolver by, read here against the Rust one.
 #[test]
 fn the_shared_port_rows_resolve_here_as_in_python() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/stand/port_resolution.json");
-    let text = std::fs::read_to_string(&path).expect("read dev/stand/port_resolution.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand_port_resolution.json");
+    let text =
+        std::fs::read_to_string(&path).expect("read tests/fixtures/stand_port_resolution.json");
     let table: serde_json::Value = serde_json::from_str(&text).expect("port rows parse");
     let rows = table["rows"].as_array().expect("a `rows` array");
     assert!(rows.len() >= 10, "the port rows file lost its rows");
@@ -300,7 +302,11 @@ fn the_shared_port_rows_resolve_here_as_in_python() {
         let got = stand::Stand::parse_with(&sources, &process)
             .and_then(|s| s.entry(service).and_then(|e| e.port_at(&process)));
         let want = row["port"].as_u64().and_then(|p| u16::try_from(p).ok());
-        assert_eq!(got.clone().ok().flatten(), want, "{service}: {why}: {got:?}");
+        assert_eq!(
+            got.clone().ok().flatten(),
+            want,
+            "{service}: {why}: {got:?}"
+        );
     }
 }
 

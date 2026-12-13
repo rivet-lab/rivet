@@ -1131,7 +1131,11 @@ fn entry_of(
         });
     }
     let source = f.flag("source")?;
-    if let Some(unknown) = service.profiles.iter().find(|p| Profile::parse(p).is_none()) {
+    if let Some(unknown) = service
+        .profiles
+        .iter()
+        .find(|p| Profile::parse(p).is_none())
+    {
         return Err(bad(name, "profiles", unknown));
     }
     let primary = primary_endpoint(service, &f)?;
