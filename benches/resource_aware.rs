@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 /// Resource-aware benchmark suite — Phase 2 stabilization.
 ///
