@@ -252,8 +252,9 @@ fn every_exemption_names_a_derived_flag_once() {
         .into_iter()
         .filter(|f| !derived.contains(*f))
         .collect();
-    assert!(
-        stale.is_empty(),
+    assert_eq!(
+        stale,
+        Vec::<&str>::new(),
         "EXEMPT names {stale:?}, which no subcommand of {SUBCOMMANDS:?} defines; delete the stale exemption"
     );
 }
@@ -273,8 +274,8 @@ fn flag_rows_equal_the_derived_strategy_flags() {
         .collect();
     let missing: Vec<&String> = strategy.difference(&declared).collect();
     let unknown: Vec<&String> = declared.difference(&strategy).collect();
-    assert!(
-        missing.is_empty() && unknown.is_empty(),
+    assert_eq!(
+        declared, strategy,
         "{MATRIX} flag rows disagree with the flags the clap tree defines on {SUBCOMMANDS:?}: \
          no row for {missing:?} (add a `kind: flag` row or an EXEMPT entry with its reason); \
          a row for {unknown:?}, which is no flag of those subcommands or is exempt"
