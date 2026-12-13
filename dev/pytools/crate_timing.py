@@ -39,10 +39,24 @@ def edit(path: Path, snapshot: bytes, n: int) -> None:
 
 
 def run(argv: tuple[str, ...]) -> None:
-    """Run `argv` at the repo root; a failed build ends the measurement."""
-    done = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        sys.exit(f"{' '.join(argv)} exited {done.returncode}:\n{done.stderr[-4000:]}")
+    """Run `argv` at the repo root in its own process group, killed whole if this process is stopped; a failed build ends the measurement."""
+    child = subprocess.Popen(
+        argv,
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        _, stderr = child.communicate()
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        raise
+    if child.returncode != 0:
+        sys.exit(f"{' '.join(argv)} exited {child.returncode}:\n{stderr[-4000:]}")
 
 
 def measure(
@@ -148,7 +162,7 @@ def outcome(
 
 
 def self_test() -> int:
-    """Edits are fresh code made before the clock starts; the file is restored on failure and SIGTERM; `main` honours `--runs`, refuses a failed build, a probe left behind and a changed file, and prints both load lines."""
+    """Edits are fresh code made before the clock starts; the file is restored on failure and on a real SIGTERM sent during `main`; a stopped build leaves no process behind; `main` honours `--runs`, refuses a failed build, a probe left behind and a changed file, and prints both load lines."""
     log: list[str] = []
     ticks = iter([0.0, 3.0, 10.0, 11.0, 20.0, 28.0])
 
@@ -206,6 +220,41 @@ def self_test() -> int:
         with contextlib.suppress(SystemExit):
             measure(("cargo", "check"), path, 2, build=terminated)
         assert path.read_bytes() == clean, "SIGTERM must leave the file restored"
+
+        sigterms: list[int] = []
+        before = signal.signal(
+            signal.SIGTERM, lambda signum, frame: sigterms.append(signum)
+        )
+
+        def signalled(argv: tuple[str, ...]) -> None:
+            """A build that receives a real SIGTERM once the file is edited."""
+            if path.read_bytes() != clean:
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        code, _ = outcome(["--runs", "2", "--edit", str(path)], build=signalled)
+        signal.signal(signal.SIGTERM, before)
+        assert isinstance(code, str) and "stopped by signal 15" in code, (
+            code,
+            sigterms,
+        )
+        assert path.read_bytes() == clean, "a SIGTERM during main must restore the file"
+
+        pidfile = Path(tmp) / "grandchild.pid"
+        before = signal.signal(signal.SIGTERM, stop_on_sigterm)
+        with contextlib.suppress(SystemExit):
+            run(("sh", "-c", f"sleep 600 & echo $! > {pidfile}; kill -TERM $PPID"))
+            raise AssertionError("run must end when SIGTERM stops it")
+        signal.signal(signal.SIGTERM, before)
+        grandchild = pidfile.read_text().strip()
+        states = subprocess.run(
+            ("ps", "-o", "stat=", "-p", grandchild),
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        assert states == "" or states.startswith("Z"), (
+            f"a build's grandchild survived SIGTERM: {states}"
+        )
 
         builds: list[tuple[str, ...]] = []
         code, printed = outcome(
