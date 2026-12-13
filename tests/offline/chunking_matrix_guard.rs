@@ -451,6 +451,9 @@ struct Scenario {
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
+    /// The registered codes of a fail-loud row; `fail_loud_codes_guard` grades them.
+    #[serde(default, rename = "code")]
+    _code: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
