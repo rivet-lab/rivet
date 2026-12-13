@@ -19,61 +19,97 @@ from dataclasses import dataclass
 from enum import Enum
 from unittest import mock
 
-from .live_owners import Engine
+from . import red_heads
+from .live_owners import SOURCE_ENGINES, Engine
 from .perf_matrix import SCENARIO as PERF_SCENARIO
 
 
-class Stage(Enum):
-    """The stage, matrix or ledger whose red line an entry holds: the head of that line."""
+def key_forms() -> tuple[str, ...]:
+    """Every line the producers' key-forming functions print over their own axes: the lines whose head a template interpolates."""
+    from . import cloud_legs, memory_within_budget
+    from . import property_no_silent_null as nsn
+    from . import property_no_silent_null_cdc as nsn_cdc
+    from . import property_no_silent_null_load as nsn_load
 
-    UPGRADE = "upgrade"
-    NO_SILENT_NULL = "no_silent_null"
-    NO_SILENT_NULL_CDC = "no_silent_null_cdc"
-    NO_SILENT_NULL_LOAD = "no_silent_null_load"
-    NO_SILENT_NULL_LOAD_CLOUD = "no_silent_null_load_cloud"
-    CHECK_EQUALS_RUN_CLOUD = "check_equals_run_cloud"
-    AB_DIFF = "ab-diff"
-    BYTE_IDENTICAL = "byte-identical"
-    PERF = "perf"
-    MEMORY_WITHIN_BUDGET = "memory_within_budget"
-    NIGHTLY = "nightly"
-    LIVE = "live"
+    lines = [cloud_legs.ledger_message(prop, tier, "CAUSE", []) for prop in cloud_legs.PROPS for tier in cloud_legs.TIERS]
+    lines += [nsn.failure_message(engine, "CAUSE", [], scenario, tier) for engine in SOURCE_ENGINES
+              for scenario in (nsn.SCENARIO, nsn_cdc.SCENARIO, nsn_load.SCENARIO, nsn_load.CLOUD_SCENARIO) for tier in ("", "smoke", "full")]
+    lines += [memory_within_budget.message(e, leg.name, memory_within_budget.OVER) for e in memory_within_budget.ENGINES for leg in memory_within_budget.legs(e)]
+    return tuple(lines)
 
 
-_ENGINELESS = frozenset({Stage.AB_DIFF, Stage.CHECK_EQUALS_RUN_CLOUD, Stage.NIGHTLY, Stage.LIVE})
+def producer_lines() -> tuple[tuple[str, str], ...]:
+    """Every (where, text) a producer prints with a stage head: each template text and each key-form line, an unknown part read as `{}`."""
+    out = [(t.where, x) for t in red_heads.templates() for x in t.texts if red_heads.HEAD.match(x)]
+    return (*out, *(("key_forms", x) for x in key_forms()))
+
+
+def _stage_axes() -> tuple[dict[str, str], frozenset[str]]:
+    """Every stage head the producers print, by member name, and the heads whose every literal first bracket segment is an engine."""
+    lines = [x for _, x in producer_lines()] + [nightly_key("m", "k", "c")]
+    seen: dict[str, set[str]] = {}
+    for x in lines:
+        head = red_heads.HEAD.match(x)["head"]
+        first = x[len(head):]
+        seg = first[1:].partition("]")[0].partition("/")[0] if first.startswith("[") else ""
+        seen.setdefault(head, set()).update({seg} if seg and red_heads.HOLE not in seg else set())
+    engines = {e.value for e in Engine}
+    names: dict[str, str] = {"LIVE": "live"}
+    for head in sorted(seen):
+        name = next(n for n in (re.sub(r"\W+", "_", head).strip("_").upper(), re.sub(r"\W+", "_", head).strip("_"), f"{head.upper()}_") if n not in names)
+        names[name] = head
+    return names, frozenset(h for h, segs in seen.items() if segs and segs <= engines)
+
+
+def nightly_key(matrix: str, kind: str, cause: str) -> str:
+    """The class of a nightly red: the matrix, the engine or kind its cell names, and the first word of its cause."""
+    return f"nightly[{matrix}|{kind}] {cause}"
+
+
+_STAGES, _ENGINE_STAGES = _stage_axes()
+Stage = Enum("Stage", _STAGES)
+Stage.__doc__ = "The head of a red line: every stage, matrix or ledger head a producer prints."
+_LONGEST_FIRST = tuple(sorted(Stage, key=lambda s: -len(s.value)))
 _LIVE_CELL = re.compile(r"^[A-Za-z_]\w*::\w[\w:]*$")
 _TIER = re.compile(r"^[a-z]+$")
 _LIVE_LINE = re.compile(r"^(?P<cell>[A-Za-z_]\w*::\w[\w:]*) — (?P<detail>.+)$", re.S)
 _NIGHTLY_LINE = re.compile(r"^nightly\[(?P<cell>[^\]]+)\] (?P<detail>.+)$", re.S)
-_STAGE_LINE = re.compile(r"^(?P<stage>[a-z][a-z_\-]*)(?:\[(?P<bracket>[^\]]*)\])?(?: (?P<tier>[a-z]+))?: (?P<detail>.+)$", re.S)
+_REST = re.compile(r"^(?:\[(?P<bracket>[^\]]*)\])?(?:(?: (?P<tier>[a-z]+))?: (?P<detail>.*)|(?P<raw>(?<=\]).*))$", re.S)
 
 
 @dataclass(frozen=True)
 class RedKey:
-    """One red line as typed axes: the stage that prints it, the engine and cell it names, its tier and the rest of the line."""
+    """One red line as typed axes: the stage that prints it, the engine and cell it names, its tier and the rest of the line (after `: `, or verbatim after the bracket when `sep` is empty)."""
 
     stage: Stage
     engine: Engine | None
     cell: str | None
     detail: str
     tier: str | None = None
+    sep: str = ": "
 
     def __post_init__(self) -> None:
         """Refuse an axis value the stage cannot print, so a misspelled key fails where it is written."""
         if not isinstance(self.stage, Stage):
             raise TypeError(f"stage {self.stage!r} is not a Stage")
-        if self.stage in _ENGINELESS and self.engine is not None:
+        if self.engine is not None and not isinstance(self.engine, Engine):
+            raise TypeError(f"{self.stage.value}: engine {self.engine!r} is not an Engine")
+        if self.stage in (Stage.LIVE, Stage.NIGHTLY) and self.engine is not None:
             raise ValueError(f"{self.stage.value} names no engine, got {self.engine!r}")
-        if self.stage not in _ENGINELESS and not isinstance(self.engine, Engine):
-            raise TypeError(f"{self.stage.value} names an Engine, got {self.engine!r}")
+        if self.stage.value in _ENGINE_STAGES and self.engine is None:
+            raise TypeError(f"{self.stage.value} names an Engine first in its bracket, got none")
         if self.cell is not None and (not self.cell or "]" in self.cell):
             raise ValueError(f"{self.stage.value}: cell {self.cell!r} is empty or closes the bracket")
+        if self.engine is None and self.cell and self.cell.partition("/")[0] in {e.value for e in Engine}:
+            raise ValueError(f"{self.stage.value}: cell {self.cell!r} opens with an engine; name it as Engine.{self.cell.partition('/')[0].upper()}")
         if self.stage is Stage.LIVE and not _LIVE_CELL.match(self.cell or ""):
             raise ValueError(f"live cell {self.cell!r} is not `module::fn`")
         if self.stage is Stage.NIGHTLY and "|" not in (self.cell or ""):
             raise ValueError(f"nightly cell {self.cell!r} is not `matrix|kind`")
         if self.tier is not None and not _TIER.match(self.tier):
             raise ValueError(f"tier {self.tier!r} is not a lowercase word")
+        if self.sep not in (": ", "") or (not self.sep and (self.tier or not (self.engine or self.cell))):
+            raise ValueError(f"{self.stage.value}: separator {self.sep!r} needs a bracket and no tier")
 
     @property
     def text(self) -> str:
@@ -84,7 +120,7 @@ class RedKey:
             return f"{self.stage.value}[{self.cell}] {self.detail}"
         bracket = "/".join(x for x in (self.engine and self.engine.value, self.cell) if x)
         head = f"{self.stage.value}[{bracket}]" if bracket else self.stage.value
-        return f"{head}{f' {self.tier}' if self.tier else ''}: {self.detail}"
+        return f"{head}{f' {self.tier}' if self.tier else ''}{self.sep}{self.detail}"
 
     @classmethod
     def parse(cls, line: str) -> RedKey:
@@ -93,15 +129,17 @@ class RedKey:
             key = cls(Stage.LIVE, None, m["cell"], m["detail"])
         elif m := _NIGHTLY_LINE.match(line):
             key = cls(Stage.NIGHTLY, None, m["cell"], m["detail"])
-        elif m := _STAGE_LINE.match(line):
-            stage, bracket = Stage(m["stage"]), m["bracket"]
-            if stage in _ENGINELESS:
-                key = cls(stage, None, bracket, m["detail"], m["tier"])
-            else:
-                engine, _, cell = (bracket or "").partition("/")
-                key = cls(stage, Engine(engine), cell or None, m["detail"], m["tier"])
         else:
-            raise ValueError(f"{line!r} is no red line of a known stage")
+            stage, m = next(((s, m) for s in _LONGEST_FIRST if line.startswith(s.value) and (m := _REST.match(line[len(s.value):]))), (None, None))
+            if stage is None:
+                raise ValueError(f"{line!r} is no red line of a known stage")
+            first, _, rest = (m["bracket"] or "").partition("/")
+            if stage.value in _ENGINE_STAGES or first in {e.value for e in Engine}:
+                engine, cell = Engine(first), rest or None
+            else:
+                engine, cell = None, m["bracket"]
+            colon = m["raw"] is None
+            key = cls(stage, engine, cell, m["detail"] if colon else m["raw"], m["tier"], ": " if colon else "")
         if key.text != line:
             raise ValueError(f"{line!r} reads back as {key.text!r}")
         return key
@@ -164,11 +202,6 @@ def here(k: KnownRed) -> bool:
 def nightly_red(matrix: str, kind: str, cause: str) -> RedKey:
     """The typed key of a nightly red class: the matrix, the engine or kind its cell names, and the first word of its cause."""
     return RedKey(Stage.NIGHTLY, None, f"{matrix}|{kind}", cause)
-
-
-def nightly_key(matrix: str, kind: str, cause: str) -> str:
-    """The class of a nightly red: the matrix, the engine or kind its cell names, and the first word of its cause."""
-    return f"nightly[{matrix}|{kind}] {cause}"
 
 
 def perf_key(msg: str) -> str | None:
@@ -341,7 +374,7 @@ def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
     out = []
     for k in KNOWN_RED if entries is None else entries:
         name = k.match[:80] or "<empty match>"
-        if not k.key.detail.strip():
+        if not k.key.detail.strip() and k.key.sep:
             out.append(f"{name}: empty match")
         if k.by_class and " over " not in k.match:
             out.append(f"{name}: keyed by class but not a per-cell-set message")
@@ -368,6 +401,7 @@ def self_test() -> int:
     assert problems((KnownRed(t, "2026-11-04 why", "2026-11-15", by_class=True),)), "a class key needs a per-cell-set message"
     assert problems() == [], "the ledger itself must be clean"
     _keys_are_typed()
+    _producer_lines_parse()
     cls = KnownRed(RedKey.parse("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 4 source->override pairs #aa"), "2026-11-21: x", "2026-11-22", by_class=True)
     exact = KnownRed(cls.key, cls.reason, cls.expires)
     other = "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 9 source->override pairs #bb"
@@ -416,19 +450,41 @@ def _keys_are_typed() -> None:
         for key in (k.key, *k.alt):
             assert RedKey.parse(key.text) == key, f"a ledger key does not read back from its line: {key.text}"
     assert nightly_red("m", "k", "c").text == nightly_key("m", "k", "c"), "a nightly key prints the nightly class"
-    for line in ("upgrade[orcle/cdc-load]: x", "perf[mssqll/incremental]: x", "upgrades[oracle/cdc-load]: x", "ab-diff[]: x", "no line at all"):
+    assert RedKey.parse("upgrade[way-back]: x").engine is None and RedKey.parse("upgrade[oracle/cdc-load]: x").engine is Engine.ORACLE, "a stage that prints a non-engine bracket reads an engine only when one is named"
+    for line in ("perf[orcle/cdc]: x", "perf[mssqll/incremental]: x", "upgrades[oracle/cdc-load]: x", "ab-diff[]: x", "no line at all"):
         try:
             RedKey.parse(line)
         except ValueError:
             continue
         raise AssertionError(f"a misspelled key is accepted: {line}")
-    for args in ((Stage.UPGRADE, "oracle", "cdc-load", "x"), (Stage.UPGRADE, None, "cdc-load", "x"), (Stage.AB_DIFF, Engine.ORACLE, None, "x"),
-                 (Stage.LIVE, None, "not a cell", "x"), (Stage.NIGHTLY, None, "no_kind", "x"), ("upgrade", Engine.ORACLE, None, "x")):
+    for args in ((Stage.UPGRADE, "oracle", "cdc-load", "x"), (Stage.PERF, None, "cdc", "x"), (Stage.UPGRADE, None, "oracle/cdc-load", "x"), (Stage.LIVE, Engine.ORACLE, "m::t", "x"),
+                 (Stage.LIVE, None, "not a cell", "x"), (Stage.NIGHTLY, None, "no_kind", "x"), ("upgrade", Engine.ORACLE, None, "x"), (Stage.AB_DIFF, None, None, "x", None, "")):
         try:
             RedKey(*args)
         except (TypeError, ValueError):
             continue
         raise AssertionError(f"an untyped axis is accepted: {args}")
+
+
+def filled(text: str) -> str:
+    """A producer text with each unknown part filled: a source engine first in the bracket, `x` elsewhere."""
+    m = re.match(r"^([^\[]*\[)\{\}", text)
+    text = f"{m[1]}{SOURCE_ENGINES[0]}{text[m.end():]}" if m else text
+    return text.replace(red_heads.HOLE, "x")
+
+
+def _producer_lines_parse() -> None:
+    """Every line a producer prints with a stage head reads back whole as a typed key, so a producer printing a line no key can hold fails offline."""
+    lines = producer_lines()
+    bad = []
+    for where, text in lines:
+        try:
+            RedKey.parse(line := filled(text))
+        except ValueError as e:
+            bad.append(f"{where}: {line[:100]!r}: {e}")
+    assert not bad, "a producer prints a line no RedKey can hold:\n  " + "\n  ".join(bad)
+    headless = sum(1 for t in red_heads.templates() if not t.heads())
+    print(f"known_red self-test: {len(lines)} producer lines over {len(Stage)} stages read back as typed keys; {headless} templates carry no stage head (free text, not keyable)")
 
 
 def _byte_identical_keys_are_the_stage_messages() -> None:
@@ -572,7 +628,10 @@ def _platform_entries_are_owed_where_measured() -> None:
 
 
 def main() -> int:
-    """Print the entry count when every entry is well formed, else the problems and exit 1."""
+    """Print the entry count when every entry is well formed, else the problems and exit 1; `--keys` prints every key the ledger holds, one line each."""
+    if sys.argv[1:] == ["--keys"]:
+        print("\n".join(key for k in KNOWN_RED for key in k.keys()))
+        return 0
     if sys.argv[1:] == ["--self-test"]:
         from .core import cleared_rivet_env
 

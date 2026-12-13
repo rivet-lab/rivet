@@ -18,7 +18,7 @@
 #            A `test` counts only when its body would fail if the sentence were false; the
 #            quoted assertion is the evidence, and the guard fails when the body loses it.
 #   contradicted_by: what is known to break the promise today:
-#              known_red:  a substring of an entry in dev/release_oracle/known_red.py
+#              known_red:  a substring of one key `python3 -m dev.release_oracle.known_red --keys` prints
 #              matrix_gap: "<ledger file>#<text in it>"
 #              doc:        "<doc file>#<sentence that says the opposite>"
 #

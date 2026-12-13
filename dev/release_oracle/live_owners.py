@@ -33,8 +33,8 @@ KINDS = (
 )
 #: The source engines, which the release gate's `--engines` also names.
 SOURCE_ENGINES = tuple(KINDS[0])
-#: The source engines as a type: an unknown engine is a ValueError where it is named, never a key that silently matches nothing.
-Engine = Enum("Engine", {e.upper(): e for e in SOURCE_ENGINES})
+#: Every owner a red line may name first in its bracket (source, warehouse or destination) as a type: an unknown one is a ValueError where it is named.
+Engine = Enum("Engine", {o.upper(): o for kind in KINDS for o in kind})
 #: A test function and its body, up to the next item at column 0.
 TEST_FN = re.compile(r"^#\[test\][^\n]*\n(?:#\[[^\n]*\n)*(?:pub )?fn ([a-z0-9_]+)\(\)[^\n]*\n(.*?)(?=^\S)", re.M | re.S)
 

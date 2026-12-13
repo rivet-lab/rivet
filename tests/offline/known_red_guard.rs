@@ -34,17 +34,7 @@ fn entries_block(text: &str) -> &str {
     &rest[..end]
 }
 
-/// The value of the `Stage` member `name`, as the ledger declares it (`    NAME = "value"`).
-fn stage_value(text: &str, name: &str) -> String {
-    let decl = format!("\n    {name} = \"");
-    let at = text
-        .find(&decl)
-        .unwrap_or_else(|| panic!("the ledger declares no Stage member {name}"))
-        + decl.len();
-    text[at..].split('"').next().unwrap().to_string()
-}
-
-/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the stage of every `KnownRed(RedKey(Stage.` entry and the matrix of every `KnownRed(nightly_red(` entry.
+/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the `Stage` member of every `KnownRed(RedKey(Stage.` entry and the matrix of every `KnownRed(nightly_red(` entry.
 fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let block = entries_block(text);
     let mut open = Vec::new();
@@ -57,7 +47,7 @@ fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
         } else if let Some(rest) = t.strip_prefix("KnownRed(nightly_red(\"") {
             nightly.push(rest.split('"').next().unwrap().to_string());
         } else if let Some(rest) = t.strip_prefix("KnownRed(RedKey(Stage.") {
-            rows.push(stage_value(text, rest.split(',').next().unwrap()));
+            rows.push(rest.split(',').next().unwrap().to_string());
         }
     }
     (open, rows, nightly)
@@ -107,10 +97,10 @@ fn every_known_red_entry_carries_a_dated_reason() {
 #[test]
 fn the_ledger_check_grades_its_own_fixture() {
     let out = python(&["-m", "dev.release_oracle.known_red", "--self-test"]);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "known_red self-test: ok",
-        "{}",
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.trim().ends_with("known_red self-test: ok") && said.contains(" producer lines over "),
+        "a ledger stage no producer prints, or a producer line no RedKey holds:\n{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -171,7 +161,7 @@ fn the_known_red_horizon_moves_only_with_this_guard() {
 
 #[test]
 fn every_open_entry_names_a_live_cell_that_exists() {
-    let (open, rows, nightly) = entries(&ledger());
+    let (open, _, nightly) = entries(&ledger());
     let tests = super::chunking_matrix_guard::all_test_fn_names();
     let missing: Vec<&String> = open
         .iter()
@@ -190,22 +180,6 @@ fn every_open_entry_names_a_live_cell_that_exists() {
         "known-red entries that name no `open_defect_*` test under tests/live/<module>.rs. \
          A fixed defect deletes its entry; a renamed cell renames its entry."
     );
-    // A gate row names a cell family the gate composes (`upgrade[...]`, `sentinels[...]`).
-    let gate: String = std::fs::read_dir(root().join("dev/release_oracle"))
-        .expect("the gate's sources")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "py"))
-        .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
-        .collect();
-    let orphan_rows: Vec<&String> = rows
-        .iter()
-        .filter(|family| family.is_empty() || !gate.contains(&format!("\"{family}[")))
-        .collect();
-    assert_eq!(
-        orphan_rows,
-        Vec::<&String>::new(),
-        "known-red gate rows whose cell family the gate no longer composes"
-    );
     let dead_nightly: Vec<&String> = nightly
         .iter()
         .filter(|m| {
@@ -223,9 +197,10 @@ fn every_open_entry_names_a_live_cell_that_exists() {
 
 #[test]
 fn the_entry_parser_reads_every_shape() {
-    let text = "class Stage(Enum):\n    UPGRADE = \"upgrade\"\n    AB_DIFF = \"ab-diff\"\n\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed(RedKey(Stage.UPGRADE, Engine.ORACLE, \"x\", \"boom\"),\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(RedKey(Stage.AB_DIFF, None, None, \"z\"), \"why\", \"2026-10-31\"),\n    KnownRed(nightly_red(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
+    let text = "x\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed(RedKey(Stage.UPGRADE, Engine.ORACLE, \"x\", \"boom\"),\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(RedKey(Stage.AB_DIFF, None, None, \"z\"), \"why\", \"2026-10-31\"),\n    KnownRed(nightly_red(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
     let (open, rows, nightly) = entries(text);
     assert_eq!(open, ["live_a::open_defect_one"]);
-    assert_eq!(rows, ["upgrade", "ab-diff"]);
+    assert_eq!(rows, ["UPGRADE", "AB_DIFF"]);
     assert_eq!(nightly, ["m_x"]);
 }
+
