@@ -4,6 +4,7 @@ use std::path::Path;
 
 use std::collections::HashMap;
 
+use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
@@ -20,11 +21,6 @@ fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
     }
     out.push((prev, None));
     out
-}
-
-/// Whether a source can be RANGE-SPLIT into `WHERE key > lo AND key <= hi` sub-exports.
-pub(crate) fn source_type_supports_split(st: SourceType) -> bool {
-    !matches!(st, SourceType::Mongo)
 }
 
 /// Whether an export may be split into range sub-exports, and on which key.
@@ -86,7 +82,7 @@ pub(crate) fn synthesize(
 
 /// True when a split is not attempted: the engine cannot range-split, or fewer than two units are asked for.
 fn split_declined(source_type: SourceType, n: usize) -> bool {
-    !source_type_supports_split(source_type) || n < 2
+    source_type.refusal(Capability::RangeSplit).is_some() || n < 2
 }
 
 /// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
@@ -1622,12 +1618,12 @@ mod tests {
     #[test]
     fn mongo_source_is_not_range_split_capable() {
         assert!(
-            !source_type_supports_split(SourceType::Mongo),
+            split_declined(SourceType::Mongo, 8),
             "Mongo has no inline SQL range literal — range-splitting it would panic"
         );
-        assert!(source_type_supports_split(SourceType::Postgres));
-        assert!(source_type_supports_split(SourceType::Mysql));
-        assert!(source_type_supports_split(SourceType::Mssql));
+        for engine in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
+            assert!(!split_declined(engine, 8), "{engine:?}");
+        }
     }
 
     #[test]

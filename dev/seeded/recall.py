@@ -116,13 +116,13 @@ RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
 
 
 def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
-    """The test id `<scenario>::<hook>::<runner>` that `runner_cells!` generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
+    """The test id `<scenario>::<hook>::<runner>` that the `cells! { body: .. }` table generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
     path = root / "tests" / "live" / f"{scenario}.rs"
     if not path.is_file():
         raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
     text = path.read_text()
-    if not re.search(r"\bfor_each_unit_phase!\(\s*phase_cells\b", text):
-        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `for_each_unit_phase!(phase_cells, ..)` cells")
+    if not re.search(r"\bcells!\s*\{\s*body:", text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `cells! {{ body: .. }}` cells")
     table = root / PHASE_TABLE
     hooks = PHASE_HOOK.findall(table.read_text()) if table.is_file() else []
     if boundary not in hooks:
@@ -982,8 +982,7 @@ def switch_self_test() -> None:
 def selector_self_test() -> None:
     """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
     import tempfile
-    macro = ('runner_cells! {\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
-             'for_each_unit_phase!(phase_cells, {\n    Postgres => "live: x" [postgres: Postgres];\n});\n')
+    macro = 'cells! {\n    body: cell, engine: E;\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
     table = ("for_each_unit_phase {\n    SourceRead => first, parks: true;\n    FileWrite => second, parks: false;\n}\n")
     why = "the code path does not exist on this engine"
     sel = {"scenario": "scn", "boundary": "first"}
@@ -1023,7 +1022,7 @@ def selector_self_test() -> None:
                 raise AssertionError(f"{label} was accepted")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
-        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("for_each_unit_phase!(phase_cells", "other_cells!(phase_cells"))
+        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
         assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed unfolding leaves its cell unknown"
         (root / "tests" / "live" / "scn.rs").write_text(macro)
         (root / PHASE_TABLE).write_text(table.replace("first", "renamed"))

@@ -9,6 +9,7 @@ use super::fan_in::{self, FanIn};
 use super::frame::RunnerFrame;
 use super::progress::ChunkProgressHandle;
 use super::sink::{ExportSink, PipelinedSink};
+use crate::config::capability::Capability;
 use crate::config::{ExportMode, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
@@ -150,16 +151,15 @@ impl BatchRunner {
         }
     }
 
-    /// Whether the engine has this runner: the config accepts the runner's mode on it.
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
     pub fn runs_on(self, source: SourceType) -> bool {
+        let answers = |mode| source.refusal(Capability::Mode(mode)).is_none();
         match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => {
-                source.supports_mode(ExportMode::Full)
-            }
+            BatchRunner::Single | BatchRunner::KeysetSequential => answers(ExportMode::Full),
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => source.supports_mode(ExportMode::Chunked),
+            | BatchRunner::ChunkedParallelCheckpoint => answers(ExportMode::Chunked),
             BatchRunner::KeysetParallel => source.is_sql(),
             BatchRunner::MongoParallel => !source.is_sql(),
         }

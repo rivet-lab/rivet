@@ -8,18 +8,11 @@ src/cli/dispatch.rs::dispatch_cdc: arm SourceType::Mssql	2026-12-08 engine decis
 src/cli/dispatch.rs::dispatch_cdc: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/cli/dispatch.rs::dispatch_cdc: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/cli/dispatch.rs::dispatch_cdc: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/cdc.rs::Config::validate_cdc_publication: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_cdc_resource_conflicts: arm SourceType::Mongo|SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_cdc_resource_conflicts: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_cdc_resource_conflicts: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_cdc_resource_conflicts: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/cdc.rs::Config::validate_export_cdc: compare SourceType::Mongo|SourceType::Mysql|SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/cdc.rs::Config::validate_export_cdc: compare SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/cdc.rs::Config::validate_export_cdc_mode: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/cdc.rs::Config::validate_export_cdc_mode: compare SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/cdc.rs::baseline_checkpoint_refusal: compare SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/load.rs::cdc_refusal_into: arm SourceType::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/config/load.rs::cdc_refusal_into: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/config/source.rs::SourceConfig::build_url_from_fields: arm SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -122,7 +115,6 @@ src/pipeline/planning.rs::refuse_text_the_stream_renders_otherwise: compare Sour
 src/pipeline/sink/cursor.rs::bc_year_text: arm SourceType::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/sink/cursor.rs::bc_year_text: arm SourceType::Postgres #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/sink/cursor.rs::bc_year_text: wildcard SourceType	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/pipeline/split.rs::source_type_supports_split: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
@@ -346,14 +338,4 @@ src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql	2026-1
 src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/types/override_table.rs::two_spellings_message: arm SourceType::Mssql|SourceType::Postgres|SourceType::Mysql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/types/override_table.rs::two_spellings_message: arm SourceType::Postgres|SourceType::Mysql|SourceType::Oracle|SourceType::Mongo	2026-12-11 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/engine.rs::SourceType::ALL: arg SourceType::Mongo	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mongo	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Mssql	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mssql	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Mysql	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Mysql	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Oracle	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Oracle	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
-src/engine.rs::SourceType::ALL: arg SourceType::Postgres	2026-12-10 the engine axis the test matrix is unfolded from; the slot match beside it fails the build for a variant listed nowhere
-src/engine.rs::SourceType::ALL::slot: arm SourceType::Postgres	2026-12-10 the exhaustive match that keeps ALL complete; leaves only if SourceType itself is replaced
 src/source/cdc/mod.rs::refuse_stream_text_declaration: arm SourceType::Postgres|SourceType::Mssql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

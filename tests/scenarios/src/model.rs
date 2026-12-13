@@ -164,7 +164,7 @@ impl Stand for Model {
             _ => 1,
         };
         let to = self.source.get();
-        if self.removes_dead_parts() {
+        if leftover::removes_dead_parts(self.tracks_cursor(), self.page_size()) {
             let mut parts = self.parts.borrow_mut();
             let forgotten = parts.iter().filter(|p| !p.declared && p.logged).count();
             parts.retain(|p| p.declared);

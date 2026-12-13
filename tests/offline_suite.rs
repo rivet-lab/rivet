@@ -96,6 +96,8 @@ mod format_fuzz;
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
+#[path = "offline/harness_census_ratchet.rs"]
+mod harness_census_ratchet;
 #[path = "offline/harness_env_hygiene_guard.rs"]
 mod harness_env_hygiene_guard;
 #[path = "offline/harness_metrics_guard.rs"]
@@ -161,6 +163,8 @@ mod cli_flag_coverage_guard;
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
+#[path = "offline/doc_symbol_guard.rs"]
+mod doc_symbol_guard;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
@@ -219,6 +223,8 @@ mod stand_refusal_guard;
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]
 mod state_compat;
+#[path = "offline/state_identity_pinned.rs"]
+mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
 #[path = "offline/test_checks_guard.rs"]
@@ -231,6 +237,8 @@ mod time_window;
 mod trust_artifacts_integration;
 #[path = "offline/type_capability_matrix_guard.rs"]
 mod type_capability_matrix_guard;
+#[path = "offline/typed_seed_guard.rs"]
+mod typed_seed_guard;
 #[path = "offline/validate_historical.rs"]
 mod validate_historical;
 #[path = "offline/validate_recorded_delivery.rs"]

@@ -205,7 +205,7 @@ crash_hooks:
     case: crash_after_ack
     detail: >-
       Fully durable and acked. What this case pins is the property below
-      (`crashed_run_ledger_gap`): the parts are manifest-covered and the ledger
+      (the crashed-run ledger gap): the parts are manifest-covered and the ledger
       has no row for them.
   - id: cdc_after_ack_of_parts
     coverage: test

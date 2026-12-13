@@ -29,8 +29,8 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SqlEngine", "src/sql/dialect.rs"),
 ];
 
-/// The dialect module: the one shared file whose engine matches are the engine interface itself, not a decision in shared code.
-const DIALECT_HOME: &str = "src/sql/dialect.rs";
+/// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+const ENGINE_INTERFACE_HOMES: &[&str] = &["src/sql/dialect.rs", "src/config/capability.rs"];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
@@ -183,10 +183,27 @@ fn product_asts() -> Vec<(String, syn::File)> {
         .into_iter()
         .map(|(path, text)| {
             let r = rel(&path);
-            let ast = parse_product(&r, &text);
+            let ast = expand_enum_declarations(parse_product(&r, &text));
             (r, ast)
         })
         .collect()
+}
+
+/// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
+fn expand_enum_declarations(mut ast: syn::File) -> syn::File {
+    for item in &mut ast.items {
+        if let Item::Macro(m) = item
+            && m.mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "enum_with_all")
+            && let Ok(declared) = syn::parse2::<ItemEnum>(m.mac.tokens.clone())
+        {
+            *item = Item::Enum(declared);
+        }
+    }
+    ast
 }
 
 /// The engine enums, their variants read from the files that define them.
@@ -866,7 +883,10 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
     number(
         files
             .iter()
-            .filter(|(f, _)| f != DIALECT_HOME && !dirs.iter().any(|d| f.starts_with(d)))
+            .filter(|(f, _)| {
+                !ENGINE_INTERFACE_HOMES.contains(&f.as_str())
+                    && !dirs.iter().any(|d| f.starts_with(d))
+            })
             .flat_map(|(f, ast)| read_engine_sites(f, ast, enums))
             .collect(),
     )

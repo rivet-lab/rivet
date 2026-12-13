@@ -511,6 +511,53 @@ mod connect_error_tests {
             ("::1".to_string(), String::new())
         );
     }
+
+    /// A connect whose host does not resolve is a reconnect retry by its marker; a refused or silent port keeps the class its text gives.
+    #[test]
+    fn a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry() {
+        let url = "postgres://u:p@db.invalid:5432/d";
+        for driver in [
+            "error connecting to server: failed to lookup address information: Name or service not known",
+            "failed to lookup address information: nodename nor servname provided, or not known",
+            "Could not connect to address `db.invalid:3306': Temporary failure in name resolution",
+            "Io { kind: Uncategorized, message: \"No such host is known.\" }",
+            "dial tcp: lookup db.invalid: no such host",
+            "Kind: An error occurred during DNS resolution: no record found",
+            "could not translate host name \"db.invalid\" to address",
+        ] {
+            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
+        }
+        for driver in ["connection refused (os error 111)", "connection timed out"] {
+            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            assert_eq!(
+                classify_error(&connect),
+                classify_error(&anyhow::anyhow!("{driver}")),
+                "{driver}"
+            );
+        }
+    }
+
+    /// A server's refusal of the connect that quotes a resolver's phrase is not marked an unreachable host.
+    #[test]
+    fn a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host() {
+        let url = "mysql://u:p@db.invalid:3306/d";
+        let reply = || {
+            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
+                state: "28000".to_string(),
+                message: "Access denied for user 'no such host'@'10.0.0.1'".to_string(),
+                code: 1045,
+            }))
+        };
+        let connect = crate::connect::describe_connect_error(url, reply());
+        assert!(
+            connect
+                .downcast_ref::<crate::error::UnreachableTarget>()
+                .is_none()
+        );
+        assert_eq!(classify_error(&connect), classify_error(&reply()));
+        assert_eq!(classify_error(&connect), PERMANENT);
+    }
 }
 
 #[cfg(test)]
