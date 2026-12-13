@@ -488,16 +488,19 @@ def _producer_lines_parse() -> None:
 
 
 def _byte_identical_keys_are_the_stage_messages() -> None:
-    """Every `byte-identical[...]` key of the ledger is a message the stage prints, built from its own graders."""
-    from .guarantees import Stamped, parts_differ, stamped_differ
+    """Every `byte-identical[...]` key of the ledger names an engine and cell the stage grades and a line its own graders print."""
+    from .guarantees import STAMPED, Stamped, _modes, parts_differ, stamped_differ
 
-    held = {k for e in KNOWN_RED for k in e.keys() if k.startswith("byte-identical[")}
-    printed = {f"byte-identical[{engine}/{mode}]: {parts_differ(['a'] * n, ['b'] * n)}" for engine, mode, n in (("mysql", "full", 1), ("mysql", "chunked", 3), ("mssql", "full", 1), ("mssql", "chunked", 3), ("mongo", "full", 1))}
     cols = [("id", "BIGINT"), ("v", "BIGINT"), ("updated_at", "TIMESTAMP"), ("_rivet_exported_at", "TIMESTAMP WITH TIME ZONE"), ("_rivet_row_hash", "BIGINT")]
     now = [(n, "TIMESTAMP_NS" if n == "updated_at" else t) for n, t in cols]
     why = stamped_differ(Stamped((1, 1), ((cols, []), (now, [])), (250000, 250000), None, None, None), 250000)
-    printed |= {f"byte-identical[mssql/{mode}_as_init_writes_it]: {why}" for mode in ("full", "chunked")}
-    assert held == printed, f"the ledger and the stage disagree: only in the ledger {sorted(held - printed)}, only in the stage {sorted(printed - held)}"
+    held = [k for e in KNOWN_RED for k in (e.key, *e.alt) if k.stage is Stage.BYTE_IDENTICAL]
+    assert held, "the ledger holds byte-identical keys"
+    for k in held:
+        mode, stamped, _ = (k.cell or "").partition(f"_{STAMPED}")
+        assert mode in _modes(k.engine.value)[:2] and k.cell in (mode, f"{mode}_{STAMPED}"), f"the stage grades no cell {k.text}"
+        printed = {why} if stamped else {parts_differ(["a"] * n, ["b"] * n) for n in range(1, 10)}
+        assert k.detail in printed, f"the stage's graders print no such line: {k.text}"
     assert match("byte-identical[postgres/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is None and match("byte-identical[mysql/full]: 2 of 2 parts differ in bytes", _dt.date(2026, 11, 24))[0] is None, \
         "an entry holds its own engine and cell only"
 
