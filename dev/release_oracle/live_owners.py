@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from enum import Enum
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,8 @@ KINDS = (
 )
 #: The source engines, which the release gate's `--engines` also names.
 SOURCE_ENGINES = tuple(KINDS[0])
+#: The source engines as a type: an unknown engine is a ValueError where it is named, never a key that silently matches nothing.
+Engine = Enum("Engine", {e.upper(): e for e in SOURCE_ENGINES})
 #: A test function and its body, up to the next item at column 0.
 TEST_FN = re.compile(r"^#\[test\][^\n]*\n(?:#\[[^\n]*\n)*(?:pub )?fn ([a-z0-9_]+)\(\)[^\n]*\n(.*?)(?=^\S)", re.M | re.S)
 
