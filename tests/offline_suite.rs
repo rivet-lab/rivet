@@ -228,6 +228,8 @@ mod time_window;
 mod trust_artifacts_integration;
 #[path = "offline/type_capability_matrix_guard.rs"]
 mod type_capability_matrix_guard;
+#[path = "offline/typed_seed_guard.rs"]
+mod typed_seed_guard;
 #[path = "offline/validate_historical.rs"]
 mod validate_historical;
 #[path = "offline/validate_recorded_delivery.rs"]
