@@ -36,10 +36,10 @@ TLS_SHAPED = re.compile(r"tls|ssl|certificat|handshake|encrypt", re.IGNORECASE)
 
 # (label, stand source, rivet subcommand, cdc?)
 CASES = [
-    ("postgres cdc run", "postgres_cdc", "run", True),
+    ("postgres cdc run", "postgres-cdc", "run", True),
     ("mysql batch run", "mysql", "run", False),
     ("mysql check (pool)", "mysql", "check", False),
-    ("mysql cdc run", "mysql_cdc", "run", True),
+    ("mysql cdc run", "mysql-cdc", "run", True),
     ("mssql batch run", "mssql", "run", False),
     ("mongo batch run", "mongo", "run", False),
 ]
@@ -88,7 +88,7 @@ def _drop(src: str, url: str, table: str) -> None:
 
 def _config(src: str, url: str, table: str, out: Path, cdc: bool) -> str:
     """One export under `tls: {mode: verify-full}` — the only non-default line is the enforced mode."""
-    engine = {"postgres_cdc": "postgres", "mysql_cdc": "mysql"}.get(src, src)
+    engine = {"postgres-cdc": "postgres", "mysql-cdc": "mysql"}.get(src, src)
     if src == "mongo":
         # The refused handshake surfaces as a server-selection timeout, retried 3x: 3 s, not the driver's 30 s.
         url = url.rstrip("/") + "/rivet?serverSelectionTimeoutMS=3000"
@@ -111,7 +111,7 @@ def verify_tls_downgrade_refused(led: Ledger) -> None:
     work.mkdir(parents=True, exist_ok=True)
     for n, (label, src, cmd, cdc) in enumerate(CASES):
         scen = "tls_downgrade_refused"
-        url = registry.source(src)["url"]
+        url = registry.stand_source(src)["url"]
         port = port_of(url) or 0
         if not _tcp_open("127.0.0.1", port):
             _skipped(led, "infra", src, scen, "-", f"tls-downgrade[{label}]: {src} :{port} down", "down", cause=SkipCause.ENV,

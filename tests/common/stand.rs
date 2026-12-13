@@ -734,6 +734,8 @@ pub struct Entry {
     pub role: Role,
     pub subject: Subject,
     pub primary_source: bool,
+    /// The server the harness creates test objects on (the sweep and the live cells read it).
+    pub source: bool,
     pub primary: Option<Endpoint>,
     pub port_env: Option<String>,
     pub dsn: Option<String>,
@@ -782,9 +784,10 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 13] = [
+const ENTRY_KEYS: [&str; 14] = [
     "role",
     "primary",
+    "source",
     "engine",
     "destination",
     "warehouse",
@@ -1084,6 +1087,7 @@ fn entry_of(
             why: "only a batch engine entry can be the primary source".to_string(),
         });
     }
+    let source = f.flag("source")?;
     let primary = primary_endpoint(service, &f)?;
     let dsn = dsn_of(&f, subject, primary.is_some(), lookup)?;
     Ok(Entry {
@@ -1098,6 +1102,7 @@ fn entry_of(
         role,
         subject,
         primary_source,
+        source,
         primary,
         port_env: f.word("port_env", is_env_name)?.map(str::to_string),
         dsn,
@@ -1309,6 +1314,7 @@ impl Stand {
                         "role": e.role.label(),
                         "subject": {kind: name},
                         "primary_source": e.primary_source,
+                        "source": e.source,
                         "host_port": endpoint.map(|p| p.host_port),
                         "host_port_var": endpoint.and_then(|p| p.host_port_var.clone()),
                         "port_env": e.port_env,

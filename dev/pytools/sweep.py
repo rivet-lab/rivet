@@ -99,9 +99,9 @@ ddv = cdc_soak.ddv
 SWEEP_ROWS = cdc_soak.SWEEP_ROWS
 
 # ── batch stack (the OTHER ports than the cdc profile: 5432 / 3306 / 1433) ─────
-PG_URL = registry.source("postgres")["url"]
-MY_URL = registry.source("mysql")["url"]
-MS_URL = registry.source("mssql")["url"]
+PG_URL = registry.stand_source("postgres")["url"]
+MY_URL = registry.stand_source("mysql")["url"]
+MS_URL = registry.stand_source("mssql")["url"]
 
 
 def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out: Path) -> None:
@@ -387,7 +387,7 @@ def _ora_cruft(source: str, container: str) -> None:
     """Orphaned tables in the Oracle stand's app schema, dropped with PURGE."""
     from urllib.parse import urlparse
 
-    u = urlparse(registry.source(source)["url"])
+    u = urlparse(registry.stand_source(source)["url"])
     login = f"{u.username}/{u.password}@localhost/{u.path.lstrip('/')}"
     head = "set heading off feedback off pagesize 0 linesize 4000 trimspool on\nwhenever sqlerror exit failure\n"
     q = lambda sql: shell.docker_exec(container, "sqlplus", "-s", "-L", login, stdin=f"{head}{sql}\nexit\n", timeout=300)  # noqa: E731
@@ -648,8 +648,8 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>_<n>` whose pid is gone")
     arms = {"postgres": _pg_cruft, "mysql": _my_cruft, "mssql": _ms_cruft}
-    for source in registry.load()["sources"]:
-        container = registry.source(source)["container"]
+    for source in registry.sources():
+        container = registry.stand_source(source)["container"]
         if not _container_up(container):
             print(f"  {source}: not up — skipped")
             continue
@@ -660,8 +660,8 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
             _ora_cruft(source, container)
             continue
         for db in registry.load()["databases"]:
-            arms[source.split("_")[0]](source, container, db)
-        if source.split("_")[0] == "mssql":
+            arms[source.split("-")[0]](source, container, db)
+        if source.split("-")[0] == "mssql":
             _ms_server_cruft(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
@@ -721,7 +721,7 @@ def _sweep_live_tmp(max_age_days: float = 2.0) -> None:
 
 def _live_self_test() -> int:
     """Live: a dead process's MySQL table whose name holds a non-ASCII character is swept, and gone when read back."""
-    container = registry.source("mysql_cdc")["container"]
+    container = registry.stand_source("mysql-cdc")["container"]
     if not _container_up(container):
         print(f"sweep live-self-test FAILED: {container} is not up, nothing was graded")
         return 1
@@ -732,7 +732,7 @@ def _live_self_test() -> int:
         if not made.ok:
             print(f"sweep live-self-test FAILED: could not create the table: {made.out}")
             return 1
-        _my_cruft("mysql_cdc", container, "rivet")
+        _my_cruft("mysql-cdc", container, "rivet")
         left = [t for t in _lines(q("SHOW TABLES")) if "sweep_selftest_" in t]
         if left:
             print(f"sweep live-self-test FAILED: the sweep left {left}")
@@ -796,9 +796,10 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"sources": {"mssql": {}}, "databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
+    narrow = {"databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
     out = io.StringIO()
-    with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "source", lambda _name: {"container": "fake-container"}), \
+    with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
+            mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \
             mock.patch.object(registry, "gate_profiles", lambda: {"fake-gcs": {"url": ""}}), \
             mock.patch.object(sys.modules[__name__], "_fake_gcs_cruft", lambda _url: None), \
             mock.patch.object(sys.modules[__name__], "_sweep_live_tmp", lambda: None), contextlib.redirect_stdout(out):
@@ -825,7 +826,7 @@ def _self_test() -> int:
         ms = _ms_fixture(os.environ)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                _my_cruft("mysql_cdc", "fake-container", "rivet")
+                _my_cruft("mysql-cdc", "fake-container", "rivet")
                 _ora_cruft("oracle", "fake-container")
             ms_report = _ms_sweep_through_entry()
         finally:

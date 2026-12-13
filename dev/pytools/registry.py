@@ -1,4 +1,4 @@
-"""The stand registry (dev/stand/registry.yaml): every name the tests and the gate use."""
+"""Every name the tests and the gate use on the stand: the stand view (dev/stand/stand.json) and the cloud names in registry.yaml."""
 
 from __future__ import annotations
 
@@ -20,10 +20,32 @@ def load() -> dict:
     return yaml.safe_load(PATH.read_text())
 
 
+ROOT = PATH.parents[2]
+ROOT_COMPOSE = "docker-compose.yaml"
+
+
 @functools.lru_cache(maxsize=1)
 def stand_entries() -> dict[str, dict]:
-    """The stand registry's generated view (dev/stand/stand.json): service -> entry."""
+    """The stand view generated from the compose files (dev/stand/stand.json): service -> entry."""
     return json.loads((PATH.parent / "stand.json").read_text())["entries"]
+
+
+def _dotenv(file: str) -> dict[str, str]:
+    """The `KEY=VALUE` lines of the `.env` beside a compose file."""
+    path = (ROOT / file).parent / ".env"
+    if not path.is_file():
+        return {}
+    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and not line.lstrip().startswith("#"))
+    return {k.strip(): v.strip() for k, v in pairs}
+
+
+def url_of(entry: dict) -> str:
+    """The entry's URL at the host port an override names: `port_env`, then the compose variable's environment or `.env`."""
+    url, default, file = entry["url"], entry["host_port"], entry["file"]
+    port = os.environ.get(entry["port_env"] or "") or os.environ.get(entry["host_port_var"] or "") or _dotenv(file).get(entry["host_port_var"] or "")
+    if default is None or not port or not port.isdigit() or int(port) == default:
+        return url
+    return url.replace(f"127.0.0.1:{default}", f"127.0.0.1:{int(port)}", 1)
 
 
 def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
@@ -31,12 +53,16 @@ def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
     return {n: e["profile"] for n, e in stand_entries().items() if e["live"] and e["file"] == file}
 
 
-def source(name: str) -> dict:
-    """`{container, url}` of one stand source; the running container publishing the URL's
-    port stands in when compose has recreated the declared one under another index."""
-    x = dict(load()["sources"][name])
-    x["container"] = _running_container(x["container"], x["url"])
-    return x
+def sources() -> list[str]:
+    """The stand services the harness creates test objects on: the entries marked `source: true`."""
+    return [n for n, e in stand_entries().items() if e["source"]]
+
+
+def stand_source(service: str) -> dict:
+    """`{container, url}` of one stand service; the running container that publishes its port stands in when compose renumbered it."""
+    e = stand_entries()[service]
+    url = url_of(e)
+    return {"container": _running_container(e["container"], url), "url": url}
 
 
 def _running_container(declared: str, url: str) -> str:
@@ -60,8 +86,20 @@ def _running_container(declared: str, url: str) -> str:
 
 
 def gate_profiles() -> dict[str, dict]:
-    """Compose profile → {services, url} for every profile the release gate starts itself."""
-    return dict(load()["gate_profiles"])
+    """Gate label -> {services, url, profile, stacks} (+ half, seed_sql, and project/file off the root compose file)."""
+    rows: dict[str, dict] = {}
+    for service, e in stand_entries().items():
+        if not e["gate"]:
+            continue
+        row = {"services": [service], "url": url_of(e), "profile": e["profile"], "stacks": e["stacks"]}
+        if e["half"]:
+            row["half"] = e["half"]
+        if e["seed_sql"]:
+            row["seed_sql"] = e["seed_sql"]
+        if e["file"] != ROOT_COMPOSE:
+            row.update(project=e["project"], file=e["file"])
+        rows[e["gate"]] = row
+    return rows
 
 
 def warehouse() -> tuple[str, str, str]:
@@ -108,7 +146,16 @@ def orphaned_here(name: str) -> bool:
 
 
 def _self_test() -> None:
-    assert source("postgres")["container"] == "rivet-postgres-1"
+    assert stand_source("postgres")["container"] == "rivet-postgres-1"
+    default = stand_entries()["pgbouncer"]["host_port"]
+    moved = default + 7
+    os.environ["RIVET_PGBOUNCER_PORT"] = str(moved)
+    try:
+        assert gate_profiles()["pgbouncer"]["url"].endswith(f"127.0.0.1:{moved}/rivet"), "a compose port override is followed"
+    finally:
+        del os.environ["RIVET_PGBOUNCER_PORT"]
+    assert gate_profiles()["pgbouncer"]["url"].endswith(f"127.0.0.1:{default}/rivet"), "the compose default is the view's URL"
+    assert "postgres" in sources() and "postgres-cdc" in sources() and "pgbouncer" not in sources()
     assert bq_tmp("gate").startswith("rivet_tmp_")
     assert all(warehouse()), "the registry names a project, a bucket and a location"
     assert set(snowflake()) == {"connection", "warehouse", "database", "schema", "storage_integration"}
