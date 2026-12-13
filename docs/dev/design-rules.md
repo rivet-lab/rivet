@@ -78,6 +78,9 @@ One row per seam that exists on main. Read it before writing code (design rule 1
 | refuse a `cursor_column` that matches a result column only by case | `src/types/override_type.rs`: `refuse_cursor_case_miss()` | a case-folding cursor lookup that goes on; a refusal sentence spelled at the call site | none (a coded config refusal) | product |
 | name a live-test engine and its dialect facts: probe, case folding, literal, create, insert | `tests/common/sql_engine.rs`: `SqlEngine`, `SqlEngine::alive()`, `SqlEngine::folds_upper()`, `SqlEngine::text_literal()`, `SqlEngine::create()`, `SqlEngine::insert()` | a per-engine `match` or `format!` in a live test; a second engine enum in a test | ADR-0042 | harness |
 | record that a live test did not run | `src/skip_log.rs`: `skip_live()`; `tests/common/mod.rs`: `skip_needs()` | an `eprintln!` skip notice; an early `return` with no `RIVET-SKIP` record; a private copy of the marker | none (the gate's skip census reads the one marker) | harness |
+| read an environment variable the product honours, and set one in a test | `src/host_env.rs`: `var()`, `set()`, `remove()` | a `std::env::var` or `std::env::set_var` at the call site; a test that mutates the process environment | none (the one place whose env reads tests can override) | harness |
+| hold a file lock in a test and release it with an explicit unlock | `tests/common/held_lock.rs`: `HeldLock` | a `libc::flock` in a test; a lock released only by dropping its `File` | none (a lock held through a descriptor is unlocked explicitly) | harness |
+| signal, cap or measure a child process in a test without `unsafe` | `tests/common/signal.rs`: `signal_pid()`, `signal_group()`; `tests/common/child_process.rs`: `with_open_file_cap()`, `PeakMemory` | a `libc::kill`, `setrlimit` or `getrusage` call; a `pre_exec` hook | none (test code carries no `unsafe`) | harness |
 
 ## Enforcement
 
