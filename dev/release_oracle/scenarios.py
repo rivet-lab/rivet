@@ -1074,10 +1074,7 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     else:
         fails += "users-export-failed "
 
-    # (2) the type + fidelity matrix (SQL engines only — Mongo has no
-    #     rivet_type_matrix). ONE comprehensive matrix per engine now: the
-    #     canonical full type set, a port of
-    #     tests/type_roundtrip/fixtures/<eng>_schema.sql.
+    # (2) the type + fidelity matrix, generated from the type ledger (dev/release_oracle/typed_seed.py).
     if engine != "mongo":
         # Oracle adds the gate's TIMESTAMP WITH TIME ZONE probe (dev/release-oracle/oracle_tz_probe.sql).
         for tmt in ("rivet_type_matrix", "rivet_tz_probe") if engine == "oracle" else ("rivet_type_matrix",):

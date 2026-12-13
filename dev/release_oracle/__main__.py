@@ -48,7 +48,7 @@ from pathlib import Path
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
-from . import seed_charset
+from . import seed_charset, typed_seed
 from .halves import LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half
 from . import (
     bigquery,
@@ -2565,6 +2565,8 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
     body = seed.read_text(encoding="utf-8") if engine != "mongo" else ""
     if engine == "oracle":
         body += "\n" + (ROOT / "dev" / "release-oracle" / "oracle_tz_probe.sql").read_text()
+    if engine in typed_seed.ENGINES:
+        body += "\n" + typed_seed.out_path(engine).read_text() + ("GO\n" if engine == "mssql" else "")
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 

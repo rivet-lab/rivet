@@ -123,19 +123,28 @@ impl Eng {
         }
     }
 
-    /// The matrix's TIMEZONE-AWARE timestamp column, per engine.
-    ///
-    /// The names genuinely differ (`created_at_ts` on MySQL, `created_at_tz` on
-    /// PostgreSQL and SQL Server), and the value-consumer guard needs to point
-    /// its uniqueness gate at THIS column rather than at `id`: an integer key
-    /// renders on every build, so a check over it cannot notice a rendering
-    /// failure — the guard's own uniqueness leg was inert until it aimed here.
-    fn tz_column(self) -> &'static str {
-        match self {
-            Eng::My => "created_at_ts",
-            Eng::Pg | Eng::Ms => "created_at_tz",
+    /// The generated type matrix's timezone-aware column, read from `seeds/generated/<engine>.sql` by its ledger native type.
+    fn tz_column(self) -> String {
+        let (seed, native) = match self {
+            Eng::Pg => (
+                include_str!("../../seeds/generated/postgres.sql"),
+                "TIMESTAMPTZ",
+            ),
+            Eng::My => (
+                include_str!("../../seeds/generated/mysql.sql"),
+                "TIMESTAMP(6) NULL",
+            ),
+            Eng::Ms => (
+                include_str!("../../seeds/generated/mssql.sql"),
+                "DATETIMEOFFSET",
+            ),
             Eng::Or => unreachable!("Oracle's type matrix is live_oracle's own fixture"),
-        }
+        };
+        seed.lines()
+            .filter_map(|l| l.trim().strip_suffix(','))
+            .find_map(|d| d.strip_suffix(native).and_then(|n| n.strip_suffix(' ')))
+            .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
+            .to_string()
     }
 
     fn rig(self, table: &str) -> Rig {
