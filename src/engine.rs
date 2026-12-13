@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// Declares a unit-variant enum written out as usual and gives it `ALL`, its variants in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
 macro_rules! enum_with_all {
-    (@all $(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident),+ $(,)? }) => {
+    (@all $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident),+ $(,)? }) => {
         impl $name {
             /// Every variant, in declaration order.
             pub const ALL: [$name; [$(stringify!($variant)),+].len()] = [$($name::$variant),+];

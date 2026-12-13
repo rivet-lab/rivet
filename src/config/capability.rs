@@ -14,9 +14,9 @@ macro_rules! capabilities {
             $($variant),+
         }
 
-        #[cfg(test)]
         impl Capability {
             /// Every standalone capability, in declaration order.
+            #[allow(dead_code)]
             const STANDALONE: [Capability; [$(stringify!($variant)),+].len()] = [$(Capability::$variant),+];
         }
     };
