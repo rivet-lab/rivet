@@ -1074,10 +1074,10 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
     else:
         fails += "users-export-failed "
 
-    # (2) the type + fidelity matrix, generated from the type ledger (dev/release_oracle/typed_seed.py).
-    if engine != "mongo":
-        # Oracle adds the gate's TIMESTAMP WITH TIME ZONE probe (dev/release-oracle/oracle_tz_probe.sql).
-        for tmt in ("rivet_type_matrix", "rivet_tz_probe") if engine == "oracle" else ("rivet_type_matrix",):
+    from . import typed_seed
+
+    if engine in typed_seed.ENGINES:
+        for tmt in typed_seed.export_tables(engine):
             if _export_local(engine, url, tmt, out / tmt, "full").ok:
                 psrc = _declared_read(out / tmt, ".parquet")
                 if not psrc:

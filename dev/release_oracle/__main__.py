@@ -2593,10 +2593,9 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
     name = engine_container(engine, tag)
     seed = ROOT / scenarios.cfg("seed", engine)
     body = seed.read_text(encoding="utf-8") if engine != "mongo" else ""
-    if engine == "oracle":
-        body += "\n" + (ROOT / "dev" / "release-oracle" / "oracle_tz_probe.sql").read_text()
     if engine in typed_seed.ENGINES:
-        body += "\n" + typed_seed.out_path(engine).read_text() + ("GO\n" if engine == "mssql" else "")
+        body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
+        body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 

@@ -16,7 +16,6 @@
 --     distinguishes the two where MySQL cannot.
 --   * DECIMAL(p,s) → NUMBER(p,s). FLOAT → BINARY_FLOAT, DOUBLE → BINARY_DOUBLE.
 --   * DATE → DATE. Oracle DATE always carries a time of day (here 00:00:00).
---   * TIME(6) → INTERVAL DAY(0) TO SECOND(6) (Oracle has no time-of-day type).
 --   * DATETIME → TIMESTAMP(0), DATETIME(6) → TIMESTAMP(6) (both naive).
 --   * TIMESTAMP(6) (MySQL: UTC-stored, rendered in the session zone) →
 --     TIMESTAMP(6) WITH LOCAL TIME ZONE — same semantics. Seeded with an explicit

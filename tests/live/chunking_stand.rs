@@ -123,26 +123,31 @@ impl Eng {
         }
     }
 
-    /// The generated type matrix's timezone-aware column, read from `seeds/generated/<engine>.sql` by its ledger native type.
+    /// The engine's key in docs/type-capability-matrix.yaml and its seed's name under seeds/generated.
+    fn ledger_key(self) -> &'static str {
+        match self {
+            Eng::Pg => "postgres",
+            Eng::My => "mysql",
+            Eng::Ms => "mssql",
+            Eng::Or => "oracle",
+        }
+    }
+
+    /// The generated type matrix's timezone-aware column: the column of the ledger dialect's `seed.tz_native` type in `seeds/generated/<engine>.sql`.
     fn tz_column(self) -> String {
-        let (seed, native) = match self {
-            Eng::Pg => (
-                include_str!("../../seeds/generated/postgres.sql"),
-                "TIMESTAMPTZ",
-            ),
-            Eng::My => (
-                include_str!("../../seeds/generated/mysql.sql"),
-                "TIMESTAMP(6) NULL",
-            ),
-            Eng::Ms => (
-                include_str!("../../seeds/generated/mssql.sql"),
-                "DATETIMEOFFSET",
-            ),
-            Eng::Or => unreachable!("Oracle's type matrix is live_oracle's own fixture"),
-        };
-        seed.lines()
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read = |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        let ledger: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&read(format!("{root}/docs/type-capability-matrix.yaml")))
+                .expect("the type ledger parses");
+        let native = ledger["engines"][self.ledger_key()]["seed"]["tz_native"]
+            .as_str()
+            .unwrap_or_else(|| panic!("engines.{}.seed.tz_native is missing", self.ledger_key()))
+            .to_string();
+        read(format!("{root}/seeds/generated/{}.sql", self.ledger_key()))
+            .lines()
             .filter_map(|l| l.trim().strip_suffix(','))
-            .find_map(|d| d.strip_suffix(native).and_then(|n| n.strip_suffix(' ')))
+            .find_map(|d| d.strip_suffix(native.as_str()).and_then(|n| n.strip_suffix(' ')))
             .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
             .to_string()
     }

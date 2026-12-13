@@ -85,10 +85,11 @@ fn every_source_engine_has_one_rows_list() {
         let mut sections = keys(&doc["engines"], engine);
         sections.remove("setup");
         sections.remove("renders");
+        sections.remove("seed");
         assert_eq!(
             sections,
             BTreeSet::from(["rows".to_string()]),
-            "engines.{engine} must have exactly `rows:` (plus an optional setup: and renders:)"
+            "engines.{engine} must have exactly `rows:` (plus an optional setup:, renders: and seed:)"
         );
     }
 }

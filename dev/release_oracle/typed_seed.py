@@ -12,14 +12,36 @@ from pathlib import Path
 from . import property_no_silent_null as psn
 
 ROOT = psn.ROOT
-ENGINES = tuple(psn.TS_NATIVE)
+DIALECTS = {e: v["seed"] for e, v in psn.read_yaml(psn.LEDGER)["engines"].items() if "seed" in v}
+ENGINES = tuple(DIALECTS)
 TABLE = "rivet_type_matrix"
+NULL_COLUMN = "c_all_null"
+LONG_TEXT = 4000
 OUT_DIR = ROOT / "seeds" / "generated"
-DEFINER = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\[\"`]?\w+[\]\"`]?\.)?[\[\"`]?rivet_type_matrix\w*", re.I)
-SEARCH = ("dev", "tests", "seeds", "docs", "examples", ".github")
+_NAME = r"[\[\"`]?\w+[\]\"`]?"
+DEFINER = re.compile(
+    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:{_NAME}\.){{0,2}}[\[\"`]?rivet_type_matrix\w*"
+    rf"|\bSELECT\b(?:(?!;|\bFROM\b)[\s\S])*?\bINTO\s+(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?(?:TABLE\s+)?(?:{_NAME}\.){{0,2}}[\[\"`#]?rivet_type_matrix\w*",
+    re.I,
+)
+SEARCH = ("dev", "tests", "seeds", "docs", "examples", ".github", "src")
 SUFFIXES = (".sql", ".py", ".rs", ".yaml", ".yml", ".md", ".json", ".sh", ".toml")
 SQLPLUS_LINE = 2499
-MYSQL_MODE = "@typed_seed_sql_mode"
+HAND_SPELLINGS = (
+    "CREATE TABLE rivet_type_matrix (",
+    "CREATE TABLE IF NOT EXISTS public.rivet_type_matrix_full (",
+    "CREATE TABLE [dbo].[rivet_type_matrix] (",
+    "CREATE UNLOGGED TABLE rivet_type_matrix (",
+    "CREATE TEMPORARY TABLE rivet_type_matrix (",
+    "CREATE TEMP TABLE rivet_type_matrix (",
+    "CREATE GLOBAL TEMPORARY TABLE rivet_type_matrix (",
+    "CREATE OR REPLACE TABLE rivet_type_matrix (",
+    "create table rivet.dbo.rivet_type_matrix (",
+    "CREATE TABLE [rivet].[dbo].[rivet_type_matrix] (",
+    "SELECT * INTO rivet_type_matrix FROM src",
+    "SELECT id, c INTO dbo.rivet_type_matrix FROM src",
+    "SELECT * INTO TEMP rivet_type_matrix FROM src",
+)
 
 
 def column_name(native: str, taken: set[str]) -> str:
@@ -58,21 +80,49 @@ def out_path(engine: str) -> Path:
     return OUT_DIR / f"{engine}.sql"
 
 
+def extra_columns(engine: str) -> list[psn.Col]:
+    """The generator's own cases beside the ledger rows: one column of the dialect's `null_column` type that every row leaves NULL."""
+    native = DIALECTS[engine].get("null_column")
+    return [psn.Col(NULL_COLUMN, native, "", psn.family(native, "", engine), (), table=TABLE)] if native else []
+
+
+def all_columns(engine: str) -> list[psn.Col]:
+    """Every column of one engine's generated seed: the ledger rows, then the generator's own cases."""
+    return seed_columns(engine) + extra_columns(engine)
+
+
 def tables(engine: str) -> dict[str, int]:
     """Each generated table of one engine and the row count its INSERTs write."""
-    cols = seed_columns(engine)
+    cols = all_columns(engine)
     return {t: psn.seed_sql(engine, [c for c in cols if c.table == t], t)[1] for t in dict.fromkeys(c.table for c in cols)}
 
 
 def statement_text(engine: str, stmt: str) -> str:
-    """One generated statement as its file text: an INSERT without its column list, a CREATE TABLE one column per line, MySQL under psn's session mode for that statement only."""
+    """One generated statement as its file text: an INSERT without its column list, a CREATE TABLE one column per line, a zero date or ALTER TABLE between the dialect's `lax` pair."""
     stmt = re.sub(r"^(INSERT INTO \w+) \([^)]*\) VALUES", r"\1 VALUES", stmt)
     if stmt.startswith("CREATE TABLE "):
         head, _, body = stmt.partition(" (")
         stmt = head + " (\n    " + ",\n    ".join(split_defs(body[:-1])) + "\n)"
-    if engine == "mysql" and psn.mysql_text(stmt) != stmt:
-        return f"{psn.mysql_text(stmt)}; SET SESSION sql_mode = {MYSQL_MODE};"
+    lax = DIALECTS[engine].get("lax")
+    if lax and (psn.ZERO_DATE_LIT.search(stmt) or psn.ALTER_TABLE.search(stmt)):
+        return f"{lax[0]}; {stmt}; {lax[1]};"
     return stmt + ";"
+
+
+def probe_files(engine: str) -> list[Path]:
+    """The dialect's probe scripts, loaded beside the generated seed."""
+    return [ROOT / p["file"] for p in DIALECTS[engine].get("probes", [])]
+
+
+def export_tables(engine: str) -> list[str]:
+    """Every table the release gate exports and grades for one engine: each generated table, then each probe's tables."""
+    return [*tables(engine), *(t for p in DIALECTS[engine].get("probes", []) for t in p["tables"])]
+
+
+def batch_end(engine: str) -> str:
+    """The line the dialect needs after the seed before another script's statements follow (empty when none)."""
+    end = DIALECTS[engine].get("batch_end", "")
+    return end + "\n" if end else ""
 
 
 def split_defs(body: str) -> list[str]:
@@ -90,16 +140,34 @@ def split_defs(body: str) -> list[str]:
 
 
 def generate(engine: str) -> str:
-    """The native SQL of one engine's seed: its setup DDL, then per table a DROP, CREATE and INSERTs, one column per ledger row."""
-    cols = seed_columns(engine)
+    """The native SQL of one engine's seed: the dialect's prelude, the setup DDL, then per table a DROP, CREATE, INSERTs and the dialect's stats statements."""
+    d, cols = DIALECTS[engine], all_columns(engine)
     lines = ["-- Generated by dev/release_oracle/typed_seed.py from docs/type-capability-matrix.yaml; do not edit."]
-    lines += [psn.ORACLE_ZONE.strip()] if engine == "oracle" else []
-    lines += [f"SET {MYSQL_MODE} = @@SESSION.sql_mode;"] if engine == "mysql" else []
-    lines += [s.rstrip().rstrip(";") + ";" for s in psn.ledger_setup(engine)]
+    lines += [s.rstrip().rstrip(";") + ";" for s in [*filter(None, [d.get("charset")]), *d.get("prelude", []), *psn.ledger_setup(engine)]]
     for table in dict.fromkeys(c.table for c in cols):
         stmts, _ = psn.seed_sql(engine, [c for c in cols if c.table == table], table)
         lines += [statement_text(engine, s) for s in stmts]
+        lines += [s.format(table=table, TABLE=table.upper()) + ";" for s in d.get("stats", [])]
     return "\n".join(lines) + "\n"
+
+
+def long_text(engine: str, lit: str) -> bool:
+    """Whether a seed literal stands for a text longer than LONG_TEXT characters."""
+    v = psn.parse_lit(engine, lit) if not psn._SPATIAL_LIT.fullmatch(lit.strip()) else None
+    return isinstance(v, str) and len(v) > LONG_TEXT
+
+
+def coverage_problems(engine: str, cols: list[psn.Col], text: str) -> list[str]:
+    """The cases a seed must hold whatever the ledger says: an all-NULL column, a long text and, when the dialect names one, its charset statement first."""
+    out = []
+    if not any(all(x.strip().upper() == "NULL" for x in c.lits) for c in cols):
+        out.append(f"{engine}: the seed has no all-NULL column (the dialect's null_column in docs/type-capability-matrix.yaml)")
+    if not any(long_text(engine, x) for c in cols for x in c.lits):
+        out.append(f"{engine}: the seed has no text value longer than {LONG_TEXT} characters (a long-text edge in docs/type-capability-matrix.yaml)")
+    charset = DIALECTS[engine].get("charset")
+    if charset and text.splitlines()[1:2] != [charset + ";"]:
+        out.append(f"{engine}: the seed does not open with `{charset};`, so the client reads its non-ASCII literals in its default charset")
+    return out
 
 
 def ledger_columns(text: str) -> set[str]:
@@ -135,6 +203,7 @@ def check() -> list[str]:
             missing = sorted(expected - ledger_columns(have)) if have else ["<file missing>"]
             diff = list(difflib.unified_diff(have.splitlines(), want.splitlines(), lineterm="", n=0))[:6]
             problems.append(f"{path.relative_to(ROOT)} differs from the generator output (ledger rows without a column: {missing or 'none'}); first lines: {json.dumps(diff)}")
+        problems += coverage_problems(engine, all_columns(engine), have)
     for path in definers():
         if path not in generated:
             problems.append(
@@ -172,13 +241,13 @@ def stand_url(engine: str) -> str:
 
 
 def self_test() -> None:
-    """Grade the generator: deterministic output, one readable column per ledger row, sqlplus-sized lines, and the guard refuses an edit or a hand copy."""
+    """Grade the generator: deterministic output, one readable column per ledger row, sqlplus-sized lines, the coverage rules, and the guard refuses an edit or a hand copy of any spelling."""
     for engine in ENGINES:
         text = generate(engine)
         assert text == generate(engine), f"{engine}: generation is not deterministic"
         names = [c.name for c in seed_columns(engine)]
         assert len(set(names)) == len(names) == len(psn.ledger_rows(engine)), f"{engine}: column names are not one per ledger row"
-        assert ledger_columns(text) == set(names), f"{engine}: the CREATE TABLE does not declare every ledger column"
+        assert ledger_columns(text) == set(names) | {c.name for c in extra_columns(engine)}, f"{engine}: the CREATE TABLE does not declare every ledger column"
         assert all(re.fullmatch(r"c_[a-z0-9_]{1,58}", n) for n in names), f"{engine}: a column name is not a short lowercase identifier"
         assert max(map(len, text.splitlines())) <= SQLPLUS_LINE, f"{engine}: a line exceeds sqlplus's {SQLPLUS_LINE} characters"
     assert column_name("NUMERIC(10,2)[]", set()) == "c_numeric_10_2_array"
@@ -191,9 +260,21 @@ def self_test() -> None:
     assert edited != generate("postgres"), "an edited value must differ from the generator output"
     first = seed_columns("postgres")[0].name
     assert first in ledger_columns(text) and first not in ledger_columns(text.replace(f"    {first} ", "    x_renamed ", 1)), "a missing column must show as a missing ledger row"
-    for hand in ("CREATE TABLE rivet_type_matrix (", "CREATE TABLE IF NOT EXISTS public.rivet_type_matrix_full (", "CREATE TABLE [dbo].[rivet_type_matrix] ("):
+    for hand in HAND_SPELLINGS:
         assert DEFINER.search(hand), f"the guard misses a hand copy spelled {hand!r}"
-    assert not DEFINER.search("SELECT * FROM rivet_type_matrix"), "a reader is not a definer"
+    for reader in ("SELECT * FROM rivet_type_matrix", "INSERT INTO rivet_type_matrix VALUES (1)", "SELECT COUNT(*) INTO n FROM rivet_type_matrix", "INSERT INTO rivet_type_matrix SELECT * FROM t"):
+        assert not DEFINER.search(reader), f"a reader or writer is not a definer: {reader!r}"
+    assert "src" in SEARCH, "the guard does not search src/"
+    for engine in ENGINES:
+        cols, text = all_columns(engine), generate(engine)
+        assert not coverage_problems(engine, cols, text), f"{engine}: {coverage_problems(engine, cols, text)}"
+        assert any("all-NULL" in p for p in coverage_problems(engine, [c for c in cols if c.name != NULL_COLUMN], text)), f"{engine}: a seed without its all-NULL column passes"
+        short = [dataclasses.replace(c, lits=tuple(x for x in c.lits if not long_text(engine, x))) for c in cols]
+        assert any("longer than" in p for p in coverage_problems(engine, short, text)), f"{engine}: a seed without a long text passes"
+        if charset := DIALECTS[engine].get("charset"):
+            assert text.splitlines()[1] == charset + ";", f"{engine}: the seed does not open with its charset"
+            assert any("does not open" in p for p in coverage_problems(engine, cols, text.replace(charset + ";\n", "", 1))), f"{engine}: a seed without its charset passes"
+    assert psn.ORACLE_ZONE.strip() in generate("oracle"), "the Oracle seed does not run in the session zone the grader reads it in"
     print("typed_seed self-test ok")
 
 

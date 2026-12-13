@@ -157,6 +157,10 @@ seed-mssql:
 	$(SEED) --source mssql --tier standard --coalesce-rows 0
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
 
+.PHONY: typed-seed-coverage
+typed-seed-coverage:
+	$(PY) -m dev.release_oracle.typed_seed_coverage
+
 # Mongo has no shared bench fixture (the live suite self-seeds each collection
 # via the Rig), so this seeds a standard `rivet.orders`/`rivet.users` collection
 # for demos + manual runs. Idempotent (drops + rebuilds). See dev/mongo/seed.js.
