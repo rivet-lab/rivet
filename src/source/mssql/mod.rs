@@ -582,27 +582,24 @@ impl Catalog for MssqlSource {
         self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
         let (schema, table) = table.split_once('.').unwrap_or(("dbo", table));
-        Ok(Some(
-            finer_than_microsecond_columns(self, schema, table)?
-                .into_iter()
-                .map(|(column, _)| column)
-                .collect(),
-        ))
+        Ok(finer_than_microsecond_columns(self, schema, table)?
+            .into_iter()
+            .map(|(column, _)| column)
+            .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>> {
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
         describe_refusal(self.query_scalar(&describe_error_sql(query))?)?;
-        Ok(Some(
-            self.query_scalar(&finer_than_microsecond_in_query_sql(query))?
-                .map(|s| split_char31(&s))
-                .unwrap_or_default(),
-        ))
+        Ok(self
+            .query_scalar(&finer_than_microsecond_in_query_sql(query))?
+            .map(|s| split_char31(&s))
+            .unwrap_or_default())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
-        Ok(None)
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
 }
 

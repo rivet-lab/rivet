@@ -676,7 +676,7 @@ exclude_re = [
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$",
     # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::an_oracle_sub_microsecond_key_is_refused_into_clickhouse; closes never.
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$",
-    # 2026-12-12: the Catalog adapters' live reads (primary_key, readable_columns, column_nullable, finer_than_microsecond_columns, finer_than_microsecond_in_query, native_column_types) read the live server; each stub run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{postgres,mysql,mssql,oracle,mongo}; the stubs equal to the shipped body (Ok(Some(vec![])) for Ok(Some(Vec::new())), and for native_column_types Ok(Some(vec![])) for Ok(None), which its one consumer cdc/mod.rs unwrap_or_default reads alike) are equivalent; closes never.
+    # 2026-12-12: the Catalog adapters' live reads (primary_key, readable_columns, column_nullable, finer_than_microsecond_columns, finer_than_microsecond_in_query, native_column_types) read the live server; each stub run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{postgres,mysql,mssql,oracle,mongo}; the stubs equal to the shipped body (Ok(vec![]) for Ok(Vec::new()) in finer_than_microsecond_* of postgres, mysql and mongo, and in native_column_types of postgres, mongo, oracle and mssql) are equivalent; closes never.
     "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::primary_key -> ",
     "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::readable_columns -> ",
     "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::column_nullable -> ",
@@ -709,9 +709,6 @@ exclude_re = [
     "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::native_column_types -> ",
     # 2026-12-12: the SQL Server column-grant key catalog, run by hand with each primary_key stub, GREEN unmutated and RED in live_cdc_column_grants_mssql::a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql; closes never.
     "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
-    # information_schema query; the empty/non-empty decision is `split_key_list`.
-    # Live: a_wide_composite_key_is_recorded_whole_mysql (the GROUP_CONCAT case).
-    "replace <impl Catalog for MysqlSource>::primary_key -> Result<Option<Vec<String>>>",
     # Binlog framing inside the live-only `MysqlChangeStream::fill` (already
     # excluded above): the commit-marker close and the rows-event arm. `true`
     # never defers a past-bound commit (until_current open-bound tests), `false`

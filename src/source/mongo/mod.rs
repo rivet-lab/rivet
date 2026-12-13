@@ -639,16 +639,16 @@ impl Catalog for MongoSource {
         Ok(None)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(Vec::new()))
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(Vec::new()))
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
-        Ok(None)
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
 }
 

@@ -3,8 +3,6 @@ use crate::error::Result;
 use crate::types::{ColumnOverrides, TypeMapping};
 
 /// The questions check, plan and run put to a source's catalog; every engine answers each one and none has a default.
-///
-/// `Ok(Some(v))` is an answer, `Ok(None)` is an engine that does not say (no entry, or no catalog of the kind), and an `Err` is a stop: a coded refusal or a failed read.
 pub trait Catalog {
     /// The `TypeMapping` of every column of `query`, without fetching rows.
     fn type_mappings(
@@ -23,13 +21,13 @@ pub trait Catalog {
     fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>>;
 
     /// The `datetime2` / `datetimeoffset` / `TIMESTAMP` columns of `table` the catalog declares finer than a microsecond.
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>>;
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>>;
 
     /// The `timestamp` columns of the result of `query` the engine describes finer than a microsecond.
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>>;
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>>;
 
     /// `(column, full native type)` for `table` where the wire metadata lacks widths and labels.
-    fn native_column_types(&mut self, table: &str) -> Result<Option<Vec<(String, String)>>>;
+    fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>>;
 }
 
 /// The primary key of `relation` for a record of the run, or `None` when the table has none, the engine does not say, or the read failed (the failure is logged).
@@ -173,11 +171,6 @@ pub(crate) mod scripted {
             .map_or(Ok(()), |m| Err(anyhow::anyhow!("{m}")))
     }
 
-    fn known_vec(values: &[String], error: &Option<String>) -> Result<Option<Vec<String>>> {
-        failure(error)?;
-        Ok(Some(values.to_vec()))
-    }
-
     impl Catalog for ScriptedCatalog {
         fn type_mappings(
             &mut self,
@@ -205,17 +198,18 @@ pub(crate) mod scripted {
             Ok(self.nullable)
         }
 
-        fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
-            known_vec(&self.finer_columns, &None)
+        fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+            Ok(self.finer_columns.clone())
         }
 
-        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
+        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
             self.finer_in_query_reads += 1;
-            known_vec(&self.finer_in_query, &self.finer_in_query_error)
+            failure(&self.finer_in_query_error)?;
+            Ok(self.finer_in_query.clone())
         }
 
-        fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
-            Ok(Some(Vec::new()))
+        fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+            Ok(Vec::new())
         }
     }
     type ExportFn = Box<dyn FnMut(&ExportRequest<'_>, &mut dyn BatchSink) -> Result<()> + Send>;
@@ -463,14 +457,12 @@ mod tests {
         assert_eq!(c.primary_key("t").unwrap(), None);
         assert!(c.readable_columns("t").unwrap().is_none());
         assert_eq!(c.column_nullable("select 1", "a").unwrap(), None);
-        assert_eq!(
-            c.finer_than_microsecond_columns("t").unwrap(),
-            Some(Vec::new())
+        assert!(c.finer_than_microsecond_columns("t").unwrap().is_empty());
+        assert!(
+            c.finer_than_microsecond_in_query("select 1")
+                .unwrap()
+                .is_empty()
         );
-        assert_eq!(
-            c.finer_than_microsecond_in_query("select 1").unwrap(),
-            Some(Vec::new())
-        );
-        assert_eq!(c.native_column_types("t").unwrap(), Some(Vec::new()));
+        assert!(c.native_column_types("t").unwrap().is_empty());
     }
 }

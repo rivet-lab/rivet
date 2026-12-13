@@ -1293,11 +1293,7 @@ impl<'s> CdcSchemaResolver<'s> {
                 m.column_name
             );
         }
-        let full = self
-            .source()
-            .catalog()
-            .native_column_types(table)?
-            .unwrap_or_default();
+        let full = self.source().catalog().native_column_types(table)?;
         for m in &mut mappings {
             if let Some(ct) = native_type_for(&full, &m.column_name) {
                 m.source_native_type = ct.to_string();
@@ -1321,7 +1317,6 @@ impl<'s> CdcSchemaResolver<'s> {
                 self.source()
                     .catalog()
                     .finer_than_microsecond_in_query(&select)
-                    .map(Option::unwrap_or_default)
             },
         )?;
         Ok(planned)

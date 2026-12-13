@@ -448,18 +448,14 @@ pub(crate) fn finer_than_microsecond_of(
 ) -> Vec<String> {
     let (read, what) = match relation {
         Some(relation) => (
-            src.catalog()
-                .finer_than_microsecond_columns(relation)
-                .map(Option::unwrap_or_default),
+            src.catalog().finer_than_microsecond_columns(relation),
             relation,
         ),
         None => (
             seeded!(
                 "load-key-query-finer-unread",
                 Ok(Vec::new()),
-                src.catalog()
-                    .finer_than_microsecond_in_query(query)
-                    .map(Option::unwrap_or_default)
+                src.catalog().finer_than_microsecond_in_query(query)
             ),
             "the export query",
         ),
@@ -628,7 +624,6 @@ pub(crate) fn probe_mappings(
             src.borrow_mut()
                 .catalog()
                 .finer_than_microsecond_in_query(query)
-                .map(Option::unwrap_or_default)
         },
     )?;
     if !stream && seeded!("check-run-refusal-split", false, true) {

@@ -66,6 +66,38 @@ scenarios:
     mongo:    { test: a_source_answers_every_method_mongo }
     oracle:   { test: a_source_answers_every_method_oracle }
 
+  - id: source_readable_columns
+    what: "the catalog's readable_columns answers every column of a table for an account with no column grants and the SELECT naming them (MongoDB: refused with RIVET_SOURCE_COLUMNS_UNREADABLE for a collection with no column-grant view)"
+    postgres: { test: a_source_answers_every_method_postgres }
+    mysql:    { test: a_source_answers_every_method_mysql }
+    mssql:    { test: a_source_answers_every_method_mssql }
+    mongo:    { test: a_source_answers_every_method_mongo }
+    oracle:   { test: a_source_answers_every_method_oracle }
+
+  - id: source_column_nullable
+    what: "the catalog's column_nullable answers the server's NOT NULL flag of a described column, and unknown for a column the query lacks (MongoDB: always unknown)"
+    postgres: { test: a_source_answers_every_method_postgres }
+    mysql:    { test: a_source_answers_every_method_mysql }
+    mssql:    { test: a_source_answers_every_method_mssql }
+    mongo:    { test: a_source_answers_every_method_mongo }
+    oracle:   { test: a_source_answers_every_method_oracle }
+
+  - id: source_finer_than_microsecond
+    what: "the catalog's finer_than_microsecond_columns and finer_than_microsecond_in_query name the timestamp columns finer than a microsecond (SQL Server datetime2(7), Oracle TIMESTAMP(9)) and none elsewhere"
+    postgres: { test: a_source_answers_every_method_postgres }
+    mysql:    { test: a_source_answers_every_method_mysql }
+    mssql:    { test: a_source_answers_every_method_mssql }
+    mongo:    { test: a_source_answers_every_method_mongo }
+    oracle:   { test: a_source_answers_every_method_oracle }
+
+  - id: source_query_scalar_within
+    what: "query_scalar_within cancels a read that outlasts its budget with the coded statement-timeout error, serves the next read, and with no budget returns the read's value"
+    postgres: { test: a_bounded_scalar_read_is_cancelled_at_its_budget_postgres }
+    mysql:    { test: a_bounded_scalar_read_is_cancelled_at_its_budget_mysql }
+    mssql:    { test: a_source_answers_every_method_mssql }
+    mongo:    { na: "MongoDB keeps the default query_scalar_within, which is query_scalar, and its one scalar is a reconcile count that is not a timed statement" }
+    oracle:   { test: a_source_answers_every_method_oracle }
+
   - id: source_server_context
     what: "server_context is a JSON object naming the engine and a version"
     postgres: { test: a_source_answers_every_method_postgres }

@@ -846,15 +846,15 @@ impl Catalog for MysqlSource {
         column_nullable_on(&mut conn, query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(Vec::new()))
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(Vec::new()))
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
-    fn native_column_types(&mut self, table: &str) -> Result<Option<Vec<(String, String)>>> {
+    fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>> {
         let mut conn = self.pool.get_conn()?;
         let default_db: Option<String> = if table.contains('.') {
             None
@@ -863,11 +863,11 @@ impl Catalog for MysqlSource {
         };
         let (schema, bare) =
             crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
-        Ok(Some(conn.exec(
+        Ok(conn.exec(
             "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
              WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (&schema, &bare),
-        )?))
+        )?)
     }
 }
 

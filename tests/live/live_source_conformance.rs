@@ -282,7 +282,6 @@ fn conforms(engine: SqlEngine) {
     let native = s
         .catalog()
         .native_column_types(&table)
-        .map(Option::unwrap_or_default)
         .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
@@ -293,7 +292,6 @@ fn conforms(engine: SqlEngine) {
         false => assert_eq!(native, vec![]),
     }
 
-    // readable_columns: every column of the table for an account with no column grants, with a SELECT naming them.
     let readable = s
         .catalog()
         .readable_columns(&table)
@@ -306,7 +304,6 @@ fn conforms(engine: SqlEngine) {
         readable.select
     );
 
-    // column_nullable: the server's NOT NULL flag of a described column; none for a column the query lacks.
     let probe = format!("SELECT * FROM {table}");
     let nullable =
         |s: &mut dyn Source, name: &str| s.catalog().column_nullable(&probe, &col(name)).unwrap();
@@ -315,26 +312,25 @@ fn conforms(engine: SqlEngine) {
     assert_eq!(nullable(s, "updated_at"), Some(true));
     assert_eq!(nullable(s, "no_such_column"), None);
 
-    // finer_than_microsecond_*: none of the standard table's columns, and the finer one of a table that holds it.
     assert_eq!(
         s.catalog().finer_than_microsecond_columns(&table).unwrap(),
-        Some(vec![])
+        Vec::<String>::new()
     );
     assert_eq!(
         s.catalog().finer_than_microsecond_in_query(&probe).unwrap(),
-        Some(vec![])
+        Vec::<String>::new()
     );
     if let Some((ddl, wide)) = way.finer_ddl {
         let (finer, _finer_guard) = engine.create("conf_ns", ddl);
         assert_eq!(
             s.catalog().finer_than_microsecond_columns(&finer).unwrap(),
-            Some(cols(&[wide]))
+            cols(&[wide])
         );
         assert_eq!(
             s.catalog()
                 .finer_than_microsecond_in_query(&format!("SELECT * FROM {finer}"))
                 .unwrap(),
-            Some(cols(&[wide]))
+            cols(&[wide])
         );
     }
 
@@ -395,6 +391,7 @@ fn a_source_answers_every_method_mysql() {
 #[ignore = "live: requires docker compose mssql"]
 fn a_source_answers_every_method_mssql() {
     conforms(SqlEngine::Mssql);
+    super::live_keyset_parallel::assert_mssql_scalar_within_obeys_its_budget();
 }
 
 #[cfg(feature = "oracle")]
@@ -452,11 +449,8 @@ fn a_source_answers_every_method_mongo() {
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
     assert_eq!(
-        s.catalog()
-            .native_column_types("t")
-            .unwrap()
-            .unwrap_or_default(),
-        vec![]
+        s.catalog().native_column_types("t").unwrap(),
+        Vec::<(String, String)>::new()
     );
     let unreadable = s
         .catalog()
@@ -470,13 +464,13 @@ fn a_source_answers_every_method_mongo() {
     assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
     assert_eq!(
         s.catalog().finer_than_microsecond_columns("t").unwrap(),
-        Some(vec![])
+        Vec::<String>::new()
     );
     assert_eq!(
         s.catalog()
             .finer_than_microsecond_in_query("SELECT * FROM t")
             .unwrap(),
-        Some(vec![])
+        Vec::<String>::new()
     );
     context_names_the_engine(s, "mongodb");
     counters_are_the_engines_own(s, "mongo_");

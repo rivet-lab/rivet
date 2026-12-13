@@ -850,29 +850,26 @@ impl Catalog for OracleSource {
         self.described_nullable(query, column)
     }
 
-    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+    fn finer_than_microsecond_columns(&mut self, table: &str) -> Result<Vec<String>> {
         let (owner, table) = crate::sql::oracle_catalog_preds(table);
-        Ok(Some(
-            declared_wider_columns(self, &owner, &table)?
-                .into_iter()
-                .filter(|(_, wider)| *wider == crate::source::keyset_key::Wider::FinerTimestamp)
-                .map(|(column, _)| column)
-                .collect(),
-        ))
+        Ok(declared_wider_columns(self, &owner, &table)?
+            .into_iter()
+            .filter(|(_, wider)| *wider == crate::source::keyset_key::Wider::FinerTimestamp)
+            .map(|(column, _)| column)
+            .collect())
     }
 
-    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(
-            self.describe(query)?
-                .iter()
-                .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
-                .map(|m| m.name().to_string())
-                .collect(),
-        ))
+    fn finer_than_microsecond_in_query(&mut self, query: &str) -> Result<Vec<String>> {
+        Ok(self
+            .describe(query)?
+            .iter()
+            .filter(|m| is_finer_timestamp(&kind::native_label(m), m.scale()))
+            .map(|m| m.name().to_string())
+            .collect())
     }
 
-    fn native_column_types(&mut self, _table: &str) -> Result<Option<Vec<(String, String)>>> {
-        Ok(None)
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
 }
 
