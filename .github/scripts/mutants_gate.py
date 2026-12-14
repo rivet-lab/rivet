@@ -23,7 +23,7 @@ CONTEXT = "mutants/graded"
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
 SURFACE = re.compile(r"(\.rs$|^tests/|^Cargo\.(toml|lock)$|^\.cargo/)")
 HEADER = re.compile(r"^diff --git a/(.*) b/(.*)$")
-POSITION = re.compile(r"^(@@ |index )")
+POSITION = re.compile(r"^(index |similarity index |dissimilarity index )")
 RECORD = re.compile(r"^(graded|ungraded|nothing-to-mutate) ([0-9a-f]{64})$")
 QUEUE_PR = re.compile(r"/pr-(\d+)-")
 ENV_KEYS = ("EVENT", "BASE_SHA", "REPO", "PR_HEAD_SHA", "QUEUE_REF", "READY", "HELD", "STATE", "RESULT", "OUTCOME")
@@ -32,15 +32,20 @@ Run = Callable[[list[str]], str]
 
 
 def surface_diff(diff: str) -> list[str]:
-    """Every line of the files that can change a mutation verdict, but the hunk positions and blob ids."""
+    """The file headers and the added and removed lines of the files that can change a mutation verdict, in diff order."""
     kept: list[str] = []
-    live = False
+    live = hunk = False
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             head = HEADER.match(line)
             live = not head or bool(SURFACE.search(head.group(2)))
-        if live and not POSITION.match(line):
-            kept.append(line)
+            hunk = False
+        elif line.startswith("@@ "):
+            hunk = True
+            continue
+        if not live or POSITION.match(line) or (hunk and not line.startswith(("+", "-"))):
+            continue
+        kept.append(line)
     return kept
 
 
@@ -262,6 +267,8 @@ def grade_key(g: Grader) -> None:
     g.expect("quoted path fails closed", bool(surface_diff('diff --git "a/s\\303.rs" "b/s\\303.rs"\n+x')), True)
     moved = src.replace("@@ -1,1 +1,1 @@", "@@ -40,1 +90,1 @@").replace("index 111..222", "index 333..444")
     g.expect("hunk position and blob ids are not in the key", diff_key(surface_diff(moved)), diff_key(surface_diff(src)))
+    g.expect("a no-newline marker is not in the key", diff_key(surface_diff(src + "\n\\ No newline at end of file")), diff_key(surface_diff(src)))
+    g.expect("a context-only hunk keys its file header", surface_diff(diff_of({"src/a.rs": [" same"]}))[0], "diff --git a/src/a.rs b/src/a.rs")
     g.expect("a changed line is", diff_key(surface_diff(src.replace("+new", "+newer"))) != diff_key(surface_diff(src)), True)
     g.expect("a removed `-- x` line is in the key", diff_key(surface_diff(diff_of({"src/a.rs": ["--- x"]}))) != diff_key(surface_diff(diff_of({"src/a.rs": []}))), True)
     g.expect("an added `++ x` line is in the key", diff_key(surface_diff(diff_of({"src/a.rs": ["+++ x"]}))) != diff_key(surface_diff(diff_of({"src/a.rs": []}))), True)
@@ -358,6 +365,9 @@ def grade_flow(g: Grader) -> None:
     g.expect("flow: and records the verdict", [s["description"].split()[0] for s in statuses["headsha"]], ["graded"])
     g.expect("flow: the queue then passes it", check(queue_env, fake(src), quiet), 0)
     g.expect("flow: a different diff in the queue is refused", check(queue_env, fake(diff_of({"src/lib.rs": ["+other"]})), quiet), 1)
+    shifted = src.replace("@@ -1,1 +1,1 @@\n", "@@ -40,3 +90,3 @@\n merged context\n").replace("+new", "+new\n another merged line")
+    g.expect("flow: the same added and removed lines under other context and positions pass the queue", check(queue_env, fake(shifted), quiet), 0)
+    g.expect("flow: a different removed line in the queue is refused", check(queue_env, fake(src.replace("-old", "-older")), quiet), 1)
     good = statuses["headsha"][0]["description"]
     for name, forged in {
         "a status by another login": dict(creator="mallory"),
