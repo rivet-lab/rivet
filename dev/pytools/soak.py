@@ -309,7 +309,7 @@ def _mongo_doc(o: dict, dec) -> dict:
 
 
 def _src(name: str) -> tuple[str, str]:
-    """(container, url) of a stand source, from dev/stand/registry.yaml."""
+    """(container, url) of a stand source, from the compose-generated stand view."""
     x = registry.stand_source(name)
     return x["container"], x["url"]
 

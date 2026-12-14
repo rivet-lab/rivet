@@ -293,6 +293,9 @@ pub enum StandError {
         service: String,
         why: String,
     },
+    Source {
+        service: String,
+    },
     Template {
         site: String,
         spec: String,
@@ -360,6 +363,9 @@ impl fmt::Display for StandError {
                 write!(f, "{service}: dsn `{url}` is not the subject's URL scheme")
             }
             StandError::Primary { service, why } => write!(f, "{service}: {why}"),
+            StandError::Source { service } => {
+                write!(f, "{service}: only an engine entry can be a source")
+            }
             StandError::Template { site, spec, fault } => {
                 write!(f, "{site}: `{spec}`: {fault}")
             }
@@ -1131,6 +1137,11 @@ fn entry_of(
         });
     }
     let source = f.flag("source")?;
+    if source && !matches!(subject, Subject::Engine(_)) {
+        return Err(StandError::Source {
+            service: name.to_string(),
+        });
+    }
     if let Some(unknown) = service
         .profiles
         .iter()

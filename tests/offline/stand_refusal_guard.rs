@@ -407,11 +407,21 @@ fn entries_that_collide_are_refused_across_the_stand() {
         matches!(&relabelled, Err(E::DuplicateGate { gate, .. }) if gate == "proxysql"),
         "{relabelled:?}"
     );
-    refused(vec![(
-        "primary on a cdc entry",
-        add("primary: true").replace("role: batch", "role: cdc"),
-        is(|e| matches!(e, E::Primary { .. })),
-    )]);
+    refused(vec![
+        (
+            "primary on a cdc entry",
+            add("primary: true").replace("role: batch", "role: cdc"),
+            is(|e| matches!(e, E::Primary { .. })),
+        ),
+        (
+            "source on a store entry",
+            add("source: true")
+                .replace("role: batch", "role: store")
+                .replace("engine: postgres", "destination: s3")
+                .replace("postgresql://rivet@{addr}/rivet", "http://{addr}"),
+            is(|e| matches!(e, E::Source { .. })),
+        ),
+    ]);
 }
 
 #[test]

@@ -17,8 +17,8 @@ Two ports that share a name and nothing else:
   bash precisely because each carried its own copy of `norm`/`chk`.
 
 * `dev/sweep-test-cruft.sh` → `test_cruft()`
-  Drops test objects left behind by INTERRUPTED live runs, on every source in
-  `dev/stand/registry.yaml` (tables, PG slots, Mongo databases and collections,
+  Drops test objects left behind by INTERRUPTED live runs, on every stand source (`source: true` in the
+  compose x-stand blocks) (tables, PG slots, Mongo databases and collections,
   fake-gcs objects under a dead pid's prefix; the cloud with `--cloud`). Live tests name objects `<prefix>_<pid>_<counter>`
   (`tests/common::unique_name`); an object is dropped only when that pid is no
   longer running, so a concurrent live run is never swept. Cloud objects (BigQuery
@@ -640,6 +640,19 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
+CRUFT_ARMS = {
+    "postgres": (_pg_cruft, None), "mysql": (_my_cruft, None), "mssql": (_ms_cruft, _ms_server_cruft),
+    "mongo": (None, _mongo_cruft), "oracle": (None, _ora_cruft),
+}
+
+
+def _cruft_arms(engine: str, source: str) -> tuple:
+    """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
+    if engine not in CRUFT_ARMS:
+        raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in CRUFT_ARMS")
+    return CRUFT_ARMS[engine]
+
+
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """Drop test objects whose creating process is gone, on every source in the stand registry.
 
@@ -647,18 +660,16 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     Objects of a live process are never touched, so a concurrent run is safe.
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>_<n>` whose pid is gone")
-    per_db = {"postgres": _pg_cruft, "mysql": _my_cruft, "mssql": _ms_cruft}
-    per_server = {"mongo": _mongo_cruft, "oracle": _ora_cruft, "mssql": _ms_server_cruft}
     for source in registry.sources():
+        per_db, per_server = _cruft_arms(registry.engine_of(source), source)
         container = registry.stand_source(source)["container"]
         if not _container_up(container):
             print(f"  {source}: not up — skipped")
             continue
-        engine = registry.engine_of(source)
-        for db in registry.load()["databases"] if engine in per_db else []:
-            per_db[engine](source, container, db)
-        if engine in per_server:
-            per_server[engine](source, container)
+        for db in registry.load()["databases"] if per_db else []:
+            per_db(source, container, db)
+        if per_server:
+            per_server(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)
@@ -803,6 +814,17 @@ def _ms_sweep_through_entry() -> str:
     return out.getvalue()
 
 
+def _arms_self_test() -> None:
+    """Every stand source's engine has a sweep arm, and a source of an engine with none is refused, not skipped."""
+    for source in registry.sources():
+        _cruft_arms(registry.engine_of(source), source)
+    try:
+        _cruft_arms("snowflake", "made-up")
+    except ValueError:
+        return
+    raise AssertionError("a source of an engine with no sweep arm was skipped silently")
+
+
 def _self_test() -> int:
     """Offline: a listed non-ASCII table name is dropped as itself, and a listing in the wrong charset cannot crash the sweep."""
     import contextlib
@@ -840,6 +862,7 @@ def _self_test() -> int:
         f"a login the server refused to drop must be reported as not dropped, the sweep said: {ms_report}"
     _fake_gcs_self_test()
     _cloud_sweep_self_test()
+    _arms_self_test()
     print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle and SQL Server arms drop only a dead pid's objects, "
           "the fake-gcs arm drops only a dead pid's prefix, and the cloud sweep runs only in the gate or when named")
     return 0

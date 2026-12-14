@@ -236,34 +236,33 @@ fn the_json_view_is_the_committed_stand_json() {
     );
 }
 
-/// The services marked `source: true`, the set the sweep and the stand sources cover; one dropped or added changes this pin in the same commit, with the reason under "Ratchets raised".
-const STAND_SOURCES: &[&str] = &[
-    // ratchet-pin: stand-sources (review 2027-02-01) strings min
-    "postgres",
-    "mysql",
-    "mssql",
-    "oracle",
-    "postgres-cdc",
-    "mysql-cdc",
-    "mssql-cdc",
-    "mongo",
-    "mongo-rs",
-    "mongos",
-    // ratchet-pin: end
-];
+const STAND_SOURCE_COUNT: usize = 10; // ratchet-pin: stand-sources (review 2027-02-01) min
 
+/// Every primary source and every always-on engine entry is a source, and the `source: true` count is the pinned floor.
 #[test]
-fn the_stand_sources_are_the_pinned_set() {
-    let marked: std::collections::BTreeSet<&str> = compose_defaults()
-        .entries()
+fn the_stand_sources_cover_every_primary_and_always_on_engine() {
+    let entries = compose_defaults().entries();
+    let marked: std::collections::BTreeSet<&str> = entries
         .iter()
         .filter(|e| e.source)
         .map(|e| e.service.as_str())
         .collect();
-    let pinned: std::collections::BTreeSet<&str> = STAND_SOURCES.iter().copied().collect();
+    let required: std::collections::BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| {
+            e.primary_source || (matches!(e.subject, stand::Subject::Engine(_)) && e.gate.is_none())
+        })
+        .map(|e| e.service.as_str())
+        .collect();
+    let missing: Vec<&&str> = required.difference(&marked).collect();
+    assert!(
+        missing.is_empty(),
+        "primary or always-on engine entries not marked `source: true`: {missing:?}"
+    );
     assert_eq!(
-        marked, pinned,
-        "the compose `source: true` entries differ from STAND_SOURCES: change the pin in the same commit and give the dated reason"
+        marked.len(),
+        STAND_SOURCE_COUNT,
+        "the compose `source: true` count moved: change STAND_SOURCE_COUNT in the same commit and give the dated reason"
     );
 }
 

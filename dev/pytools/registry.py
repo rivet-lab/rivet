@@ -250,4 +250,8 @@ def _self_test() -> None:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] not in ([], ["--self-test"]):
+        sys.exit("usage: registry.py [--self-test]")
     _self_test()

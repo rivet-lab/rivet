@@ -1,6 +1,3 @@
-# Every name the live tests, the harness and the release gate use on the stand and in the cloud.
-# The stand's services, ports and URLs are read from the compose files' x-stand blocks, not from this file.
-
 # Objects a test creates carry this suffix (tests/common::unique_name): `<prefix>_<pid>_<n>`.
 # The sweep drops one only when <pid> is no longer a running process.
 test_object_suffix: '_([0-9]+)_[0-9]+$'
@@ -14,8 +11,6 @@ stacks: [core, lean, full, mongo]
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
 databases: [rivet, rivet_bench]
 
-# PostgreSQL containers outside the source services whose replication slots the sweep also reads: the
-# standby pair (dev/pytools/cdc_stand.py standby). An orphaned slot there pins WAL like anywhere.
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 
 bigquery:
