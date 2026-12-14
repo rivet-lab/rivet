@@ -2,19 +2,83 @@
 
 use super::cdc::{QueryRefusal, QueryText, captured_databases, query_refusal, statement_frame};
 use super::statement::SqlMode;
-use crate::source::statement_truth::{Class, Direction, Known, Row, corpora, ledger_failures};
+use crate::source::statement_truth::{
+    Class, Corpus, Direction, Known, Row, corpora, ledger_failures, per_item,
+};
 
-/// The refusal the event loop gives one logged statement.
-fn refusal(row: &Row, policy: bool, fold: bool, configured: &[String]) -> Option<QueryRefusal> {
-    let raw = row.bytes();
-    let mode = SqlMode::from_bits(row.mode);
-    let text = QueryText {
-        raw: &raw,
-        db: row.db.as_bytes(),
-        collation: Some(row.cs),
-    };
-    let databases = captured_databases(configured, &std::collections::HashMap::new(), "");
-    query_refusal(policy, fold, &text, mode, configured, &databases)
+/// One fixture's reader: its fold, its captured tables and the databases they name, read once.
+struct Reader {
+    fold: bool,
+    configured: Vec<String>,
+    databases: Vec<String>,
+}
+
+impl Reader {
+    /// The reader of the corpus `c`.
+    fn of(c: &Corpus) -> Self {
+        let configured = c.header.captured.clone();
+        let databases = captured_databases(&configured, &std::collections::HashMap::new(), "");
+        Reader {
+            fold: c.header.fold,
+            configured,
+            databases,
+        }
+    }
+
+    /// The refusal the event loop gives one logged statement.
+    fn refusal(&self, row: &Row, policy: bool) -> Option<QueryRefusal> {
+        let raw = row.bytes();
+        let mode = SqlMode::from_bits(row.mode);
+        let text = QueryText {
+            raw: &raw,
+            db: row.db.as_bytes(),
+            collation: Some(row.cs),
+        };
+        query_refusal(
+            policy,
+            self.fold,
+            &text,
+            mode,
+            &self.configured,
+            &self.databases,
+        )
+    }
+
+    /// The class a run without `columns_from: grants` gives a statement.
+    fn without_policy(&self, row: &Row) -> Class {
+        if !reaches_reader(row) {
+            return Class::None;
+        }
+        match self.refusal(row, false).as_ref().map(class_of) {
+            Some(class) => class,
+            None if matches!(
+                row.owed(),
+                Class::RenameTable | Class::RenameColumn | Class::Privilege
+            ) =>
+            {
+                row.owed()
+            }
+            None => Class::None,
+        }
+    }
+
+    /// Whether a run under `columns_from: grants` stops on the statement or marks a grants re-read for a privilege change.
+    fn caught_with_policy(&self, row: &Row) -> bool {
+        self.refusal(row, true).is_some()
+            || (row.owed() == Class::Privilege && statement_frame(false, &row.bytes()).1)
+    }
+
+    /// The class a run under `columns_from: grants` gives a statement.
+    fn with_policy(&self, row: &Row) -> Class {
+        if !reaches_reader(row) {
+            return Class::None;
+        }
+        match (self.caught_with_policy(row), row.owed()) {
+            (false, _) => Class::None,
+            (true, Class::None) => Class::StatementWrite,
+            (true, owed) => owed,
+        }
+    }
 }
 
 /// The class of a refusal.
@@ -37,42 +101,6 @@ fn reaches_reader(row: &Row) -> bool {
         row.describe()
     );
     row.src == "event"
-}
-
-/// The class a run without `columns_from: grants` gives a statement.
-fn read_without_policy(row: &Row, fold: bool, configured: &[String]) -> Class {
-    if !reaches_reader(row) {
-        return Class::None;
-    }
-    match refusal(row, false, fold, configured).as_ref().map(class_of) {
-        Some(class) => class,
-        None if matches!(
-            row.owed(),
-            Class::RenameTable | Class::RenameColumn | Class::Privilege
-        ) =>
-        {
-            row.owed()
-        }
-        None => Class::None,
-    }
-}
-
-/// Whether a run under `columns_from: grants` stops on the statement or marks a grants re-read for a privilege change.
-fn caught_with_policy(row: &Row, fold: bool, configured: &[String]) -> bool {
-    refusal(row, true, fold, configured).is_some()
-        || (row.owed() == Class::Privilege && statement_frame(false, &row.bytes()).1)
-}
-
-/// The class a run under `columns_from: grants` gives a statement.
-fn read_with_policy(row: &Row, fold: bool, configured: &[String]) -> Class {
-    if !reaches_reader(row) {
-        return Class::None;
-    }
-    match (caught_with_policy(row, fold, configured), row.owed()) {
-        (false, _) => Class::None,
-        (true, Class::None) => Class::StatementWrite,
-        (true, owed) => owed,
-    }
 }
 
 macro_rules! unreachable_name {
@@ -419,7 +447,10 @@ const LEDGER_WITH_POLICY: &[Known] = &[
 fn every_server_fixture_agrees_with_the_reader_without_the_policy() {
     let failures = ledger_failures(
         &corpora("mysql"),
-        |c, row| read_without_policy(row, c.header.fold, &c.header.captured),
+        |c| {
+            let reader = Reader::of(c);
+            move |row: &Row| reader.without_policy(row)
+        },
         LEDGER_WITHOUT_POLICY,
     );
     assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n"));
@@ -429,7 +460,10 @@ fn every_server_fixture_agrees_with_the_reader_without_the_policy() {
 fn every_server_fixture_agrees_with_the_reader_under_the_policy() {
     let failures = ledger_failures(
         &corpora("mysql"),
-        |c, row| read_with_policy(row, c.header.fold, &c.header.captured),
+        |c| {
+            let reader = Reader::of(c);
+            move |row: &Row| reader.with_policy(row)
+        },
         LEDGER_WITH_POLICY,
     );
     assert_eq!(failures, Vec::<String>::new(), "{}", failures.join("\n"));
@@ -437,14 +471,19 @@ fn every_server_fixture_agrees_with_the_reader_under_the_policy() {
 
 #[test]
 fn every_server_fixture_has_no_ascii_statement_that_passes_under_the_policy() {
-    for c in corpora("mysql") {
+    let all = corpora("mysql");
+    let passed = per_item(&all, |c| {
+        let reader = Reader::of(c);
         let passed: Vec<String> = c
             .rows
             .iter()
             .filter(|r| r.owed() != Class::None && r.bytes().is_ascii())
-            .filter(|r| read_with_policy(r, c.header.fold, &c.header.captured) == Class::None)
+            .filter(|r| reader.with_policy(r) == Class::None)
             .map(Row::describe)
             .collect();
+        passed
+    });
+    for (c, passed) in all.iter().zip(passed) {
         assert_eq!(
             passed,
             Vec::<String>::new(),
