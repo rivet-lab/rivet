@@ -1236,8 +1236,6 @@ pub(crate) fn run_keyset_parallel(
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
             let (sref_r, rid_r) = (&state_ref, run_id.as_str());
             let (sem_r, slots_r, pool_r) = (&semaphore, &slots, &pool);
-            #[expect(clippy::as_conversions)]
-            let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
                 pool_r.run_unit(|wsrc| {
@@ -1246,15 +1244,15 @@ pub(crate) fn run_keyset_parallel(
                     let mut rmax: Option<String> = None;
                     let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
                     let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
+                    let range_index = state_i64(ridx, "range index")?;
+                    let unit = super::commit::UnitId::Range(range_index);
                     loop {
                         let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                        #[expect(clippy::as_conversions)]
-                        test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
+                        test_hook::maybe_error_at_index("keyset_parallel_worker", range_index)?;
                         if pages > 0 {
-                            #[expect(clippy::as_conversions)]
                             crate::test_hook::maybe_error_at_index(
                                 "keyset_parallel_worker_midrange",
-                                ridx as i64,
+                                range_index,
                             )?;
                         }
                         let base =
@@ -1272,11 +1270,10 @@ pub(crate) fn run_keyset_parallel(
                             &base,
                         );
                         for p in parts {
-                            #[expect(clippy::as_conversions)]
                             range_parts.push(crate::state::KeysetRangePart {
                                 file_name: p.file_name.clone(),
                                 rows: p.rows,
-                                bytes: p.bytes as i64,
+                                bytes: state_i64(p.bytes, "part bytes")?,
                             });
                             fan_r.part(unit, p);
                         }
@@ -1322,11 +1319,7 @@ pub(crate) fn run_keyset_parallel(
                             &range_parts,
                         )?;
                     }
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_exit_at_index(
-                        "keyset_parallel_range_committed",
-                        ridx as i64,
-                    );
+                    test_hook::maybe_exit_at_index("keyset_parallel_range_committed", range_index);
                     rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
                     for c in local_checks {
                         fan_r.contribute(unit, c);
@@ -1384,6 +1377,16 @@ pub(crate) fn run_keyset_parallel(
         summary.cursor_low = anchor_floor.clone();
     }
     Ok(())
+}
+
+/// `n` as the `i64` the state store and the test hooks carry; a value past `i64::MAX` is refused by code.
+fn state_i64<N: TryInto<i64> + Copy + std::fmt::Display>(n: N, what: &str) -> Result<i64> {
+    n.try_into().map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("a {what} of {n} is past what the state store can count"),
+        )
+    })
 }
 
 /// Did the sampler collapse a requested parallel fan-out to a single range?
@@ -3019,6 +3022,15 @@ mod tests {
             density: 1.0,
         }];
         assert_eq!(equal_row_cuts(&narrow, 8), vec![1, 2]);
+    }
+
+    /// A count within `i64` converts as it is; one past it is refused by the run-invariant code.
+    #[test]
+    fn a_count_past_what_the_state_store_counts_is_refused() {
+        assert_eq!(state_i64(7usize, "range index").unwrap(), 7);
+        let err = state_i64(u64::MAX, "part bytes").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+        assert!(err.to_string().contains("part bytes"), "{err}");
     }
 
     /// A fresh parallel run's ranges tile the key space between the sampled boundaries, open at both ends.
