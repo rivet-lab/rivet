@@ -19,7 +19,7 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
-use super::source_reuse::{IdleSources, Open, worker_pin};
+use super::source_reuse::{IdleSources, worker_pin};
 use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
@@ -1072,11 +1072,13 @@ fn commit_range_checkpoint(
 }
 
 /// The range workers' sources: each a fresh connection to the run's source, a failed dial carrying the connect hint.
-pub(crate) fn connecting(plan: &ResolvedRunPlan) -> Open<'_> {
-    Box::new(|| {
+pub(crate) fn connecting(
+    plan: &ResolvedRunPlan,
+) -> impl Fn() -> Result<Box<dyn Source>> + Send + Sync + '_ {
+    || {
         source::create_source(&plan.source)
             .map_err(|e| super::single::attach_connect_hint(e, &plan.source))
-    })
+    }
 }
 
 /// Run a parallel keyset export: sample its key ranges and read them on `parallel` workers over the sources `open` opens.
@@ -1086,7 +1088,7 @@ pub(crate) fn run_keyset_parallel<'p>(
     summary: &mut RunSummary,
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
-    open: Open<'p>,
+    open: impl Fn() -> Result<Box<dyn Source>> + Send + Sync + 'p,
 ) -> Result<()> {
     use std::sync::Mutex;
 
@@ -3180,9 +3182,9 @@ mod tests {
         opens: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
         served: &std::sync::Arc<std::sync::Mutex<Vec<Served>>>,
         fail_range_zero: bool,
-    ) -> Open<'static> {
+    ) -> impl Fn() -> Result<Box<dyn Source>> + Send + Sync + 'static {
         let (opens, served) = (std::sync::Arc::clone(opens), std::sync::Arc::clone(served));
-        Box::new(move || {
+        move || {
             let id = opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let served = std::sync::Arc::clone(&served);
             let src = ScriptedSource::default().export_with(move |request, sink| {
@@ -3209,7 +3211,7 @@ mod tests {
             });
             let src: Box<dyn Source> = Box::new(src);
             Ok(src)
-        })
+        }
     }
 
     /// Run a fresh `parallel`-worker export of the keys `1..=n` over `range_sources`; the sampler's statements, the run's outcome, the opens and the export calls.

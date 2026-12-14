@@ -5,12 +5,9 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::source::Source;
 
-/// Opens one fresh, unpinned source of a run.
-pub(crate) type Open<'p> = Box<dyn Fn() -> Result<Box<dyn Source>> + Send + Sync + 'p>;
-
 /// The sources of one run's units: idle ones handed back by clean units, and how to open another under the run's pin.
 pub(crate) struct IdleSources<'p> {
-    open: Open<'p>,
+    open: Box<dyn Fn() -> Result<Box<dyn Source>> + Send + Sync + 'p>,
     pin: Option<(&'p str, String)>,
     idle: std::sync::Mutex<Vec<Box<dyn Source>>>,
 }
@@ -18,13 +15,16 @@ pub(crate) struct IdleSources<'p> {
 impl<'p> IdleSources<'p> {
     /// Unpinned sources of `cfg`.
     pub(crate) fn of(cfg: &'p SourceConfig) -> Self {
-        Self::opened_by(Box::new(move || crate::source::create_source(cfg)), None)
+        Self::opened_by(move || crate::source::create_source(cfg), None)
     }
 
     /// Sources `open` opens, each read under `pin` when one is given.
-    pub(crate) fn opened_by(open: Open<'p>, pin: Option<(&'p str, String)>) -> Self {
+    pub(crate) fn opened_by(
+        open: impl Fn() -> Result<Box<dyn Source>> + Send + Sync + 'p,
+        pin: Option<(&'p str, String)>,
+    ) -> Self {
         Self {
-            open,
+            open: Box::new(open),
             pin,
             idle: std::sync::Mutex::new(Vec::new()),
         }
@@ -85,12 +85,13 @@ mod tests {
     fn numbered(opens: &Arc<AtomicUsize>) -> IdleSources<'static> {
         let opens = Arc::clone(opens);
         IdleSources::opened_by(
-            Box::new(move || {
+            move || {
                 let n = opens.fetch_add(1, Ordering::SeqCst);
-                Ok(Box::new(
+                let src: Box<dyn Source> = Box::new(
                     ScriptedSource::default().scalar_with(move |_| Ok(Some(n.to_string()))),
-                ))
-            }),
+                );
+                Ok(src)
+            },
             None,
         )
     }
