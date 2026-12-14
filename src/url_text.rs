@@ -87,7 +87,7 @@ pub(crate) fn split_host_port(hosts: &str, default_port: u16) -> Result<(&str, u
 }
 
 /// Whether `hosts` reads as a host list: every entry is a name or a bracketed address with an optional numeric port.
-fn is_host_list(hosts: &str) -> bool {
+pub(crate) fn is_host_list(hosts: &str) -> bool {
     hosts.split(',').all(|entry| {
         let name = match entry.strip_prefix('[').and_then(|r| r.split_once(']')) {
             Some((_, tail)) => {
@@ -202,8 +202,8 @@ pub(crate) mod corpus {
     }
 
     /// The schemes of the engines rivet reads.
-    pub(crate) const SOURCES: [(crate::config::SourceType, &str); 7] = {
-        use crate::config::SourceType::*;
+    pub(crate) const SOURCES: [(crate::engine::SourceType, &str); 7] = {
+        use crate::engine::SourceType::*;
         [
             (Postgres, "postgresql"),
             (Postgres, "postgres"),
@@ -236,19 +236,7 @@ pub(crate) mod corpus {
 
 #[cfg(test)]
 mod authority_tests {
-    use super::corpus::{SOURCES, at_after_authority, legacy_after_userinfo, urls};
     use super::*;
-    use crate::config::source_state_key;
-
-    fn legacy_key(engine: crate::config::SourceType, url: &str) -> String {
-        let url = crate::redact::redact_keyword_passwords(url);
-        let rest = legacy_after_userinfo(&url);
-        let rest = rest.split_once("://").map_or(rest, |_| rest);
-        let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
-        let key =
-            format!("{}://{}", engine.key_name(), at_host.trim_end_matches('/')).to_lowercase();
-        crate::config::canonical_source_key(&key)
-    }
 
     #[test]
     fn the_authority_ends_at_the_first_slash_question_mark_or_hash() {
@@ -285,76 +273,6 @@ mod authority_tests {
             "u:pa", "u:pw:x", "a;b=c", "h 1", "[::1]x", "[::1]:x", "a:1,u:pa", "u@h",
         ] {
             assert!(!is_host_list(bad), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn a_state_key_is_the_legacy_key_wherever_no_at_follows_the_authority() {
-        let mut same = 0;
-        for (engine, scheme) in SOURCES {
-            for url in urls(scheme) {
-                let (new, old) = (source_state_key(engine, &url), legacy_key(engine, &url));
-                if at_after_authority(&url) {
-                    continue;
-                }
-                assert_eq!(new, old, "{url}");
-                same += 1;
-            }
-        }
-        assert!(same > 1000, "{same}");
-    }
-
-    #[test]
-    fn a_state_key_changes_only_where_an_at_follows_a_well_formed_authority() {
-        let mut changed = 0;
-        for (engine, scheme) in SOURCES {
-            for url in urls(scheme) {
-                let (new, old) = (source_state_key(engine, &url), legacy_key(engine, &url));
-                if new == old {
-                    continue;
-                }
-                let a = authority(&url).unwrap();
-                assert!(
-                    a.rest.contains('@') && (a.userinfo.is_some() || is_host_list(a.hosts)),
-                    "{url}: {old} -> {new}"
-                );
-                assert!(!new.contains("corp") && !new.contains("@"), "{url}: {new}");
-                changed += 1;
-            }
-        }
-        assert!(changed > 200, "{changed}");
-    }
-
-    #[test]
-    fn two_hosts_never_share_a_state_key() {
-        for (engine, scheme) in SOURCES {
-            for url in urls(scheme).iter().filter(|u| {
-                let a = authority(u).unwrap();
-                u.contains("h1") && (a.userinfo.is_some() || is_host_list(a.hosts))
-            }) {
-                let other = url.replace("h1", "h9");
-                assert_ne!(
-                    source_state_key(engine, url),
-                    source_state_key(engine, &other),
-                    "{url}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_raw_slash_password_stays_out_of_the_state_key() {
-        for url in [
-            "postgresql://u:pa/ss@h/db",
-            "postgresql://u:pa?ss@h/db",
-            "mysql://u:pa#ss@h:3306/db",
-            "sqlserver://sa:Qm4/Tz8@h:1433/db",
-        ] {
-            let key = source_state_key(crate::config::SourceType::Postgres, url);
-            assert!(
-                !key.contains("ss") && !key.contains("Tz8") && !key.contains('@'),
-                "{key}"
-            );
         }
     }
 

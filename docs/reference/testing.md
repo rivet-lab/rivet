@@ -263,6 +263,19 @@ delete its line: the stale-entry check makes both one change. A new module goes 
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
 
+### The rivet-core boundary
+
+`module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
+crate from the ADR-0044 placement table, which must place every module of `LAYERS`
+exactly once. A reference from a `rivet-core` module to a module outside it fails,
+from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
+name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
+reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
+fails until it is deleted. A module outside `rivet-core` that names a `#[cfg(test)]`
+item or module of a `rivet-core` module fails unless `CORE_TEST_ITEMS` pins it (path,
+dated reason), under the shrink-only pin `core-test-items`: each such item moves
+behind the testkit seam before the extraction.
+
 ### Module cycles
 
 Two top-level modules that reference each other form a cycle. The same scan finds them,

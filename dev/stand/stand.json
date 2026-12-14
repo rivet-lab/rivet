@@ -10,6 +10,7 @@
         "engine": "postgres"
       },
       "primary_source": true,
+      "source": true,
       "host_port": 5432,
       "host_port_var": "RIVET_POSTGRES_PORT",
       "port_env": null,
@@ -32,6 +33,7 @@
         "engine": "mysql"
       },
       "primary_source": true,
+      "source": true,
       "host_port": 3306,
       "host_port_var": "RIVET_MYSQL_PORT",
       "port_env": null,
@@ -54,6 +56,7 @@
         "engine": "mssql"
       },
       "primary_source": true,
+      "source": true,
       "host_port": 1433,
       "host_port_var": "RIVET_MSSQL_PORT",
       "port_env": null,
@@ -76,6 +79,7 @@
         "engine": "oracle"
       },
       "primary_source": true,
+      "source": true,
       "host_port": 1521,
       "host_port_var": "RIVET_ORACLE_PORT",
       "port_env": null,
@@ -98,6 +102,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "source": true,
       "host_port": 5434,
       "host_port_var": "RIVET_POSTGRES_CDC_PORT",
       "port_env": null,
@@ -118,6 +123,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": true,
       "host_port": 3307,
       "host_port_var": "RIVET_MYSQL_CDC_PORT",
       "port_env": null,
@@ -138,6 +144,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 3317,
       "host_port_var": "RIVET_MYSQL_RESET_PORT",
       "port_env": null,
@@ -160,6 +167,7 @@
         "engine": "mssql"
       },
       "primary_source": false,
+      "source": true,
       "host_port": 1434,
       "host_port_var": "RIVET_MSSQL_CDC_PORT",
       "port_env": null,
@@ -180,6 +188,7 @@
         "engine": "mssql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 1435,
       "host_port_var": "RIVET_MSSQL_GOVERNOR_PORT",
       "port_env": null,
@@ -202,6 +211,7 @@
         "destination": "s3"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 9000,
       "host_port_var": "RIVET_MINIO_PORT_9000",
       "port_env": null,
@@ -224,6 +234,7 @@
         "destination": "gcs"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 4443,
       "host_port_var": "RIVET_FAKE_GCS_PORT",
       "port_env": null,
@@ -246,6 +257,7 @@
         "destination": "azure"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 10000,
       "host_port_var": "RIVET_AZURITE_PORT",
       "port_env": null,
@@ -268,6 +280,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 6432,
       "host_port_var": "RIVET_PGBOUNCER_PORT",
       "port_env": null,
@@ -290,6 +303,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 6033,
       "host_port_var": "RIVET_PROXYSQL_PORT_6033",
       "port_env": null,
@@ -312,6 +326,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 3397,
       "host_port_var": "RIVET_MYSQL_TZ_PORT",
       "port_env": null,
@@ -334,6 +349,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 6097,
       "host_port_var": "RIVET_PROXYSQL_TZ_PORT",
       "port_env": null,
@@ -356,6 +372,7 @@
         "infra": ""
       },
       "primary_source": false,
+      "source": false,
       "host_port": 8474,
       "host_port_var": "RIVET_TOXIPROXY_PORT_8474",
       "port_env": null,
@@ -381,6 +398,7 @@
         "infra": ""
       },
       "primary_source": false,
+      "source": false,
       "host_port": null,
       "host_port_var": null,
       "port_env": null,
@@ -403,6 +421,7 @@
         "warehouse": "clickhouse"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 8123,
       "host_port_var": "RIVET_CLICKHOUSE_PORT_8123",
       "port_env": null,
@@ -425,6 +444,7 @@
         "warehouse": "clickhouse"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 8125,
       "host_port_var": "RIVET_CLICKHOUSE_TZ_PORT",
       "port_env": null,
@@ -447,6 +467,7 @@
         "engine": "mongo"
       },
       "primary_source": true,
+      "source": true,
       "host_port": 27017,
       "host_port_var": "RIVET_MONGO_PORT",
       "port_env": null,
@@ -469,6 +490,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "source": true,
       "host_port": 27018,
       "host_port_var": "MONGO_RS_HOST_PORT",
       "port_env": "RIVET_TEST_MONGO_RS_PORT",
@@ -495,6 +517,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 27020,
       "host_port_var": "RIVET_MONGO_AUTH_PORT",
       "port_env": null,
@@ -521,6 +544,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 27021,
       "host_port_var": "MONGO_AUTH_RS_HOST_PORT",
       "port_env": null,
@@ -547,6 +571,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "source": true,
       "host_port": 27991,
       "host_port_var": "RIVET_MONGOS_PORT_27017",
       "port_env": "RIVET_TEST_MONGO_SHARD_PORT",
@@ -572,6 +597,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 3333,
       "host_port_var": "RIVET_MYSQL_STMT_84_LCTN1_PORT",
       "port_env": null,
@@ -592,6 +618,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "source": false,
       "host_port": 5518,
       "host_port_var": "RIVET_PG18_BATCH_PORT",
       "port_env": null,

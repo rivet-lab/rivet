@@ -2,8 +2,8 @@
 //!
 //! `cells!(fn body);` expands a plain `fn(&StateCell)` into the module `body` with one cell per state backend,
 //! `body::<backend>`; a cell owns the state it runs on and reads it back through the same [`StateDb`].
-//! `cells!(body: f, engine: Trait; rows..)` expands the runner axis: a module per `UnitPhase` with a cell per runner of the
-//! engine rows, each running `f::<Adapter>(phase, kind)`; a `SourceType` or `StateBackend` without a row stops the build.
+//! `cells!(body: f; rows..)` expands the runner axis: a module per `UnitPhase` with a cell per runner row of each engine,
+//! each running `f(&ROW, phase, kind)` on the row by value; a `SourceType` or `StateBackend` without a row stops the build.
 
 #![allow(unused_macros)]
 
@@ -96,7 +96,7 @@ pub const fn same(a: &str, b: &str) -> bool {
     true
 }
 
-/// The one generator: the state axis (`fn body`), the engine table with its runner axis, and the cells of each phase.
+/// The one generator: the state axis (`fn body`), the engine table with its runner rows, and the cells of each phase.
 macro_rules! cells {
     (fn $body:ident) => {
         pub mod $body {
@@ -124,7 +124,7 @@ macro_rules! cells {
         #[ignore = $why]
         fn $name() $call
     };
-    (body: $body:ident, engine: $engine:ident; $($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+) => {
+    (body: $body:ident; $($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $row:ident),+ $(,)?];)+) => {
         /// The engines of the runner axis.
         const KINDS: &[::rivet::config::SourceType] = &[$(::rivet::config::SourceType::$kind),+];
 
@@ -142,7 +142,7 @@ macro_rules! cells {
                     #[allow(unused_mut)]
                     let mut out = Vec::new();
                     $(#[cfg($($gate)*)])?
-                    out.extend([$(<$adapter as $engine>::KIND),+]);
+                    out.extend([$($row.kind),+]);
                     out
                 })+
             }
@@ -155,15 +155,15 @@ macro_rules! cells {
             }
         }
 
-        ::rivet::for_each_unit_phase!(cells, $body, $engine, {
-            $($(#[cfg($($gate)*)])? $kind => $why [$($test: $adapter),+];)+
+        ::rivet::for_each_unit_phase!(cells, $body, {
+            $($(#[cfg($($gate)*)])? $kind => $why [$($test: $row),+];)+
         });
     };
-    ([$body:ident $engine:ident $runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+    ([$body:ident $runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
         $(
             pub mod $hook {
                 use super::*;
-                cells!(@runners $body $engine $variant $runners);
+                cells!(@runners $body $variant $runners);
             }
         )+
 
@@ -174,7 +174,7 @@ macro_rules! cells {
             out
         }
     };
-    (@runners $body:ident $engine:ident $variant:ident {$($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $adapter:ident),+ $(,)?];)+}) => {
+    (@runners $body:ident $variant:ident {$($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $row:ident),+ $(,)?];)+}) => {
         /// The runners of this phase's built cells.
         pub fn cells() -> Vec<&'static str> {
             let mut out = Vec::new();
@@ -187,18 +187,18 @@ macro_rules! cells {
 
         $(
             $(#[cfg($($gate)*)])?
-            cells!(@tests $body $engine $variant, $kind, $why [$($test: $adapter),+]);
+            cells!(@tests $body $variant, $kind, $why [$($test: $row),+]);
         )+
     };
-    (@tests $body:ident $engine:ident $variant:ident, $kind:ident, $why:literal [$($test:ident: $adapter:ident),+]) => {
+    (@tests $body:ident $variant:ident, $kind:ident, $why:literal [$($test:ident: $row:ident),+]) => {
         $(
             const _: () = assert!(
-                $crate::common::same(stringify!($test), <$adapter as $engine>::RUNNER),
+                $crate::common::same(stringify!($test), $row.name),
                 "a cell's test name is its runner's ledger key"
             );
 
             cells!(@leaf $test, $why, {
-                $body::<$adapter>(::rivet_scenarios::UnitPhase::$variant, ::rivet::config::SourceType::$kind)
+                $body(&$row, ::rivet_scenarios::UnitPhase::$variant, ::rivet::config::SourceType::$kind)
             });
         )+
     };

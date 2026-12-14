@@ -1,6 +1,6 @@
 """Census of the hand-kept engine knowledge in the harness (ADR-0043 H9): what the one cell generator replaces.
 
-Four numbers, each measured over the tracked and untracked, not ignored, files of `tests/` and `dev/` by this file alone:
+Six numbers, each measured over the tracked and untracked, not ignored, files of `tests/` and `dev/` by this file alone, the last read from the resilience ledger:
 
   cell_macros      `macro_rules!` cell generators under tests/ outside tests/offline: named `*cells`, `*cell` or `*axis`, or emitting a
                    test attribute (itself or through the macros it calls) over a `$(..)` repetition or from two or more call sites.
@@ -9,6 +9,8 @@ Four numbers, each measured over the tracked and untracked, not ignored, files o
   copied_lines     lines beyond one copy of per-engine test fns in Rust under tests/: fns of any name whose bodies agree at multiset
                    token similarity >= 0.8 once engine words are normalised, of two or more engines, each taken from the fn name,
                    else the file stem, else the one engine its body names; `copied_crash_lines` is the crash, resume and recover subset.
+  axis_generic_fns fns under tests/ generic over an engine axis trait (a type parameter bound by `*Engine` or `*Source`).
+  phase_na_cells   `na:` cells of the `batch_crash_*` rows of docs/resilience-matrix.yaml: the runners the product refuses.
 
     python3 dev/pytools/harness_census.py            # the numbers as JSON
     python3 dev/pytools/harness_census.py --detail   # every counted site
@@ -45,6 +47,10 @@ SIMILARITY = fractions.Fraction(4, 5)
 CRASH = re.compile(r"crash|resume|recover")
 PIECE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+AXIS_GENERIC = re.compile(r"\bfn\s+(\w+)\s*<[^>{(]*?\w+\s*:\s*\w*(?:Engine|Source)\b")
+LEDGER = "docs/resilience-matrix.yaml"
+PHASE_ROW = re.compile(r"^  - id: batch_crash_\w+$")
+NA_CELL = re.compile(r"^\s+\w+:\s*\{\s*na:")
 RAW_STRING = re.compile(r'b?r(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
 KINDS = {3: "word", 4: "open", 5: "close", 6: "pipe", 7: "colon", 8: "other", 9: "str", 10: "str"}
@@ -426,6 +432,27 @@ def cell_macros(files: dict[str, str]) -> list[str]:
     return out
 
 
+def axis_generic_fns(text: str) -> list[str]:
+    """Names of the fns in Rust `text` generic over an engine axis trait."""
+    return AXIS_GENERIC.findall(_code(text))
+
+
+def _code(text: str) -> str:
+    """Rust `text` with comments and string literals blanked."""
+    return " ".join(t.text if t.kind != "str" else '""' for t in lex(text, "rust"))
+
+
+def phase_na_cells(text: str) -> list[int]:
+    """1-based lines of the `na:` cells inside the `batch_crash_*` rows of the resilience ledger `text`."""
+    out, inside = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("  - id: "):
+            inside = bool(PHASE_ROW.match(line))
+        elif inside and NA_CELL.match(line):
+            out.append(n)
+    return out
+
+
 def sibling_families(paths: list[str], table: dict[str, str]) -> list[str]:
     """The family keys (`dir/stem-without-engine`) shared by files of two or more different engines."""
     fam: dict[str, set[str]] = collections.defaultdict(set)
@@ -445,7 +472,7 @@ def in_scope(root: Path = ROOT) -> list[str]:
 
 
 def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[str] | None = None, table: dict[str, str] | None = None) -> tuple[dict[str, int], list[str]]:
-    """The four numbers and the sites behind them."""
+    """The numbers and the sites behind them."""
     table = table or engines()
     paths = in_scope() if paths is None else paths
     detail: list[str] = []
@@ -465,7 +492,19 @@ def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[s
     detail += [f"sibling family: {f}" for f in families]
     total, crash, copies = copied_lines(rust, table)
     detail += copies
-    return {"cell_macros": len(macros), "engine_lists": lists, "sibling_families": len(families), "copied_lines": total, "copied_crash_lines": crash}, detail
+    generic = [f"{p}::{f}" for p, text in sorted(rust.items()) for f in axis_generic_fns(text)]
+    detail += [f"axis-generic fn: {g}" for g in generic]
+    na = phase_na_cells(read(LEDGER))
+    detail += [f"phase na cell: {LEDGER}:{n}" for n in na]
+    return {
+        "cell_macros": len(macros),
+        "engine_lists": lists,
+        "sibling_families": len(families),
+        "copied_lines": total,
+        "copied_crash_lines": crash,
+        "axis_generic_fns": len(generic),
+        "phase_na_cells": len(na),
+    }, detail
 
 
 def self_test() -> None:
@@ -528,8 +567,8 @@ def self_test() -> None:
         "dev/m.yaml": yaml_text,
         "dev/m.json": json_text,
     }
-    numbers, _ = measure(read=scoped.get, paths=sorted(scoped), table=table)
-    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11}
+    numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table)
+    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0}
     assert numbers == want, numbers
 
     with tempfile.TemporaryDirectory() as d:
@@ -556,11 +595,15 @@ def self_test() -> None:
                 pass
             else:
                 raise AssertionError(f"an engine table with no closed key_name is accepted: {bad!r}")
+    generic = "fn cell<E: BatchEngine>(p: P) {}\nfn rig<S: ChunkedSource + Send>() {}\nfn get<T: FromCell>() {}\n// fn x<E: BatchEngine>\nlet s = \"fn y<E: BatchEngine>\";\n"
+    assert axis_generic_fns(generic) == ["cell", "rig"], axis_generic_fns(generic)
+    ledger = "scenarios:\n  - id: batch_crash_after_x\n    runners:\n      a: { na: \"refused\" }\n      b: { guarantee: G }\n  - id: other\n    c: { na: \"elsewhere\" }\n"
+    assert phase_na_cells(ledger) == [4], phase_na_cells(ledger)
     print("harness_census self-test: ok")
 
 
 def main(argv: list[str]) -> int:
-    """Print the four numbers as JSON; `--detail` lists their sites."""
+    """Print the numbers as JSON; `--detail` lists their sites."""
     if argv == ["--self-test"]:
         self_test()
         return 0
