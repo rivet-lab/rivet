@@ -20,8 +20,8 @@ const LAYERS: &[(&str, &str)] = &[
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
     (
-        "test_env",
-        "the one place unit tests set or clear process env",
+        "host_env",
+        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
     ),
     (
         "test_arrow",

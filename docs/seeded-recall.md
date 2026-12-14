@@ -128,7 +128,7 @@ delete the row.
    warehouse loader or one store belongs on `target` or `destination`, with `na:` for the others:
    - `cells: [test_fn, ...]` for the tests expected to catch the seed. Live tests are
      named bare; a unit test is written `lib:<fn>`.
-   - A generated cell (one `runner_cells!` table in `tests/live/<scenario>.rs`, unfolded over the `UnitPhase` crash points) is named
+   - A generated cell (one `cells! { body: .. }` table in `tests/live/<scenario>.rs`, unfolded over the `UnitPhase` crash points) is named
      by a selector, never by its generated test id: `{scenario: resilience_batch_crash,
      boundary: after_file_write, engines: all}`. At the seed level, `cells:` is a list of
      selectors and an engine entry `{}` takes the ones that name it (`engines:` is `all` or a

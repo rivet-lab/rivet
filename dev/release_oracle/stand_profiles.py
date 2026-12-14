@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from ..pytools import registry
 from ..pytools.shell import tcp_open
 from . import stand_health
-from .core import DEVBOX, HALVES, HOSTED, ROOT, Proc, run
+from .core import DEVBOX, HALVES, HOSTED, ROOT, Proc, read_yaml, run
 
 __all__ = ["bring_up", "preflight", "profiles_for", "refusal", "unusable"]
 
@@ -103,9 +103,7 @@ def binds_work(volume: object) -> bool:
 
 def work_services() -> dict[str, str]:
     """service -> container name of every service of the stand's compose file that bind-mounts a host directory at `/work`."""
-    import yaml
-
-    services = yaml.safe_load((ROOT / "docker-compose.yaml").read_text())["services"]
+    services = read_yaml(ROOT / "docker-compose.yaml")["services"]
     return {svc: spec.get("container_name", svc) for svc, spec in services.items() if any(binds_work(v) for v in spec.get("volumes") or [])}
 
 
@@ -421,8 +419,6 @@ def self_test() -> None:
     import threading
     from unittest import mock
 
-    import yaml
-
     no_docker = mock.patch.dict(globals(), {"work_problem": lambda: "", "work_services": dict})
     no_docker.start()
     probe = socket.socket()
@@ -524,7 +520,7 @@ def self_test() -> None:
     assert set(registry.gate_profiles()) >= {"shard", "tz", "mysql-stmt", "clickhouse", "governor", "minio", "fake-gcs", "azurite", "mongo-auth"}, \
         "the gate must start shard, tz, mysql-stmt, clickhouse, governor, mongo-auth and the three object stores"
     for name, p in registry.gate_profiles().items():
-        compose_file = yaml.safe_load((ROOT / p.get("file", "docker-compose.yaml")).read_text())["services"]
+        compose_file = read_yaml(ROOT / p.get("file", "docker-compose.yaml"))["services"]
         for svc in p["services"]:
             assert p.get("profile", name) in (compose_file[svc].get("profiles") or [""]), f"gate profile {name}: compose service {svc} is not in it"
     owned = {(p.get("profile", n), s) for n, p in registry.gate_profiles().items() for s in p["services"]}

@@ -8,6 +8,7 @@
 # given its own. A fresh destination appears only where no progress is left to continue: after
 # a `state reset`, or under another export name.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
