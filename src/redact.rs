@@ -2257,27 +2257,33 @@ mod tests {
     /// The spans found for one and for two values equal those of a search that tries every offset, on every small text over two letters.
     #[test]
     fn registered_spans_equal_a_naive_search_on_every_small_input() {
-        let singles = two_letter_words(4);
-        let pairs = two_letter_words(3);
+        let singles: Vec<(String, NFA)> = two_letter_words(4)
+            .into_iter()
+            .map(|v| {
+                let nfa = automaton(std::slice::from_ref(&v)).unwrap().unwrap();
+                (v, nfa)
+            })
+            .collect();
+        let words = two_letter_words(3);
+        let pairs: Vec<(&String, &String, NFA)> = words
+            .iter()
+            .flat_map(|v| words.iter().map(move |w| (v, w)))
+            .map(|(v, w)| (v, w, automaton(&[v.clone(), w.clone()]).unwrap().unwrap()))
+            .collect();
         for text in std::iter::once(String::new()).chain(two_letter_words(9)) {
-            for v in &singles {
-                let found =
-                    known_spans(&text, &automaton(std::slice::from_ref(v)).unwrap().unwrap());
+            for (v, nfa) in &singles {
+                let found = known_spans(&text, nfa);
                 assert_eq!(found, naive_spans(&text, &[v]), "{v:?} in {text:?}");
             }
             if text.len() > 7 {
                 continue;
             }
-            for v in &pairs {
-                for w in &pairs {
-                    let found =
-                        known_spans(&text, &automaton(&[v.clone(), w.clone()]).unwrap().unwrap());
-                    assert_eq!(
-                        found,
-                        naive_spans(&text, &[v, w]),
-                        "{v:?} {w:?} in {text:?}"
-                    );
-                }
+            for (v, w, nfa) in &pairs {
+                assert_eq!(
+                    known_spans(&text, nfa),
+                    naive_spans(&text, &[v, w]),
+                    "{v:?} {w:?} in {text:?}"
+                );
             }
         }
     }
@@ -2565,6 +2571,22 @@ mod tests {
         (held || more).then(|| format!("{out:?} (plain {plain:?}, scanners {scanned:?})"))
     }
 
+    /// What `f` finds for each of `items`, the items split across the available cores, in the order of `items`.
+    fn on_every_core<T: Sync>(items: &[T], f: impl Fn(&T) -> Vec<String> + Sync) -> Vec<String> {
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let size = items.len().div_ceil(cores).max(1);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = items
+                .chunks(size)
+                .map(|chunk| s.spawn(|| chunk.iter().flat_map(&f).collect::<Vec<_>>()))
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    }
+
     /// A registered value is masked in the base64 text it leaves in a stream at each of the three byte alignments, standard and URL-safe alphabets.
     #[test]
     fn a_registered_value_is_masked_in_its_base64_at_every_alignment() {
@@ -2631,28 +2653,29 @@ mod tests {
     #[test]
     fn registered_masking_hides_all_on_every_short_text() {
         const TOKENS: [&str; 8] = ["V", "pwd=", "postgres://", "KK", ";", " ", "@", "?"];
+        let mut texts: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut level = texts.clone();
+        for _ in 0..5 {
+            level = level
+                .iter()
+                .flat_map(|t| (0..TOKENS.len()).map(move |i| [t.clone(), vec![i]].concat()))
+                .collect();
+            texts.extend(level.iter().cloned());
+        }
         let mut broken = Vec::new();
         for value in ["QZQZQZQZ", ";QZQZQZQZ", "QZ QZQZQZ"] {
             let known = known(&[value]);
             let nfa = automaton(&known).unwrap().unwrap();
-            let mut texts: Vec<Vec<usize>> = vec![Vec::new()];
-            let mut level = texts.clone();
-            for _ in 0..5 {
-                level = level
-                    .iter()
-                    .flat_map(|t| (0..TOKENS.len()).map(move |i| [t.clone(), vec![i]].concat()))
-                    .collect();
-                texts.extend(level.iter().cloned());
-            }
-            for picks in texts {
+            broken.extend(on_every_core(&texts, |picks| {
                 let text: String = picks
                     .iter()
                     .map(|&i| if i == 0 { value } else { TOKENS[i] })
                     .collect();
-                if let Some(why) = exposure(&text, &known, &nfa, "QZ") {
-                    broken.push(format!("{value:?} {text:?} -> {why}"));
-                }
-            }
+                exposure(&text, &known, &nfa, "QZ")
+                    .map(|why| format!("{value:?} {text:?} -> {why}"))
+                    .into_iter()
+                    .collect()
+            }));
         }
         assert_eq!(
             broken[..broken.len().min(8)],
@@ -2713,7 +2736,6 @@ mod tests {
             "X", "J", "XJ", ";", "=", "&", "?", "@", ":", " ", "pwd", "*",
         ];
         let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15);
-        let mut broken = Vec::new();
         let build = |tokens: &[&str], letters: &str, rng: &mut Xorshift| {
             let mut value = String::new();
             while value.len() < 8 || letters_in(&value, letters) == 0 {
@@ -2721,33 +2743,41 @@ mod tests {
             }
             value
         };
+        let mut cases: Vec<(Vec<String>, Vec<String>)> = Vec::with_capacity(20_000);
         for _ in 0..20_000 {
             let value = build(&VALUE, "QZ", &mut rng);
             let other = build(&OTHER, "XJ", &mut rng);
             let two = rng.below(4) == 0;
-            let values: Vec<&str> = if two {
-                vec![&value, &other]
-            } else {
-                vec![&value]
-            };
+            let texts = (0..20)
+                .map(|_| {
+                    let mut text = String::new();
+                    for _ in 0..3 + rng.below(12) {
+                        match rng.token(&TEXT) {
+                            "V" => text.push_str(&value),
+                            "W" if two => text.push_str(&other),
+                            "W" => text.push('a'),
+                            token => text.push_str(token),
+                        }
+                    }
+                    text
+                })
+                .collect();
+            let values = if two { vec![value, other] } else { vec![value] };
+            cases.push((values, texts));
+        }
+        let broken = on_every_core(&cases, |(values, texts)| {
+            let values: Vec<&str> = values.iter().map(String::as_str).collect();
             let known = known(&values);
             let nfa = automaton(&known).unwrap().unwrap();
-            let letters = if two { "QZXJ" } else { "QZ" };
-            for _ in 0..20 {
-                let mut text = String::new();
-                for _ in 0..3 + rng.below(12) {
-                    match rng.token(&TEXT) {
-                        "V" => text.push_str(&value),
-                        "W" if two => text.push_str(&other),
-                        "W" => text.push('a'),
-                        token => text.push_str(token),
-                    }
-                }
-                if let Some(why) = exposure(&text, &known, &nfa, letters) {
-                    broken.push(format!("{values:?} {text:?} -> {why}"));
-                }
-            }
-        }
+            let letters = if values.len() == 2 { "QZXJ" } else { "QZ" };
+            texts
+                .iter()
+                .filter_map(|text| {
+                    exposure(text, &known, &nfa, letters)
+                        .map(|why| format!("{values:?} {text:?} -> {why}"))
+                })
+                .collect()
+        });
         assert_eq!(
             broken[..broken.len().min(8)],
             Vec::<String>::new(),

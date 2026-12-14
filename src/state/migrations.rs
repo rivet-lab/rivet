@@ -1578,9 +1578,21 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
 }
 
 #[cfg(test)]
+mod census;
+
+#[cfg(test)]
 mod tests {
     use super::super::{StateConn, StateStore, connect_pg, open_connection};
     use super::*;
+
+    /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
+    pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
+        match std::env::var("RIVET_TEST_STATE_URL") {
+            Ok(url) if url.starts_with("postgres") => Ok(url),
+            Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
+            Err(_) => Err("RIVET_TEST_STATE_URL unset"),
+        }
+    }
 
     /// The two ladders must define the SAME versions.
     #[test]
