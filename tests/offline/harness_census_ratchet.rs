@@ -18,6 +18,12 @@ const COPIED_LINE_CEILING: u64 = 3528; // ratchet-pin: harness-copied-lines (rev
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 const COPIED_CRASH_LINE_CEILING: u64 = 1654; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 
+// 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
+const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
+
+// 17 -> 8 (2026-12-14): `BatchRunner::reaches` answers which phases an accepted runner reaches; the na cells left are the pairs `runs_on` refuses.
+const PHASE_NA_CELL_CEILING: u64 = 8; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
     let out = Command::new("python3")
@@ -49,6 +55,8 @@ fn the_hand_written_engine_axis_only_shrinks() {
         ("sibling_families", SIBLING_FAMILY_CEILING),
         ("copied_lines", COPIED_LINE_CEILING),
         ("copied_crash_lines", COPIED_CRASH_LINE_CEILING),
+        ("axis_generic_fns", AXIS_GENERIC_FN_CEILING),
+        ("phase_na_cells", PHASE_NA_CELL_CEILING),
     ];
     for (key, ceiling) in pins {
         let measured = counts[key]

@@ -141,14 +141,15 @@ pub fn rows_in_first_parts(page_size: Option<i64>, parts: usize, rows: i64) -> i
     }
 }
 
-/// Manifest files a run that dies before its first write leaves, per runner; `None` for a runner without crash cells.
+/// Manifest files a run that dies before its first write leaves, per runner a crash cell drives; `None` for the others.
 pub const fn failed_run_manifest_files(runner: BatchRunner) -> Option<usize> {
     match runner {
-        BatchRunner::Single | BatchRunner::ChunkedSequential => Some(0),
+        BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::KeysetSequential => {
+            Some(0)
+        }
         BatchRunner::ChunkedParallel => Some(2),
         BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::KeysetSequential
         | BatchRunner::KeysetParallel
         | BatchRunner::MongoParallel => None,
     }
