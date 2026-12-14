@@ -425,15 +425,8 @@ scenarios:
       through the rig's new Rig::plan_json_env / Rig::apply_env — apply takes a PLAN PATH so it
       cannot go through cli_env, and that gap is why every prior plan/apply test hand-rolled
       run_rivet_env; the 6 pre-existing raw sites are a follow-up.
-    single:         { na: "tail-level, not runner-level: the seam fires once per RUN in the orchestrator tail, above the strategy dispatch, so no runner can apply or skip it. The axis that CAN forget it is the tail (run/processes, run/in-process, run_waves, run_pool, apply_cmd's plan-artifact replay), and that axis is graded by the derived every_orchestrator_tail_routes_the_self_check_through_one_seam" }
-    chunked_sequential: { na: "tail-level — see the single cell; the runner is not a participant" }
-    chunked_parallel: { na: "tail-level — see the single cell; the runner is not a participant" }
-    chunked_sequential_checkpoint: { na: "tail-level — see the single cell; the runner is not a participant" }
-    chunked_parallel_checkpoint: { na: "tail-level — see the single cell; the runner is not a participant" }
-    keyset_sequential: { na: "tail-level — see the single cell; the runner is not a participant" }
-    keyset_parallel: { na: "tail-level — see the single cell; the runner is not a participant" }
-    mongo_parallel: { na: "tail-level — see the single cell. Note the apply entry point (run_export_job_with_chunk_source) is the tail that was MISSING the seam until round 7, the same entry point the source_harm_and_diagnosis row above had to re-apply its bracket to — one entry point, two features it had to be taught separately" }
-    cdc:            { na: "tail-level: run_cdc_export returns its RunSummary through run_export_job into the same orchestrator aggregate as every runner, so the one seam covers it" }
+    varies: none
+    cell: { test: every_orchestrator_tail_routes_the_self_check_through_one_seam }
 
   - id: memory_threshold_throttle
     what: "the `memory_threshold_mb` RSS throttle — pause/back off between chunks when the process RSS crosses the knob. DELIBERATELY chunked-family-only (three semantics: sequential pause-5s-once; plain-parallel block-until-below; checkpoint variants pause-once), and docs/reference/tuning.md documents exactly that scope. Round-4 (governor axis) found the doc claim guarded by NOTHING — the next runner edit could silently un-wire the throttle, or wire it into a runner the doc denies, and every suite stayed green. The cells below cite the wiring pin (tests/offline/memory_throttle_wiring.rs), which is a source-text guard failing BOTH directions: RED when a wired runner loses its check_memory call, RED-downward when a documented-absent runner gains one without this row/doc moving in the same commit. Honest strength: a pin proves wiring, not that the sleep fires — the threshold decision (resource::check_memory) has its own units."

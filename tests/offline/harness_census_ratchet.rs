@@ -1,4 +1,4 @@
-//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families and copied bodies.
+//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families, copied bodies and prose na ledger cells.
 //! The measure lives in `dev/pytools/harness_census.py`; this runs it and holds each count under its ceiling.
 
 use std::process::Command;
@@ -6,7 +6,7 @@ use std::process::Command;
 // 5 -> 1 (2026-12-13): ADR-0043 H9 PR 1 folds runner_cells!, phase_cells!, state_cells!, backend_axis! and backend_fn_cell! into cells!.
 const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2027-02-01)
 
-// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199).
+// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199). 2026-12-14: a `varies: none` ledger row whose cited body names two engines counts here.
 const ENGINE_LIST_CEILING: u64 = 199; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
@@ -17,6 +17,9 @@ const COPIED_LINE_CEILING: u64 = 3528; // ratchet-pin: harness-copied-lines (rev
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 const COPIED_CRASH_LINE_CEILING: u64 = 1654; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+
+// 1043 -> 592 (2026-12-14): sabotage, operator-contract, pool-split and one runner-coverage row declare `varies: none`.
+const PROSE_NA_CEILING: u64 = 592; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
@@ -49,6 +52,7 @@ fn the_hand_written_engine_axis_only_shrinks() {
         ("sibling_families", SIBLING_FAMILY_CEILING),
         ("copied_lines", COPIED_LINE_CEILING),
         ("copied_crash_lines", COPIED_CRASH_LINE_CEILING),
+        ("prose_na_cells", PROSE_NA_CEILING),
     ];
     for (key, ceiling) in pins {
         let measured = counts[key]

@@ -1,9 +1,12 @@
 """Census of the hand-kept engine knowledge in the harness (ADR-0043 H9): what the one cell generator replaces.
 
-Four numbers, each measured over `tests/` and `dev/` by this file alone:
+Six numbers, measured over `tests/` and `dev/`, and over the coverage ledgers `docs/*-matrix.yaml`, by this file alone:
 
   cell_macros      `macro_rules!` definitions that generate live cells (named `*cells`, `*cell` or `*axis`) under tests/ outside tests/offline.
-  engine_lists     innermost bracketed lists (`[..]`, `(..)`, and `{..}` in Python) and `A | B | C` chains naming three or more engines.
+  engine_lists     innermost bracketed lists (`[..]`, `(..)`, and `{..}` in Python) and `A | B | C` chains naming three or more engines,
+                   and each ledger row declared `varies: none` whose cited test body names two or more engines.
+  prose_na_cells   `na` cells of a ledger row over three or more columns that holds at most one other cell: a row whose axis is not
+                   its columns', written out by hand.
   sibling_families file stems that differ only by an engine word (`live_cdc_mysql`, `live_cdc_mssql`, ..), two or more engines each.
   copied_lines     lines beyond one copy of per-engine test fns: fns of one name apart from its engine words, of two or more engines,
                    whose bodies agree at multiset token similarity >= 0.8 once engine words are normalised; `copied_crash_lines` is the
@@ -23,7 +26,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from dev.pytools.ledger_cells import row_cells, varies_over_nothing  # noqa: E402
 
 ENGINE_TABLE = "src/engine.rs"
 KEY_ARM = re.compile(r'SourceType::(\w+) => "(\w+)"')
@@ -40,6 +48,8 @@ CRASH = re.compile(r"crash|resume|recover")
 PIECE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FN_HEAD = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+LEDGERS = "docs/*-matrix.yaml"
+BODY_DIRS = ("src/", "tests/")
 
 
 def engines() -> dict[str, str]:
@@ -291,14 +301,60 @@ def sibling_families(paths: list[str], table: dict[str, str]) -> list[str]:
     return sorted(k for k, v in fam.items() if len(v) >= 2)
 
 
+def ledger_sites(ledgers: dict[str, dict], bodies: dict[str, list[Tok]], table: dict[str, str]) -> tuple[int, list[str], list[str]]:
+    """(prose na cells, one site per `varies: none` row whose cited body names two or more engines, one detail line per prose row)."""
+    prose, branches, detail = 0, [], []
+    for path, doc in sorted(ledgers.items()):
+        columns = doc.get("engines") or []
+        for row in doc.get("scenarios") or []:
+            if varies_over_nothing(row):
+                test = row["cell"].get("test")
+                named = set().union(*(words_of(t, table) for t in bodies.get(test, [])))
+                if len(named) >= 2:
+                    branches.append(f"engine branch under `varies: none`: {path} {row['id']} cites {test}, naming {sorted(named)}")
+                continue
+            cells = row_cells(columns, row)
+            na = [c for c, cell in cells if "na" in cell]
+            if len(columns) >= MIN_ENGINES and na and len(cells) - len(na) <= 1:
+                prose += len(na)
+                detail.append(f"prose na: {path} {row['id']} x{len(na)}")
+    return prose, branches, detail
+
+
+def test_bodies(read, names: set[str]) -> dict[str, list[Tok]]:
+    """The body tokens of each Rust fn in `names` under src/ and tests/; a name defined twice keeps both bodies."""
+    paths = subprocess.run(["git", "ls-files", "-z", *BODY_DIRS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+    out: dict[str, list[Tok]] = collections.defaultdict(list)
+    for p in paths:
+        if p.endswith(".rs") and not p.startswith(SKIPPED):
+            text = read(p)
+            if any(m in names for m in FN_HEAD.findall(text)):
+                for name, _, _, body in split_fns(text):
+                    if name in names:
+                        out[name] += body
+    return out
+
+
+def cited_tests(ledgers: dict[str, dict]) -> set[str]:
+    """The tests the `varies: none` rows of the ledgers cite."""
+    return {row["cell"].get("test") for doc in ledgers.values() for row in doc.get("scenarios") or [] if varies_over_nothing(row)} - {None}
+
+
+def ledgers_of(read) -> dict[str, dict]:
+    """Every tracked coverage ledger, parsed."""
+    paths = subprocess.run(["git", "ls-files", "-z", LEDGERS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
+    return {p: yaml.safe_load(read(p)) for p in paths if p}
+
+
 def tracked() -> list[str]:
     """Tracked files under the scoped directories that are not fixtures, research or the registry's own views."""
     out = subprocess.run(["git", "ls-files", "-z", *SCOPE_DIRS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
     return [p for p in out if p and not p.startswith(SKIPPED) and Path(p).suffix in EXT]
 
 
-def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[str] | None = None, table: dict[str, str] | None = None) -> tuple[dict[str, int], list[str]]:
-    """The four numbers and the sites behind them."""
+def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[str] | None = None, table: dict[str, str] | None = None,
+            ledgers: dict[str, dict] | None = None, bodies: dict[str, list[Tok]] | None = None) -> tuple[dict[str, int], list[str]]:
+    """The six numbers and the sites behind them."""
     table = table or engines()
     paths = tracked() if paths is None else paths
     detail: list[str] = []
@@ -320,7 +376,11 @@ def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[s
     detail += [f"sibling family: {f}" for f in families]
     total, crash, copies = copied_lines(rust, table)
     detail += copies
-    return {"cell_macros": macros, "engine_lists": lists, "sibling_families": len(families), "copied_lines": total, "copied_crash_lines": crash}, detail
+    ledgers = ledgers_of(read) if ledgers is None else ledgers
+    prose, branches, rows = ledger_sites(ledgers, test_bodies(read, cited_tests(ledgers)) if bodies is None else bodies, table)
+    detail += branches + rows
+    numbers = {"cell_macros": macros, "engine_lists": lists + len(branches), "sibling_families": len(families), "copied_lines": total, "copied_crash_lines": crash}
+    return {**numbers, "prose_na_cells": prose}, detail
 
 
 def self_test() -> None:
@@ -338,6 +398,14 @@ def self_test() -> None:
     assert copied_lines(lone, table)[0] == 0, "one engine is not a per-engine copy"
     assert sibling_families(["tests/live/live_cdc_mysql.rs", "tests/live/live_cdc_mssql.rs", "tests/live/live_init_mysql.rs"], table) == ["tests/live/live_cdc"]
     assert CELL_MACRO.findall("macro_rules! state_cells {\nmacro_rules! other {\n") == ["state_cells"]
+    cols = ["postgres", "mysql", "mssql", "oracle"]
+    bodies = {name: split_fns(f"fn {name}() {{ {code} }}")[0][3] for name, code in (("one", "run(E::Postgres);"), ("both", "match e { E::Postgres => a(), E::Mysql => b() }"))}
+    none = lambda test: {"id": test, "varies": "none", "cell": {"test": test}}
+    spread = {"id": "spread", "postgres": {"test": "one"}, **{c: {"na": "does not depend on the source engine"} for c in cols[1:]}}
+    live = {"id": "live", **{c: {"test": "one"} for c in cols[:2]}, **{c: {"na": "no such type"} for c in cols[2:]}}
+    prose, branches, _ = ledger_sites({"docs/a-matrix.yaml": {"engines": cols, "scenarios": [none("one"), none("both"), spread, live]}}, bodies, table)
+    assert prose == 3, "a row of one live cell and prose na cells counts each na cell"
+    assert len(branches) == 1 and "both" in branches[0], "a `varies: none` row whose body branches on engine is a site"
     print("harness_census self-test: ok")
 
 

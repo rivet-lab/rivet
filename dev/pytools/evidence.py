@@ -32,6 +32,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from dev.pytools.ledger_cells import row_cells  # noqa: E402
+
 LEDGER_REL = "docs/evidence/last-green.yaml"
 LEDGER = ROOT / LEDGER_REL
 DEFAULT_DAYS = 7
@@ -139,8 +143,8 @@ def matrix_cells(root: Path = ROOT) -> list[tuple[str, str, str, str]]:
     for path in sorted((root / "docs").glob("*-matrix.yaml")):
         doc = yaml.safe_load(path.read_text()) or {}
         for sc in doc.get("scenarios") or []:
-            for col, cell in sc.items():
-                if isinstance(cell, dict) and cell.get("test"):
+            for col, cell in row_cells(doc.get("engines") or [], sc):
+                if cell.get("test"):
                     out.append((path.name, str(sc.get("id")), str(col), str(cell["test"])))
     return out
 
