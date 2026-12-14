@@ -140,7 +140,7 @@ pub(crate) fn corpora(engine: &str) -> Vec<Corpus> {
         "statement truth: {} holds no fixture",
         dir.display()
     );
-    let all: Vec<Corpus> = paths.iter().map(|p| load(engine, p)).collect();
+    let all = per_item(&paths, |p| load(engine, p));
     for c in &all {
         assert_eq!(
             c.header.stand,
@@ -348,18 +348,29 @@ pub(crate) fn grade_ledger(corpus: &Corpus, t: &Tally, ledger: &[Known]) -> Resu
 }
 
 /// Grades every corpus against the ledger and returns what each server that disagrees reports.
-pub(crate) fn ledger_failures(
+pub(crate) fn ledger_failures<R: Fn(&Row) -> Class>(
     corpora: &[Corpus],
-    read: impl Fn(&Corpus, &Row) -> Class,
+    reader: impl Fn(&Corpus) -> R + Sync,
     ledger: &[Known],
 ) -> Vec<String> {
+    let tallies = per_item(corpora, |corpus| replay(corpus, reader(corpus)));
     let mut failures = Vec::new();
-    for corpus in corpora {
-        let t = replay(corpus, |row| read(corpus, row));
-        println!("{}", summary(corpus, &t));
-        if let Err(e) = grade_ledger(corpus, &t, ledger) {
+    for (corpus, t) in corpora.iter().zip(&tallies) {
+        println!("{}", summary(corpus, t));
+        if let Err(e) = grade_ledger(corpus, t, ledger) {
             failures.push(e);
         }
     }
     failures
+}
+
+/// `f` of each item, each on its own thread, in the order of `items`.
+pub(crate) fn per_item<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = items.iter().map(|item| s.spawn(|| f(item))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
 }

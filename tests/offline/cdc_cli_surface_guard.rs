@@ -21,32 +21,9 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The subcommand's flags, from the generated reference — never typed in here.
+/// The subcommand's flags, from the shared reader of the generated reference.
 fn derived_flags() -> BTreeSet<String> {
-    let md = std::fs::read_to_string(repo_root().join("docs/reference/cli-reference.md"))
-        .expect("read the generated cli reference");
-    let block = md
-        .split("\n## `rivet ")
-        .find(|b| b.starts_with("cdc`"))
-        .expect(
-            "the reference must document `rivet cdc` — if it does not, this guard is \
-                 reading the wrong artefact and would pass over anything",
-        );
-    let mut out = BTreeSet::new();
-    for line in block.lines() {
-        let t = line.trim_start();
-        if !t.starts_with("* `") {
-            continue;
-        }
-        // `* `-c`, `--config <CONFIG>` — …`  /  `* `--slot <SLOT>` — …`
-        for piece in t.split('`') {
-            if let Some(flag) = piece.split_whitespace().next()
-                && flag.starts_with("--")
-            {
-                out.insert(flag.to_string());
-            }
-        }
-    }
+    let out = super::cli_reference::subcommand_flags("cdc");
     assert!(
         out.len() >= 10,
         "derived only {out:?} flags for `rivet cdc` — the parse is broken, and a broken \
