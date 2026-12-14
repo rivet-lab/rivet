@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rivet::types::target::ExportTarget;
+
 use crate::common::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -89,9 +91,11 @@ fn ledger(engine: &str) -> Ledger {
             ),
         })
         .map(|r| {
-            let ch = &r["clickhouse"];
+            let native = s(&r["native_type"]).expect("native_type");
+            let ch = type_legs::leg_defect(engine, &native, ExportTarget::ClickHouse);
+            let derived = type_legs::row_leg(r, ExportTarget::ClickHouse).map(|(_, t)| t);
             Row {
-                native: s(&r["native_type"]).expect("native_type"),
+                native,
                 sample: r["sample"]
                     .as_sequence()
                     .expect("sample")
@@ -111,10 +115,13 @@ fn ledger(engine: &str) -> Ledger {
                 known_defect: s(&r["known_defect"]),
                 today_delivery: s(&r["today_delivery"]),
                 defect_samples: list(&r["defect_samples"]),
-                clickhouse: s(&ch["type"]),
-                today_clickhouse: s(&ch["today"]),
-                clickhouse_defect: s(&ch["defect"]),
-                clickhouse_defect_samples: list(&ch["defect_samples"]),
+                clickhouse: ch.as_ref().map(|d| d.ideal.clone()).or(derived.clone()),
+                today_clickhouse: match ch {
+                    Some(_) => derived,
+                    None => type_legs::row_leg_today(r, ExportTarget::ClickHouse),
+                },
+                clickhouse_defect: ch.as_ref().map(|d| format!("{}: {}", d.since, d.reason)),
+                clickhouse_defect_samples: ch.map(|d| d.defect_samples).unwrap_or_default(),
                 refuses: r["refuses"].is_string(),
             }
         })
