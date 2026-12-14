@@ -196,6 +196,26 @@ mod tests {
         }
     }
 
+    /// Each auth needle alone makes an auth error, so no needle depends on another being present.
+    #[test]
+    fn every_auth_needle_alone_is_an_auth_error() {
+        for words in [
+            "password",
+            "authentication",
+            "access denied",
+            "login failed",
+            "ORA-01017",
+            "logon denied",
+            "db error",
+        ] {
+            assert_eq!(
+                categorize_source_error(&anyhow::anyhow!(words)),
+                "auth error",
+                "{words}"
+            );
+        }
+    }
+
     #[test]
     fn oracle_bad_credentials_and_unknown_service_get_their_own_categories() {
         let auth = anyhow::anyhow!(
