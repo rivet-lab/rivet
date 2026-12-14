@@ -21,6 +21,7 @@
 #   na:   <why> — the combination has no meaning for this engine.
 #   gap:  <why> — it should be graded here and is not yet.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

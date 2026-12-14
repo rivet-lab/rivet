@@ -21,6 +21,7 @@
 # 31 min over a tunnel) shipped with ZERO engine-level test coverage of its guard.
 # The empty cell is now a red CI, not a production surprise.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

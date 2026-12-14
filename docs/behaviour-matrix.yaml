@@ -12,6 +12,7 @@
 # (decimal(p,s), uuid, json, tstz, binary per engine), formats (parquet/csv),
 # destinations (local/gcs/s3), reconcile.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

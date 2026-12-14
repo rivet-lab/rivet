@@ -20,6 +20,7 @@
 # 3 of 6 deltas RED), fixed by aligning single.rs with keyset.rs (%3f). The full-mode
 # clobber tests no longer need their 1100ms sleep workaround.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

@@ -23,6 +23,7 @@
 # `engines:` is the guard's generic column axis. Mongo pages `_id` and has no
 # SQL range/keyset knob, so the SQL-chunking rows are `na` there.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

@@ -3009,15 +3009,10 @@ mod tests {
 
     /// The lease file `token` beside the state file `db`, locked as a live rivet holds it; released when dropped.
     fn hold_lease_beside(db: &std::path::Path, token: &str) -> std::fs::File {
-        use std::os::unix::io::AsRawFd;
         let mut name = db.file_name().unwrap().to_os_string();
         name.push(format!(".lease-{token}"));
         let file = std::fs::File::create(db.with_file_name(name)).unwrap();
-        assert_eq!(
-            // SAFETY: the fd belongs to the File alive in this scope and flock reads no memory.
-            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        file.try_lock().unwrap();
         file
     }
 

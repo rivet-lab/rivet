@@ -15,6 +15,7 @@
 # ratcheted>" }. Same drift-guard as the sibling ledgers
 # (tests/offline/chunking_matrix_guard.rs).
 
+axis: DestinationType
 engines: [local, gcs, s3, azure, stdout]
 
 scenarios:

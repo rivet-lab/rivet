@@ -1,4 +1,4 @@
-//! Wall-clock ceilings of unit tests, widened when the binary runs under coverage instrumentation.
+//! Wall-clock ceilings and process measurements of unit tests, widened when the binary runs under coverage instrumentation.
 
 use std::time::Duration;
 
@@ -31,17 +31,33 @@ pub(crate) fn ceiling(ceiling: Duration) -> Duration {
 
 /// CPU time this thread has used: descheduled time under host load is not counted.
 fn thread_cpu() -> Duration {
-    let mut at = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: at is a writable timespec and the clock id is a platform constant.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
-    assert_eq!(rc, 0, "no thread CPU clock");
+    let at = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
     Duration::new(
         u64::try_from(at.tv_sec).unwrap(),
         u32::try_from(at.tv_nsec).unwrap(),
     )
+}
+
+/// The largest resident size of this process any call has read from `ps`; it only rises, like a peak, but a spike between two calls is not seen.
+pub(crate) fn rss_bytes() -> u64 {
+    static LARGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = resident_now();
+    LARGEST
+        .fetch_max(now, std::sync::atomic::Ordering::Relaxed)
+        .max(now)
+}
+
+/// Resident bytes of this process now, read from `ps`.
+fn resident_now() -> u64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps must run to measure resident memory");
+    let kib: u64 = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .expect("ps prints this process's resident KiB");
+    kib * 1024
 }
 
 /// The most CPU time a large run may use for a small run's cost: `SCALE` times, with `LINEAR_SLACK`, never under the floor.

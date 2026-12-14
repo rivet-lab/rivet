@@ -67,6 +67,7 @@
 # point with each runner's own assertions is docs/resilience-matrix.yaml, and a CDC stream's is
 # docs/cdc-matrix.yaml.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
