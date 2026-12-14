@@ -601,8 +601,7 @@ impl Stand for LiveStand {
             BatchRunner::ChunkedParallel => self.parts_for(self.source_rows()),
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => {
+            | BatchRunner::KeysetParallel => {
                 unreachable!("a runner without crash cells: its recovery cells grade it")
             }
         }

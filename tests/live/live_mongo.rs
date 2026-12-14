@@ -106,24 +106,7 @@ fn mongo_parallel_export_records_form_b_checksum() {
     );
 }
 
-/// `files_committed` is `decide_export_retry`'s ONLY input, and `commit::record_part`
-/// is the sole production site that raises it. `run_mongo_parallel` used to drain
-/// with `let out = res?` ABOVE its `record_part` calls, so ONE worker's failure
-/// abandoned both its own durable pages and every LATER worker's — the guard read
-/// ZERO while parquet sat on the destination, and a transient failure retried the
-/// whole export over live data.
-///
-/// The Mongo twin of `parallel_keyset_worker_error_still_counts_the_durable_parts_postgres`.
-/// It needs an error that RETURNS, not a panic: a crashed run never reaches the
-/// drain at all, so the entire `RIVET_TEST_PANIC_AT` vocabulary is structurally
-/// blind to this — hence `RIVET_TEST_ERROR_AT=mongo_parallel_worker:0`.
-///
-/// Worker 0 is the injection point on purpose. It fails before writing anything,
-/// so its own contribution is zero and the assertion turns purely on whether
-/// workers 1..3 — which DID write — are counted. Pre-fix that was 0 of them.
-///
-/// The oracle is the LEDGER, not the files: raw parquet under a failed prefix is
-/// `gc_orphans` debris, not evidence about what the run reported.
+/// A parallel Mongo run whose worker 0 errors still counts the parts workers 1..3 left durable in `files_committed`.
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
 fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
@@ -133,7 +116,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     let rig = batch(&db, "bench")
         .mongo("page_size: 500")
         .export_line("parallel: 4");
-    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "mongo_parallel_worker:0");
+    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "keyset_parallel_worker:0");
     assert!(
         !out.status.success(),
         "a worker mid-range error must fail the run"

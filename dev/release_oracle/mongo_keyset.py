@@ -1,5 +1,5 @@
 """Mongo keyset: `source.mongo.page_size` pages `_id` sequentially, and `parallel: N` fans out
-`_id` ranges (`run_mongo_parallel`). Both must deliver every document once, and a
+`_id` ranges (`run_keyset_parallel`). Both must deliver every document once, and a
 heterogeneous `_id` must be REFUSED (`ensure_uniform_id_type`) — `$gt` is BSON-type-bracketed,
 so a keyset over int+string `_id`s would otherwise export one bracket and report success.
 """
@@ -7,17 +7,18 @@ so a keyset over int+string `_id`s would otherwise export one bracket and report
 from __future__ import annotations
 
 import os
-import re
 import shutil
 from pathlib import Path
 
 try:
     from .core import Ledger, SkipCause, rivet
     from .duck import Oracle
+    from .keyset_parts import parallel_ranges, sequential_pages
     from .scenarios import NO_TIMEOUT, Scope, _declared_read, _failed, _passed, _skipped
 except ImportError:  # pragma: no cover - depends on how the driver is invoked
     from core import Ledger, SkipCause, rivet  # type: ignore
     from duck import Oracle  # type: ignore
+    from keyset_parts import parallel_ranges, sequential_pages  # type: ignore
     from scenarios import NO_TIMEOUT, Scope, _declared_read, _failed, _passed, _skipped  # type: ignore
 
 __all__ = ["sc_mongo_keyset"]
@@ -68,7 +69,7 @@ def sc_mongo_keyset(led: Ledger, engine: str, tag: str, url: str) -> None:
                 return
             src = f"{db[uniform].count_documents({})} {len(db[uniform].distinct('_id'))}"
             fails, counts = [], {}
-            for label, par, stamp in (("sequential", None, r"_keyset_([^/']+)\.parquet"), ("parallel:4", 4, r"_w(\d+)_keyset")):
+            for label, par, parts_of in (("sequential", None, sequential_pages), ("parallel:4", 4, parallel_ranges)):
                 dest = sc.dir("mk", label.replace(":", ""))
                 rc, err = _export(url, uniform, dest, par)
                 if rc != 0:
@@ -80,7 +81,7 @@ def sc_mongo_keyset(led: Ledger, engine: str, tag: str, url: str) -> None:
                     continue
                 with Oracle() as o:
                     got = o.scalar(f"SELECT count(*)||' '||count(DISTINCT _id) FROM read_parquet({lst})")
-                ranges = {m for f in lst.split(",") for m in re.findall(stamp, f)}
+                ranges = parts_of(lst.split(","))
                 counts[label] = len(ranges)
                 if got != src:
                     fails.append(f"{label}: source {src} != declared {got}")

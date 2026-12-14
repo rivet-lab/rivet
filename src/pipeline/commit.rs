@@ -32,7 +32,7 @@ pub(in crate::pipeline) fn adopt_part(
 pub(crate) enum UnitId {
     /// The whole runner invocation.
     Run,
-    /// A chunk window — the chunked runners (sequential / parallel / both checkpoint twins) and a `mongo_parallel` worker range.
+    /// A chunk window — the chunked runners (sequential / parallel / both checkpoint twins).
     Chunk(i64),
     /// A keyset PAGE — the sequential keyset runner, which feeds the page's checksums and records the page's parts in the same loop iteration.
     Page(i64),

@@ -574,11 +574,11 @@ fn keyset_then_resume_mongo() {
     mongo_switch_to_resume(Some("page_size: 4"), false, Expect::Continues);
 }
 
-/// The parallel `_id`-range reader records no `_id`; the first `resume` run is a full pass.
+/// The parallel `_id`-range reader records its final `_id`; `resume` continues past it.
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
 fn parallel_keyset_then_resume_mongo() {
-    mongo_switch_to_resume(Some("page_size: 4"), true, Expect::FullPass);
+    mongo_switch_to_resume(Some("page_size: 4"), true, Expect::Continues);
 }
 
 /// The stream refusal's remedy for an export whose query or source was edited.

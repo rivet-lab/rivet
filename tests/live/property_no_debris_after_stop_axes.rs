@@ -97,7 +97,6 @@ pub enum Family {
     Cdc,
     MysqlCdc,
     Load,
-    Mongo,
     PgSource,
 }
 
@@ -252,7 +251,6 @@ impl Family {
             Family::Keyset => &[Shape::Keyset],
             Family::Cdc | Family::MysqlCdc => &[Shape::Cdc],
             Family::Load => &[Shape::Load],
-            Family::Mongo => &[Shape::MongoFull],
             Family::PgSource => &[
                 Shape::Full,
                 Shape::Incremental,
@@ -274,8 +272,7 @@ impl Family {
             | Family::Chunked
             | Family::Keyset
             | Family::Cdc
-            | Family::Load
-            | Family::Mongo => None,
+            | Family::Load => None,
         }
     }
 }
@@ -293,7 +290,6 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("src/pipeline/cdc/", Family::Cdc),
         ("src/source/mysql/cdc.rs", Family::MysqlCdc),
         ("src/load/", Family::Load),
-        ("src/pipeline/mongo_parallel.rs", Family::Mongo),
         ("src/source/postgres/", Family::PgSource),
     ];
     TABLE

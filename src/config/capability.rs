@@ -162,6 +162,16 @@ impl SourceType {
         }
     }
 
+    /// The setting that makes an export continue past its last key on a clean re-run, as a remedy names it.
+    pub(crate) fn continued_key_setting(self) -> &'static str {
+        match self {
+            SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
+                "`keyset_incremental`"
+            }
+            SourceType::Mongo => "`source.mongo.resume`",
+        }
+    }
+
     /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
     fn range_split(self) -> Answer {
         match self {
@@ -267,6 +277,21 @@ impl SourceType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The setting a remedy names for continuing past the last key is the one each engine's config spells.
+    #[test]
+    fn the_continued_key_setting_is_the_engines_config_key() {
+        for engine in SourceType::ALL {
+            let want = match engine {
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle => "`keyset_incremental`",
+                SourceType::Mongo => "`source.mongo.resume`",
+            };
+            assert_eq!(engine.continued_key_setting(), want, "{engine:?}");
+        }
+    }
 
     /// A document store runs only `full` and `cdc`; every other engine runs every mode.
     #[test]
