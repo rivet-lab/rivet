@@ -116,6 +116,7 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 
 2026-12-13 (measured): H9 census baseline pinned by the ratchet, measured by `dev/pytools/harness_census.py`: `cell_macros` 1, `engine_lists` 199, `sibling_families` 14, `copied_lines` 3528, `copied_crash_lines` 1654; targets unchanged.
 2026-12-13: re-measured after merging main at 8f553023 (which includes be129917); +1 from be129917 (`engine_lists` 199 to 200, `dev/release_oracle/typed_seed.py` `ENGINES`); 8f553023 adds no count; the other four counts are unchanged.
+2026-12-13: #1515 derives one engine axis from ALL (`engine_lists` 200 to 199); the other four counts are unchanged.
 
 ### H0 as implemented
 

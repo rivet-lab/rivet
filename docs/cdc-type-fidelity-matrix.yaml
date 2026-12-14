@@ -36,6 +36,7 @@
 # as differential (weak) by default; the ratchet forbids the weak count from
 # growing and shrinks as cells are upgraded to independent.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

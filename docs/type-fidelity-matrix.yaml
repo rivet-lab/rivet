@@ -11,6 +11,7 @@
 # bounded NVARCHAR), and the absence of a direct MSSQL parquet-schema assert
 # helper (MSSQL Arrow types are pinned via the DuckDB autoload + checksum guard).
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

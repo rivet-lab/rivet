@@ -3,13 +3,15 @@
 use crate::config::SourceType;
 use crate::tuning::memory::PROBE_BATCH_SIZE;
 
-/// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SqlEngine {
-    Postgres,
-    Mysql,
-    Mssql,
-    Oracle,
+crate::engine::enum_with_all! {
+    /// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum SqlEngine {
+        Postgres,
+        Mysql,
+        Mssql,
+        Oracle,
+    }
 }
 
 /// The source is not a SQL engine, so it has no dialect.
@@ -40,11 +42,6 @@ impl TryFrom<SourceType> for SqlEngine {
 }
 
 impl SqlEngine {
-    /// Every SQL engine, in the order [`SourceType`] declares them.
-    pub(crate) fn all() -> [SqlEngine; 4] {
-        [Self::Postgres, Self::Mysql, Self::Mssql, Self::Oracle]
-    }
-
     /// The source type this dialect belongs to.
     pub(crate) fn source_type(self) -> SourceType {
         match self {
@@ -57,7 +54,7 @@ impl SqlEngine {
 
     /// The dialect whose source type carries `label`, or `None` for a label that names no SQL engine.
     pub(crate) fn from_label(label: &str) -> Option<Self> {
-        Self::all()
+        Self::ALL
             .into_iter()
             .find(|e| e.source_type().label() == label)
     }
@@ -222,7 +219,7 @@ mod tests {
 
     #[test]
     fn the_row_clauses_are_per_dialect() {
-        let all = SqlEngine::all();
+        let all = SqlEngine::ALL;
         let first = all.map(|e| first_rows(e, 7));
         assert_eq!(
             first,
@@ -257,7 +254,7 @@ mod tests {
 
     #[test]
     fn only_mysql_and_oracle_bind_the_cursor() {
-        let markers = SqlEngine::all().map(bind_marker);
+        let markers = SqlEngine::ALL.map(bind_marker);
         assert_eq!(markers, [None, Some("?"), None, Some(":1")]);
     }
 
