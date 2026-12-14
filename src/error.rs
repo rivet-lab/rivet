@@ -100,15 +100,7 @@ impl ExitClass {
     }
 }
 
-/// Typed marker for a **data-integrity** failure (exit `3`).
-///
-/// Mirrors [`crate::source::StatementDurationTimeout`]: the *type*, not the
-/// wording, carries the classification. [`classify_exit`] downcasts it through
-/// the anyhow chain, so a reworded human message never silently flips the exit
-/// code. Constructed at the data-integrity bail sites (quality-gate failure,
-/// duplicate-guard) wrapping the existing message verbatim — `Display`
-/// reproduces the original text unchanged, so operator-facing output is
-/// identical.
+/// Typed marker for a data-integrity failure (exit `3`) that wraps the bail message verbatim: [`classify_exit`] reads the type, not the wording, as for `StatementDurationTimeout`.
 #[derive(Debug)]
 pub struct DataIntegrityError(String);
 
@@ -170,20 +162,7 @@ impl std::fmt::Display for PreclassifiedExit {
 
 impl std::error::Error for PreclassifiedExit {}
 
-/// A statement-DURATION timeout that **rivet itself** raised — distinct from a
-/// driver-native timeout that carries a structured code (PG 57014, MySQL 3024).
-///
-/// The MSSQL engine has no server-side statement-duration `SET`, so rivet
-/// enforces `tuning.statement_timeout_s` client-side and raises this when the
-/// budget is exceeded (see [`crate::source::mssql`]). Before this type the retry classifier's
-/// permanence hinged on substring-matching rivet's OWN prose ("statement
-/// timeout after …"); a reworded message would silently flip the error back to
-/// *transient*, and the identical query would be retried until it burned the
-/// budget N times (measured: 3×300 s = 20 min for 0 rows). Carrying a typed
-/// marker means [`retry::classify_error`] downcasts the TYPE,
-/// so permanence survives any change to the human-facing wording. The string
-/// branches in the classifier remain a fallback for genuinely driver-native
-/// timeout messages we do not control.
+/// A statement-duration timeout rivet raised itself (the MSSQL source enforces `tuning.statement_timeout_s` client-side): [`retry::classify_error`] reads the type, so it stays permanent whatever the wording.
 #[derive(Debug)]
 pub struct StatementDurationTimeout {
     /// Full actionable message shown to the operator. The classifier keys off

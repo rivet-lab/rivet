@@ -71,11 +71,7 @@ pub use source_column::SourceColumn;
 #[allow(unused_imports)]
 pub use source_column::ColumnOverride;
 
-/// Per-export column type overrides: column name → declared [`RivetType`].
-///
-/// Built at plan time from the `columns:` map in `rivet.yaml` (roadmap §8).
-/// Passed to [`crate::source::Source::export`] so drivers can use the
-/// declared precision/scale instead of autodetected (often unavailable) metadata.
+/// Per-export column type overrides from the `columns:` map of `rivet.yaml` (column name to declared [`RivetType`]), passed to the `export` method of the source trait.
 pub type ColumnOverrides = std::collections::HashMap<String, RivetType>;
 
 /// Microseconds in one day: an Arrow/Parquet `Time64` holds `[0, MICROS_PER_DAY)`.
