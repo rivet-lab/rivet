@@ -140,12 +140,12 @@ impl BatchRunner {
     /// Whether the crash-point cells of `resilience_batch_crash` grade this runner; the others are graded by their own recovery cells.
     pub const fn has_crash_cells(self) -> bool {
         match self {
-            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
-                true
-            }
+            BatchRunner::Single
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::KeysetSequential => true,
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetSequential
             | BatchRunner::KeysetParallel
             | BatchRunner::MongoParallel => false,
         }
@@ -162,6 +162,33 @@ impl BatchRunner {
             | BatchRunner::ChunkedParallelCheckpoint => answers(ExportMode::Chunked),
             BatchRunner::KeysetParallel => source.is_sql(),
             BatchRunner::MongoParallel => !source.is_sql(),
+        }
+    }
+
+    /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
+    pub const fn reaches(self, phase: UnitPhase, mode: ExportMode) -> bool {
+        match phase {
+            UnitPhase::SourceRead | UnitPhase::FileWrite | UnitPhase::ManifestUpdate => true,
+            UnitPhase::CursorCommit => self.commits_cursor(mode),
+        }
+    }
+
+    /// Whether a successful run of this runner in `mode` leaves a high-water the job commits as its cursor.
+    const fn commits_cursor(self, mode: ExportMode) -> bool {
+        match self {
+            BatchRunner::Single => match mode {
+                ExportMode::Incremental => true,
+                ExportMode::Full
+                | ExportMode::Chunked
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => false,
+            },
+            BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => true,
+            BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint
+            | BatchRunner::MongoParallel => false,
         }
     }
 }
@@ -1094,6 +1121,109 @@ mod tests {
         assert_eq!(reached, listed);
     }
 
+    /// The plans that run `runner`, each with the config mode that plans it.
+    fn runs_of(runner: BatchRunner) -> Vec<(ResolvedRunPlan, ExportMode)> {
+        let sql = SourceType::Postgres;
+        let incremental = ExtractionStrategy::Incremental(IncrementalCursorPlan {
+            primary_column: "id".into(),
+            fallback_column: None,
+            mode: crate::config::IncrementalCursorMode::SingleColumn,
+            settle: None,
+        });
+        match runner {
+            BatchRunner::Single => vec![
+                (plan_of(ExtractionStrategy::Snapshot, sql), ExportMode::Full),
+                (plan_of(incremental, sql), ExportMode::Incremental),
+                (
+                    plan_of(ExtractionStrategy::Snapshot, SourceType::Mongo),
+                    ExportMode::Full,
+                ),
+            ],
+            BatchRunner::ChunkedSequential => {
+                vec![(plan_of(chunked(1, false), sql), ExportMode::Chunked)]
+            }
+            BatchRunner::ChunkedParallel => {
+                vec![(plan_of(chunked(2, false), sql), ExportMode::Chunked)]
+            }
+            BatchRunner::ChunkedSequentialCheckpoint => {
+                vec![(plan_of(chunked(1, true), sql), ExportMode::Chunked)]
+            }
+            BatchRunner::ChunkedParallelCheckpoint => {
+                vec![(plan_of(chunked(2, true), sql), ExportMode::Chunked)]
+            }
+            BatchRunner::KeysetSequential => vec![
+                (plan_of(keyset(1), sql), ExportMode::Chunked),
+                (plan_of(keyset(1), SourceType::Mongo), ExportMode::Full),
+            ],
+            BatchRunner::KeysetParallel => vec![(plan_of(keyset(2), sql), ExportMode::Chunked)],
+            BatchRunner::MongoParallel => {
+                vec![(plan_of(keyset(2), SourceType::Mongo), ExportMode::Full)]
+            }
+        }
+    }
+
+    /// The phases, in table order, one three-row run of `plan` reaches through the dispatch and the job's cursor commit; the dispatch's error where it cannot run on the held source.
+    fn traced(plan: &mut ResolvedRunPlan) -> std::result::Result<Vec<UnitPhase>, String> {
+        let out = tempfile::tempdir().map_err(|e| e.to_string())?;
+        plan.destination.path = Some(out.path().to_string_lossy().into_owned());
+        let state = StateStore::open_in_memory().map_err(|e| e.to_string())?;
+        let progress = state
+            .claim(plan.progress_key())
+            .map_err(|e| e.to_string())?;
+        let mut summary = RunSummary::new(plan);
+        let _ = reached::take();
+        super::super::single::run_export(
+            &mut streaming(3),
+            &state,
+            &progress,
+            plan,
+            &mut summary,
+            "",
+            super::super::chunked::ChunkSource::Precomputed(vec![(1, 3)]),
+        )
+        .map_err(|e| format!("{e:#}"))?;
+        super::super::single::commit_incremental_cursor(&state, plan, &summary)
+            .map_err(|e| format!("{e:#}"))?;
+        let trace = reached::take();
+        Ok(UnitPhase::ALL
+            .iter()
+            .copied()
+            .filter(|p| trace.contains(p))
+            .collect())
+    }
+
+    /// Every runner's answer is the trace its dispatch leaves; a runner whose dispatch opens its own connection is untraced offline and has no crash cell.
+    #[test]
+    fn every_runner_reaches_exactly_the_phases_it_answers() {
+        let mut untraced = Vec::new();
+        for &runner in BatchRunner::ALL {
+            for (mut plan, mode) in runs_of(runner) {
+                assert_eq!(BatchRunner::of(&plan), runner, "{mode:?}");
+                let answered: Vec<UnitPhase> = UnitPhase::ALL
+                    .iter()
+                    .copied()
+                    .filter(|p| runner.reaches(*p, mode))
+                    .collect();
+                match traced(&mut plan) {
+                    Ok(trace) => {
+                        println!("{} {mode:?}: {trace:?}", runner.label());
+                        assert_eq!(trace, answered, "{} in {mode:?}", runner.label());
+                    }
+                    Err(e) => {
+                        println!("{} {mode:?}: untraced offline: {e}", runner.label());
+                        untraced.push(runner);
+                    }
+                }
+            }
+        }
+        for runner in &untraced {
+            assert!(
+                !runner.has_crash_cells(),
+                "{runner:?} has crash cells and its dispatch did not run offline"
+            );
+        }
+    }
+
     #[test]
     fn only_the_runners_the_crash_cells_drive_have_crash_cells() {
         let with: Vec<&str> = BatchRunner::ALL
@@ -1101,7 +1231,15 @@ mod tests {
             .filter(|r| r.has_crash_cells())
             .map(|r| r.label())
             .collect();
-        assert_eq!(with, ["single", "chunked_sequential", "chunked_parallel"]);
+        assert_eq!(
+            with,
+            [
+                "single",
+                "chunked_sequential",
+                "chunked_parallel",
+                "keyset_sequential"
+            ]
+        );
     }
 
     /// A source whose page is three rows over three distinct days of `d`.

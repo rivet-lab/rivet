@@ -18,6 +18,7 @@ Two numbers, both shrink-only:
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 from pathlib import Path
@@ -115,12 +116,12 @@ WEAK_ONLY_CEILING = 186  # ratchet-pin: tests-with-only-weak-assertions (review 
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min
 
 SCRUB = re.compile(
-    r"//[^\n]*|/\*.*?\*/"
+    r"(?=[/br\"'])(?://[^\n]*|/\*.*?\*/"
     r'|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"'
-    r"|b?'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'",
+    r"|b?'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])')",
     re.S,
 )
-FN = re.compile(r"((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
+FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
@@ -130,6 +131,7 @@ STRONG = re.compile(r"\b(?:panic|unreachable|unimplemented)!|\.expect_err\(|\.un
 ASSERT_OPEN = re.compile(r"\b((?:debug_|prop_)?assert\w*)!\s*\(")
 WEAK_ARG = re.compile(r"\s*!?[\w.()&:\[\]\s]*\.(?:is_ok|is_some|success|is_empty|exists|is_file)\(\)\s*")
 CALL = re.compile(r"\b([a-z_][a-z0-9_]{3,})\s*\(")
+BRACKETS = {pair: re.compile(f"[{re.escape(pair)}]") for pair in ("()", "[]", "{}")}
 
 
 def scrub(src: str) -> str:
@@ -140,13 +142,13 @@ def scrub(src: str) -> str:
 def _close(text: str, i: int, pair: str = "()") -> int:
     """Index of the bracket that closes the one at `i`."""
     depth = 0
-    for j in range(i, len(text)):
-        if text[j] == pair[0]:
+    for m in BRACKETS[pair].finditer(text, i):
+        if m.group() == pair[0]:
             depth += 1
-        elif text[j] == pair[1]:
+        else:
             depth -= 1
             if depth == 0:
-                return j
+                return m.start()
     raise ValueError(f"unbalanced {pair} from offset {i}")
 
 
@@ -213,12 +215,18 @@ def scan(files: dict[str, str]) -> dict:
     """Grade every test in `path → source`: totals, the tests with no check, the weak-only tests."""
     per_file, local, shared = index(files)
 
+    @functools.cache
+    def calls(body: str) -> frozenset[str]:
+        """The names `body` calls."""
+        return frozenset(CALL.findall(body))
+
+    @functools.cache
     def helper_checks(path: str, name: str, seen: tuple = ()) -> bool:
         """A test-code fn of that name (this file first, else its tree) checks, two levels deep."""
         for body in local.get((path, name)) or shared[path.split("/")[0]].get(name, []):
             if CHECK.search(body):
                 return True
-            if len(seen) < 2 and any(helper_checks(path, c, seen + (name,)) for c in set(CALL.findall(body)) - {name, *seen}):
+            if len(seen) < 2 and any(helper_checks(path, c, seen + (name,)) for c in calls(body) - {name, *seen}):
                 return True
         return False
 
@@ -230,7 +238,7 @@ def scan(files: dict[str, str]) -> dict:
             total += 1
             if "should_panic" in attrs:
                 continue
-            delegated = any(helper_checks(path, c) for c in set(CALL.findall(body)))
+            delegated = any(helper_checks(path, c) for c in calls(body))
             if not CHECK.search(body):
                 if not delegated:
                     none.add(f"{path}::{name}")

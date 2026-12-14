@@ -1,6 +1,6 @@
 //! No matrix, seed or known-red text names a symbol that no longer exists in the repository.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -217,15 +217,6 @@ fn yaml_parts(text: &str) -> (String, BTreeSet<String>) {
     (prose.join("\n"), bare.into_iter().chain(keys).collect())
 }
 
-/// The text of a scanned file that states things in words: the comments and strings of Python, the prose leaves and comments of YAML.
-fn prose_of(rel: &str, text: &str) -> String {
-    if rel.ends_with(".py") {
-        python_prose(text)
-    } else {
-        yaml_parts(text).0
-    }
-}
-
 /// A Rust source without its comments: line, block and doc comments are dropped, string contents are kept.
 fn without_rust_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -335,9 +326,6 @@ static DATA_DEFINITIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ])
 });
 
-static IDENTIFIER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("[A-Za-z_][A-Za-z0-9_]*").expect("identifier pattern"));
-
 static CODE_SPAN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("`([A-Za-z0-9_]+)(?:\\(\\))?`").expect("code span pattern"));
 
@@ -380,7 +368,42 @@ struct Defined {
     per_file: BTreeMap<String, BTreeSet<String>>,
 }
 
-fn defined_symbols(scanned: &BTreeSet<String>) -> Defined {
+/// The identifiers of `text`: each maximal run of ASCII letters, digits and `_`, past its leading digits, when anything is left.
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while at < bytes.len() {
+            while at < bytes.len() && !(bytes[at].is_ascii_alphabetic() || bytes[at] == b'_') {
+                at += 1;
+            }
+            let start = at;
+            while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            if at > start {
+                return text.get(start..at);
+            }
+        }
+        None
+    })
+}
+
+/// The names of `open` that `text` holds as an identifier.
+fn named_in<'a>(text: &str, open: &HashSet<&'a str>) -> HashSet<&'a str> {
+    let lengths: HashSet<usize> = open.iter().map(|n| n.len()).collect();
+    identifiers(text)
+        .filter(|id| lengths.contains(&id.len()))
+        .filter_map(|id| open.get(id).copied())
+        .collect()
+}
+
+/// The names of `claimed` the repository defines, and the names defined by each file `referenced` names; a file is read only while it can still settle a name.
+fn defined_symbols(
+    scanned: &BTreeSet<String>,
+    claimed: &BTreeSet<String>,
+    referenced: &BTreeSet<String>,
+) -> Defined {
     let base = root();
     let mut files = Vec::new();
     for dir in ["src", "tests", "dev", ".github"] {
@@ -407,17 +430,41 @@ fn defined_symbols(scanned: &BTreeSet<String>) -> Defined {
         if scanned.contains(&rel) && !rel.ends_with(".py") {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            if scanned.contains(&rel) {
-                let code = python_split(&text).code;
-                all.extend(IDENTIFIER.find_iter(&code).map(|m| m.as_str().to_string()));
-                continue;
-            }
-            if let Some(code) = code_without_comments(&rel, &text) {
-                all.extend(IDENTIFIER.find_iter(&code).map(|m| m.as_str().to_string()));
-            }
-            let defs = definitions(&rel, &text);
-            all.extend(defs.iter().cloned());
+        let wants_defs = !scanned.contains(&rel) && referenced.contains(&rel);
+        let open: HashSet<&str> = claimed
+            .iter()
+            .filter(|n| !all.contains(*n))
+            .map(String::as_str)
+            .collect();
+        if open.is_empty() && !wants_defs {
+            continue;
+        }
+        let Some(text) = super::source_tree::text(&file) else {
+            continue;
+        };
+        let named = named_in(text, &open);
+        let joined = rel.ends_with(".rs") && text.contains("/*");
+        let code = if scanned.contains(&rel) {
+            Some(python_split(text).code)
+        } else if !named.is_empty() || joined {
+            code_without_comments(&rel, text)
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            all.extend(
+                identifiers(&code)
+                    .filter(|m| claimed.contains(*m))
+                    .map(str::to_string),
+            );
+        }
+        let unsettled = named.iter().any(|n| !all.contains(*n));
+        if scanned.contains(&rel) || !(unsettled || wants_defs) {
+            continue;
+        }
+        let defs = definitions(&rel, text);
+        all.extend(defs.iter().filter(|d| claimed.contains(*d)).cloned());
+        if wants_defs {
             per_file.insert(rel, defs);
         }
     }
@@ -472,17 +519,34 @@ fn scanned_files() -> Vec<String> {
 fn no_matrix_seed_or_known_red_text_names_a_symbol_that_no_longer_exists() {
     let files = scanned_files();
     let scanned: BTreeSet<String> = files.iter().cloned().collect();
-    let mut defined = defined_symbols(&scanned);
-    for rel in files.iter().filter(|f| !f.ends_with(".py")) {
-        let text = std::fs::read_to_string(root().join(rel)).expect("scanned file");
-        defined.all.extend(yaml_parts(&text).1);
-    }
-    let in_file = |rel: &str| defined.per_file.get(rel).cloned();
-    let mut bad = Vec::new();
+    let mut prose = Vec::new();
+    let mut ids = BTreeSet::new();
     for rel in &files {
         let text =
             std::fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"));
-        bad.extend(stale_in(rel, &prose_of(rel, &text), &defined.all, &in_file));
+        if rel.ends_with(".py") {
+            prose.push(python_prose(&text));
+        } else {
+            let (words, own) = yaml_parts(&text);
+            prose.push(words);
+            ids.extend(own);
+        }
+    }
+    let claimed: BTreeSet<String> = prose
+        .iter()
+        .flat_map(|p| symbols_claimed(p))
+        .filter(|n| !ids.contains(n) && !NOT_RIVET_SYMBOLS.contains(&n.as_str()))
+        .collect();
+    let referenced: BTreeSet<String> = prose
+        .iter()
+        .flat_map(|p| QUALIFIED.captures_iter(p).map(|c| c[1].to_string()))
+        .collect();
+    let mut defined = defined_symbols(&scanned, &claimed, &referenced);
+    defined.all.extend(ids);
+    let in_file = |rel: &str| defined.per_file.get(rel).cloned();
+    let mut bad = Vec::new();
+    for (rel, text) in files.iter().zip(&prose) {
+        bad.extend(stale_in(rel, text, &defined.all, &in_file));
     }
     assert_eq!(bad, Vec::<String>::new());
 }

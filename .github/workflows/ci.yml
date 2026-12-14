@@ -198,14 +198,13 @@ jobs:
           persist-credentials: false
       - name: Any non-docs changes?
         id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # A SHA, not a branch name, because merge_group carries no base_ref.
-          # It is therefore used as a REVISION directly: `origin/<sha>` is not a
-          # thing, and asking for it is how the first version of this change
-          # failed — the guard below caught it and refused to guess, which is
-          # what it is for.
-          base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
              && ! git fetch --no-tags origin "$base"; then
             echo "::error::could not obtain the base commit '$base' — refusing to guess this PR's scope. A failed fetch used to read as a docs-only PR and skip every check in this job."
@@ -294,11 +293,7 @@ jobs:
         id: plan
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
           READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
         run: |
           set -euo pipefail
@@ -707,14 +702,13 @@ jobs:
       # notice. Fail-open on the scope question disables the gate silently.
       - name: Any non-docs changes?
         id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # A SHA, not a branch name, because merge_group carries no base_ref.
-          # It is therefore used as a REVISION directly: `origin/<sha>` is not a
-          # thing, and asking for it is how the first version of this change
-          # failed — the guard below caught it and refused to guess, which is
-          # what it is for.
-          base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
              && ! git fetch --no-tags origin "$base"; then
             echo "::error::could not obtain the base commit '$base' — refusing to guess this PR's scope. A failed fetch used to read as a docs-only PR and skip every check in this job."
@@ -785,11 +779,7 @@ jobs:
         id: graded
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
         run: |
           set -euo pipefail
           git diff "$BASE_SHA"...HEAD > pr.diff
@@ -864,11 +854,7 @@ jobs:
         id: coverage
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
           STEPS_GRADED_OUTPUTS_GRADED: ${{ steps.graded.outputs.graded }}
         run: |
           set -euo pipefail

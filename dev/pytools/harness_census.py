@@ -1,6 +1,6 @@
 """Census of the hand-kept engine knowledge in the harness (ADR-0043 H9): what the one cell generator replaces.
 
-Six numbers, measured over `tests/` and `dev/`, and over the coverage ledgers `docs/*-matrix.yaml`, by this file alone:
+Eight numbers, measured over `tests/` and `dev/`, and over the coverage ledgers `docs/*-matrix.yaml`, by this file alone:
 
   cell_macros      `macro_rules!` definitions that generate live cells (named `*cells`, `*cell` or `*axis`) under tests/ outside tests/offline.
   engine_lists     innermost bracketed lists (`[..]`, `(..)`, and `{..}` in Python) and `A | B | C` chains naming three or more engines,
@@ -11,6 +11,8 @@ Six numbers, measured over `tests/` and `dev/`, and over the coverage ledgers `d
   copied_lines     lines beyond one copy of per-engine test fns: fns of one name apart from its engine words, of two or more engines,
                    whose bodies agree at multiset token similarity >= 0.8 once engine words are normalised; `copied_crash_lines` is the
                    crash, resume and recover subset.
+  axis_generic_fns fns under tests/ generic over an engine axis trait (a type parameter bound by `*Engine` or `*Source`).
+  phase_na_cells   `na:` cells of the `batch_crash_*` rows of docs/resilience-matrix.yaml: the runners the product refuses.
 
     python3 dev/pytools/harness_census.py            # the numbers as JSON
     python3 dev/pytools/harness_census.py --detail   # every counted site
@@ -20,11 +22,13 @@ Six numbers, measured over `tests/` and `dev/`, and over the coverage ledgers `d
 from __future__ import annotations
 
 import collections
+import gc
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -48,8 +52,28 @@ CRASH = re.compile(r"crash|resume|recover")
 PIECE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FN_HEAD = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+AXIS_GENERIC = re.compile(r"\bfn\s+(\w+)\s*<[^>{(]*?\w+\s*:\s*\w*(?:Engine|Source)\b")
+LEDGER = "docs/resilience-matrix.yaml"
+PHASE_ROW = re.compile(r"^  - id: batch_crash_\w+$")
+NA_CELL = re.compile(r"^\s+\w+:\s*\{\s*na:")
 LEDGERS = "docs/*-matrix.yaml"
 BODY_DIRS = ("src/", "tests/")
+RAW_STRING = re.compile(r'b?r(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
+KINDS = {3: "word", 4: "open", 5: "close", 6: "pipe", 7: "colon", 8: "other", 9: "str", 10: "str"}
+FAST = {
+    lang: re.compile(
+        r"[^\S\n]*(?:(\n)|(" + comment + r")|(" + word + r")|([\[({])|([\])}])|(\|)|(:)|(" + other + r")|" + double + "|" + single + r"|(.|\Z))",
+        re.S,
+    )
+    for lang, comment, word, other, double, single in (
+        ("rust", r"//[^\n]*", r'(?!b?r#*")[A-Za-z_][A-Za-z0-9_]*', r"[0-9!#$%&*+,\-.;<=>?@\\^`~]|/(?![/*])", r'"((?:[^"\\]|\\.)*)"', r"(?!)(.)"),
+        ("py", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"(?!"")((?:[^"\\]|\\.)*)"', r"'(?!'')((?:[^'\\]|\\.)*)'"),
+        ("yaml", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"([^"]*)"', r"'([^']*)'"),
+        ("json", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!#$%&*+,\-./;<=>?@\\^`~]", r'"((?:[^"\\]|\\.)*)"', r"'((?:[^'\\]|\\.)*)'"),
+    )
+}
+_LEXED: dict[tuple[str, str], list[Tok]] = {}
 
 
 def engines() -> dict[str, str]:
@@ -66,81 +90,115 @@ def _key_name_table(text: str) -> str:
     return text[start : text.index("\n    }\n", start)]
 
 
-class Tok:
+class Tok(NamedTuple):
     """One token: kind (`open`, `close`, `word`, `str`, `pipe`, `colon`, `other`), text and 1-based line."""
 
-    __slots__ = ("kind", "text", "line")
+    kind: str
+    text: str
+    line: int
 
-    def __init__(self, kind: str, text: str, line: int):
-        self.kind, self.text, self.line = kind, text, line
+
+def _step(text: str, i: int, line: int, lang: str, out: list[Tok]) -> tuple[int, int]:
+    """One step of the per-character lexer at `i`: the next index and line, with any token appended to `out`."""
+    n = len(text)
+    hash_comment = lang in ("py", "yaml")
+    c = text[i]
+    if c == "\n":
+        line += 1
+        i += 1
+    elif c.isspace():
+        i += 1
+    elif lang == "rust" and text.startswith("//", i) or (hash_comment and c == "#" and (i == 0 or text[i - 1].isspace() or lang == "py")):
+        i = text.find("\n", i)
+        i = n if i < 0 else i
+    elif lang == "rust" and text.startswith("/*", i):
+        depth = 0
+        while i < n:
+            if text.startswith("/*", i):
+                depth, i = depth + 1, i + 2
+            elif text.startswith("*/", i):
+                depth, i = depth - 1, i + 2
+                if depth == 0:
+                    break
+            else:
+                line += text[i] == "\n"
+                i += 1
+    elif lang == "rust" and (m := RAW_STRING.match(text, i)):
+        end = text.find('"' + m.group(1), m.end())
+        end = n if end < 0 else end + 1 + len(m.group(1))
+        out.append(Tok("str", text[m.end() : max(m.end(), end - 1 - len(m.group(1)))], line))
+        line += text.count("\n", i, end)
+        i = end
+    elif c in "\"'" and lang == "rust" and c == "'":
+        m = CHAR_LITERAL.match(text, i)
+        i = m.end() if m else i + 1
+    elif c in "\"'":
+        triple = lang == "py" and text.startswith(c * 3, i)
+        quote = c * 3 if triple else c
+        j = i + len(quote)
+        while j < n and not text.startswith(quote, j):
+            if text[j] == "\\" and lang != "yaml":
+                j += 1
+            j += 1
+        out.append(Tok("str", text[i + len(quote) : j], line))
+        line += text.count("\n", i, j)
+        i = min(n, j + len(quote))
+    elif c in "[({":
+        out.append(Tok("open", c, line))
+        i += 1
+    elif c in "])}":
+        out.append(Tok("close", c, line))
+        i += 1
+    elif c.isalpha() or c == "_":
+        m = IDENT.match(text, i)
+        out.append(Tok("word", m.group(), line))
+        i = m.end()
+    elif c == "|":
+        out.append(Tok("pipe", c, line))
+        i += 1
+    elif c == ":":
+        out.append(Tok("colon", c, line))
+        i += 1
+    else:
+        out.append(Tok("other", c, line))
+        i += 1
+    return i, line
 
 
 def lex(text: str, lang: str) -> list[Tok]:
     """Tokens of `text` with comments dropped and strings kept whole; `lang` is `rust`, `py`, `yaml` or `json`."""
+    key = (text, lang)
+    if key not in _LEXED:
+        paused = gc.isenabled()
+        gc.disable()
+        try:
+            _LEXED[key] = _lex(text, lang)
+        finally:
+            if paused:
+                gc.enable()
+    return _LEXED[key]
+
+
+def _lex(text: str, lang: str) -> list[Tok]:
+    """The tokens of `lex`, read by the fast pattern of `lang` and by `_step` where it does not apply."""
     out: list[Tok] = []
     i, n, line = 0, len(text), 1
-    hash_comment = lang in ("py", "yaml")
+    fast, new = FAST[lang], tuple.__new__
     while i < n:
-        c = text[i]
-        if c == "\n":
-            line += 1
-            i += 1
-        elif c.isspace():
-            i += 1
-        elif lang == "rust" and text.startswith("//", i) or (hash_comment and c == "#" and (i == 0 or text[i - 1].isspace() or lang == "py")):
-            i = text.find("\n", i)
-            i = n if i < 0 else i
-        elif lang == "rust" and text.startswith("/*", i):
-            depth = 0
-            while i < n:
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                    if depth == 0:
-                        break
-                else:
-                    line += text[i] == "\n"
-                    i += 1
-        elif lang == "rust" and (m := re.compile(r'b?r(#*)"').match(text, i)):
-            end = text.find('"' + m.group(1), m.end())
-            end = n if end < 0 else end + 1 + len(m.group(1))
-            out.append(Tok("str", text[m.end() : max(m.end(), end - 1 - len(m.group(1)))], line))
-            line += text.count("\n", i, end)
-            i = end
-        elif c in "\"'" and lang == "rust" and c == "'":
-            m = re.compile(r"'(?:\\.[^']*|[^'\\])'").match(text, i)
-            i = m.end() if m else i + 1
-        elif c in "\"'":
-            triple = lang == "py" and text.startswith(c * 3, i)
-            quote = c * 3 if triple else c
-            j = i + len(quote)
-            while j < n and not text.startswith(quote, j):
-                if text[j] == "\\" and lang != "yaml":
-                    j += 1
-                j += 1
-            out.append(Tok("str", text[i + len(quote) : j], line))
-            line += text.count("\n", i, j)
-            i = min(n, j + len(quote))
-        elif c in "[({":
-            out.append(Tok("open", c, line))
-            i += 1
-        elif c in "])}":
-            out.append(Tok("close", c, line))
-            i += 1
-        elif c.isalpha() or c == "_":
-            m = IDENT.match(text, i)
-            out.append(Tok("word", m.group(), line))
-            i = m.end()
-        elif c == "|":
-            out.append(Tok("pipe", c, line))
-            i += 1
-        elif c == ":":
-            out.append(Tok("colon", c, line))
-            i += 1
-        else:
-            out.append(Tok("other", c, line))
-            i += 1
+        for m in fast.finditer(text, i):
+            kind = m.lastindex
+            if kind == 1:
+                line += 1
+            elif kind == 11:
+                i = m.start(11)
+                break
+            elif kind != 2:
+                found = m.group(kind)
+                out.append(new(Tok, (KINDS[kind], found, line)))
+                if kind > 8:
+                    line += found.count("\n")
+        if i < n:
+            i, line = _step(text, i, line, lang, out)
     return out
 
 
@@ -171,6 +229,7 @@ def engine_lists(text: str, lang: str, table: dict[str, str]) -> list[int]:
     """The line of each innermost bracketed list or `|` chain in `text` that names `MIN_ENGINES` engines or more."""
     sites: list[int] = []
     stack = [Frame("", 1)]
+    words: dict[tuple[str, str], set[str]] = {}
 
     def end_chain(frame: Frame) -> None:
         if len(frame.chain) >= MIN_ENGINES and frame.pipes >= MIN_ENGINES - 1:
@@ -192,7 +251,9 @@ def engine_lists(text: str, lang: str, table: dict[str, str]) -> list[int]:
                 stack[-1].found |= frame.found
             stack[-1].below |= frame.below or counts
         else:
-            names = words_of(tok, table)
+            names = words.get(tok[:2])
+            if names is None:
+                names = words[tok[:2]] = words_of(tok, table)
             top.found |= names
             if names and (not top.chain or top.gap):
                 top.chain |= names
@@ -290,6 +351,27 @@ def copied_lines(files: dict[str, str], table: dict[str, str]) -> tuple[int, int
     return total, crash, detail
 
 
+def axis_generic_fns(text: str) -> list[str]:
+    """Names of the fns in Rust `text` generic over an engine axis trait."""
+    return AXIS_GENERIC.findall(_code(text))
+
+
+def _code(text: str) -> str:
+    """Rust `text` with comments and string literals blanked."""
+    return " ".join(t.text if t.kind != "str" else '""' for t in lex(text, "rust"))
+
+
+def phase_na_cells(text: str) -> list[int]:
+    """1-based lines of the `na:` cells inside the `batch_crash_*` rows of the resilience ledger `text`."""
+    out, inside = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith("  - id: "):
+            inside = bool(PHASE_ROW.match(line))
+        elif inside and NA_CELL.match(line):
+            out.append(n)
+    return out
+
+
 def sibling_families(paths: list[str], table: dict[str, str]) -> list[str]:
     """The family keys (`dir/stem-without-engine`) shared by files of two or more different engines."""
     fam: dict[str, set[str]] = collections.defaultdict(set)
@@ -354,7 +436,7 @@ def tracked() -> list[str]:
 
 def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[str] | None = None, table: dict[str, str] | None = None,
             ledgers: dict[str, dict] | None = None, bodies: dict[str, list[Tok]] | None = None) -> tuple[dict[str, int], list[str]]:
-    """The six numbers and the sites behind them."""
+    """The numbers and the sites behind them."""
     table = table or engines()
     paths = tracked() if paths is None else paths
     detail: list[str] = []
@@ -379,8 +461,20 @@ def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[s
     ledgers = ledgers_of(read) if ledgers is None else ledgers
     prose, branches, rows = ledger_sites(ledgers, test_bodies(read, cited_tests(ledgers)) if bodies is None else bodies, table)
     detail += branches + rows
-    numbers = {"cell_macros": macros, "engine_lists": lists + len(branches), "sibling_families": len(families), "copied_lines": total, "copied_crash_lines": crash}
-    return {**numbers, "prose_na_cells": prose}, detail
+    generic = [f"{p}::{f}" for p, text in sorted(rust.items()) for f in axis_generic_fns(text)]
+    detail += [f"axis-generic fn: {g}" for g in generic]
+    na = phase_na_cells(read(LEDGER))
+    detail += [f"phase na cell: {LEDGER}:{n}" for n in na]
+    return {
+        "cell_macros": macros,
+        "engine_lists": lists + len(branches),
+        "sibling_families": len(families),
+        "copied_lines": total,
+        "copied_crash_lines": crash,
+        "axis_generic_fns": len(generic),
+        "phase_na_cells": len(na),
+        "prose_na_cells": prose,
+    }, detail
 
 
 def self_test() -> None:
@@ -406,11 +500,15 @@ def self_test() -> None:
     prose, branches, _ = ledger_sites({"docs/a-matrix.yaml": {"engines": cols, "scenarios": [none("one"), none("both"), spread, live]}}, bodies, table)
     assert prose == 3, "a row of one live cell and prose na cells counts each na cell"
     assert len(branches) == 1 and "both" in branches[0], "a `varies: none` row whose body branches on engine is a site"
+    generic = "fn cell<E: BatchEngine>(p: P) {}\nfn rig<S: ChunkedSource + Send>() {}\nfn get<T: FromCell>() {}\n// fn x<E: BatchEngine>\nlet s = \"fn y<E: BatchEngine>\";\n"
+    assert axis_generic_fns(generic) == ["cell", "rig"], axis_generic_fns(generic)
+    ledger = "scenarios:\n  - id: batch_crash_after_x\n    runners:\n      a: { na: \"refused\" }\n      b: { guarantee: G }\n  - id: other\n    c: { na: \"elsewhere\" }\n"
+    assert phase_na_cells(ledger) == [4], phase_na_cells(ledger)
     print("harness_census self-test: ok")
 
 
 def main(argv: list[str]) -> int:
-    """Print the four numbers as JSON; `--detail` lists their sites."""
+    """Print the numbers as JSON; `--detail` lists their sites."""
     if argv == ["--self-test"]:
         self_test()
         return 0

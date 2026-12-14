@@ -39,6 +39,7 @@ mod state_db;
 mod storage;
 mod tls_stub;
 mod toxi;
+pub mod type_legs;
 mod verify;
 mod warehouse;
 
