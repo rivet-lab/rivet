@@ -841,7 +841,7 @@ fn outcomes_against(doc: &Value, named: &[&str]) -> Vec<String> {
 #[test]
 fn the_reviewed_outcomes_are_the_derivation() {
     let bad = outcomes_against(&ledger(), REVIEWED_OUTCOMES);
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!(bad, Vec::<String>::new(), "{}", bad.join("\n"));
 }
 
 /// A PostgreSQL text form flipped to a native delivery turns the reviewed pin red offline.
@@ -927,7 +927,7 @@ fn leg_defect_violations(doc: &Value, defects: &[LegDefect]) -> Vec<String> {
 #[test]
 fn every_dated_leg_defect_names_a_delivering_row_and_a_target_other_than_today() {
     let bad = leg_defect_violations(&ledger(), &leg_defects(&type_legs::known_defects_doc()));
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert_eq!(bad, Vec::<String>::new(), "{}", bad.join("\n"));
 }
 
 /// A synthetic dated leg defect on postgres NUMERIC(38,38) in Snowflake, the fixture the leg-defect tests edit.
