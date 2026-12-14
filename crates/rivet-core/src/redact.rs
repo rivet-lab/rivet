@@ -1715,7 +1715,7 @@ mod tests {
             "non-URL text containing an em-dash must pass through unchanged"
         );
 
-        let s2 = "сообщение об ошибке: cannot connect";
+        let s2 = "сообщение об ошибке: cannot connect"; // allow-cyrillic
         assert_eq!(
             redact_url_passwords(s2),
             s2,
@@ -1724,9 +1724,9 @@ mod tests {
 
         // And it must still redact correctly when the string contains
         // BOTH multi-byte glyphs and a redactable URL.
-        let s3 = "ошибка — postgresql://u:p@host/db: dropped";
+        let s3 = "ошибка — postgresql://u:p@host/db: dropped"; // allow-cyrillic
         let out = redact_url_passwords(s3);
-        assert!(out.contains("ошибка — postgresql://REDACTED@host/db"));
+        assert!(out.contains("ошибка — postgresql://REDACTED@host/db")); // allow-cyrillic
         assert!(!out.contains("u:p@"));
     }
 
