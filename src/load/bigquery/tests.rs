@@ -1201,7 +1201,10 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
 #[test]
 fn an_unpartitioned_target_packs_into_one_job_without_reading_footers() {
     let dest: crate::config::DestinationConfig =
-        serde_yaml_ng::from_str("type: gcs\nbucket: nonexistent-bughunt\nprefix: x").unwrap();
+        serde_yaml_ng::from_str(
+            "type: gcs\nbucket: nonexistent-bughunt\nprefix: x\nendpoint: http://127.0.0.1:1\nallow_anonymous: true",
+        )
+        .unwrap();
     let partition = partition_at(time_key(Some("ts"), Granularity::Day), None, false);
     let loader = BigQueryLoader::new("p", "d")
         .partition(partition.clone())
