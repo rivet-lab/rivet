@@ -49,6 +49,7 @@ mod run_store;
 mod schema_drift;
 mod single;
 mod sink;
+mod source_reuse;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;

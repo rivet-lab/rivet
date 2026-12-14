@@ -19,6 +19,7 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
+use super::source_reuse::{IdleSources, Open, worker_pin};
 use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
@@ -894,68 +895,6 @@ fn sql_key_ceiling(
     seek_key(src, plan, &key_q, &past_anchor, true)
 }
 
-/// The collection and incarnation every range worker reads under: the run's bound one, else the one its sampler read.
-fn worker_pin<'p>(src: &mut dyn Source, plan: &'p ResolvedRunPlan) -> Option<(&'p str, String)> {
-    let collection = crate::sql::strip_select_star_from(&plan.base_query)?;
-    let incarnation = plan.collection_incarnation.clone().or_else(|| {
-        src.key_sampler()
-            .and_then(|sampler| sampler.sampled_incarnation(&plan.base_query))
-    })?;
-    Some((collection, incarnation))
-}
-
-/// The range workers' sources: one per worker, each handed on to the next range its worker runs.
-struct SourcePool<'p> {
-    plan: &'p ResolvedRunPlan,
-    pin: Option<(&'p str, String)>,
-    idle: std::sync::Mutex<Vec<Box<dyn Source>>>,
-}
-
-impl<'p> SourcePool<'p> {
-    /// An empty pool whose sources read `plan` under `pin`.
-    fn new(plan: &'p ResolvedRunPlan, pin: Option<(&'p str, String)>) -> Self {
-        Self {
-            plan,
-            pin,
-            idle: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// A source a finished range handed back, else a new one.
-    fn take(&self) -> Result<Box<dyn Source>> {
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        match idle {
-            Some(src) => Ok(src),
-            None => open_range_source(self.plan, self.pin.as_ref()),
-        }
-    }
-
-    /// Hand back the source of a range that finished cleanly, for the worker's next range.
-    fn give_back(&self, src: Box<dyn Source>) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(src);
-    }
-}
-
-/// A range worker's own connection, pinned to the incarnation its run sampled.
-fn open_range_source(
-    plan: &ResolvedRunPlan,
-    pin: Option<&(&str, String)>,
-) -> Result<Box<dyn Source>> {
-    let mut wsrc = source::create_source(&plan.source)
-        .map_err(|e| super::single::attach_connect_hint(e, &plan.source))?;
-    if let Some((collection, incarnation)) = pin {
-        seeded!(
-            "mongo-parallel-worker-pins-its-own-uuid",
-            (),
-            wsrc.pin_incarnation(collection, incarnation)
-        );
-    }
-    Ok(wsrc)
-}
-
 /// Pure partitioning half of [`sample_parallel_ranges`] (#161).
 #[allow(clippy::type_complexity)]
 fn partition_ranges(
@@ -1132,12 +1071,22 @@ fn commit_range_checkpoint(
     Ok(())
 }
 
-pub(crate) fn run_keyset_parallel(
+/// The range workers' sources: each a fresh connection to the run's source, a failed dial carrying the connect hint.
+pub(crate) fn connecting(plan: &ResolvedRunPlan) -> Open<'_> {
+    Box::new(|| {
+        source::create_source(&plan.source)
+            .map_err(|e| super::single::attach_connect_hint(e, &plan.source))
+    })
+}
+
+/// Run a parallel keyset export: sample its key ranges and read them on `parallel` workers over the sources `open` opens.
+pub(crate) fn run_keyset_parallel<'p>(
     src: &mut dyn Source,
-    plan: &ResolvedRunPlan,
+    plan: &'p ResolvedRunPlan,
     summary: &mut RunSummary,
     state: Option<&StateStore>,
     progress: &crate::state::ProgressClaim<'_>,
+    open: Open<'p>,
 ) -> Result<()> {
     use std::sync::Mutex;
 
@@ -1245,7 +1194,7 @@ pub(crate) fn run_keyset_parallel(
         page_size
     );
 
-    let pool = SourcePool::new(plan, worker_pin(src, plan));
+    let pool = IdleSources::opened_by(open, worker_pin(src, plan));
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
@@ -1377,7 +1326,7 @@ pub(crate) fn run_keyset_parallel(
                 for c in local_checks {
                     fan_r.contribute(unit, c);
                 }
-                pool_r.give_back(wsrc);
+                pool_r.give(wsrc);
                 Ok(())
             });
         }
@@ -3102,5 +3051,239 @@ mod tests {
         let err = committed_pages_gone("orders", &["orders_pk_w0_1.parquet"]);
         crate::error::assert_coded(&err, "RIVET_DEST_COMMITTED_PART_GONE", 5);
         assert!(format!("{err}").contains("--export orders`"), "{err}");
+    }
+
+    /// A keyset plan over key `k` read by `parallel` workers, writing under `out`.
+    fn parallel_plan(out: &std::path::Path, parallel: usize, incremental: bool) -> ResolvedRunPlan {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.destination.path = Some(out.to_string_lossy().into_owned());
+        plan.strategy = ExtractionStrategy::Keyset(KeysetPlan {
+            key_column: "k".into(),
+            chunk_size: 10,
+            checkpoint: false,
+            incremental,
+            parallel,
+            key_rest: Vec::new(),
+        });
+        plan
+    }
+
+    /// The setting a remedy names is the source's continued-key setting on an incremental export and none on a full one.
+    #[test]
+    fn only_an_incremental_export_is_continued_by_a_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        for incremental in [false, true] {
+            let mut plan = parallel_plan(dir.path(), 2, incremental);
+            for engine in SourceType::ALL {
+                plan.source.source_type = engine;
+                let want = incremental.then(|| engine.continued_key_setting());
+                assert_eq!(continued_by(&plan, keyset_plan(&plan)), want, "{engine:?}");
+            }
+        }
+    }
+
+    /// On SQL an integer key is cut by key space into `RANGES_PER_WORKER` ranges per worker, partitioned without a gap.
+    #[test]
+    fn sql_parallel_ranges_cut_an_integer_key_per_worker() {
+        let plan = crate::plan::test_support::test_plan();
+        let parts = 4 * RANGES_PER_WORKER;
+        let mut direct = Indexed::postgres(keys(1..=1000), true);
+        let bounds = sample_key_boundaries(&mut direct, &plan, "k", 4, parts, None, None).unwrap();
+        assert!(bounds.len() > 4 + RANGES_PER_WORKER, "{bounds:?}");
+        let mut src = Indexed::postgres(keys(1..=1000), true);
+        let got = sample_parallel_ranges(&mut src, &plan, "k", 4, None, None).unwrap();
+        assert_eq!(got, partition_ranges(&bounds, None, None));
+        let mut fenced = Indexed::postgres(keys(1..=1000), true);
+        let got =
+            sample_parallel_ranges(&mut fenced, &plan, "k", 4, Some("500"), Some("900")).unwrap();
+        assert_eq!(got.first().map(|r| r.1.as_deref()), Some(Some("500")));
+        assert_eq!(got.last().map(|r| r.2.as_deref()), Some(Some("900")));
+        assert!(got.len() > 4, "{got:?}");
+    }
+
+    /// A source with its own sampler cuts `parallel` row-balanced ranges and is never asked SQL.
+    #[test]
+    fn a_sampler_cuts_parallel_row_balanced_ranges() {
+        use crate::source::mongo::fake_server::FakeMongo;
+        let fake = FakeMongo::serving(
+            &[5; 16],
+            (0..100).map(|i| mongodb::bson::doc! { "_id": i }).collect(),
+        );
+        let mut src =
+            crate::source::mongo::MongoSource::connect(&fake.url("shop"), None, None).unwrap();
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.base_query = "SELECT * FROM t".into();
+        let top = Source::key_sampler(&mut src)
+            .unwrap()
+            .key_ceiling("t", &plan.base_query, None)
+            .unwrap();
+        let got = sample_parallel_ranges(&mut src, &plan, "_id", 4, None, None).unwrap();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got[0].1, None);
+        assert_eq!(got[3].2, None);
+        for w in got.windows(2) {
+            assert_eq!(w[0].2, w[1].1, "no gap, no overlap");
+            assert!(w[0].2.is_some());
+        }
+        let floor = got[1].1.clone();
+        let fenced =
+            sample_parallel_ranges(&mut src, &plan, "_id", 2, floor.as_deref(), top.as_deref())
+                .unwrap();
+        assert_eq!(fenced.len(), 2, "{fenced:?}");
+        assert_eq!(fenced[0].1, floor);
+        assert_eq!(fenced[1].2, top);
+        assert_eq!(
+            worker_pin(&mut src, &plan),
+            Some(("t", crate::types::hex_bytes(&[5; 16])))
+        );
+    }
+
+    /// A fresh incremental pass reads from its anchor up to the highest key past it, and nothing when no key lies past it.
+    #[test]
+    fn an_incremental_window_runs_from_the_anchor_to_the_highest_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = parallel_plan(dir.path(), 2, true);
+        let kp = keyset_plan(&plan);
+        let mut src = Indexed::postgres(keys(1..=10), true);
+        assert_eq!(
+            incremental_window(&mut src, &plan, kp, Some("4".into())).unwrap(),
+            Some((Some("4".into()), Some("10".into())))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, kp, None).unwrap(),
+            Some((None, Some("10".into())))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, kp, Some("10".into())).unwrap(),
+            None
+        );
+        assert_eq!(
+            sql_key_ceiling(&mut src, &plan, kp, Some("9")).unwrap(),
+            Some("10".into())
+        );
+        assert_eq!(
+            sql_key_ceiling(&mut src, &plan, kp, Some("10")).unwrap(),
+            None
+        );
+        assert_eq!(
+            sql_key_ceiling(&mut src, &plan, kp, None).unwrap(),
+            Some("10".into())
+        );
+    }
+
+    /// One export call a range source answered: the source's open number and the range's exclusive floor.
+    type Served = (usize, Option<String>);
+
+    /// Range sources over the keys `1..=n` as a one-column `k` table, counting opens in `opens` and logging every export call in `served`; a source that reads the first page of range 0 fails.
+    fn range_sources(
+        n: i64,
+        opens: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        served: &std::sync::Arc<std::sync::Mutex<Vec<Served>>>,
+        fail_range_zero: bool,
+    ) -> Open<'static> {
+        let (opens, served) = (std::sync::Arc::clone(opens), std::sync::Arc::clone(served));
+        Box::new(move || {
+            let id = opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let served = std::sync::Arc::clone(&served);
+            let src = ScriptedSource::default().export_with(move |request, sink| {
+                use arrow::datatypes::{DataType, Field, Schema};
+                let floor = request.cursor.and_then(|c| c.last_cursor_value.clone());
+                served.lock().unwrap().push((id, floor.clone()));
+                if fail_range_zero && floor.is_none() {
+                    anyhow::bail!("range 0 fails");
+                }
+                let lo = floor.map_or(0, |v| v.parse::<i64>().unwrap());
+                let hi = request.upper_bound.map_or(n, |v| v.parse::<i64>().unwrap());
+                let take = request.page_limit.unwrap_or(usize::MAX);
+                let ks: Vec<i64> = (lo + 1..=hi).take(take).collect();
+                let schema =
+                    std::sync::Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+                sink.on_schema(std::sync::Arc::clone(&schema))?;
+                if ks.is_empty() {
+                    return Ok(());
+                }
+                sink.on_batch(&arrow::record_batch::RecordBatch::try_new(
+                    schema,
+                    vec![std::sync::Arc::new(arrow::array::Int64Array::from(ks))],
+                )?)
+            });
+            let src: Box<dyn Source> = Box::new(src);
+            Ok(src)
+        })
+    }
+
+    /// Run a fresh `parallel`-worker export of the keys `1..=n` over `range_sources`; the sampler's statements, the run's outcome, the opens and the export calls.
+    fn run_ranges(
+        n: i64,
+        parallel: usize,
+        fail_range_zero: bool,
+    ) -> (Vec<String>, Result<RunSummary>, usize, Vec<Served>) {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = parallel_plan(dir.path(), parallel, false);
+        let st = StateStore::open_in_memory().unwrap();
+        let claim = st.claim(plan.progress_key()).unwrap();
+        let opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let served = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let open = range_sources(n, &opens, &served, fail_range_zero);
+        let mut sampler = Indexed::postgres(keys(1..=n), true);
+        let mut summary = RunSummary::stub_for_testing("r_ranges", plan.export_name.clone());
+        let outcome = run_keyset_parallel(&mut sampler, &plan, &mut summary, None, &claim, open)
+            .map(|()| summary);
+        let served = served.lock().unwrap().clone();
+        (
+            sampler.seen_sql,
+            outcome,
+            opens.load(std::sync::atomic::Ordering::SeqCst),
+            served,
+        )
+    }
+
+    /// An integer key cut into many more ranges than workers is read by at most `parallel` sources, each handed on to its worker's next range, and the sampler sends only the range sample.
+    #[test]
+    fn a_run_of_more_ranges_than_workers_opens_one_source_per_worker() {
+        let (parallel, n) = (2, 400);
+        let (sampled, outcome, opens, served) = run_ranges(n, parallel, false);
+        let summary = outcome.unwrap();
+        assert_eq!(summary.total_rows, n);
+        let plan = parallel_plan(std::path::Path::new("/tmp"), parallel, false);
+        let mut alone = Indexed::postgres(keys(1..=n), true);
+        let ranges = sample_parallel_ranges(&mut alone, &plan, "k", parallel, None, None).unwrap();
+        assert!(ranges.len() > 4 * parallel, "{} ranges", ranges.len());
+        assert_eq!(
+            sampled, alone.seen_sql,
+            "a full fresh run sends the range sample and nothing else"
+        );
+        assert!(
+            opens <= parallel,
+            "{opens} sources opened for {} ranges on {parallel} workers: a range's source is not handed on",
+            ranges.len()
+        );
+        assert!(served.len() >= ranges.len());
+    }
+
+    /// A range that fails drops its source: no later range reads through it.
+    #[test]
+    fn a_failed_ranges_source_is_never_taken_again() {
+        let (_, outcome, opens, served) = run_ranges(400, 2, true);
+        crate::error::assert_coded(
+            &outcome.expect_err("range 0 fails the run"),
+            "RIVET_RUN_UNITS_FAILED",
+            1,
+        );
+        let failed = served
+            .iter()
+            .position(|(_, floor)| floor.is_none())
+            .expect("range 0 was read");
+        let culprit = served[failed].0;
+        let after: Vec<&Served> = served[failed + 1..]
+            .iter()
+            .filter(|(id, _)| *id == culprit)
+            .collect();
+        assert!(
+            after.is_empty(),
+            "source {culprit} failed range 0 and was taken again for {after:?}"
+        );
+        assert!(opens > 1, "the failed source was replaced");
+        assert!(served.len() > 8, "the other ranges were read: {served:?}");
     }
 }

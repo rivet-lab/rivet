@@ -28,10 +28,13 @@ struct Cell {
 /// The workers of the cells' export.
 const PARALLEL: usize = 4;
 
-/// The config of a `parallel`-worker export of collection `t` with `resume: true` and `page_size: 25`.
+/// The documents one keyset page reads.
+const PAGE_SIZE: usize = 25;
+
+/// The config of a `parallel`-worker export of collection `t` with `resume: true` and `page_size: PAGE_SIZE`.
 fn config(url: &str, out: &Path, parallel: usize) -> String {
     format!(
-        "source:\n  type: mongo\n  url: \"{url}\"\n  mongo: {{ page_size: 25, resume: true }}\nexports:\n  - name: t\n    table: t\n    mode: full\n    parallel: {parallel}\n    format: parquet\n    destination:\n      type: local\n      path: \"{}\"\n",
+        "source:\n  type: mongo\n  url: \"{url}\"\n  mongo: {{ page_size: {PAGE_SIZE}, resume: true }}\nexports:\n  - name: t\n    table: t\n    mode: full\n    parallel: {parallel}\n    format: parquet\n    destination:\n      type: local\n      path: \"{}\"\n",
         out.display()
     )
 }
@@ -259,7 +262,7 @@ const CONNECTIONS_PER_CLIENT: usize = 3;
 /// Clients a run opens besides its range workers, before the runner fans out.
 const CLIENTS_BESIDES_WORKERS: usize = 3;
 
-/// A `parallel: 4` run opens one client per worker and probes the `_id` span once per client, however many key ranges it cuts.
+/// A `parallel: 4` run opens one client per worker, probes the `_id` span once per client and writes one part per page of at most `parallel` ranges.
 #[test]
 fn a_parallel_run_opens_one_client_per_worker_not_one_per_range() {
     let cell = cell();
@@ -281,6 +284,12 @@ fn a_parallel_run_opens_one_client_per_worker_not_one_per_range() {
     assert!(
         connections <= CONNECTIONS_PER_CLIENT * clients,
         "parallel {PARALLEL} opened {connections} connections, more than {CONNECTIONS_PER_CLIENT} per client of {clients}: the clients scale with the range count"
+    );
+    let docs = usize::try_from(DOCS).unwrap();
+    let most_parts = docs.div_ceil(PAGE_SIZE) + PARALLEL;
+    assert!(
+        parts <= most_parts,
+        "parallel {PARALLEL} wrote {parts} part files, more than {most_parts} (one per full page plus one short page per worker range): the ranges scale past the workers"
     );
     assert!(
         spans <= 2 * clients,

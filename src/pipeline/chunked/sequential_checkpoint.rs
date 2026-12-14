@@ -62,7 +62,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         std::thread::sleep(Duration::from_secs(5));
     }
 
-    let idle = super::IdleSources::default();
+    let idle = crate::pipeline::source_reuse::IdleSources::of(&plan.source);
     let tally = super::attempt::RetryTally::default();
     let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
     while let Some((chunk_index, sk, ek)) = state.claim_next_chunk_task(&run_id)? {
@@ -110,7 +110,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
                     plan,
                     chunk_index,
                     &tally,
-                    |a| super::attempt::open_for_attempt(&idle, &plan.source, a),
+                    |a| super::attempt::open_for_attempt(&idle, a),
                     |src| {
                         drive_chunk(
                             &mut **src,

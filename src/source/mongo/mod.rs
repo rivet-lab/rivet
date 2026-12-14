@@ -993,7 +993,7 @@ pub(crate) fn estimated_count(url: &str, tls: Option<&TlsConfig>, collection: &s
 }
 
 #[cfg(test)]
-mod fake_server;
+pub(crate) mod fake_server;
 
 #[cfg(test)]
 mod tests {
@@ -1676,6 +1676,168 @@ mod collection_identity_tests {
         assert_eq!(
             mappings[0].fidelity,
             crate::types::TypeFidelity::LogicalString
+        );
+    }
+}
+
+#[cfg(test)]
+mod key_sampler_tests {
+    use super::fake_server::FakeMongo;
+    use super::*;
+    use crate::source::KeySampler;
+
+    /// The keyset cursor token of the integer `_id` `n`.
+    fn token(n: i32) -> String {
+        encode_id_cursor(&Bson::Int32(n))
+    }
+
+    /// The tokens of the integer `_id`s `ns`.
+    fn tokens(ns: &[i32]) -> Vec<String> {
+        ns.iter().copied().map(token).collect()
+    }
+
+    /// A source over a fake collection `t` of the documents `_id` 0..`n`.
+    fn over(n: i32) -> (FakeMongo, MongoSource) {
+        let fake = FakeMongo::serving(&[3; 16], (0..n).map(|i| doc! { "_id": i }).collect());
+        let src = MongoSource::connect(&fake.url("shop"), None, None).expect("connect");
+        (fake, src)
+    }
+
+    /// A sink that keeps nothing.
+    struct Discard;
+
+    impl BatchSink for Discard {
+        fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
+            Ok(())
+        }
+        fn on_batch(&mut self, _batch: &RecordBatch) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Integer `_id`s as BSON.
+    fn ids(ns: impl IntoIterator<Item = i32>) -> Vec<Bson> {
+        ns.into_iter().map(Bson::Int32).collect()
+    }
+
+    /// The quantile cut of sorted `_id`s: `parts - 1` even cuts, no repeat, none equal to the top, nothing under two ids.
+    #[test]
+    fn quantile_ids_cut_sorted_ids_at_even_quantiles() {
+        assert_eq!(quantile_ids(&ids([]), 4, None), ids([]));
+        assert_eq!(quantile_ids(&ids([7]), 4, None), ids([]));
+        assert_eq!(quantile_ids(&ids([1, 2]), 2, None), ids([2]));
+        assert_eq!(quantile_ids(&ids(0..5), 2, None), ids([2]));
+        assert_eq!(quantile_ids(&ids(0..10), 4, None), ids([2, 5, 7]));
+        assert_eq!(
+            quantile_ids(&ids(0..10), 4, Some(&Bson::Int32(5))),
+            ids([2, 7])
+        );
+        assert_eq!(
+            quantile_ids(&ids([1, 1, 1, 1, 1, 1, 1, 1, 2, 3]), 4, None),
+            ids([1])
+        );
+        assert_eq!(quantile_ids(&ids(0..10), 1, None), ids([]));
+    }
+
+    /// The `_id` window is `$gt` the floor and `$lte` the ceiling, each decoded from its token; no bound is no filter.
+    #[test]
+    fn the_id_window_is_above_the_floor_and_up_to_the_ceiling() {
+        assert_eq!(id_window(None, None).unwrap(), doc! {});
+        assert_eq!(
+            id_window(Some(&token(1)), Some(&token(9))).unwrap(),
+            doc! { "_id": { "$gt": 1, "$lte": 9 } }
+        );
+        assert_eq!(
+            id_window(None, Some(&token(9))).unwrap(),
+            doc! { "_id": { "$lte": 9 } }
+        );
+        crate::error::assert_coded(
+            &id_window(Some("zz"), None).unwrap_err(),
+            "RIVET_STATE_CURSOR_INCOMPARABLE",
+            5,
+        );
+    }
+
+    /// A bare collection is sampled; a hand-written query is refused with the export named and the query not printed.
+    #[test]
+    fn only_a_bare_collection_is_sampled() {
+        assert_eq!(sampled_collection("e", "SELECT * FROM t").unwrap(), "t");
+        let err = sampled_collection("e", "SELECT a FROM t WHERE a > 1").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+        let said = err.to_string();
+        assert!(said.contains("export 'e': parallel"), "{said}");
+        assert!(!said.contains("WHERE a > 1"), "{said}");
+    }
+
+    /// The range bounds are the even quantiles of the `_id`s inside the window, as cursor tokens.
+    #[test]
+    fn the_key_bounds_cut_the_window_at_quantiles_of_its_ids() {
+        let (_fake, mut src) = over(100);
+        let sampler = Source::key_sampler(&mut src).expect("MongoDB samples its own keys");
+        assert_eq!(
+            sampler
+                .key_bounds("e", "SELECT * FROM t", 4, None, None)
+                .unwrap(),
+            tokens(&[25, 50, 75])
+        );
+        assert_eq!(
+            sampler
+                .key_bounds(
+                    "e",
+                    "SELECT * FROM t",
+                    4,
+                    Some(&token(50)),
+                    Some(&token(99))
+                )
+                .unwrap(),
+            tokens(&[63, 75, 87])
+        );
+        assert_eq!(
+            sampler
+                .key_bounds("e", "SELECT * FROM t", 4, Some(&token(98)), None)
+                .unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The ceiling is the highest `_id` above the floor, none when no `_id` lies above it.
+    #[test]
+    fn the_key_ceiling_is_the_highest_id_above_the_floor() {
+        let (_fake, mut src) = over(10);
+        assert_eq!(
+            src.key_ceiling("e", "SELECT * FROM t", None).unwrap(),
+            Some(token(9))
+        );
+        assert_eq!(
+            src.key_ceiling("e", "SELECT * FROM t", Some(&token(3)))
+                .unwrap(),
+            Some(token(9))
+        );
+        assert_eq!(
+            src.key_ceiling("e", "SELECT * FROM t", Some(&token(9)))
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A paged read checks that the `_id`s share one type and refuses a mix; a whole-collection read only warns and reads it.
+    #[test]
+    fn only_a_paged_read_refuses_mixed_id_types() {
+        let mixed = || vec![doc! { "_id": 1 }, doc! { "_id": "a" }];
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let overrides = ColumnOverrides::default();
+        let read = |page_limit: Option<usize>| {
+            let fake = FakeMongo::serving(&[4; 16], mixed());
+            let mut src = MongoSource::connect(&fake.url("shop"), None, None).expect("connect");
+            let mut request = ExportRequest::unwrapped("SELECT * FROM t", &tuning, &overrides);
+            request.page_limit = page_limit;
+            src.export(&request, &mut Discard)
+        };
+        read(None).expect("a whole-collection read of mixed ids goes on");
+        crate::error::assert_coded(
+            &read(Some(10)).expect_err("a paged read of mixed ids is refused"),
+            "RIVET_SOURCE_KEYSET_KEY_UNORDERED",
+            5,
         );
     }
 }

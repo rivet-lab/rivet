@@ -14,7 +14,7 @@ type OnFind = Box<dyn FnMut(&mut Shelf, &Document) + Send>;
 
 /// What the server lists and finds right now.
 #[derive(Default)]
-pub(super) struct Shelf {
+pub(crate) struct Shelf {
     pub uuid: Option<Vec<u8>>,
     pub docs: Vec<Document>,
     pub listing_denied: bool,
@@ -27,7 +27,7 @@ pub(super) struct Shelf {
 }
 
 /// A server on a loopback port, answering from a [`Shelf`].
-pub(super) struct FakeMongo {
+pub(crate) struct FakeMongo {
     port: u16,
     pub shelf: Arc<Mutex<Shelf>>,
 }

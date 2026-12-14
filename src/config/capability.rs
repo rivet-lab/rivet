@@ -366,4 +366,17 @@ mod tests {
             assert!(!all[i + 1..].contains(a), "{a:?} listed twice");
         }
     }
+
+    /// A remedy names `keyset_incremental` for a SQL engine and `source.mongo.resume` for MongoDB.
+    #[test]
+    fn the_continued_key_setting_is_the_one_the_engine_reads() {
+        for engine in SourceType::ALL {
+            let want = if engine.is_sql() {
+                "`keyset_incremental`"
+            } else {
+                "`source.mongo.resume`"
+            };
+            assert_eq!(engine.continued_key_setting(), want, "{engine:?}");
+        }
+    }
 }
