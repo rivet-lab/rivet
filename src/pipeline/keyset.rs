@@ -2046,6 +2046,18 @@ mod tests {
         assert_eq!(super::unread_tail(&[open_first, bounded_last]), None);
     }
 
+    /// A keyset part's name is its export, run tag, mark and position, and a parallel one reads back as its range.
+    #[test]
+    fn a_keyset_part_is_named_by_its_export_tag_mark_and_position() {
+        let parallel = super::parallel_part_name("orders", "t1", 3, 2, "parquet");
+        assert_eq!(parallel, "orders_t1_pk_w3_2.parquet");
+        assert_eq!(super::range_of_part(&parallel), Some(3));
+        assert_eq!(
+            super::sequential_part_name("orders", "t1", "start", "csv"),
+            "orders_t1_keyset_start.csv"
+        );
+    }
+
     #[test]
     fn a_parallel_keyset_part_names_its_range() {
         let part = |range: usize, page: usize| {
