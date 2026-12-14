@@ -127,12 +127,6 @@ const CYCLES: &[PinnedCycle] = &[
         reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
     },
     PinnedCycle {
-        a: "config",
-        b: "url_text",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: url_text -> config in src/url_text.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
         a: "connect",
         b: "pipeline",
         kind: CycleKind::TestOnly,
@@ -167,12 +161,6 @@ const CYCLES: &[PinnedCycle] = &[
         b: "seeded",
         kind: CycleKind::Code,
         reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
-    },
-    PinnedCycle {
-        a: "gcp_auth",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: gcp_auth -> load in src/gcp_auth.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "init",
@@ -240,12 +228,43 @@ const CYCLES: &[PinnedCycle] = &[
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: redact -> secret in src/redact.rs; closed when the test stops naming the module",
     },
-    PinnedCycle {
-        a: "redact",
-        b: "url_text",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: url_text -> redact in src/url_text.rs; closed when the test stops naming the module",
-    },
+]; // ratchet-pin: end
+
+/// The modules of `src/` that ADR-0044 step 1 moves into the `rivet-core` crate.
+const CORE: &[&str] = &[
+    "engine",
+    "error",
+    "gcp_auth",
+    "host_env",
+    "redact",
+    "resource",
+    "scalar",
+    "secret",
+    "seeded",
+    "skip_log",
+    "sql",
+    "test_arrow",
+    "test_budget",
+    "test_hook",
+    "test_num",
+    "test_stub",
+    "types",
+    "unreachable",
+    "url_text",
+    "workers",
+];
+
+/// References from a `rivet-core` module to a module outside `CORE`, code or test, still open, as (`from -> to`, dated reason). Shrink-only.
+const CORE_OPEN: &[(&str, &str)] = &[
+    // ratchet-pin: core-open-edges (review 2027-02-01) strings
+    (
+        "error -> load",
+        "2026-12-14: test code only: the error.rs tests call load::before_write and load::Refused; closed by #1524, which moves the tests to load",
+    ),
+    (
+        "error -> manifest",
+        "2026-12-14: test code only: the error.rs tests build manifest::ManifestInconsistency; closed by #1524, which moves the tests to manifest",
+    ),
 ]; // ratchet-pin: end
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1482,13 +1501,7 @@ fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
         }
     }
     for p in pins {
-        let dated = p.reason.split_once(": ").is_some_and(|(d, _)| {
-            d.len() == 10
-                && d.bytes().enumerate().all(|(i, c)| {
-                    matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
-                })
-        });
-        if p.a >= p.b || !dated {
+        if p.a >= p.b || !dated(p.reason) {
             errors.push(format!(
                 "CYCLES row `{} <-> {}`: `a` sorts before `b` and the reason starts with `YYYY-MM-DD: `",
                 p.a, p.b
@@ -1526,6 +1539,84 @@ fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
         ));
     }
     errors
+}
+
+/// Whether `reason` starts with `YYYY-MM-DD: `.
+fn dated(reason: &str) -> bool {
+    reason.split_once(": ").is_some_and(|(d, _)| {
+        d.len() == 10
+            && d.bytes().enumerate().all(|(i, c)| {
+                matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+            })
+    })
+}
+
+/// Every reason a `core` module references a module outside `core` (code or test) that `open` does not pin, and every stale or malformed pin.
+fn core_verdict(
+    refs: &[Reference],
+    layers: &[&str],
+    core: &[&str],
+    open: &[(&str, &str)],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if core.windows(2).any(|w| w[0] >= w[1]) {
+        errors.push("CORE must be sorted and free of duplicates".to_string());
+    }
+    for m in core.iter().filter(|m| !layers.contains(m)) {
+        errors.push(format!("CORE names `{m}`, which LAYERS does not place"));
+    }
+    if open.windows(2).any(|w| w[0].0 >= w[1].0) {
+        errors.push("CORE_OPEN must be sorted and free of duplicates".to_string());
+    }
+    for (edge, reason) in open {
+        if !dated(reason) {
+            errors.push(format!(
+                "CORE_OPEN row `{edge}`: the reason starts with `YYYY-MM-DD: `"
+            ));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for r in refs
+        .iter()
+        .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
+    {
+        let edge = format!("{} -> {}", r.from, r.to);
+        if !open.iter().any(|(e, _)| *e == edge) {
+            errors.push(format!(
+                "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
+                 rivet-core, pass it in from above, or move the test to `{}`",
+                place(r),
+                r.from,
+                r.item,
+                r.to
+            ));
+        }
+        seen.insert(edge);
+    }
+    for (edge, _) in open.iter().filter(|(e, _)| !seen.contains(*e)) {
+        errors.push(format!(
+            "stale CORE_OPEN row `{edge}`: rivet-core no longer references that module, delete its row"
+        ));
+    }
+    errors
+}
+
+/// The modules the ADR-0044 placement table assigns to `rivet-core`, from its rows `| \`m.rs\`, ... | \`rivet-core\`...`.
+fn adr_core_rows(adr: &str) -> Vec<String> {
+    adr.lines()
+        .filter_map(|l| {
+            let mut cells = l.strip_prefix("| `")?.split(" | ");
+            let modules = cells.next()?;
+            cells.next()?.starts_with("`rivet-core`").then(|| {
+                modules
+                    .split('`')
+                    .filter(|m| m.ends_with(".rs"))
+                    .map(|m| m.trim_end_matches(".rs").to_string())
+                    .collect::<Vec<_>>()
+            })
+        })
+        .flatten()
+        .collect()
 }
 
 /// Every `.rs` file under `dir` as (`root`-relative path, text), sorted.
@@ -1643,6 +1734,86 @@ fn module_cycles_are_the_pinned_ones() {
     }
     let errors = cycle_verdict(&refs, CYCLES);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
+    let (refs, unread) = all_references(&src_files());
+    assert_eq!(unread, Vec::<String>::new());
+    let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
+    for r in refs
+        .iter()
+        .filter(|r| CORE.contains(&r.from.as_str()) && !CORE.contains(&r.to.as_str()))
+    {
+        println!("core-open | {}", place(r));
+    }
+    let errors = core_verdict(&refs, &layers, CORE, CORE_OPEN);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn every_rivet_core_row_of_the_adr_placement_table_is_in_core() {
+    let adr = std::fs::read_to_string(
+        super::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
+    )
+    .expect("read ADR-0044");
+    let rows = adr_core_rows(&adr);
+    super::nonvacuity::require_enumerated(
+        rows.len(),
+        10,
+        "rivet-core rows of the ADR-0044 placement table",
+        "adr_core_rows no longer reads the table",
+    );
+    let missing: Vec<&String> = rows
+        .iter()
+        .filter(|m| !CORE.contains(&m.as_str()))
+        .collect();
+    assert_eq!(
+        missing,
+        Vec::<&String>::new(),
+        "ADR-0044 places these in rivet-core, CORE does not"
+    );
+}
+
+#[test]
+fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
+    let files = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "pub fn a() {}\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
+        ),
+        ("high.rs", "pub fn up() {}\n"),
+    ];
+    let (refs, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread, Vec::<String>::new());
+    let layers = ["low", "high", "lib"];
+    let errors = core_verdict(&refs, &layers, &["low"], &[]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("low -> high::up at src/low.rs:3 (test): rivet-core module `low`"),
+        "{errors:?}"
+    );
+    let pinned = [("low -> high", "2026-12-14: pinned")];
+    assert_eq!(
+        core_verdict(&refs, &layers, &["low"], &pinned),
+        Vec::<String>::new()
+    );
+    let stale = [("low -> lib", "2026-12-14: gone")];
+    let errors = core_verdict(&refs, &layers, &["low"], &[pinned[0], stale[0]]);
+    assert_eq!(
+        errors,
+        vec![
+            "stale CORE_OPEN row `low -> lib`: rivet-core no longer references that module, delete its row"
+        ]
+    );
+    let errors = core_verdict(
+        &refs,
+        &layers,
+        &["low", "nowhere"],
+        &[("low -> high", "undated")],
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
 }
 
 /// The cycle verdict of an in-memory tree against `pins`.

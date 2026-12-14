@@ -655,29 +655,7 @@ fn coded_error(err: &anyhow::Error) -> Option<&CodedError> {
     })
 }
 
-/// Map an error to its process exit code per the [`ExitClass`] taxonomy.
-///
-/// Precedence (first match wins):
-/// 1. [`PreclassifiedExit`] → its code verbatim.
-/// 2. `stop_class`: [`SchemaDriftError`] → `4`; [`DataIntegrityError`] /
-///    [`crate::manifest::ManifestInconsistency`] → `3`; a [`CodedError`] by kind
-///    (refusal `5`, internal `6`, integrity `3`, usage `1`).
-/// 3. otherwise, if [`retry::classify_error`] says the error is
-///    transient → `2`.
-/// 4. otherwise → `1` (generic).
-///
-/// ## Why a string bridge for the aggregated `run` path
-///
-/// The single-export `apply` path returns the typed marker straight to `main`,
-/// so the downcasts below fire directly. The multi-export `run` path used to
-/// flatten per-export failures into a `Vec<String>` and re-raise a fresh
-/// `anyhow!`, erasing the concrete type — which once forced a substring bridge
-/// here. `pipeline::run` now carries a **representative typed failure** instead
-/// (the most stop-worthy class among the failures), so the marker survives and
-/// the downcasts work for `rivet run` too. Classification is therefore purely
-/// type-driven: an un-typed data-integrity / drift failure classifies as
-/// `Generic` on purpose — a *visible* signal that a marker was dropped upstream,
-/// rather than being silently rescued by string matching.
+/// The process exit code of `err` by [`ExitClass`]: a [`PreclassifiedExit`] verbatim, else its stop class ([`SchemaDriftError`] `4`, [`DataIntegrityError`] or [`ManifestInconsistency`] `3`, a [`CodedError`] by kind), else `2` when [`retry::classify_error`] calls it transient, else `1`.
 pub fn classify_exit(err: &anyhow::Error) -> i32 {
     let err = stop_cause(err);
     // Each check downcasts through anyhow's context chain.
