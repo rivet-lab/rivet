@@ -452,10 +452,12 @@ def grade_stale_base(g: Grader) -> None:
 
         pr_env = {"EVENT": "pull_request", "BASE_SHA": stale, "REPO": "o/r", "PR_HEAD_SHA": head, "STATE": "in-budget", "RESULT": "clean", "OUTCOME": "success", "READY": "true", "HELD": "false"}
         pr = check(pr_env, run, quiet)
+        printed = subprocess.run([sys.executable, str(Path(__file__).resolve()), "base"], cwd=tmp, env={**os.environ, "EVENT": "pull_request", "BASE_SHA": stale}, capture_output=True, text=True).stdout.strip()
         git("checkout", "-q", "--detach", queue)
         queued = check({"EVENT": "merge_group", "BASE_SHA": main, "REPO": "o/r", "QUEUE_REF": f"refs/heads/gh-readonly-queue/main/pr-7-{main}"}, run, quiet)
     g.expect("stale base: the PR head is graded and recorded", (pr, len(statuses.get(head, []))), (0, 1))
     g.expect("stale base: the queue entry passes on the PR's recorded verdict, a sibling merged in between", queued, 0)
+    g.expect("stale base: `mutants_gate.py base` prints the merge ref's first parent, the base `check` keys", printed, main)
 
 
 def grade_workflow(g: Grader) -> None:
