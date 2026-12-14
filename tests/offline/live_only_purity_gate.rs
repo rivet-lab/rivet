@@ -275,7 +275,8 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
     let mut cmd = std::process::Command::new("python3");
     cmd.arg(CLAIM_READER)
         .current_dir(super::nonvacuity::repo_root())
-        .stdout(std::process::Stdio::piped());
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     if patterns.is_some() {
         cmd.arg("--stdin").stdin(std::process::Stdio::piped());
     }
@@ -288,8 +289,9 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
     let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
-        "{CLAIM_READER} failed: {}",
-        out.status
+        "{CLAIM_READER} failed: {}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
     );
     let mut read = Exclusions {
         claims: Vec::new(),
@@ -315,7 +317,7 @@ fn read_exclusions(patterns: Option<&str>) -> Exclusions {
 }
 
 /// Anchored whole-function exclusions (`^src/…: replace f -> T with …$`) the gate cannot grade.
-// 0 -> 60 (2026-12-13): first count; the gate grades only anchored `with \(\)$` stubs, so these bodies go unread; closes when each is reshaped to a gradable claim.
+// Raised 0 -> 60 (2026-12-13): deferred grading gap; anchored whole-function `with .*$` and `-> T with V` shapes are not graded yet.
 const ANCHORED_UNGRADED_CEILING: usize = 60; // ratchet-pin: live-only-anchored-ungraded (review 2027-02-01)
 
 /// The verdict on the ungraded anchored exclusions against their pin: growth fails, a shrink asks to lower the pin.
@@ -324,7 +326,7 @@ fn anchored_ungraded_problem(found: &[String]) -> Option<String> {
     if n > ANCHORED_UNGRADED_CEILING {
         Some(format!(
             "{n} anchored whole-function exclusions this gate cannot grade, pin ANCHORED_UNGRADED_CEILING = {ANCHORED_UNGRADED_CEILING}: \
-             unanchor the entry or write it as `^<path>:\\d+:\\d+: replace <fn> with \\(\\)$`:\n{}",
+             write the entry as `^<path>:\\d+:\\d+: replace <fn> with \\(\\)$` or teach this gate to grade it:\n{}",
             found.join("\n")
         ))
     } else if n < ANCHORED_UNGRADED_CEILING {
@@ -1113,7 +1115,7 @@ fn anchored_exclusions_the_gate_cannot_grade_never_grow() {
     assert_eq!(anchored_ungraded_problem(&read.ungraded), None);
 }
 
-/// An anchored non-unit stub is counted as ungraded, and the pin fails one entry above it and asks to lower one below.
+/// An anchored non-unit stub is counted as ungraded, and the pin fails one entry above it without offering to unanchor and asks to lower one below.
 #[test]
 fn an_anchored_non_unit_stub_is_ungraded_and_the_pin_holds_both_ways() {
     let read = read_exclusions(Some(
@@ -1123,7 +1125,7 @@ fn an_anchored_non_unit_stub_is_ungraded_and_the_pin_holds_both_ways() {
     let at = vec![String::new(); ANCHORED_UNGRADED_CEILING];
     assert_eq!(anchored_ungraded_problem(&at), None);
     let above = vec![String::new(); ANCHORED_UNGRADED_CEILING + 1];
-    assert!(anchored_ungraded_problem(&above).is_some_and(|p| p.contains("unanchor")));
+    assert!(anchored_ungraded_problem(&above).is_some_and(|p| p.contains("teach this gate") && !p.contains("unanchor")));
     let below = vec![String::new(); ANCHORED_UNGRADED_CEILING - 1];
     assert!(anchored_ungraded_problem(&below).is_some_and(|p| p.contains("lower the pin")));
 }

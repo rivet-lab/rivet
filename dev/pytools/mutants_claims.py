@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import re
 import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(f"mutants_claims.py needs Python 3.11+ for tomllib; {sys.executable} is {sys.version.split()[0]}")
+
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 UNIT = r"with \(\)"
 ANCHOR = r":\d+:\d+: "
-SHAPE = r"`[^<path>:\d+:\d+: ]replace <fn> with \(\)$`"
+SHAPE = r"`replace <fn> with \(\)$`, optionally anchored as `^<path>:\d+:\d+: replace <fn> with \(\)$`"
 
 
 def exclude_patterns(text: str) -> list[str]:
