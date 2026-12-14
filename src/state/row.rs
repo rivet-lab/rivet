@@ -589,10 +589,10 @@ mod tests {
     #[test]
     fn pg_a_state_lease_table_of_the_wrong_column_type_stops_with_the_state_invariant() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = crate::state::connect_pg(&url).expect("connect pg state");
         client
