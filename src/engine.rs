@@ -55,7 +55,7 @@ pub enum SourceType {
 
 impl SourceType {
     /// Whether this engine speaks SQL (the relational read seam.
-    pub fn is_sql(self) -> bool {
+    pub const fn is_sql(self) -> bool {
         !matches!(self, SourceType::Mongo)
     }
 
