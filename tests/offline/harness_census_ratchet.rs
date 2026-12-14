@@ -7,7 +7,8 @@ use std::process::Command;
 const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2027-02-01)
 
 // 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199).
-const ENGINE_LIST_CEILING: u64 = 199; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-14: the type ledger's warehouse legs derive from ExportTarget::ALL (199 -> 198).
+const ENGINE_LIST_CEILING: u64 = 198; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
