@@ -1249,7 +1249,7 @@ pub(crate) fn run_keyset_parallel(
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
                     test_hook::maybe_error_at_index("keyset_parallel_worker", range_index)?;
-                    if pages > 0 {
+                    if past_first_page(pages) {
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
                             range_index,
@@ -1376,6 +1376,11 @@ pub(crate) fn run_keyset_parallel(
         summary.cursor_low = anchor_floor.clone();
     }
     Ok(())
+}
+
+/// Whether a range worker at page `pages` has made a page durable, so a mid-range fault may fire.
+fn past_first_page(pages: usize) -> bool {
+    pages > 0
 }
 
 /// `n` as the `i64` the state store and the test hooks carry; a value past `i64::MAX` is refused by code.
@@ -2043,6 +2048,14 @@ mod tests {
         let open_first = stored_range(0, None, None, true, Some("9"));
         let bounded_last = stored_range(1, Some("9"), Some("20"), false, None);
         assert_eq!(super::unread_tail(&[open_first, bounded_last]), None);
+    }
+
+    /// A mid-range fault fires from the second page of a range on, never on its first.
+    #[test]
+    fn a_mid_range_fault_waits_for_the_first_page() {
+        assert!(!super::past_first_page(0));
+        assert!(super::past_first_page(1));
+        assert!(super::past_first_page(7));
     }
 
     /// A keyset part's name is its export, run tag, mark and position, and a parallel one reads back as its range.
