@@ -2,6 +2,7 @@
 """Decide the required `Mutants (changed lines)` check: a head with Rust to mutate merges only on a recorded verdict.
 
     mutants_gate.py check          read the job's env, print the verdict, record it on the PR head, exit 1 on a refusal
+    mutants_gate.py base           print the commit every mutants diff of this job starts from
     mutants_gate.py --self-test
 
 The self-test is graded against mutants of this file and of ci.yml (see the PR that introduced it).
@@ -23,7 +24,7 @@ CONTEXT = "mutants/graded"
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
 SURFACE = re.compile(r"(\.rs$|^tests/|^Cargo\.(toml|lock)$|^\.cargo/)")
 HEADER = re.compile(r"^diff --git a/(.*) b/(.*)$")
-POSITION = re.compile(r"^(index |similarity index |dissimilarity index )")
+POSITION = re.compile(r"^(@@ |index )")
 RECORD = re.compile(r"^(graded|ungraded|nothing-to-mutate) ([0-9a-f]{64})$")
 QUEUE_PR = re.compile(r"/pr-(\d+)-")
 ENV_KEYS = ("EVENT", "BASE_SHA", "REPO", "PR_HEAD_SHA", "QUEUE_REF", "READY", "HELD", "STATE", "RESULT", "OUTCOME")
@@ -32,20 +33,15 @@ Run = Callable[[list[str]], str]
 
 
 def surface_diff(diff: str) -> list[str]:
-    """The file headers and the added and removed lines of the files that can change a mutation verdict, in diff order."""
+    """Every line of the files that can change a mutation verdict, but the hunk positions and blob ids."""
     kept: list[str] = []
-    live = hunk = False
+    live = False
     for line in diff.splitlines():
         if line.startswith("diff --git "):
             head = HEADER.match(line)
             live = not head or bool(SURFACE.search(head.group(2)))
-            hunk = False
-        elif line.startswith("@@ "):
-            hunk = True
-            continue
-        if not live or POSITION.match(line) or (hunk and not line.startswith(("+", "-"))):
-            continue
-        kept.append(line)
+        if live and not POSITION.match(line):
+            kept.append(line)
     return kept
 
 
@@ -115,6 +111,14 @@ def record(run: Run, repo: str, sha: str, kind: str, key: str) -> None:
     run(["gh", "api", "-X", "POST", f"repos/{repo}/statuses/{sha}", "-f", "state=success", "-f", f"context={CONTEXT}", "-f", f"description={kind} {key}"])
 
 
+def base_of(run: Run, event: str, base_sha: str) -> str:
+    """The base of every mutants diff: the first parent of the checked-out merge ref on a pull_request, the queue base on a merge_group."""
+    if event != "pull_request":
+        return base_sha
+    run(["git", "rev-parse", "--verify", "--quiet", "HEAD^2^{commit}"])
+    return run(["git", "rev-parse", "--verify", "--quiet", "HEAD^1^{commit}"]).strip()
+
+
 def surface_of(run: Run, base: str) -> tuple[bool, str]:
     """`(has a mutable-surface change, its key)` for the diff against `base`; a base that is not a commit is an error."""
     if not base:
@@ -131,10 +135,12 @@ def check(env: dict[str, str], run: Run, out=print) -> int:
     if event not in ("pull_request", "merge_group"):
         out(f"::error::mutants_gate: event '{event}' is neither pull_request nor merge_group, so nothing can be said about it")
         return 1
+    base = get("BASE_SHA")
     try:
-        surface, key = surface_of(run, get("BASE_SHA"))
+        base = base_of(run, event, base)
+        surface, key = surface_of(run, base)
     except (ValueError, subprocess.CalledProcessError) as e:
-        out(f"::error::mutants_gate: could not diff against '{get('BASE_SHA')}' ({e}), so the scope of this head is unknown: a refusal, not a pass")
+        out(f"::error::mutants_gate: could not diff against '{base}' ({e}), so the scope of this head is unknown: a refusal, not a pass")
         return 1
     if event == "merge_group":
         try:
@@ -181,6 +187,7 @@ GRADE_OUTPUTS = {
     "result": "${{ steps.grade.outputs.result || steps.report.outputs.result }}",
     "outcome": "${{ steps.report.outputs.outcome }}",
 }
+BASE_LINE = "base=$(python3 .github/scripts/mutants_gate.py base)"
 PUBLISH_LINE = 'if [ -n "$VERDICT" ]; then say result "$VERDICT"; fi'
 
 
@@ -229,12 +236,28 @@ def grade_failures(jobs: dict) -> list[str]:
     return bad
 
 
+def scope_failures(jobs: dict) -> list[str]:
+    """The mutation scope of mutants-plan and mutants-gate-sanity is diffed from the base the gate computes, the base its verdict key uses."""
+    bad: list[str] = []
+    for job in ("mutants-plan", "mutants-gate-sanity"):
+        steps = (jobs.get(job) or {}).get("steps") or []
+        scope = [s for s in steps if s.get("id") == "scope"]
+        lines = [x.strip() for x in str(scope[0].get("run", "")).splitlines()] if scope else []
+        env = scope[0].get("env") or {} if scope else {}
+        if BASE_LINE not in lines or env.get("EVENT") != "${{ github.event_name }}" or env.get("BASE_SHA") != BASE_EXPR:
+            bad.append(f"ci.yml: the scope step of {job} must take its base from `mutants_gate.py base`")
+        for step in steps:
+            if step is not (scope[0] if scope else None) and "BASE_SHA" in str(step.get("run", "")) and (step.get("env") or {}).get("BASE_SHA") != "${{ steps.scope.outputs.base }}":
+                bad.append(f"ci.yml: {job} step '{step.get('name')}' must diff from steps.scope.outputs.base")
+    return bad
+
+
 def workflow_failures(text: str) -> list[str]:
     """The properties of ci.yml that make the required check impossible to skip into a pass."""
     import yaml
 
     jobs = (yaml.safe_load(text) or {}).get("jobs") or {}
-    return required_job_failures(jobs) + grade_failures(jobs)
+    return required_job_failures(jobs) + grade_failures(jobs) + scope_failures(jobs)
 
 
 def diff_of(files: dict[str, list[str]]) -> str:
@@ -267,8 +290,6 @@ def grade_key(g: Grader) -> None:
     g.expect("quoted path fails closed", bool(surface_diff('diff --git "a/s\\303.rs" "b/s\\303.rs"\n+x')), True)
     moved = src.replace("@@ -1,1 +1,1 @@", "@@ -40,1 +90,1 @@").replace("index 111..222", "index 333..444")
     g.expect("hunk position and blob ids are not in the key", diff_key(surface_diff(moved)), diff_key(surface_diff(src)))
-    g.expect("a no-newline marker is not in the key", diff_key(surface_diff(src + "\n\\ No newline at end of file")), diff_key(surface_diff(src)))
-    g.expect("a context-only hunk keys its file header", surface_diff(diff_of({"src/a.rs": [" same"]}))[0], "diff --git a/src/a.rs b/src/a.rs")
     g.expect("a changed line is", diff_key(surface_diff(src.replace("+new", "+newer"))) != diff_key(surface_diff(src)), True)
     g.expect("a removed `-- x` line is in the key", diff_key(surface_diff(diff_of({"src/a.rs": ["--- x"]}))) != diff_key(surface_diff(diff_of({"src/a.rs": []}))), True)
     g.expect("an added `++ x` line is in the key", diff_key(surface_diff(diff_of({"src/a.rs": ["+++ x"]}))) != diff_key(surface_diff(diff_of({"src/a.rs": []}))), True)
@@ -351,9 +372,11 @@ def grade_flow(g: Grader) -> None:
     pr_env = {**base, "EVENT": "pull_request", "STATE": "in-budget", "RESULT": "clean", "OUTCOME": "success", "READY": "false", "HELD": "true"}
     queue_env = {**base, "EVENT": "merge_group", "QUEUE_REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}
     g.expect("flow: unlabeled src PR is refused", check(pr_env, fake(src), quiet), 1)
-    for event_env in (pr_env, queue_env):
-        for what, base_sha in (("an empty base", ""), ("a base that is no commit", "missing1")):
-            g.expect(f"flow: {event_env['EVENT']} with {what} is refused, not read as nothing to mutate", check({**event_env, "BASE_SHA": base_sha}, fake(docs), quiet), 1)
+    for what, base_sha in (("an empty base", ""), ("a base that is no commit", "missing1")):
+        g.expect(f"flow: merge_group with {what} is refused, not read as nothing to mutate", check({**queue_env, "BASE_SHA": base_sha}, fake(docs), quiet), 1)
+    for parent in ("HEAD^1^{commit}", "HEAD^2^{commit}"):
+        g.expect(f"flow: a pull_request head with no {parent[:6]} is refused, not read as nothing to mutate", check(pr_env, lambda argv: shell(["false"]) if argv[-1] == parent else fake(docs)(argv), quiet), 1)
+    g.expect("flow: a pull_request diffs from the merge ref's first parent, not from BASE_SHA", check({**pr_env, "BASE_SHA": "missing1"}, fake(docs), quiet), 0)
     g.expect("flow: workflow-only PR passes", check(pr_env, fake(docs), quiet), 0)
     g.expect("flow: queue entry with no record is refused", check(queue_env, fake(src), quiet), 1)
     over = {**pr_env, "STATE": "over-budget-ungraded", "RESULT": "n/a", "HELD": "false"}
@@ -365,9 +388,6 @@ def grade_flow(g: Grader) -> None:
     g.expect("flow: and records the verdict", [s["description"].split()[0] for s in statuses["headsha"]], ["graded"])
     g.expect("flow: the queue then passes it", check(queue_env, fake(src), quiet), 0)
     g.expect("flow: a different diff in the queue is refused", check(queue_env, fake(diff_of({"src/lib.rs": ["+other"]})), quiet), 1)
-    shifted = src.replace("@@ -1,1 +1,1 @@\n", "@@ -40,3 +90,3 @@\n merged context\n").replace("+new", "+new\n another merged line")
-    g.expect("flow: the same added and removed lines under other context and positions pass the queue", check(queue_env, fake(shifted), quiet), 0)
-    g.expect("flow: a different removed line in the queue is refused", check(queue_env, fake(src.replace("-old", "-older")), quiet), 1)
     good = statuses["headsha"][0]["description"]
     for name, forged in {
         "a status by another login": dict(creator="mallory"),
@@ -394,6 +414,50 @@ def grade_flow(g: Grader) -> None:
     g.expect("flow: a queue ref without a PR is a refusal", check({**queue_env, "QUEUE_REF": "refs/heads/x"}, fake(src), quiet), 1)
 
 
+def grade_stale_base(g: Grader) -> None:
+    """A pull_request event whose base is older than the merge ref's first parent records the key its queue entry computes."""
+    statuses: dict[str, list[dict]] = {}
+    quiet = lambda *_: None  # noqa: E731
+    with tempfile.TemporaryDirectory() as tmp:
+        git = lambda *a: shell(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *a]).strip()  # noqa: E731
+        put = lambda name, body: (Path(tmp) / name).write_text(body)  # noqa: E731
+        git("init", "-q", "-b", "main")
+        (Path(tmp) / "src").mkdir()
+        put("src/a.rs", "a\n")
+        put("src/b.rs", "b\n")
+        git("add", "-A")
+        git("commit", "-q", "-m", "base")
+        stale = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "pr")
+        put("src/a.rs", "a2\n")
+        git("commit", "-q", "-a", "-m", "pr")
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        put("src/b.rs", "b2\n")
+        git("commit", "-q", "-a", "-m", "sibling")
+        main = git("rev-parse", "HEAD")
+        git("checkout", "-q", "--detach", main)
+        git("merge", "-q", "--no-ff", "-m", "merge ref", "pr")
+        queue = git("commit-tree", "HEAD^{tree}", "-p", main, "-m", "queue entry")
+
+        def run(argv: list[str]) -> str:
+            if argv[0] == "git":
+                return shell(["git", "-C", tmp, *argv[1:]])
+            if argv[:3] == ["gh", "api", "-X"]:
+                statuses.setdefault(argv[4].rsplit("/", 1)[1], []).insert(0, {"context": CONTEXT, "state": "success", "description": argv[-1].split("=", 1)[1], "creator": {"login": RECORDER}})
+                return "{}"
+            if "/pulls/" in argv[2]:
+                return json.dumps({"head": {"sha": head}})
+            return json.dumps(statuses.get(argv[2].split("/")[4].split("?")[0], []))
+
+        pr_env = {"EVENT": "pull_request", "BASE_SHA": stale, "REPO": "o/r", "PR_HEAD_SHA": head, "STATE": "in-budget", "RESULT": "clean", "OUTCOME": "success", "READY": "true", "HELD": "false"}
+        pr = check(pr_env, run, quiet)
+        git("checkout", "-q", "--detach", queue)
+        queued = check({"EVENT": "merge_group", "BASE_SHA": main, "REPO": "o/r", "QUEUE_REF": f"refs/heads/gh-readonly-queue/main/pr-7-{main}"}, run, quiet)
+    g.expect("stale base: the PR head is graded and recorded", (pr, len(statuses.get(head, []))), (0, 1))
+    g.expect("stale base: the queue entry passes on the PR's recorded verdict, a sibling merged in between", queued, 0)
+
+
 def grade_workflow(g: Grader) -> None:
     """ci.yml keeps the required check unskippable, and the mutants of it are caught."""
     live = WORKFLOW.read_text() if WORKFLOW.exists() else ""
@@ -417,6 +481,8 @@ def grade_workflow(g: Grader) -> None:
         "`|| true` on the check": (run_line, run_line + " || true"),
         "`if: false` on the check step": (run_line, run_line + "\n        if: false"),
         "continue-on-error on the check step": (run_line, run_line + "\n        continue-on-error: true"),
+        "the plan diffing from the event base": ("          BASE_SHA: ${{ steps.scope.outputs.base }}\n          READY:", f"          BASE_SHA: {BASE_EXPR}\n          READY:"),
+        "the grade scope from the event base": (BASE_LINE, f'base="{BASE_EXPR}"'),
         "a renamed required context": ("    name: Mutants (changed lines)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]", "    name: Mutants (changed)\n    runs-on: ubuntu-latest\n    needs: [mutants-plan, mutants-in-diff]"),
     }
     for name, (old, new) in mutants.items():
@@ -426,7 +492,7 @@ def grade_workflow(g: Grader) -> None:
 def self_test() -> int:
     """Grade the key, the decisions, the whole `check` flow and ci.yml."""
     g = Grader()
-    for grade in (grade_key, grade_decide, grade_flow, grade_workflow):
+    for grade in (grade_key, grade_decide, grade_flow, grade_stale_base, grade_workflow):
         grade(g)
     for line in g.failures:
         print(f"FAIL {line}", file=sys.stderr)
@@ -440,6 +506,9 @@ def main(argv: list[str]) -> int:
         return self_test()
     if argv == ["check"]:
         return check({k: os.environ.get(k, "") for k in ENV_KEYS}, shell)
+    if argv == ["base"]:
+        print(base_of(shell, os.environ.get("EVENT", ""), os.environ.get("BASE_SHA", "")))
+        return 0
     print(__doc__, file=sys.stderr)
     return 2
 
