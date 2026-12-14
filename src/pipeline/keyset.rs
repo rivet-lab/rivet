@@ -19,15 +19,17 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
+use super::source_pool::{SourcePool, worker_pin};
 use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
-use crate::source::{self, Source};
+use crate::source::Source;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
+use crate::test_hook;
 
 /// Rehydrate a keyset resume's prior committed pages WITH a destination probe.
 fn rehydrate_keyset_pages_probed(
@@ -894,68 +896,6 @@ fn sql_key_ceiling(
     seek_key(src, plan, &key_q, &past_anchor, true)
 }
 
-/// The collection and incarnation every range worker reads under: the run's bound one, else the one its sampler read.
-fn worker_pin<'p>(src: &mut dyn Source, plan: &'p ResolvedRunPlan) -> Option<(&'p str, String)> {
-    let collection = crate::sql::strip_select_star_from(&plan.base_query)?;
-    let incarnation = plan.collection_incarnation.clone().or_else(|| {
-        src.key_sampler()
-            .and_then(|sampler| sampler.sampled_incarnation(&plan.base_query))
-    })?;
-    Some((collection, incarnation))
-}
-
-/// The range workers' sources: one per worker, each handed on to the next range its worker runs.
-struct SourcePool<'p> {
-    plan: &'p ResolvedRunPlan,
-    pin: Option<(&'p str, String)>,
-    idle: std::sync::Mutex<Vec<Box<dyn Source>>>,
-}
-
-impl<'p> SourcePool<'p> {
-    /// An empty pool whose sources read `plan` under `pin`.
-    fn new(plan: &'p ResolvedRunPlan, pin: Option<(&'p str, String)>) -> Self {
-        Self {
-            plan,
-            pin,
-            idle: std::sync::Mutex::new(Vec::new()),
-        }
-    }
-
-    /// A source a finished range handed back, else a new one.
-    fn take(&self) -> Result<Box<dyn Source>> {
-        let idle = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
-        match idle {
-            Some(src) => Ok(src),
-            None => open_range_source(self.plan, self.pin.as_ref()),
-        }
-    }
-
-    /// Hand back the source of a range that finished cleanly, for the worker's next range.
-    fn give_back(&self, src: Box<dyn Source>) {
-        self.idle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(src);
-    }
-}
-
-/// A range worker's own connection, pinned to the incarnation its run sampled.
-fn open_range_source(
-    plan: &ResolvedRunPlan,
-    pin: Option<&(&str, String)>,
-) -> Result<Box<dyn Source>> {
-    let mut wsrc = source::create_source(&plan.source)
-        .map_err(|e| super::single::attach_connect_hint(e, &plan.source))?;
-    if let Some((collection, incarnation)) = pin {
-        seeded!(
-            "mongo-parallel-worker-pins-its-own-uuid",
-            (),
-            wsrc.pin_incarnation(collection, incarnation)
-        );
-    }
-    Ok(wsrc)
-}
-
 /// Pure partitioning half of [`sample_parallel_ranges`] (#161).
 #[allow(clippy::type_complexity)]
 fn partition_ranges(
@@ -1014,6 +954,22 @@ fn unread_tail(ranges: &[crate::state::KeysetRangeRow]) -> Option<UnreadTail> {
     })
 }
 
+/// The mark a parallel keyset part name carries before its range and page.
+pub const PARALLEL_PART_MARK: &str = "_pk_w";
+
+/// The mark a sequential keyset part name carries before its seek tag.
+pub const SEQUENTIAL_PART_MARK: &str = "_keyset_";
+
+/// The name of page `page` of range `range` that a parallel keyset run tagged `tag` writes for `export`.
+pub fn parallel_part_name(export: &str, tag: &str, range: usize, page: usize, ext: &str) -> String {
+    format!("{export}_{tag}{PARALLEL_PART_MARK}{range}_{page}.{ext}")
+}
+
+/// The name of the page sought past `seek` that a sequential keyset run tagged `tag` writes for `export`.
+pub fn sequential_part_name(export: &str, tag: &str, seek: &str, ext: &str) -> String {
+    format!("{export}_{tag}{SEQUENTIAL_PART_MARK}{seek}.{ext}")
+}
+
 /// The range a parallel-keyset part belongs to, read from the `_pk_w<range>_<page>` its name ends with.
 fn range_of_part(file_name: &str) -> Option<i64> {
     let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
@@ -1022,7 +978,7 @@ fn range_of_part(file_name: &str) -> Option<i64> {
         _ => stem,
     };
     let (head, page) = stem.rsplit_once('_')?;
-    let (_, range) = head.rsplit_once("_pk_w")?;
+    let (_, range) = head.rsplit_once(PARALLEL_PART_MARK)?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (digits(page) && digits(range))
         .then(|| range.parse().ok())
@@ -1245,7 +1201,7 @@ pub(crate) fn run_keyset_parallel(
         page_size
     );
 
-    let pool = SourcePool::new(plan, worker_pin(src, plan));
+    let pool = SourcePool::connecting(&plan.source, worker_pin(src, plan));
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
@@ -1284,101 +1240,99 @@ pub(crate) fn run_keyset_parallel(
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = pool_r.take()?;
-                let mut cursor = lo;
-                let mut pages = 0usize;
-                let mut rmax: Option<String> = None;
-                let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
-                let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
-                loop {
-                    let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
-                    if pages > 0 {
+                pool_r.run_unit(|wsrc| {
+                    let mut cursor = lo;
+                    let mut pages = 0usize;
+                    let mut rmax: Option<String> = None;
+                    let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
+                    let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
+                    loop {
+                        let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
                         #[expect(clippy::as_conversions)]
-                        crate::test_hook::maybe_error_at_index(
-                            "keyset_parallel_worker_midrange",
-                            ridx as i64,
+                        test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
+                        if pages > 0 {
+                            #[expect(clippy::as_conversions)]
+                            crate::test_hook::maybe_error_at_index(
+                                "keyset_parallel_worker_midrange",
+                                ridx as i64,
+                            )?;
+                        }
+                        let base =
+                            parallel_part_name(&plan_r.export_name, tag_r, ridx, pages, ext_r);
+                        let (parts, page) = drive_page(
+                            &mut *wsrc,
+                            plan_r,
+                            PageSpec {
+                                key_plan: key_plan_r,
+                                size: page_size,
+                                cursor: cursor.as_deref(),
+                                upper: hi.as_deref(),
+                            },
+                            &**dest,
+                            &base,
+                        );
+                        for p in parts {
+                            #[expect(clippy::as_conversions)]
+                            range_parts.push(crate::state::KeysetRangePart {
+                                file_name: p.file_name.clone(),
+                                rows: p.rows,
+                                bytes: p.bytes as i64,
+                            });
+                            fan_r.part(unit, p);
+                        }
+                        let page = page.map_err(|e| {
+                            crate::error::recoded(
+                                &e,
+                                crate::error::codes::RUN_UNITS_FAILED,
+                                format!("page {pages}: {e:#}"),
+                            )
+                        })?;
+                        let Some(page) = page else { break };
+                        fan_r.observe(page.observed);
+                        rmax = page.next_cursor.clone().or(rmax);
+                        if ridx == 0 {
+                            let mut first = rfirst_r.lock().unwrap_or_else(|e| e.into_inner());
+                            if first.is_none() {
+                                *first = page.first_cursor.clone();
+                            }
+                        }
+                        local_checks.push(page.checksums);
+                        let next = next_seek(
+                            cursor.as_deref(),
+                            page.rows,
+                            page_size,
+                            page.next_cursor,
+                            key_r,
+                            pages,
+                            &format!("export '{}'", plan_r.export_name),
                         )?;
-                    }
-                    let base = format!(
-                        "{}_{}_pk_w{}_{}.{}",
-                        plan_r.export_name, tag_r, ridx, pages, ext_r
-                    );
-                    let (parts, page) = drive_page(
-                        &mut *wsrc,
-                        plan_r,
-                        PageSpec {
-                            key_plan: key_plan_r,
-                            size: page_size,
-                            cursor: cursor.as_deref(),
-                            upper: hi.as_deref(),
-                        },
-                        &**dest,
-                        &base,
-                    );
-                    for p in parts {
-                        #[expect(clippy::as_conversions)]
-                        range_parts.push(crate::state::KeysetRangePart {
-                            file_name: p.file_name.clone(),
-                            rows: p.rows,
-                            bytes: p.bytes as i64,
-                        });
-                        fan_r.part(unit, p);
-                    }
-                    let page = page.map_err(|e| {
-                        crate::error::recoded(
-                            &e,
-                            crate::error::codes::RUN_UNITS_FAILED,
-                            format!("page {pages}: {e:#}"),
-                        )
-                    })?;
-                    let Some(page) = page else { break };
-                    fan_r.observe(page.observed);
-                    rmax = page.next_cursor.clone().or(rmax);
-                    if ridx == 0 {
-                        let mut first = rfirst_r.lock().unwrap_or_else(|e| e.into_inner());
-                        if first.is_none() {
-                            *first = page.first_cursor.clone();
+                        pages += 1;
+                        match next {
+                            Some(n) => cursor = Some(n),
+                            None => break,
                         }
                     }
-                    local_checks.push(page.checksums);
-                    let next = next_seek(
-                        cursor.as_deref(),
-                        page.rows,
-                        page_size,
-                        page.next_cursor,
-                        key_r,
-                        pages,
-                        &format!("export '{}'", plan_r.export_name),
-                    )?;
-                    pages += 1;
-                    match next {
-                        Some(n) => cursor = Some(n),
-                        None => break,
+                    if let Some(sref) = sref_r {
+                        commit_range_checkpoint(
+                            sref,
+                            rid_r,
+                            plan_r,
+                            ridx,
+                            rmax.as_deref(),
+                            &range_parts,
+                        )?;
                     }
-                }
-                if let Some(sref) = sref_r {
-                    commit_range_checkpoint(
-                        sref,
-                        rid_r,
-                        plan_r,
-                        ridx,
-                        rmax.as_deref(),
-                        &range_parts,
-                    )?;
-                }
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_exit_at_index(
-                    "keyset_parallel_range_committed",
-                    ridx as i64,
-                );
-                rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
-                for c in local_checks {
-                    fan_r.contribute(unit, c);
-                }
-                pool_r.give_back(wsrc);
-                Ok(())
+                    #[expect(clippy::as_conversions)]
+                    crate::test_hook::maybe_exit_at_index(
+                        "keyset_parallel_range_committed",
+                        ridx as i64,
+                    );
+                    rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
+                    for c in local_checks {
+                        fan_r.contribute(unit, c);
+                    }
+                    Ok(())
+                })
             });
         }
     });
@@ -1651,12 +1605,11 @@ pub(crate) fn run_keyset(
     let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
 
     loop {
-        let base = format!(
-            "{}_{}_keyset_{}.{}",
-            plan.export_name,
-            run_tag,
-            seek_tag(last.as_deref()),
-            ext
+        let base = sequential_part_name(
+            &plan.export_name,
+            &run_tag,
+            &seek_tag(last.as_deref()),
+            &ext,
         );
         let (parts, page) = drive_page(
             src,
@@ -3123,32 +3076,6 @@ mod tests {
         assert_eq!(
             incremental_window(&mut src, &plan, &kp, s("1000")).unwrap(),
             None
-        );
-    }
-
-    /// Range workers pin the incarnation the run is bound to; a run with none and no sampler of its own pins nothing.
-    #[test]
-    fn a_worker_pins_the_runs_bound_incarnation() {
-        let mut plan = crate::plan::test_support::test_plan();
-        plan.base_query = "SELECT * FROM t".into();
-        let mut src = Indexed::postgres(keys(1..=10), true);
-        assert_eq!(worker_pin(&mut src, &plan), None);
-        plan.collection_incarnation = Some("ab01".into());
-        assert_eq!(worker_pin(&mut src, &plan), Some(("t", "ab01".to_string())));
-    }
-
-    /// A source handed back to the pool is the one the next range takes, so no new connection is opened.
-    #[test]
-    fn a_source_handed_back_is_reused_by_the_next_range() {
-        let mut plan = crate::plan::test_support::test_plan();
-        plan.source.url = Some(crate::secret::Secret::new("not a url".to_string()));
-        let pool = SourcePool::new(&plan, None);
-        assert!(pool.take().is_err(), "an empty pool opens a new source");
-        pool.give_back(Box::new(Indexed::postgres(keys(1..=3), true)));
-        assert!(pool.take().is_ok(), "the handed-back source is reused");
-        assert!(
-            pool.take().is_err(),
-            "each handed-back source is taken once"
         );
     }
 

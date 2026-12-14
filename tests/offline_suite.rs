@@ -67,6 +67,8 @@ mod cdc_cli_surface_guard;
 mod mongo_keyed_id_types_refusal;
 #[path = "offline/mongo_parallel_resume.rs"]
 mod mongo_parallel_resume;
+#[path = "offline/oracle_keyset_part_names.rs"]
+mod oracle_keyset_part_names;
 
 #[path = "offline/cdc_evidence_matrix_guard.rs"]
 mod cdc_evidence_matrix_guard;

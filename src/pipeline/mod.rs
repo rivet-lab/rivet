@@ -49,6 +49,7 @@ mod run_store;
 mod schema_drift;
 mod single;
 mod sink;
+pub(crate) mod source_pool;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
@@ -80,6 +81,9 @@ pub(crate) use single::attach_connect_hint;
 #[doc(hidden)]
 pub mod for_tests {
     pub use super::chunked::generate_chunks;
+    pub use super::keyset::{
+        PARALLEL_PART_MARK, SEQUENTIAL_PART_MARK, parallel_part_name, sequential_part_name,
+    };
     pub use super::manifest_writer::{
         Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
     };
