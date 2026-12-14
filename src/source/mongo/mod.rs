@@ -1689,7 +1689,11 @@ mod collection_identity_tests {
     fn a_mongo_source_samples_its_own_key_space() {
         let fake = FakeMongo::serving(&FIRST, documents(10));
         let mut src = source(&fake);
-        assert!(Source::key_sampler(&mut src).is_some());
+        let sampler = Source::key_sampler(&mut src).expect("a Mongo source samples its own keys");
+        assert_eq!(
+            sampler.key_ceiling("e", "SELECT * FROM t", None).unwrap(),
+            Some(token(9))
+        );
     }
 
     /// The ceiling is the highest `_id` past the floor, and there is none when no `_id` lies past it.
