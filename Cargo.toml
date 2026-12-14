@@ -49,7 +49,6 @@ clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
 csv = "1"
 env_logger = "0.11"
-aho-corasick = "1"
 libc = "0.2"
 log = "0.4"
 # Percent-encode the user/password when building a connection URL from structured
@@ -156,7 +155,6 @@ bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 indicatif = "0.18"
 console = "0.16"
-atoi = "3"
 simdutf8 = "0.1"
 zeroize = "1"
 # Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
@@ -165,14 +163,12 @@ zeroize = "1"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = { version = "0.10", features = ["oid"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.6"
-
 [workspace]
 members = [".", "crates/rivet-core", "tests/scenarios"]
 default-members = [".", "crates/rivet-core", "tests/scenarios"]
 
 [dev-dependencies]
+atoi = "3"
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
 # Used by tests/offline/mutation_gate_config.rs to compile the mutation gate's own
