@@ -496,14 +496,19 @@ jobs:
       # cargo-mutants builds in a COPY of the tree; `--copy-target` hands that
       # copy these cached dependencies, so the baseline compiles only rivet
       # (the cold 294s baseline build on PR #314 was mostly dependencies).
-      - name: Build the dependencies the mutants reuse
-        run: cargo test --lib --bins --no-run
       - name: Mutate shard ${{ matrix.shard }}
         env:
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          SUITE=(--lib --bins)
+          cargo nextest run --workspace "${SUITE[@]}" --no-run
+          start=$(date +%s)
+          cargo nextest run --workspace "${SUITE[@]}"
+          took=$(( $(date +%s) - start ))
+          TIMEOUT=$(( took * 5 > 20 ? took * 5 : 20 ))
+          echo "the unmutated workspace suite every mutant runs took ${took}s: test timeout ${TIMEOUT}s"
           DROP_P2=()
           while IFS= read -r pat; do DROP_P2+=(--exclude-re "$pat"); done < drop-p2.txt
           # --lib AND --bins: src/cli and src/init once lived only in the binary
@@ -512,7 +517,7 @@ jobs:
           # scope never silently narrows if a module moves back.
           rc=0
           cargo mutants --workspace --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest -- --lib --bins || rc=$?
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout "$TIMEOUT" -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
