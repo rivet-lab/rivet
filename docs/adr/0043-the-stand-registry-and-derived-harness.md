@@ -141,7 +141,6 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 - **Python reads the view.** `dev/pytools/registry.py` reads `dev/stand/stand.json` (`live_services`); `stand_stacks.py` and `stand_profiles.py` take the services a live test names from it instead of scanning `tests/common/env.rs` text. Removing a live service from a CI stack's list is red in `stand_stacks --self-test`.
 - **JSON view.** `dev/stand/stand.json` is generated from the stand; a test compares it and `RIVET_BLESS_STAND_JSON=1` rewrites it.
 - **Census.** Port literals 812 to 786 and DSN literals 450 to 446 (pins lowered in this diff); container 229, require_alive 1225, ignore reasons 3657 and nextest names 297 unchanged.
-- **Bridge.** Until PR 2 removes them, a test requires every `sources:` and `gate_profiles:` row of `registry.yaml` to equal the entries (container, URL, service, profile).
 - **Left for later.** The ClickHouse special case in `LiveService::addr` and the match of `live.<variant>` by `Debug` name stay as they were.
 - Sync points removed: 7 (the 3 CDC URL consts, the `LiveService::addr` port table, the 2 Mongo port consts, the registry.rs yaml lookups, the env.rs hint scan of two Python guards, the hand compose lists of two guards and the Oracle regex). Guards added: refusal table (one per StandError cause), no literal published port, no literal DSN password, totality over the product enums, the JSON view, plus 1 bridge that PR 2 deletes.
 

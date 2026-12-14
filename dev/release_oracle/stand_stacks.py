@@ -1,4 +1,4 @@
-"""The gate profiles a CI stack starts, read from dev/stand/registry.yaml, and the guard that a live test's service is started.
+"""The gate profiles a CI stack starts, read from the stand view (dev/stand/stand.json), and the guard that a live test's service is started.
 
 A gate profile with `stacks: [...]` is started in each of those stacks (the live-stack action's `stack` input, the Mongo job, the
 `live-full` job and the `e2e` job of nightly-live) by `up STACK`, so a workflow names a stack and never a service. The self-test fails when a service a live test
