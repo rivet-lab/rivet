@@ -38,11 +38,18 @@ const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
 
 /// The production retry layer every object-store operator carries; `max_times == 0` makes a single attempt.
 pub(crate) fn retry_layer(max_times: usize) -> RetryLayer<RivetRetryNotify> {
-    use crate::error::retry::spent;
+    retry_layer_spending(max_times, &crate::error::retry::spent)
+}
+
+/// [`retry_layer`] with every delay it passes to the layer taken from `wait`.
+fn retry_layer_spending(
+    max_times: usize,
+    wait: &dyn Fn(Duration) -> Duration,
+) -> RetryLayer<RivetRetryNotify> {
     RetryLayer::new()
         .with_max_times(max_times)
-        .with_min_delay(spent(OBJECT_RETRY_MIN_DELAY))
-        .with_max_delay(spent(OBJECT_RETRY_MAX_DELAY))
+        .with_min_delay(wait(OBJECT_RETRY_MIN_DELAY))
+        .with_max_delay(wait(OBJECT_RETRY_MAX_DELAY))
         .with_jitter()
         .with_notify(RivetRetryNotify)
 }
@@ -412,13 +419,18 @@ mod tests {
         AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
         take_from,
     };
-    /// The production object-store retry schedule, listed: the first and the longest wait, and the retries a load store takes.
+    /// The delays the retry layer is built with, as it passes them: the first and the longest wait, and the retries a load store takes.
     #[test]
     fn the_production_object_store_retry_schedule_is_these_delays() {
         use std::time::Duration;
+        let passed = std::cell::RefCell::new(Vec::new());
+        let _layer = super::retry_layer_spending(3, &|d| {
+            passed.borrow_mut().push(d);
+            d
+        });
         assert_eq!(
-            (super::OBJECT_RETRY_MIN_DELAY, super::OBJECT_RETRY_MAX_DELAY),
-            (Duration::from_millis(200), Duration::from_secs(10))
+            passed.into_inner(),
+            vec![Duration::from_millis(200), Duration::from_secs(10)]
         );
         assert_eq!(super::super::gcs::LOAD_STORE_RETRIES, 3);
     }

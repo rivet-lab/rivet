@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
 use crate::error::retry::MAX_TRANSIENT_RETRIES;
-pub(super) use crate::error::retry::{is_transient_status, should_back_off, wait_before};
+use crate::error::retry::{is_transient_status, should_back_off, wait_before};
 use crate::gcp_auth::{self, BlockingAdcTokenSource};
 
 /// BigQuery's JSON API root.
