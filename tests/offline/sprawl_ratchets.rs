@@ -56,6 +56,9 @@ const LONG_FUNCTION_LINES: usize = 150;
 
 /// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
+    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
+    // ratchet-pin: long-function-count (review 2027-02-01) strings
+    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
     ("src/cli/dispatch.rs::dispatch#1", 195),
     ("src/error/retry.rs::classify_error#1", 187),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
@@ -110,15 +113,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
     ("src/source/mysql/cdc.rs::fill#1", 228),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
-];
-
-/// Sum of the measured lengths of the functions over `LONG_FUNCTION_LINES`, so the ledger total cannot grow; a row may still grow by what another shrinks.
-// 0 -> 6527 (2026-12-13): first measurement on main 2e48728, ADR-0042 amendment item 5.
-const LONG_FUNCTION_LINE_SUM_CEILING: usize = 6527; // ratchet-pin: long-function-line-sum (review 2027-02-01)
-
-/// Functions over `LONG_FUNCTION_LINES`, so a new long function cannot be ledgered while the sum holds.
-// 0 -> 32 (2026-12-13): first measurement on main 2e48728, ADR-0042 amendment item 5.
-const LONG_FUNCTION_COUNT_CEILING: usize = 32; // ratchet-pin: long-function-count (review 2027-02-01)
+]; // ratchet-pin: end
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -440,64 +435,6 @@ fn long_functions_in_src_never_grow_and_new_ones_stay_short() {
         Vec::<String>::new(),
         "long-function ledger: split, lower or delete the rows"
     );
-}
-
-/// The verdict on a measured (count, line sum) of long functions against their pins: growth splits, a shrink lowers the pin.
-fn long_function_total_problems(count: usize, sum: usize) -> Vec<String> {
-    let mut problems = Vec::new();
-    for (what, found, pin, name) in [
-        (
-            "count",
-            count,
-            LONG_FUNCTION_COUNT_CEILING,
-            "LONG_FUNCTION_COUNT_CEILING",
-        ),
-        (
-            "line sum",
-            sum,
-            LONG_FUNCTION_LINE_SUM_CEILING,
-            "LONG_FUNCTION_LINE_SUM_CEILING",
-        ),
-    ] {
-        if found > pin {
-            problems.push(format!(
-                "long-function {what} {found}, pin {name} = {pin}: split a function, do not grow the ledger"
-            ));
-        } else if found < pin {
-            problems.push(format!(
-                "long-function {what} {found}, pin {name} = {pin}: lower the pin to {found}"
-            ));
-        }
-    }
-    problems
-}
-
-#[test]
-fn long_function_count_and_line_sum_never_grow() {
-    let files = src_products();
-    super::nonvacuity::require_enumerated(files.len(), 100, "src product files", "src/ moved");
-    let found = long_functions(&files, LONG_FUNCTION_LINES);
-    super::nonvacuity::require_enumerated(
-        found.len(),
-        1,
-        "long functions",
-        "the measurement moved",
-    );
-    let sum: usize = found.iter().map(|(_, n)| n).sum();
-    assert_eq!(
-        long_function_total_problems(found.len(), sum),
-        Vec::<String>::new(),
-        "long-function totals"
-    );
-}
-
-#[test]
-fn a_long_function_total_above_its_pin_is_growth_and_below_it_asks_to_lower() {
-    let (count, sum) = (LONG_FUNCTION_COUNT_CEILING, LONG_FUNCTION_LINE_SUM_CEILING);
-    assert!(long_function_total_problems(count, sum).is_empty());
-    assert!(long_function_total_problems(count, sum + 3)[0].contains("do not grow"));
-    assert!(long_function_total_problems(count + 1, sum)[0].contains("do not grow"));
-    assert!(long_function_total_problems(count, sum - 3)[0].contains("lower the pin"));
 }
 
 /// An in-memory text tree.

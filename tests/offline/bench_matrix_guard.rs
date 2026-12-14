@@ -20,14 +20,29 @@ fn engine_of(name: &str) -> Option<SourceType> {
     SourceType::from_url_scheme(&format!("{name}://"))
 }
 
-/// The `--engine` choices of the harness, the keys `ENGINES = {...}` in its text names.
-fn smoke_engines(text: &str) -> BTreeSet<String> {
-    let block = Regex::new(r"(?ms)^ENGINES\s*=\s*\{(.*?)\}").unwrap();
-    let key = Regex::new(r#""(\w+)"\s*:"#).unwrap();
-    block
-        .captures(text)
-        .map(|c| key.captures_iter(&c[1]).map(|k| k[1].to_string()).collect())
-        .unwrap_or_default()
+/// The `--engine` choices of the harness, as `smoke.py --list-engines` prints them.
+fn smoke_engines() -> BTreeSet<String> {
+    let out = std::process::Command::new("python3")
+        .args([SMOKE, "--list-engines"])
+        .current_dir(super::nonvacuity::repo_root())
+        .output()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    assert!(
+        out.status.success(),
+        "python3 {SMOKE} --list-engines exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    listed(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The non-blank lines of a listing.
+fn listed(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The `harm_metrics` keys the harness cannot read: neither the shared key nor one of its `--engine` choices.
@@ -156,12 +171,12 @@ fn every_engine_the_bench_matrix_names_is_a_source_type() {
 #[test]
 fn every_harm_metrics_key_is_an_engine_the_harness_reads() {
     let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
-    let engines = smoke_engines(&super::nonvacuity::subject_text(SMOKE));
+    let engines = smoke_engines();
     super::nonvacuity::require_enumerated(
         engines.len(),
         4,
         &format!("--engine choices in {SMOKE}"),
-        "`ENGINES = {...}` moved",
+        "`--list-engines` moved",
     );
     assert_eq!(
         unread_harm_keys(&v, &engines),
@@ -172,8 +187,7 @@ fn every_harm_metrics_key_is_an_engine_the_harness_reads() {
 
 #[test]
 fn a_harm_key_the_harness_does_not_choose_is_unread() {
-    let engines =
-        smoke_engines("ENGINES = {\"postgres\": PG, \"mssql\": MS,\n           \"mongo\": MG}\n");
+    let engines = listed("postgres\nmssql\n\nmongo\n");
     assert_eq!(engines.len(), 3, "{engines:?}");
     assert!(engines.contains("mssql") && !engines.contains("sqlserver"));
     let v: Value = serde_yaml_ng::from_str(
