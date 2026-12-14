@@ -202,8 +202,9 @@ _Avoid_: environment, fixture DB, rig (the rig is the Rust test runner, `tests/c
 One stand member the product's types demand, keyed by engine type: its
 container, published ports, DSN, role (batch, cdc, replica, standby, shard
 router, proxy, pooler, store, warehouse), version, seed and readiness. The
-truth is, from H1 on, the typed labels in compose, read by Rust; `dev/stand/registry.yaml`
-and the per-file port, container and DSN literals are what it replaces.
+truth is, from H1 on, the typed labels in compose, read by Rust and by Python through
+`dev/stand/stand.json`; the hand rows of `dev/stand/registry.yaml` and the per-file port,
+container and DSN literals are what it replaces.
 _Avoid_: service (a compose key), source (an engine the product reads).
 
 **Need**:

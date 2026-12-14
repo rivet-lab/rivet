@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
@@ -419,18 +420,12 @@ fn crash_runners() -> Vec<BatchRunner> {
         .collect()
 }
 
-/// The ledger key of a runner on an engine: the engine column for the single runner, else `<engine>_<runner label>` under `runners:`.
+/// The ledger key of a runner on an engine: the engine column for its column runner, else `<engine>_<runner label>` under `runners:`.
 fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
-    match runner {
-        BatchRunner::Single => &row[kind.label()],
-        BatchRunner::ChunkedSequential
-        | BatchRunner::ChunkedParallel
-        | BatchRunner::ChunkedSequentialCheckpoint
-        | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel => {
-            &row["runners"][format!("{}_{}", kind.label(), runner.label())]
-        }
+    if runner == leftover::column_runner(kind) {
+        &row[kind.label()]
+    } else {
+        &row["runners"][format!("{}_{}", kind.label(), runner.label())]
     }
 }
 
@@ -515,5 +510,32 @@ fn a_ledger_and_product_that_part_are_reported() {
     assert!(
         found.iter().any(|p| p.contains("marks every phase na")),
         "a refused pair the product would accept is reported: {found:?}"
+    );
+}
+
+/// The Mongo engine column grades the keyset runner its live crash row drives, and `mongo_single` the single runner.
+#[test]
+fn the_mongo_column_is_graded_as_the_keyset_runner_its_crash_row_drives() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let row = &ledger["scenarios"][0];
+    assert!(
+        crash_runners().contains(&BatchRunner::KeysetSequential),
+        "the keyset runner is a crash runner: {:?}",
+        crash_runners()
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::KeysetSequential),
+            &row["mongo"]
+        ),
+        "the mongo column grades the keyset runner"
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::Single),
+            &row["runners"]["mongo_single"]
+        ),
+        "mongo_single grades the single runner"
     );
 }
