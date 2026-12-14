@@ -301,6 +301,30 @@ mod tests {
         }
     }
 
+    /// Each needle of the service and TLS chains decides alone, so no `||` in them can become `&&` unseen.
+    #[test]
+    fn each_service_and_tls_needle_alone_decides() {
+        for msg in ["ORA-12514", "service is not registered with the listener"] {
+            assert_eq!(
+                categorize_source_error(&anyhow::anyhow!(msg)),
+                "unknown service",
+                "{msg}"
+            );
+        }
+        for msg in [
+            "tls alert",
+            "ssl routines",
+            "bad certificate",
+            "handshake eof",
+        ] {
+            assert_eq!(
+                source_error_hint("error", &anyhow::anyhow!(msg), &SourceType::Postgres),
+                Some(super::SQL_TLS_HINT),
+                "{msg}"
+            );
+        }
+    }
+
     /// MSSQL 4060 routes to "unknown database", NOT auth.
     #[test]
     fn mssql_wrong_database_is_not_an_auth_error() {
