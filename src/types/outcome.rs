@@ -100,4 +100,19 @@ mod tests {
             TargetOutcome::Refused
         );
     }
+
+    /// A warned native column is `declared` when a bare autoload reads another type and `caveat` when it reads the same one.
+    #[test]
+    fn a_warned_native_column_is_declared_only_when_its_autoload_type_differs() {
+        let json =
+            TypeMapping::from_source(&SourceColumn::simple("c", "jsonb", true), RivetType::Json);
+        let declared = json.deliver_to(ExportTarget::BigQuery);
+        assert_ne!(declared.spec.autoload_type, declared.spec.target_type);
+        assert_eq!(declared.outcome, TargetOutcome::Declared);
+        let date =
+            TypeMapping::from_source(&SourceColumn::simple("c", "date", true), RivetType::Date);
+        let caveat = date.deliver_to(ExportTarget::ClickHouse);
+        assert_eq!(caveat.spec.autoload_type, caveat.spec.target_type);
+        assert_eq!(caveat.outcome, TargetOutcome::Caveat);
+    }
 }
