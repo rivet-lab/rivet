@@ -1330,13 +1330,13 @@ mod tests {
     #[test]
     fn a_stream_only_cdc_export_is_asked_the_runs_prerequisites() {
         let cdc_config = |source_type: &str| {
-            let scheme = if source_type == "mongo" {
-                "mongodb"
+            let url = if source_type == "mongo" {
+                "mongodb://u:p@127.0.0.1:1/db?serverSelectionTimeoutMS=100".to_string()
             } else {
-                source_type
+                format!("{source_type}://u:p@127.0.0.1:1/db")
             };
             Config::from_yaml(&format!(
-                "source: {{ type: {source_type}, url: \"{scheme}://u:p@127.0.0.1:1/db\" }}\n\
+                "source: {{ type: {source_type}, url: \"{url}\" }}\n\
                  exports:\n  - name: e\n    table: t\n    mode: cdc\n    format: parquet\n\
                  \x20   cdc: {{ checkpoint: ./t.ckpt, capture_instance: dbo_t }}\n\
                  \x20   destination: {{ type: local, path: ./out }}\n"
