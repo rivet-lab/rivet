@@ -205,11 +205,11 @@ harm_metrics:
     - { key: Innodb_log_waits,                 desc: "log-buffer waits (write pressure)" }
     - { key: tmp_disk_tables,                  desc: "temp tables spilled to disk" }
     - { key: Handler_read_rnd_next,            desc: "full-scan row reads" }
-  sqlserver:    # sys.dm_exec_* / SET STATISTICS IO
+  mssql:        # sys.dm_exec_* / SET STATISTICS IO
     - { key: logical_reads,   desc: "logical page reads" }
     - { key: physical_reads,  desc: "physical page reads" }
     - { key: worker_time_ms,  desc: "CPU worker time on the source" }
-  mongodb:      # serverStatus deltas (needs clusterMonitor / serverStatus privilege)
+  mongo:        # serverStatus deltas (needs clusterMonitor / serverStatus privilege)
     - { key: mongo_docs_scanned,        desc: "documents examined (scannedObjects) — read amplification" }
     - { key: mongo_keys_scanned,        desc: "index keys examined" }
     - { key: mongo_docs_returned,       desc: "documents returned to the client" }
