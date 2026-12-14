@@ -596,11 +596,9 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(text) = super::source_tree::text(&path) else {
             continue;
         };
-        // A test fn is preceded by a contiguous run of attributes/doc comments, at
-        // least one of which is a test attribute. Any other statement resets the run.
         let mut armed = false;
         for line in text.lines() {
             let t = line.trim_start();
@@ -628,7 +626,7 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
-        out.extend(generated_cell_bodies(&text));
+        out.extend(generated_cell_bodies(text));
     }
 }
 
@@ -1625,30 +1623,31 @@ fn items_in(text: &str) -> HashMap<String, String> {
     items
 }
 
+/// One `fn`/`const` item of the tree: its text and its index among every item this process parsed.
+pub(super) struct Item {
+    pub(super) text: String,
+    pub(super) id: usize,
+}
+
+/// The items of `text` keyed by name, each numbered from the process-wide item counter.
+fn numbered_items(text: &str) -> HashMap<String, Item> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    items_in(text)
+        .into_iter()
+        .map(|(name, text)| {
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (name, Item { text, id })
+        })
+        .collect()
+}
+
 /// Every `fn`/`const` under tests/common, the shared harness a cell's body may reach; by name, the first definition in path order wins.
-fn shared_harness_items() -> &'static HashMap<String, String> {
-    static ITEMS: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+fn shared_harness_items() -> &'static HashMap<String, Item> {
+    static ITEMS: std::sync::OnceLock<HashMap<String, Item>> = std::sync::OnceLock::new();
     ITEMS.get_or_init(|| {
-        let mut files = Vec::new();
-        let mut stack = vec![repo_root().join("tests").join("common")];
-        while let Some(dir) = stack.pop() {
-            for p in std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-            {
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    files.push(p);
-                }
-            }
-        }
-        files.sort();
         let mut items = HashMap::new();
-        for p in files {
-            for (k, v) in items_in(&std::fs::read_to_string(&p).unwrap_or_default()) {
+        for p in super::source_tree::files("tests/common", "rs") {
+            for (k, v) in numbered_items(super::source_tree::text(p).unwrap_or_default()) {
                 items.entry(k).or_insert(v);
             }
         }
@@ -1656,30 +1655,85 @@ fn shared_harness_items() -> &'static HashMap<String, String> {
     })
 }
 
-/// The cited test's body plus every `fn`/`const` it reaches by name, transitively: in its own file, else in tests/common (the shared harness).
-pub(super) fn test_closure(name: &str) -> Option<String> {
-    let items = tree_items().iter().find(|items| items.contains_key(name))?;
-    let shared = shared_harness_items();
+/// Every name of `item` that some file of [`tree_items`] or the shared harness defines, in the order they appear; split once per item.
+fn named_refs(item: &'static Item) -> &'static [&'static str] {
+    static ALL: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
+    static REFS: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, &'static [&'static str]>>> =
+        std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        tree_items()
+            .iter()
+            .chain([shared_harness_items()])
+            .flat_map(HashMap::keys)
+            .map(String::as_str)
+            .collect()
+    });
+    let mut refs = REFS
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refs.entry(item.id).or_insert_with(|| {
+        let found: Vec<&'static str> = item
+            .text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|ident| all.contains(ident))
+            .collect();
+        Box::leak(found.into_boxed_slice())
+    })
+}
+
+/// The names in `item` that resolve from the file `file` of [`tree_items`], in the order they appear; computed once per file and item.
+fn resolved_refs(file: usize, item: &'static Item) -> &'static [&'static str] {
+    type Refs = HashMap<(usize, usize), &'static [&'static str]>;
+    static REFS: std::sync::OnceLock<std::sync::Mutex<Refs>> = std::sync::OnceLock::new();
+    let named = named_refs(item);
+    let mut refs = REFS
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refs.entry((file, item.id)).or_insert_with(|| {
+        let (items, shared) = (&tree_items()[file], shared_harness_items());
+        let found: Vec<&'static str> = named
+            .iter()
+            .copied()
+            .filter(|ident| items.contains_key(*ident) || shared.contains_key(*ident))
+            .collect();
+        Box::leak(found.into_boxed_slice())
+    })
+}
+
+/// The items a cited test reaches by name, transitively, in the order [`test_closure`] concatenates them.
+pub(super) fn closure_items(name: &str) -> Option<Vec<&'static Item>> {
+    let file = tree_items()
+        .iter()
+        .position(|items| items.contains_key(name))?;
+    let (items, shared) = (&tree_items()[file], shared_harness_items());
     let lookup = |n: &str| items.get(n).or_else(|| shared.get(n));
-    let (mut seen, mut todo, mut out) = (HashSet::new(), vec![name.to_string()], String::new());
+    let (mut seen, mut todo, mut out) = (HashSet::new(), vec![name], Vec::new());
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.clone()) {
+        if !seen.insert(n) {
             continue;
         }
-        let Some(body) = lookup(&n) else { continue };
-        out.push_str(body);
-        for ident in body.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if lookup(ident).is_some() && !seen.contains(ident) {
-                todo.push(ident.to_string());
-            }
-        }
+        let Some(item) = lookup(n) else { continue };
+        out.push(item);
+        todo.extend(
+            resolved_refs(file, item)
+                .iter()
+                .copied()
+                .filter(|ident| !seen.contains(ident)),
+        );
     }
     Some(out)
 }
 
+/// The cited test's body plus every `fn`/`const` it reaches by name, transitively: in its own file, else in tests/common (the shared harness).
+pub(super) fn test_closure(name: &str) -> Option<String> {
+    closure_items(name).map(|items| items.iter().map(|item| item.text.as_str()).collect())
+}
+
 /// The items of every `.rs` file under src/ and tests/, parsed once per process in walk order.
-fn tree_items() -> &'static [HashMap<String, String>] {
-    static FILES: std::sync::OnceLock<Vec<HashMap<String, String>>> = std::sync::OnceLock::new();
+fn tree_items() -> &'static [HashMap<String, Item>] {
+    static FILES: std::sync::OnceLock<Vec<HashMap<String, Item>>> = std::sync::OnceLock::new();
     FILES.get_or_init(|| {
         let mut out = Vec::new();
         let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
@@ -1693,7 +1747,9 @@ fn tree_items() -> &'static [HashMap<String, String>] {
                 if p.is_dir() {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(items_in(&std::fs::read_to_string(&p).unwrap_or_default()));
+                    out.push(numbered_items(
+                        super::source_tree::text(&p).unwrap_or_default(),
+                    ));
                 }
             }
         }

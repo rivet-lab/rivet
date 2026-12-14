@@ -39,6 +39,7 @@ pub(crate) mod kind;
 mod kind_doc;
 mod mapping;
 pub(crate) mod narrowing;
+mod outcome;
 pub(crate) mod override_table;
 mod override_type;
 pub mod policy;
@@ -59,6 +60,7 @@ pub use fidelity::TypeFidelity;
 pub use mapping::{
     META_TEXT_FORM, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
 };
+pub use outcome::{TargetDelivery, TargetOutcome};
 pub(crate) use override_table::resolve_column;
 #[allow(unused_imports)]
 pub use override_table::text_remedy;
