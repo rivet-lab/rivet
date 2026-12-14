@@ -34,7 +34,7 @@ pub(super) fn resolve_init_source(
         return Ok((url, SourceProvenance::Inline));
     }
     if let Some(var) = source_env {
-        let url = std::env::var(&var).map_err(|_| {
+        let url = crate::host_env::var(&var).map_err(|_| {
             crate::error::coded(
                 crate::error::codes::CONFIG_SECRET_UNSET,
                 format!("--source-env '{}' is not set in the environment", var),

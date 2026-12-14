@@ -13,6 +13,7 @@
 # destination-outage + state-store-write-fail are in docs/resilience-matrix.yaml;
 # UInt64 overflow is a target-axis WARN (not a bail) in docs/warehouse-load-matrix.yaml.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

@@ -45,7 +45,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
+from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
 from . import seed_charset
@@ -199,11 +199,9 @@ def verify_seeded_recall(led: Ledger, enabled: bool, half: str = "") -> None:
                     "seeded-defect recall: not run (--with-seeded-recall, on in release-oracle-full); "
                     "this run is a reduced gate and cannot support a tag", cause=SkipCause.REDUCED)
         return
-    import yaml
-
     from dev.seeded import recall as seeded
 
-    rows = seeded.parse_manifest(yaml.safe_load(seeded.MANIFEST.read_text()))
+    rows = seeded.parse_manifest(read_yaml(seeded.MANIFEST))
     if not half:
         seeded.recall(led, rows)
         return
@@ -219,11 +217,9 @@ def verify_seeded_recall(led: Ledger, enabled: bool, half: str = "") -> None:
 
 def verify_seeded_platform_rows(led: Ledger) -> None:
     """The island's share of the seeded recall: the rows whose cells exist on one platform only, failing when this host is another one."""
-    import yaml
-
     from dev.seeded import recall as seeded
 
-    rows = seeded.platform_rows(seeded.parse_manifest(yaml.safe_load(seeded.MANIFEST.read_text())))
+    rows = seeded.platform_rows(seeded.parse_manifest(read_yaml(seeded.MANIFEST)))
     seeded.recall(led, rows, complete=False, owed_fails=True)
 
 
@@ -923,13 +919,11 @@ def _stage_table_self_test() -> None:
 
 def _halves_self_test() -> None:
     """Every per-run stage and every recall seed runs in exactly one half and the two halves with the island re-form the table; the placement check names a stage in no half, in a non-half, a seed lost or doubled."""
-    import yaml
-
     from dev.seeded import recall as seeded
 
     from .halves import STAGE_HALF, problems, seed_homes
 
-    seeds = sorted({r.seed for r in seeded.parse_manifest(yaml.safe_load(seeded.MANIFEST.read_text()))})
+    seeds = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     assert seeds, "the seeded-recall manifest names no seed"
     for argv in ([], ["--no-cloud"], ["--no-clean"]):
         ns = parse_args(argv)
@@ -1029,8 +1023,6 @@ def _stages_self_test() -> None:
     """Stage recording counts the rows a stage adds; the end-of-run matrix check fails on a stage that never ran or graded nothing; the real matrix resolves to recorded stages."""
     import types
 
-    import yaml
-
     from .core import STAGES_DEFINED, STAGES_RUN, matrix_test_stages
 
     m = types.ModuleType("probe_stage_module")
@@ -1086,7 +1078,7 @@ def _stages_self_test() -> None:
     assert [c.detail for c in owned.cells if c.status is Status.FAIL] == [fails[1]], "a run grades only the stages it owns"
     import ast
 
-    real = yaml.safe_load((ROOT / "docs/release-gate-matrix.yaml").read_text())
+    real = read_yaml(ROOT / "docs/release-gate-matrix.yaml")
     # Read by `ast`, not imported: the self-test runs on a bare python3 without duckdb.
     defined = {n.name for f in HERE.glob("*.py") for n in ast.parse(f.read_text()).body
                if isinstance(n, ast.FunctionDef) and n.name.startswith(("sc_", "verify_"))}
@@ -1231,7 +1223,7 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
         for leg in memory_within_budget.legs(engine):
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
-            entry = kr.KnownRed(line, "2026-12-08: self-test", "2099-01-01")
+            entry = kr.KnownRed(kr.RedKey.parse(line), "2026-12-08: self-test", "2099-01-01")
             assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
             for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
                 led = Ledger(colour=False)
@@ -1240,6 +1232,61 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
                     led.close_known_red(lane, island)
                 assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
     print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
+
+
+def _forked_sections(sections: Sequence[Callable[[], int | None]]) -> list[tuple[str, int, object]]:
+    """Start each section in a forked child that writes its output to a file of its own; a child exits 1 when its section raises or returns non-zero."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    started = []
+    for section in sections:
+        out = tempfile.TemporaryFile()
+        pid = os.fork()
+        if pid == 0:
+            os.dup2(out.fileno(), 1)
+            os.dup2(out.fileno(), 2)
+            try:
+                rc = section()
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+                rc = 1
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1 if rc else 0)
+        started.append((f"{section.__module__}.{section.__qualname__}", pid, out))
+    return started
+
+
+def _joined_sections(started: list[tuple[str, int, object]]) -> int:
+    """Wait for every section `_forked_sections` started and print its output in start order; 1 when any failed."""
+    failed = []
+    for name, pid, out in started:
+        _, status = os.waitpid(pid, 0)
+        out.seek(0)
+        print(f"\n── {name} ──\n{out.read().decode(errors='replace')}", end="")
+        out.close()
+        if os.waitstatus_to_exitcode(status) != 0:
+            failed.append(name)
+    if failed:
+        print(f"FAIL: self-test section(s) failed: {', '.join(failed)}")
+    return 1 if failed else 0
+
+
+def _all_self_tests() -> int:
+    """`_self_test` here while the slow sections, which share no state with it, run in forked children at once; 1 when any fails."""
+    from dev.seeded import recall as seeded
+
+    from . import split_timers, stand_profiles
+    live_modules.live_test_table()
+    started = _forked_sections((seeded.self_test, _stages_self_test, scenarios.store_probe_self_test, regression._self_test,
+                                live_modules.self_test, stand_profiles.self_test, seed_charset.self_test, split_timers._self_test,
+                                _lanes_self_test, guarantees.self_test, _stand_down_self_test))
+    try:
+        rc = _self_test()
+    finally:
+        failed = _joined_sections(started)
+    return rc or failed
 
 
 def _self_test() -> int:
@@ -1264,16 +1311,11 @@ def _self_test() -> int:
         src = path.read_text()
         for shape in shapes:
             assert src.count(shape.format(old)) == src.count(shape.format(gate)), (path.name, shape)
-    from dev.seeded import recall as seeded
-
-    seeded.self_test()
-    guarantees.self_test()
     memory_within_budget.self_test()
     _known_red_lanes_follow_the_measured_stages()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
-    seed_charset.self_test()
     import contextlib
     import io
 
@@ -1288,7 +1330,6 @@ def _self_test() -> int:
     stand_health.self_test()
     stand_images.self_test()
     stand_memory.self_test()
-    stand_profiles.self_test()
     stand_stacks.self_test()
     import inspect
     assert "stand_disk.start_refusal(stand_disk.free_gib(), island=ns.island, hosted=ns.hosted)" in inspect.getsource(main), \
@@ -1305,7 +1346,6 @@ def _self_test() -> int:
         f"a profile the registry places in the devbox half is started only where that half runs: {started}"
     assert inspect.getsource(main).count("stand_images.record_to_target()") == 2 and "stand_images.record_to_target()" in inspect.getsource(bring_up), \
         "the gate must record the stand's images at the start, after every bring-up and at the end"
-    _stand_down_self_test()
     sunk = Ledger(colour=False)
     sunk._buf = []
     sunk.failed("mysql", "8.0", "seed", "-", "seed had errors")
@@ -1532,7 +1572,6 @@ def _self_test() -> int:
     assert not stale, f"live_modules.EXCLUDED names modules live_suite no longer has: {stale}"
     left, expr = live_modules.derived_filter(["a", "b", "common"], {"b"}, {"t_1"})
     assert left == ["a"] and expr == "(test(/^(a)::/)) - test(/::(t_1)$/)", (left, expr)
-    live_modules.self_test()
     _live_stage_takes_the_selector_self_test()
     # perf: a regression past the tolerance fails, noise under the absolute slack does not.
     from .perf import Sample, perf_verdict
@@ -1776,8 +1815,8 @@ def _self_test() -> int:
     from . import known_red as kr
     # A synthetic registry, so the check does not depend on how many real reds are open.
     real_reds = kr.KNOWN_RED
-    kr.KNOWN_RED = (kr.KnownRed("probe-red-a", "self-test", "2099-01-01"),
-                    kr.KnownRed("probe-red-b", "self-test", "2099-01-01"))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), "self-test", "2099-01-01"),
+                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-b"), "self-test", "2099-01-01"))
     k = kr.KNOWN_RED[0]
     assert kr.match(k.match, _dt.date(2026, 1, 1)) == (k, True)
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
@@ -1814,8 +1853,8 @@ def _self_test() -> int:
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
-    kr.KNOWN_RED = (kr.KnownRed(full_red, "self-test", "2099-01-01"), kr.KnownRed(smoke_red, "self-test", "2099-01-01"),
-                    kr.KnownRed(offline_red, "self-test", "2099-01-01", alt=(cloud_red,)))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), "self-test", "2099-01-01"), kr.KnownRed(kr.RedKey.parse(smoke_red), "self-test", "2099-01-01"),
+                    kr.KnownRed(kr.RedKey.parse(offline_red), "self-test", "2099-01-01", alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
@@ -1933,9 +1972,6 @@ def _self_test() -> int:
         assert _json.loads(lines[0])["total_min"] == 3.0 and second["total_min"] == 5.0, lines
         assert second["phases_min"] == {"A": 3.0, "B": 2.0} and second["failed"] == 1, second
     print("self-test ok: gate timings append one history line per run, with each phase's load average")
-    from . import split_timers
-
-    split_timers._self_test()
     _stage_table_self_test()
     from . import sentinels
 
@@ -1945,20 +1981,16 @@ def _self_test() -> int:
 
     state_parity_duckdb._self_test()
     print("self-test ok: state parity excludes surrogate keys by rule and compares a reference by content")
-    _stages_self_test()
     from . import upgrade_matrix
 
     upgrade_matrix._self_test()
     upgrade._self_test()
-    _lanes_self_test()
     skip_census._self_test()
     fix_cells._self_test()
     scenarios.matrix_reader_self_test()
-    scenarios.store_probe_self_test()
     scenarios.manifest_scoped_ids_self_test()
     field_state._self_test()
-    print("\nregression stage (child harness, stand, banner):")
-    return regression._self_test()
+    return 0
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -2236,11 +2268,9 @@ REPLICA_STAGE = "replica read"
 
 def stage_listing(ns: argparse.Namespace) -> list[str]:
     """What this run would execute: one `stage <name>` line per selected stage in table order, then its `seeds <n>` line."""
-    import yaml
-
     from dev.seeded import recall as seeded
 
-    names = sorted({r.seed for r in seeded.parse_manifest(yaml.safe_load(seeded.MANIFEST.read_text()))})
+    names = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     seeds = (0 if ns.half == HOSTED else len(half_seeds(ns.half))) if ns.half else len(names)
     return [*(f"stage {st.name}" for st in selected_stages(ns, gate_stages(ns))), *([] if ns.island else [f"seeds {seeds}"])]
 
@@ -2781,7 +2811,7 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory() as d:
             evidence.LEDGER = Path(d, "last-green.yaml")  # fixture cells never reach the real ledger
             with cleared_rivet_env():
-                return _self_test()
+                return _all_self_tests()
     ns = parse_args(argv)
     if ns.list_stages:
         print("\n".join(stage_listing(ns)))

@@ -369,17 +369,17 @@ fn structured_fields_keep_the_key_bytes_they_have_always_had() {
 fn an_env_substituted_url_keeps_the_key_bytes_it_has_always_had() {
     const URL_VAR: &str = "RIVET_GOLDEN_KEY_URL";
     const HOST_VAR: &str = "RIVET_GOLDEN_KEY_HOST";
-    crate::test_env::set(HOST_VAR, "Env.Host");
+    crate::host_env::set(HOST_VAR, "Env.Host");
     for (engine, url, key) in ENV_URLS {
-        crate::test_env::set(URL_VAR, url);
+        crate::host_env::set(URL_VAR, url);
         let by_env = structured(&format!("type: {}\nurl_env: {URL_VAR}", engine.label()));
         assert_eq!(&by_env.try_state_key().unwrap(), key, "url_env {url}");
         let templated = url.replace("Env.Host", &format!("${{{HOST_VAR}}}"));
         let inline = structured(&format!("type: {}\nurl: '{templated}'", engine.label()));
         assert_eq!(&inline.try_state_key().unwrap(), key, "url {templated}");
     }
-    crate::test_env::remove(URL_VAR);
-    crate::test_env::remove(HOST_VAR);
+    crate::host_env::remove(URL_VAR);
+    crate::host_env::remove(HOST_VAR);
 }
 
 #[test]

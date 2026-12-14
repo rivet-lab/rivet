@@ -197,6 +197,7 @@ tokio-util = { version = "0.7", features = ["compat"] }
 # transactions through the async driver directly — same crate the lib uses.
 mongodb = "3.9.1"
 futures-util = "0.3"
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 
 [patch.crates-io]
@@ -228,6 +229,7 @@ fuzzing = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+unsafe_code = "deny"
 
 [lints.clippy]
 unwrap_used = "deny"

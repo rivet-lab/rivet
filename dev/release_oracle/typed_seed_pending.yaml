@@ -1,0 +1,45 @@
+pending:
+  - path: dev/mssql/init.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/mysql/init.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/postgres/init.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/sql/rivet_type_matrix_full_mysql.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/sql/rivet_type_matrix_full_postgres.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/sql/rivet_type_matrix_mysql.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: dev/sql/rivet_type_matrix_postgres.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: seeds/common/mssql.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: seeds/common/mysql.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: seeds/common/oracle.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B
+  - path: seeds/common/postgres.sql
+    date: 2026-12-13
+    reason: hand copy still read by the release-oracle, BigQuery and golden readers; retired when they read seeds/generated (H12 PR B)
+    closes: H12 PR B

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
 use crate::error::retry::MAX_TRANSIENT_RETRIES;
-pub(super) use crate::error::retry::{is_transient_status, poll_interval, should_back_off};
+pub(super) use crate::error::retry::{is_transient_status, should_back_off, wait_before};
 use crate::gcp_auth::{self, BlockingAdcTokenSource};
 
 /// BigQuery's JSON API root.
@@ -93,7 +93,7 @@ impl BigQueryApi {
                 .filter(|s| !s.is_empty()),
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
-            endpoint: api_endpoint(std::env::var("RIVET_BQ_API_ENDPOINT").ok())?,
+            endpoint: api_endpoint(crate::host_env::var("RIVET_BQ_API_ENDPOINT").ok())?,
             auth: Auth::resolve(&http, credential)?,
             http,
             journal: Default::default(),
@@ -374,7 +374,7 @@ impl BigQueryApi {
         let mut last: anyhow::Error = no_attempt_made();
         for attempt in 0..=MAX_TRANSIENT_RETRIES {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             let sent = self.authorized(self.http.post(&url))?.json(body).send();
             match sent {
@@ -424,7 +424,7 @@ impl BigQueryApi {
         let url = self.job_url(job_ref);
         let started = std::time::Instant::now();
         for attempt in 0.. {
-            std::thread::sleep(poll_interval(attempt));
+            wait_before(attempt);
             let job = self.get_json(&url, "jobs.get")?;
             match job_outcome(&job) {
                 JobOutcome::Done | JobOutcome::Failed(_) => return Ok(job),
@@ -484,7 +484,7 @@ impl BigQueryApi {
         let mut last: anyhow::Error = no_attempt_made();
         for attempt in 0..=MAX_TRANSIENT_RETRIES {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             let sent = self.authorized(self.http.get(url))?.send();
             match sent {
@@ -557,7 +557,7 @@ impl Auth {
         http: &reqwest::blocking::Client,
         credential: &DestinationCredential,
     ) -> Result<Self> {
-        let static_token = std::env::var("RIVET_BQ_ACCESS_TOKEN").ok();
+        let static_token = crate::host_env::var("RIVET_BQ_ACCESS_TOKEN").ok();
         let static_given = static_token
             .as_deref()
             .is_some_and(|t| !t.trim().is_empty());
@@ -1139,7 +1139,7 @@ mod tests {
 
     use super::stand::{SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within};
     use super::*;
-    use crate::error::retry::{POLL_MAX, POLL_MIN};
+    use crate::error::retry::{POLL_MAX, POLL_MIN, poll_interval};
     use crate::gcp_auth::AdcCredentials;
     use anyhow::Result;
 

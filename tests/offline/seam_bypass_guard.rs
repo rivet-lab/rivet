@@ -317,10 +317,11 @@ fn found_bypasses(seam: &Seam, files: &[Product]) -> BTreeMap<String, usize> {
         if home || !scope.iter().any(|s| f.rel.starts_with(s)) {
             continue;
         }
-        let spans = fn_spans(&f.toks);
+        let spans = std::cell::OnceCell::new();
         for pat in patterns.iter().filter(|p| !p.is_empty()) {
             for at in pattern_sites(pat, &f.toks) {
-                let key = format!("{}::{}", f.rel, enclosing_fn(&spans, at));
+                let spans = spans.get_or_init(|| fn_spans(&f.toks));
+                let key = format!("{}::{}", f.rel, enclosing_fn(spans, at));
                 found.entry(key).or_insert(f.toks[at].1);
             }
         }
