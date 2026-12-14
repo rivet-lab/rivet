@@ -116,7 +116,7 @@ impl Engine {
             Engine::Mysql => format!("mysql://u:p@127.0.0.1:{port}/db"),
             Engine::Mssql => format!("sqlserver://u:p@127.0.0.1:{port}/db"),
             Engine::Mongo => {
-                format!("mongodb://127.0.0.1:{port}/db?serverSelectionTimeoutMS=3000")
+                format!("mongodb://127.0.0.1:{port}/db?serverSelectionTimeoutMS=1000")
             }
         }
     }

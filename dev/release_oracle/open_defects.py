@@ -88,7 +88,7 @@ _SAMPLE = """
 
 def _self_test() -> None:
     def entry(cell: str, line: str) -> known_red.KnownRed:
-        return known_red.KnownRed(f"m::{cell} — {line}", "self-test", "2099-01-01")
+        return known_red.KnownRed(known_red.RedKey.parse(f"m::{cell} — {line}"), "self-test", "2099-01-01")
 
     ledger = {f"m::{c}": entry(c, line) for c, line in [
         ("open_defect_as_recorded", "rig oracle: COUNT(*): source 40, delivered 35"),

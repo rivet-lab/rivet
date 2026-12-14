@@ -17,11 +17,13 @@ Four numbers, each measured over `tests/` and `dev/` by this file alone:
 from __future__ import annotations
 
 import collections
+import gc
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,6 +42,22 @@ CRASH = re.compile(r"crash|resume|recover")
 PIECE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FN_HEAD = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
+RAW_STRING = re.compile(r'b?r(#*)"')
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
+KINDS = {3: "word", 4: "open", 5: "close", 6: "pipe", 7: "colon", 8: "other", 9: "str", 10: "str"}
+FAST = {
+    lang: re.compile(
+        r"[^\S\n]*(?:(\n)|(" + comment + r")|(" + word + r")|([\[({])|([\])}])|(\|)|(:)|(" + other + r")|" + double + "|" + single + r"|(.|\Z))",
+        re.S,
+    )
+    for lang, comment, word, other, double, single in (
+        ("rust", r"//[^\n]*", r'(?!b?r#*")[A-Za-z_][A-Za-z0-9_]*', r"[0-9!#$%&*+,\-.;<=>?@\\^`~]|/(?![/*])", r'"((?:[^"\\]|\\.)*)"', r"(?!)(.)"),
+        ("py", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"(?!"")((?:[^"\\]|\\.)*)"', r"'(?!'')((?:[^'\\]|\\.)*)'"),
+        ("yaml", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!$%&*+,\-./;<=>?@\\^`~]", r'"([^"]*)"', r"'([^']*)'"),
+        ("json", r"(?!)", r"[A-Za-z_][A-Za-z0-9_]*", r"[0-9!#$%&*+,\-./;<=>?@\\^`~]", r'"((?:[^"\\]|\\.)*)"', r"'((?:[^'\\]|\\.)*)'"),
+    )
+}
+_LEXED: dict[tuple[str, str], list[Tok]] = {}
 
 
 def engines() -> dict[str, str]:
@@ -56,81 +74,115 @@ def _key_name_table(text: str) -> str:
     return text[start : text.index("\n    }\n", start)]
 
 
-class Tok:
+class Tok(NamedTuple):
     """One token: kind (`open`, `close`, `word`, `str`, `pipe`, `colon`, `other`), text and 1-based line."""
 
-    __slots__ = ("kind", "text", "line")
+    kind: str
+    text: str
+    line: int
 
-    def __init__(self, kind: str, text: str, line: int):
-        self.kind, self.text, self.line = kind, text, line
+
+def _step(text: str, i: int, line: int, lang: str, out: list[Tok]) -> tuple[int, int]:
+    """One step of the per-character lexer at `i`: the next index and line, with any token appended to `out`."""
+    n = len(text)
+    hash_comment = lang in ("py", "yaml")
+    c = text[i]
+    if c == "\n":
+        line += 1
+        i += 1
+    elif c.isspace():
+        i += 1
+    elif lang == "rust" and text.startswith("//", i) or (hash_comment and c == "#" and (i == 0 or text[i - 1].isspace() or lang == "py")):
+        i = text.find("\n", i)
+        i = n if i < 0 else i
+    elif lang == "rust" and text.startswith("/*", i):
+        depth = 0
+        while i < n:
+            if text.startswith("/*", i):
+                depth, i = depth + 1, i + 2
+            elif text.startswith("*/", i):
+                depth, i = depth - 1, i + 2
+                if depth == 0:
+                    break
+            else:
+                line += text[i] == "\n"
+                i += 1
+    elif lang == "rust" and (m := RAW_STRING.match(text, i)):
+        end = text.find('"' + m.group(1), m.end())
+        end = n if end < 0 else end + 1 + len(m.group(1))
+        out.append(Tok("str", text[m.end() : max(m.end(), end - 1 - len(m.group(1)))], line))
+        line += text.count("\n", i, end)
+        i = end
+    elif c in "\"'" and lang == "rust" and c == "'":
+        m = CHAR_LITERAL.match(text, i)
+        i = m.end() if m else i + 1
+    elif c in "\"'":
+        triple = lang == "py" and text.startswith(c * 3, i)
+        quote = c * 3 if triple else c
+        j = i + len(quote)
+        while j < n and not text.startswith(quote, j):
+            if text[j] == "\\" and lang != "yaml":
+                j += 1
+            j += 1
+        out.append(Tok("str", text[i + len(quote) : j], line))
+        line += text.count("\n", i, j)
+        i = min(n, j + len(quote))
+    elif c in "[({":
+        out.append(Tok("open", c, line))
+        i += 1
+    elif c in "])}":
+        out.append(Tok("close", c, line))
+        i += 1
+    elif c.isalpha() or c == "_":
+        m = IDENT.match(text, i)
+        out.append(Tok("word", m.group(), line))
+        i = m.end()
+    elif c == "|":
+        out.append(Tok("pipe", c, line))
+        i += 1
+    elif c == ":":
+        out.append(Tok("colon", c, line))
+        i += 1
+    else:
+        out.append(Tok("other", c, line))
+        i += 1
+    return i, line
 
 
 def lex(text: str, lang: str) -> list[Tok]:
     """Tokens of `text` with comments dropped and strings kept whole; `lang` is `rust`, `py`, `yaml` or `json`."""
+    key = (text, lang)
+    if key not in _LEXED:
+        paused = gc.isenabled()
+        gc.disable()
+        try:
+            _LEXED[key] = _lex(text, lang)
+        finally:
+            if paused:
+                gc.enable()
+    return _LEXED[key]
+
+
+def _lex(text: str, lang: str) -> list[Tok]:
+    """The tokens of `lex`, read by the fast pattern of `lang` and by `_step` where it does not apply."""
     out: list[Tok] = []
     i, n, line = 0, len(text), 1
-    hash_comment = lang in ("py", "yaml")
+    fast, new = FAST[lang], tuple.__new__
     while i < n:
-        c = text[i]
-        if c == "\n":
-            line += 1
-            i += 1
-        elif c.isspace():
-            i += 1
-        elif lang == "rust" and text.startswith("//", i) or (hash_comment and c == "#" and (i == 0 or text[i - 1].isspace() or lang == "py")):
-            i = text.find("\n", i)
-            i = n if i < 0 else i
-        elif lang == "rust" and text.startswith("/*", i):
-            depth = 0
-            while i < n:
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                    if depth == 0:
-                        break
-                else:
-                    line += text[i] == "\n"
-                    i += 1
-        elif lang == "rust" and (m := re.compile(r'b?r(#*)"').match(text, i)):
-            end = text.find('"' + m.group(1), m.end())
-            end = n if end < 0 else end + 1 + len(m.group(1))
-            out.append(Tok("str", text[m.end() : max(m.end(), end - 1 - len(m.group(1)))], line))
-            line += text.count("\n", i, end)
-            i = end
-        elif c in "\"'" and lang == "rust" and c == "'":
-            m = re.compile(r"'(?:\\.[^']*|[^'\\])'").match(text, i)
-            i = m.end() if m else i + 1
-        elif c in "\"'":
-            triple = lang == "py" and text.startswith(c * 3, i)
-            quote = c * 3 if triple else c
-            j = i + len(quote)
-            while j < n and not text.startswith(quote, j):
-                if text[j] == "\\" and lang != "yaml":
-                    j += 1
-                j += 1
-            out.append(Tok("str", text[i + len(quote) : j], line))
-            line += text.count("\n", i, j)
-            i = min(n, j + len(quote))
-        elif c in "[({":
-            out.append(Tok("open", c, line))
-            i += 1
-        elif c in "])}":
-            out.append(Tok("close", c, line))
-            i += 1
-        elif c.isalpha() or c == "_":
-            m = IDENT.match(text, i)
-            out.append(Tok("word", m.group(), line))
-            i = m.end()
-        elif c == "|":
-            out.append(Tok("pipe", c, line))
-            i += 1
-        elif c == ":":
-            out.append(Tok("colon", c, line))
-            i += 1
-        else:
-            out.append(Tok("other", c, line))
-            i += 1
+        for m in fast.finditer(text, i):
+            kind = m.lastindex
+            if kind == 1:
+                line += 1
+            elif kind == 11:
+                i = m.start(11)
+                break
+            elif kind != 2:
+                found = m.group(kind)
+                out.append(new(Tok, (KINDS[kind], found, line)))
+                if kind > 8:
+                    line += found.count("\n")
+        if i < n:
+            i, line = _step(text, i, line, lang, out)
     return out
 
 
@@ -161,6 +213,7 @@ def engine_lists(text: str, lang: str, table: dict[str, str]) -> list[int]:
     """The line of each innermost bracketed list or `|` chain in `text` that names `MIN_ENGINES` engines or more."""
     sites: list[int] = []
     stack = [Frame("", 1)]
+    words: dict[tuple[str, str], set[str]] = {}
 
     def end_chain(frame: Frame) -> None:
         if len(frame.chain) >= MIN_ENGINES and frame.pipes >= MIN_ENGINES - 1:
@@ -182,7 +235,9 @@ def engine_lists(text: str, lang: str, table: dict[str, str]) -> list[int]:
                 stack[-1].found |= frame.found
             stack[-1].below |= frame.below or counts
         else:
-            names = words_of(tok, table)
+            names = words.get(tok[:2])
+            if names is None:
+                names = words[tok[:2]] = words_of(tok, table)
             top.found |= names
             if names and (not top.chain or top.gap):
                 top.chain |= names
