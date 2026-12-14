@@ -572,12 +572,10 @@ fn the_census_model_agrees_with_the_sqlite_catalog_at_every_version() {
 
 #[test]
 fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
-    let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-        return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
+    let url = match super::tests::live_pg_state_url() {
+        Ok(url) => url,
+        Err(why) => return crate::skip_log::skip_live(why),
     };
-    if !url.starts_with("postgres") {
-        return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
-    }
     let mut client =
         crate::state::connect_pg(&url).unwrap_or_else(|e| panic!("connect pg state: {e}"));
     client
