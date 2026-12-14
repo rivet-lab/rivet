@@ -47,18 +47,55 @@ fn tls_to_mongo(cfg: &TlsConfig) -> mongodb::options::Tls {
     Tls::Enabled(o)
 }
 
-/// A connected MongoDB session: the async client plus the tokio runtime that drives it, so the sync `Source` trait can `block_on` every driver call (ADR-0011, mirrors MSSQL/tiberius).
-pub struct MongoSession {
+/// One driver client and the tokio runtime that drives it, shared by every session of a run against one server (ADR-0011, mirrors MSSQL/tiberius).
+struct RunClient {
     rt: Runtime,
     client: Client,
-    /// Database resolved from the connection URL path (`mongodb://…/<db>`).
     db: String,
 }
 
-impl MongoSession {
+/// The server a [`RunClient`] reads: its URL and TLS policy.
+struct ClientKey {
+    url: crate::secret::Secret,
+    tls: Option<TlsConfig>,
+}
+
+impl ClientKey {
+    /// Whether a session of `url` under `tls` may share this key's client.
+    fn names(&self, url: &str, tls: Option<&TlsConfig>) -> bool {
+        self.url == url && self.tls.as_ref() == tls
+    }
+}
+
+/// The clients of the runs in this process, each alive while one of its run's sessions holds it.
+static RUN_CLIENTS: std::sync::Mutex<Vec<(ClientKey, std::sync::Weak<RunClient>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+impl RunClient {
+    /// The client a live session of `url` under `tls` holds, else a new one.
+    fn shared(url: &str, tls: Option<&TlsConfig>) -> Result<Arc<Self>> {
+        let mut clients = RUN_CLIENTS.lock().unwrap_or_else(|e| e.into_inner());
+        clients.retain(|(_, held)| held.strong_count() > 0);
+        let live = clients
+            .iter()
+            .filter(|(key, _)| key.names(url, tls))
+            .find_map(|(_, held)| held.upgrade());
+        if let Some(live) = live {
+            return Ok(live);
+        }
+        let fresh = Arc::new(Self::connect(url, tls)?);
+        clients.push((
+            ClientKey {
+                url: crate::secret::Secret::new(url),
+                tls: tls.cloned(),
+            },
+            Arc::downgrade(&fresh),
+        ));
+        Ok(fresh)
+    }
+
     /// Connect + `ping`.
-    pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
-        crate::source::require_tls_or_loopback(url, tls)?;
+    fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
         let rt = crate::source::driver_runtime(
             "mongodb",
             tokio::runtime::Builder::new_multi_thread()
@@ -70,6 +107,7 @@ impl MongoSession {
             .block_on(async {
                 let mut opts = ClientOptions::parse(url).await?;
                 default_server_selection_timeout(&mut opts);
+                default_pool_ceiling(&mut opts);
                 if let Some(cfg) = tls {
                     opts.tls = Some(tls_to_mongo(cfg));
                 }
@@ -87,16 +125,31 @@ impl MongoSession {
             .map_err(|e| crate::source::describe_connect_error(url, e))?;
         Ok(Self { rt, client, db })
     }
+}
+
+/// A connected MongoDB session over its run's shared [`RunClient`], so the sync `Source` trait can `block_on` every driver call.
+pub struct MongoSession {
+    shared: Arc<RunClient>,
+}
+
+impl MongoSession {
+    /// A session on the run's client of `url`, connected and pinged by the run's first session.
+    pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Self> {
+        crate::source::require_tls_or_loopback(url, tls)?;
+        Ok(Self {
+            shared: RunClient::shared(url, tls)?,
+        })
+    }
 
     pub fn client(&self) -> &Client {
-        &self.client
+        &self.shared.client
     }
     pub fn db(&self) -> &str {
-        &self.db
+        &self.shared.db
     }
-    /// Drive a future to completion on the owned runtime.
+    /// Drive a future to completion on the run's runtime.
     pub fn block_on<T>(&self, fut: impl std::future::Future<Output = T>) -> T {
-        self.rt.block_on(fut)
+        self.shared.rt.block_on(fut)
     }
 }
 
@@ -104,6 +157,11 @@ impl MongoSession {
 fn default_server_selection_timeout(opts: &mut ClientOptions) {
     opts.server_selection_timeout
         .get_or_insert(std::time::Duration::from_secs(10));
+}
+
+/// Lift the driver's 10-connection ceiling unless the URL sets `maxPoolSize`: the pool opens a connection only when every one is checked out, so the run's concurrent readers bound it.
+fn default_pool_ceiling(opts: &mut ClientOptions) {
+    opts.max_pool_size.get_or_insert(u32::MAX);
 }
 
 /// Whether the server refused the command for want of the privilege (code 13, `Unauthorized`).
@@ -1030,6 +1088,21 @@ mod tests {
         );
     }
 
+    /// The shared pool has no ceiling of rivet's own below the run's readers, and a URL `maxPoolSize` wins.
+    #[test]
+    fn the_pool_ceiling_is_lifted_but_the_url_wins() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ceiling = |url: &str| {
+            let mut o = rt
+                .block_on(async { ClientOptions::parse(url).await })
+                .unwrap();
+            default_pool_ceiling(&mut o);
+            o.max_pool_size
+        };
+        assert_eq!(ceiling("mongodb://h/db"), Some(u32::MAX));
+        assert_eq!(ceiling("mongodb://h/db?maxPoolSize=5"), Some(5));
+    }
+
     #[test]
     fn only_a_collection_the_database_does_not_list_is_refused() {
         let refusal = refuse_a_missing_collection("rivet", "orderz", Some(&[]), None)
@@ -1781,6 +1854,27 @@ mod collection_identity_tests {
             again.is_err(),
             "the first page of a fresh source checks the types"
         );
+    }
+
+    /// Sessions of one server share the client a live session holds; once none holds it, the next session connects anew.
+    #[test]
+    fn sessions_of_one_server_share_one_client_while_one_is_held() {
+        let fake = FakeMongo::serving(&FIRST, documents(1));
+        let url = fake.url("shop");
+        let first = MongoSession::connect(&url, None).expect("connect");
+        let second = MongoSession::connect(&url, None).expect("connect");
+        assert!(Arc::ptr_eq(&first.shared, &second.shared));
+        let other = FakeMongo::serving(&FIRST, documents(1));
+        let elsewhere = MongoSession::connect(&other.url("shop"), None).expect("connect");
+        assert!(!Arc::ptr_eq(&first.shared, &elsewhere.shared));
+        let held = Arc::downgrade(&first.shared);
+        drop((first, second));
+        assert!(
+            held.upgrade().is_none(),
+            "the last session drops the client"
+        );
+        let again = MongoSession::connect(&url, None).expect("connect");
+        assert_eq!(Arc::strong_count(&again.shared), 1);
     }
 }
 

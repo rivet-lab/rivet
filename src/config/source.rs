@@ -228,7 +228,7 @@ impl SourceEnvironment {
 ///     mode: verify-full
 ///     ca_file: /etc/ssl/certs/rds-ca-2019-root.pem
 /// ```
-#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Default)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
     /// Enforcement level. See [`TlsMode`].

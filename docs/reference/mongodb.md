@@ -356,26 +356,27 @@ cost amortises better over 300K rows than over 30K.
 
 There is no external pooler (no pgBouncer/ProxySQL analog) — the **MongoDB driver
 pools connections itself**, one pool per `Client`, and rivet passes the pool
-knobs straight through from the connection URL (it sets none of its own):
+knobs straight through from the connection URL:
 
-| URL param | driver default | effect |
-| --------- | -------------- | ------ |
-| `maxPoolSize` | **10** | hard cap on connections per client |
+| URL param | default under rivet | effect |
+| --------- | ------------------- | ------ |
+| `maxPoolSize` | no ceiling (driver default 10) | hard cap on connections of the run's client |
 | `minPoolSize` | 0 | keep-warm minimum |
 | `maxIdleTimeMS` | ∞ | idle connection TTL |
 | `maxConnecting` | 2 | concurrent handshakes |
 
-The one thing to know: **`parallel: N` opens one client per worker — N pools —
-plus the run's own client that samples the ranges.** A worker reuses its client
-for every range it reads. So the connection ceiling is `(N + 1) × maxPoolSize`. In practice each worker runs a
-*sequential* keyset scan and holds only ~1–2 connections (the measured peak was
-20 at `parallel: 4`, not 4 × 10 = 40 — workers don't saturate their pools), but
-`(N + 1) × maxPoolSize` is the ceiling to size against the server's budget:
+The one thing to know: **a run opens one client for every source it reads from one
+server** — the run's own source, the range sampler and every `parallel: N` worker
+share it. The pool opens a connection only when every open one is busy, and a worker
+holds one at a time, so a run opens about `N + 2` connections: one per worker plus the
+server monitor and its RTT monitor (6 at `parallel: 4`). rivet lifts the driver's
+default ceiling of 10 so that a run wider than 10 workers is not queued; to cap the
+run's pool against the server's budget, set `maxPoolSize`, and workers beyond it wait:
 
 ```yaml
 source:
   type: mongo
-  # cap each client's pool; with parallel: 4 the ceiling is (4 + 1) × 5 = 25
+  # at most 5 pooled connections for the whole run, whatever `parallel:` says
   url: "mongodb://host/db?maxPoolSize=5"
 ```
 
