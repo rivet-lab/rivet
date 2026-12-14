@@ -71,6 +71,7 @@ from . import (
     property_no_silent_null_cdc,
     property_no_silent_null_load,
     property_no_silent_null_matrix_only,
+    type_legs,
     cloud_legs,
     partner_shape,
     perf,
@@ -1056,6 +1057,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_grants.self_test()
     property_no_silent_null_cdc.self_test()
     property_no_silent_null_load.self_test()
+    type_legs.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
     gifs.self_test()
