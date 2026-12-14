@@ -185,29 +185,6 @@ pub(super) fn precomputed_ranges_need_the_drift_gate(ranges: &[(i64, i64)]) -> b
     !ranges.is_empty()
 }
 
-/// Idle source connections shared by one parallel chunked run.
-#[derive(Default)]
-pub(super) struct IdleSources(std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>);
-
-impl IdleSources {
-    /// An idle connection, or a fresh one when none is idle.
-    pub(super) fn take(
-        &self,
-        cfg: &crate::config::SourceConfig,
-    ) -> Result<Box<dyn crate::source::Source>> {
-        let idle = self.0.lock().unwrap_or_else(|p| p.into_inner()).pop();
-        match idle {
-            Some(src) => Ok(src),
-            None => crate::source::create_source(cfg),
-        }
-    }
-
-    /// Return a connection after a chunk that SUCCEEDED; a failed chunk's connection is dropped instead.
-    pub(super) fn give(&self, src: Box<dyn crate::source::Source>) {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).push(src);
-    }
-}
-
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
 pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> &ChunkedPlan {
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -1439,25 +1416,6 @@ mod tests {
         assert!(
             p.committed.is_none(),
             "no completed tasks → no committed boundary"
-        );
-    }
-
-    /// A connection given back is the one the next chunk takes, so no new one is dialled.
-    #[test]
-    fn a_connection_given_back_is_taken_again_without_a_new_dial() {
-        let mut cfg = make_plan("orders").source;
-        cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        let idle = IdleSources::default();
-        assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
-        idle.give(Box::new(keys_to_230()));
-        let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");
-        assert_eq!(
-            reused.query_scalar("SELECT max(id) FROM orders").unwrap(),
-            Some("230".to_string())
-        );
-        assert!(
-            idle.take(&cfg).is_err(),
-            "a taken connection is no longer idle"
         );
     }
 

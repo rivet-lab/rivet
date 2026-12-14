@@ -4352,10 +4352,10 @@ fn a_coded_failure_in_one_worker_keeps_its_code_mongo() {
         .source_url(&url)
         .mongo("page_size: 500")
         .export_line("parallel: 4");
-    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "mongo_parallel_worker:2");
+    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "keyset_parallel_worker:2");
     assert_refused(&out, Refused::by_code("RIVET_CLI_TEST_FAULT_INJECTED", 1));
     assert!(
-        text(&out).contains("parallel mongo failed on 1 range(s)"),
+        text(&out).contains("parallel keyset failed on 1 range(s)"),
         "the parallel runner met the fault: {}",
         text(&out)
     );

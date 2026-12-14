@@ -197,12 +197,9 @@ exports:
 
 // ── mongo semantic validation (bug-hunt find) ─────────────────────────────────
 
+/// `source.mongo.resume: true` with `parallel: 4` and `page_size` is a valid config: the parallel keyset runner keeps the checkpoint.
 #[test]
-fn roast_mongo_resume_with_parallel_is_rejected() {
-    // `resume: true` + `parallel: N` parsed fine but the parallel _id-range
-    // path keeps NO keyset checkpoint: resume was silently ignored — the whole
-    // collection re-read every run, with no warning anywhere. An impossible
-    // combination must be a config error, not a silent behavior downgrade.
+fn roast_mongo_resume_with_parallel_is_accepted() {
     let yaml = r#"
 source:
   type: mongo
@@ -216,11 +213,11 @@ exports:
     parallel: 4
     destination: { type: local, path: "/tmp/x" }
 "#;
-    let err = parse_err(yaml);
-    assert!(
-        err.contains("resume") && err.contains("parallel"),
-        "the error must name the conflicting pair; got: {err}"
-    );
+    if let Err(e) = Config::from_yaml(yaml) {
+        panic!(
+            "resume with parallel resumes from the keyset checkpoint (ADR-0042 step 6); got: {e:#}"
+        );
+    }
 }
 
 #[test]

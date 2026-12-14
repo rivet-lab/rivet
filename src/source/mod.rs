@@ -356,6 +356,33 @@ pub trait Source: Send {
 
     /// A best-effort JSON snapshot of the source SERVER's forensic context.
     fn server_context(&mut self) -> Option<String>;
+
+    /// The engine's own key sampler for a parallel keyset run; `None` when its key space is sampled by SQL seeks.
+    fn key_sampler(&mut self) -> Option<&mut dyn KeySampler>;
+}
+
+/// The key space of a parallel keyset run, read by an engine that answers it without SQL.
+pub trait KeySampler {
+    /// The highest key of export `export`'s relation `base_query` above `floor`, or `None` when it holds none.
+    fn key_ceiling(
+        &mut self,
+        export: &str,
+        base_query: &str,
+        floor: Option<&str>,
+    ) -> Result<Option<String>>;
+
+    /// Ascending split keys cutting `(floor, ceil]` of export `export`'s relation `base_query` into at most `parts` row-balanced ranges, none equal to `ceil`.
+    fn key_bounds(
+        &mut self,
+        export: &str,
+        base_query: &str,
+        parts: usize,
+        floor: Option<&str>,
+        ceil: Option<&str>,
+    ) -> Result<Vec<String>>;
+
+    /// The incarnation the sampler read `base_query`'s relation under, which every range worker pins.
+    fn sampled_incarnation(&self, base_query: &str) -> Option<String>;
 }
 
 /// Split a catalog's unit-separator-joined key list; an empty list is no key.

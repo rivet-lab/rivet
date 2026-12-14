@@ -68,7 +68,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
     let run_id_arc = std::sync::Arc::new(run_id.clone());
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let tally = super::attempt::RetryTally::default();
-    let idle_sources = super::IdleSources::default();
+    let idle_sources = crate::pipeline::source_pool::SourcePool::new(&plan.source);
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -157,7 +157,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                         &plan_w,
                         chunk_index,
                         tally,
-                        |a| super::attempt::open_for_attempt(idle_sources, &plan_w.source, a),
+                        |a| super::attempt::open_for_attempt(idle_sources, a),
                         |thread_src| {
                             drive_chunk(
                                 &mut **thread_src,
@@ -170,7 +170,7 @@ pub(in crate::pipeline) fn run_chunked_parallel_checkpoint(
                             )?
                             .settle(&mut debris)
                         },
-                        |src| idle_sources.give(src),
+                        |src| idle_sources.give_back(src),
                     );
 
                     let result = match (

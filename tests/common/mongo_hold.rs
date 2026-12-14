@@ -169,9 +169,9 @@ pub fn the_full_scan(command: &Document) -> bool {
         && command.get_document("filter").is_ok_and(|f| f.is_empty())
 }
 
-/// The `find` of an `_id`-range worker (its filter has `_id: {$lt: ..}`).
+/// The `find` of an `_id`-range worker's page (its filter bounds `_id` by `$gt` or `$lte`, the keyset range `(lo, hi]`).
 pub fn an_id_range_worker(command: &Document) -> bool {
-    find_with_id_operator(command, "$lt")
+    find_with_id_operator(command, "$gt") || find_with_id_operator(command, "$lte")
 }
 
 /// The `$sample` aggregate a parallel run plans its `_id` ranges with.

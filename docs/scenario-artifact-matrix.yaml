@@ -121,7 +121,7 @@ scenarios:
   - id: clean_chunked
     what: "range-chunked export over the seed's integer PK, no checkpoint."
     engines: [postgres, mysql, mssql]
-    note: "mongo has no range-chunked runner — it uses mongo_parallel; covered by clean_mongo_parallel. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    note: "mongo has no range-chunked runner — `parallel` on Mongo runs run_keyset_parallel over `_id`, graded by the mongo_keyset release-oracle row and live_mongo. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     expect:
       run_status_running: []
       parts_on_disk: ">0"
@@ -133,7 +133,7 @@ scenarios:
 
   - id: clean_chunked_checkpoint
     what: "chunk-checkpoint export, clean. The checkpoint plan is recorded and every task completes."
-    note: "chunk_checkpoint is a SQL-runner feature: mongo exports through mongo_parallel, which has no chunk_run/chunk_task plan to record. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
+    note: "chunk_checkpoint is a SQL-runner feature: mongo `parallel` exports through run_keyset_parallel, which records keyset ranges, not a chunk_run/chunk_task plan. oracle is not run here: dev/pytools/scenario_artifacts.py has no Oracle golden-seed mapping yet (tracked; the batch source is phase 1)."
     engines: [postgres, mysql, mssql]
     expect:
       run_status_running: []

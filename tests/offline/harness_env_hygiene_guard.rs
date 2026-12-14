@@ -403,7 +403,6 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/keyset.rs maybe_panic_at \"keyset_after_data_complete\"",
     "src/pipeline/keyset.rs maybe_panic_at \"keyset_after_open_before_first_page\"",
     "src/pipeline/keyset.rs maybe_panic_at &format!(\"after_keyset_page:{pages}\"",
-    "src/pipeline/mongo_parallel.rs maybe_error_at_index \"mongo_parallel_worker\"",
     "src/pipeline/run.rs env::var_os ENV_CONCURRENT_SIBLINGS",
     "src/pipeline/run.rs env::var_os ENV_PARENT_SELF_CHECK",
     "src/pipeline/run.rs env::var_os super::ENV_PARENT_SELF_CHECK",

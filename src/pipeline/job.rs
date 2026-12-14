@@ -1369,8 +1369,7 @@ fn run_batch_runner(
         | BatchRunner::ChunkedSequential
         | BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => {
+        | BatchRunner::KeysetParallel => {
             run_with_reconnect(state, progress, plan, summary, config_path, chunk_source)
         }
     }

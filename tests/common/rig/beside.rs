@@ -4,6 +4,7 @@
 //! [`Rig::read_only`] takes a local resource away and panics unless a write is then refused.
 
 use super::*;
+use crate::common::not_named_by_its_run;
 
 /// How long a slowed live run may take to reach its mid-run mark, and to end once the cell has acted.
 const CEILING: std::time::Duration = std::time::Duration::from_secs(180);
@@ -94,28 +95,6 @@ pub(crate) fn declared_twice(manifests: &[serde_json::Value]) -> Vec<String> {
         .filter(|(_, n)| *n > 1)
         .map(|(p, _)| p.to_string())
         .collect()
-}
-
-/// The parts of `manifest` whose name does not hold the stamp of the run that declares them (run id `<export>_<yyyymmdd>T<hhmmss>.<mmm>_<pid>`, stamp `<yyyymmdd>_<hhmmss>_<mmm>_<pid>`, a nonce after it), sorted.
-pub(crate) fn not_named_by_its_run(manifest: &serde_json::Value) -> Vec<String> {
-    let (run_id, export) = (
-        manifest["run_id"].as_str().unwrap_or_default(),
-        manifest["export_name"].as_str().unwrap_or_default(),
-    );
-    let stamp = run_id
-        .strip_prefix(export)
-        .unwrap_or(run_id)
-        .replace(['T', '.'], "_");
-    let mut odd: Vec<String> = manifest["parts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p["path"].as_str())
-        .filter(|path| !path.starts_with(&format!("{export}{stamp}_")))
-        .map(str::to_string)
-        .collect();
-    odd.sort();
-    odd
 }
 
 /// A local resource made read-only until dropped: the rule that names its paths, and the write bits taken.

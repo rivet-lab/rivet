@@ -2,6 +2,7 @@
 
 **Status**: Accepted
 **Date**: 2026-05-30
+**Superseded in part 2026-12-13 by ADR-0042 step 6 (#1523)**: `mongo_parallel` is deleted; MongoDB `parallel: N` runs `run_keyset_parallel`, so read its rows below as `keyset_parallel`.
 
 ---
 

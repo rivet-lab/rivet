@@ -10,6 +10,7 @@ runner-bypass class in its message. The retry boundary (`run_with_reconnect`)
 resets the ledger so a failed attempt's partial feed never double-merges into
 the retry's.
 **Date**: 2026-08
+**Superseded in part 2026-12-13 by ADR-0042 step 6 (#1523)**: `mongo_parallel` is deleted; MongoDB `parallel: N` runs `run_keyset_parallel`, so read its rows below as `keyset_parallel`.
 **Relates to**: ADR-0012 (manifest durability ordering), ADR-0021 (chunked drift pre-chunk), `docs/runner-coverage-matrix.yaml` (the ledger this ADR aims to shrink)
 
 ---
