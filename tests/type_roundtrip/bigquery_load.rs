@@ -566,7 +566,7 @@ struct OracleLeg {
     declared_timestamp: bool,
 }
 
-/// The delivering rows of the Oracle ledger with their BigQuery leg (`today` beside a marker).
+/// The delivering rows of the Oracle ledger with the BigQuery type `rivet load` builds today, derived from the product.
 #[cfg(feature = "oracle")]
 fn oracle_ledger_legs() -> Vec<OracleLeg> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -579,18 +579,30 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
         .iter()
         .filter(|r| !r["delivery"].is_null())
         .map(|r| {
-            let leg = &r["bigquery"];
+            let native = s(&r["native_type"]).expect("native_type");
+            let defect = type_legs::leg_defect(
+                "oracle",
+                &native,
+                rivet::types::target::ExportTarget::BigQuery,
+            );
+            let derived =
+                type_legs::row_leg(r, rivet::types::target::ExportTarget::BigQuery).map(|(_, t)| t);
             OracleLeg {
-                native: s(&r["native_type"]).expect("native_type"),
+                native,
                 sample: r["sample"]
                     .as_sequence()
                     .expect("sample")
                     .iter()
                     .map(|v| s(v).expect("sample literal"))
                     .collect(),
-                want: s(&leg["today"])
-                    .or_else(|| s(&leg["type"]))
-                    .expect("a delivering Oracle row names its bigquery type"),
+                want: match defect {
+                    Some(_) => derived,
+                    None => {
+                        type_legs::row_leg_today(r, rivet::types::target::ExportTarget::BigQuery)
+                            .or(derived)
+                    }
+                }
+                .expect("a delivering Oracle row derives its bigquery type"),
                 declared_timestamp: r["refuses"].is_string(),
             }
         })
