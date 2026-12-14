@@ -1203,7 +1203,7 @@ pub(crate) fn run_keyset_parallel(
 
     let pool = SourcePool::connecting(&plan.source, worker_pin(src, plan));
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = super::summary::run_stamp_head(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
     let state_ref = if checkpoint {
         state.map(|s| s.state_ref().clone())
@@ -1609,7 +1609,7 @@ pub(crate) fn run_keyset(
 
     let frame = super::frame::RunnerFrame::open(plan)?;
     let (dest, ext) = (frame.dest, frame.ext);
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = super::summary::run_stamp_head(&summary.run_id, &plan.export_name);
 
     loop {
         let base = sequential_part_name(
@@ -2075,7 +2075,7 @@ mod tests {
         let part = |range: usize, page: usize| {
             format!(
                 "orders_pk_w1_{}_pk_w{range}_{page}.parquet",
-                crate::pipeline::summary::run_scoped_tag("r-1", "orders")
+                crate::pipeline::summary::run_stamp_head("r-1", "orders")
             )
         };
         assert_eq!(super::range_of_part(&part(0, 3)), Some(0));

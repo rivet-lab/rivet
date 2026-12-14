@@ -23,6 +23,7 @@ mod num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
+mod part_names;
 mod pg;
 mod refusal;
 mod registry;
@@ -59,6 +60,7 @@ pub use num::*;
 #[cfg(feature = "oracle")]
 pub use oracle::*;
 pub use parquet::*;
+pub use part_names::*;
 pub use pg::*;
 pub use refusal::{FAILED_RUN_LEAVES_ENV, Leftover};
 pub use registry::*;

@@ -11,6 +11,13 @@ mod fake_server;
 
 use fake_server::FakeMongo;
 
+#[path = "../common/part_names.rs"]
+mod part_names;
+
+#[allow(dead_code)]
+#[path = "../common/mongo_hold.rs"]
+mod mongo_hold;
+
 /// The documents the fake collection holds: `_id` 1..=DOCS.
 const DOCS: i32 = 400;
 
@@ -57,8 +64,8 @@ fn cell() -> Cell {
     cell_of(PARALLEL)
 }
 
-/// `rivet run` of the cell's config with only `envs` among the `RIVET_*` variables.
-fn run(cell: &Cell, envs: &[(&str, &str)]) -> Output {
+/// `rivet run` of the cell's config with only `envs` among the `RIVET_*` variables, not started.
+fn rivet_run(cell: &Cell, envs: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rivet"));
     cmd.args(["run", "--config"]).arg(&cell.cfg);
     for (key, _) in std::env::vars() {
@@ -67,12 +74,17 @@ fn run(cell: &Cell, envs: &[(&str, &str)]) -> Output {
         }
     }
     cmd.envs(envs.iter().copied());
-    cmd.output().unwrap()
+    cmd
 }
 
-/// The parts the success manifests under `dir` declare.
-fn declared_parts(dir: &Path) -> Vec<PathBuf> {
-    let mut parts = BTreeSet::new();
+/// `rivet run` of the cell's config with only `envs` among the `RIVET_*` variables.
+fn run(cell: &Cell, envs: &[(&str, &str)]) -> Output {
+    rivet_run(cell, envs).output().unwrap()
+}
+
+/// The success manifests under `dir`, parsed.
+fn success_manifests(dir: &Path) -> Vec<serde_json::Value> {
+    let mut manifests = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if !(name.starts_with("manifest-") && name.ends_with(".json")) {
@@ -80,9 +92,17 @@ fn declared_parts(dir: &Path) -> Vec<PathBuf> {
         }
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
-        if manifest["status"].as_str() != Some("success") {
-            continue;
+        if manifest["status"].as_str() == Some("success") {
+            manifests.push(manifest);
         }
+    }
+    manifests
+}
+
+/// The parts the success manifests under `dir` declare.
+fn declared_parts(dir: &Path) -> Vec<PathBuf> {
+    let mut parts = BTreeSet::new();
+    for manifest in success_manifests(dir) {
         for part in manifest["parts"].as_array().into_iter().flatten() {
             if let Some(path) = part["path"].as_str() {
                 parts.insert(dir.join(path));
@@ -313,4 +333,102 @@ fn a_parallel_run_after_an_unfinished_sequential_one_names_the_mongo_setting() {
         told.contains("source.mongo.resume") && !told.contains("keyset_incremental"),
         "the remedy must name the Mongo setting: {told}"
     );
+}
+
+/// Every part a parallel run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_` after that run, as the live `parallel_parts_are_named_after_their_run_mongo` cell grades it.
+#[test]
+fn every_part_of_a_parallel_run_is_named_after_its_run() {
+    let cell = cell();
+    let out = run(&cell, &[]);
+    assert!(out.status.success(), "{}", said(&out));
+    let manifests = success_manifests(&cell.out);
+    let parts: usize = manifests
+        .iter()
+        .map(|m| m["parts"].as_array().map_or(0, Vec::len))
+        .sum();
+    assert!(parts > 1, "fixture: a parallel run writes several parts");
+    let odd: Vec<String> = manifests
+        .iter()
+        .flat_map(part_names::not_named_by_its_run)
+        .collect();
+    assert!(odd.is_empty(), "parts not named after their run: {odd:?}");
+}
+
+/// What happens to the fake collection while the proxy holds the range reads.
+#[derive(Clone, Copy)]
+enum UnderHold {
+    Dropped,
+    CreatedAgain,
+}
+
+/// The port of the fake server `url` names.
+fn port_of(url: &str) -> u16 {
+    url.split("127.0.0.1:")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|port| port.parse().ok())
+        .unwrap()
+}
+
+/// A parallel run whose every range worker's read is held by the live cells' wire proxy while the collection changes under it, then released: the run is refused `RIVET_SOURCE_COLLECTION_NOT_FOUND` naming the change.
+fn refused_when_the_collection_changes_under_held_range_reads(under: UnderHold) {
+    let cell = cell();
+    let hold = mongo_hold::WireHold::holding(port_of(&cell.fake.url("shop")), |c| {
+        mongo_hold::an_id_range_worker(c)
+    });
+    let url = cell.fake.url("shop").replace(
+        &format!("127.0.0.1:{}", port_of(&cell.fake.url("shop"))),
+        &format!("127.0.0.1:{}", hold.port()),
+    );
+    std::fs::write(&cell.cfg, config(&url, &cell.out, PARALLEL)).unwrap();
+    hold.arm();
+    let mut child = rivet_run(&cell, &[])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while !hold.holds(PARALLEL) {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the run exited before its {PARALLEL} range reads were held"
+        );
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(60),
+            "the {PARALLEL} range reads were not held"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    cell.fake.shelf.lock().unwrap().uuid = match under {
+        UnderHold::Dropped => None,
+        UnderHold::CreatedAgain => Some([9; 16].to_vec()),
+    };
+    hold.release();
+    let out = child.wait_with_output().unwrap();
+    let told = said(&out);
+    let named = match under {
+        UnderHold::Dropped => "was dropped while the run read it",
+        UnderHold::CreatedAgain => "was dropped and created again while the run read it",
+    };
+    assert!(!out.status.success(), "{told}");
+    assert!(
+        told.contains("RIVET_SOURCE_COLLECTION_NOT_FOUND") && told.contains(named),
+        "{told}"
+    );
+    assert!(
+        declared_parts(&cell.out).is_empty(),
+        "the refused run declares no part"
+    );
+}
+
+/// The collection dropped under the held range reads of a parallel run is refused by code, as the live `a_collection_dropped_before_an_id_range_read_is_refused_by_code_mongo` cell grades it.
+#[test]
+fn a_collection_dropped_under_held_range_reads_is_refused_by_code() {
+    refused_when_the_collection_changes_under_held_range_reads(UnderHold::Dropped);
+}
+
+/// The collection created again under the held range reads of a parallel run is refused by code, as the live `a_collection_created_again_under_an_id_range_read_is_refused_by_code_mongo` cell grades it.
+#[test]
+fn a_collection_created_again_under_held_range_reads_is_refused_by_code() {
+    refused_when_the_collection_changes_under_held_range_reads(UnderHold::CreatedAgain);
 }
