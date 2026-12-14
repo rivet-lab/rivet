@@ -116,7 +116,8 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 
 2026-12-13 (measured): H9 census baseline pinned by the ratchet, measured by `dev/pytools/harness_census.py`: `cell_macros` 1, `engine_lists` 199, `sibling_families` 14, `copied_lines` 3528, `copied_crash_lines` 1654; targets unchanged.
 2026-12-13: re-measured after merging main at 8f553023 (which includes be129917); +1 from be129917 (`engine_lists` 199 to 200, `dev/release_oracle/typed_seed.py` `ENGINES`); 8f553023 adds no count; the other four counts are unchanged.
-2026-12-13 (measured, #1521): the census counts body-renamed copies, test-emitting macros, untracked files and each `macro_rules!` definition per file; re-measured on the merge with main at 470c234c, #1516 census to this census: `cell_macros` 1 to 1, `engine_lists` 200 to 200, `sibling_families` 14 to 14, `copied_lines` 3528 to 5363, `copied_crash_lines` 1654 to 1946; targets unchanged.
+2026-12-13: #1515 derives one engine axis from ALL (`engine_lists` 200 to 199); the other four counts are unchanged.
+2026-12-13 (measured, #1521): the census counts body-renamed copies, test-emitting macros, untracked files and each `macro_rules!` definition per file; re-measured on the merge with main at 045ab2e0 (which includes 7955413b, #1515), #1516 census to this census: `cell_macros` 1 to 1, `engine_lists` 199 to 199, `sibling_families` 14 to 14, `copied_lines` 3528 to 5363, `copied_crash_lines` 1654 to 1946; targets unchanged.
 
 ### H0 as implemented
 

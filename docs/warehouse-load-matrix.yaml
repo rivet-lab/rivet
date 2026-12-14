@@ -27,6 +27,7 @@
 # real Parquet write today) are pinned by offline unit tests so a future arm edit can't
 # silently drop them.
 
+axis: ExportTarget
 engines: [duckdb, bigquery, snowflake, clickhouse]
 
 scenarios:
