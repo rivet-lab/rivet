@@ -682,8 +682,76 @@ pub(crate) fn should_back_off(attempt: u32) -> bool {
     attempt > 0
 }
 
+/// The cap on any one wait between attempts: none in production.
+#[cfg(not(test))]
+const WAIT_CAP: Option<std::time::Duration> = None;
+/// The cap on any one wait between attempts: a millisecond in the unit tests.
+#[cfg(test)]
+const WAIT_CAP: Option<std::time::Duration> = Some(std::time::Duration::from_millis(1));
+
+/// The wait spent for a scheduled `delay` under `cap`.
+fn capped(delay: std::time::Duration, cap: Option<std::time::Duration>) -> std::time::Duration {
+    cap.map_or(delay, |c| delay.min(c))
+}
+
+/// The wait rivet actually spends for a scheduled `delay`; the one place a test shortens it.
+pub(crate) fn spent(delay: std::time::Duration) -> std::time::Duration {
+    capped(delay, WAIT_CAP)
+}
+
+/// Block the thread for the wait before poll or retry `attempt`.
+pub(crate) fn wait_before(attempt: u32) {
+    std::thread::sleep(spent(poll_interval(attempt)));
+}
+
+/// Await the wait before poll or retry `attempt`.
+pub(crate) async fn wait_before_async(attempt: u32) {
+    tokio::time::sleep(spent(poll_interval(attempt))).await;
+}
+
 #[cfg(test)]
 mod tests {
+    /// The production HTTP retry schedule, listed: the waits before attempts 0..=6, the retry count, the floor and ceiling; a unit test waits a millisecond.
+    #[test]
+    fn the_production_http_retry_schedule_is_these_delays() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let waits: Vec<Duration> = (0..=6)
+            .map(|a| super::capped(super::poll_interval(a), None))
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                ms(200),
+                ms(400),
+                ms(800),
+                ms(1_600),
+                ms(3_200),
+                ms(5_000),
+                ms(5_000)
+            ]
+        );
+        assert_eq!(super::MAX_TRANSIENT_RETRIES, 5);
+        assert_eq!((super::POLL_MIN, super::POLL_MAX), (ms(200), ms(5_000)));
+        let retried: Duration = (1..=super::MAX_TRANSIENT_RETRIES)
+            .filter(|a| super::should_back_off(*a))
+            .map(|a| super::capped(super::poll_interval(a), None))
+            .sum();
+        assert_eq!(retried, ms(400 + 800 + 1_600 + 3_200 + 5_000));
+        assert!(!super::should_back_off(0));
+        assert_eq!(super::spent(super::POLL_MAX), ms(1));
+        let waited = std::time::Instant::now();
+        super::wait_before(1);
+        assert!(waited.elapsed() >= ms(1), "{:?}", waited.elapsed());
+        let waited = std::time::Instant::now();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map(|rt| rt.block_on(super::wait_before_async(1)))
+            .unwrap();
+        assert!(waited.elapsed() >= ms(1), "{:?}", waited.elapsed());
+    }
+
     /// Round-10 mutants: the `||` chain of transient needles was un-graded —
     /// each arm gets its own input so `&&` mutants die per-arm.
     /// An `io::Error` decides by its kind whatever its text says: a dropped connection with a
