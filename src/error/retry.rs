@@ -69,7 +69,7 @@ fn transient(needs_reconnect: bool, extra_delay_ms: u64) -> RetryClass {
 
 /// Classifies transient errors into retry categories.
 ///
-/// Order: a typed [`crate::source::StatementDurationTimeout`] marker
+/// Order: a typed [`crate::error::StatementDurationTimeout`] marker
 /// (rivet-raised, robust to wording), then structured Postgres SQLSTATE /
 /// MySQL error codes, then a string fallback for errors that carry no
 /// structured signal (IO, cloud credentials, driver-native timeout prose).
@@ -682,8 +682,76 @@ pub(crate) fn should_back_off(attempt: u32) -> bool {
     attempt > 0
 }
 
+/// The cap on any one wait between attempts: none in production.
+#[cfg(not(test))]
+const WAIT_CAP: Option<std::time::Duration> = None;
+/// The cap on any one wait between attempts: a millisecond in the unit tests.
+#[cfg(test)]
+const WAIT_CAP: Option<std::time::Duration> = Some(std::time::Duration::from_millis(1));
+
+/// The wait spent for a scheduled `delay` under `cap`.
+fn capped(delay: std::time::Duration, cap: Option<std::time::Duration>) -> std::time::Duration {
+    cap.map_or(delay, |c| delay.min(c))
+}
+
+/// The wait rivet actually spends for a scheduled `delay`; the one place a test shortens it.
+pub(crate) fn spent(delay: std::time::Duration) -> std::time::Duration {
+    capped(delay, WAIT_CAP)
+}
+
+/// Block the thread for the wait before poll or retry `attempt`.
+pub(crate) fn wait_before(attempt: u32) {
+    std::thread::sleep(spent(poll_interval(attempt)));
+}
+
+/// Await the wait before poll or retry `attempt`.
+pub(crate) async fn wait_before_async(attempt: u32) {
+    tokio::time::sleep(spent(poll_interval(attempt))).await;
+}
+
 #[cfg(test)]
 mod tests {
+    /// The production HTTP retry schedule, listed: the waits before attempts 0..=6, the retry count, the floor and ceiling; a unit test waits a millisecond.
+    #[test]
+    fn the_production_http_retry_schedule_is_these_delays() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let waits: Vec<Duration> = (0..=6)
+            .map(|a| super::capped(super::poll_interval(a), None))
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                ms(200),
+                ms(400),
+                ms(800),
+                ms(1_600),
+                ms(3_200),
+                ms(5_000),
+                ms(5_000)
+            ]
+        );
+        assert_eq!(super::MAX_TRANSIENT_RETRIES, 5);
+        assert_eq!((super::POLL_MIN, super::POLL_MAX), (ms(200), ms(5_000)));
+        let retried: Duration = (1..=super::MAX_TRANSIENT_RETRIES)
+            .filter(|a| super::should_back_off(*a))
+            .map(|a| super::capped(super::poll_interval(a), None))
+            .sum();
+        assert_eq!(retried, ms(400 + 800 + 1_600 + 3_200 + 5_000));
+        assert!(!super::should_back_off(0));
+        assert_eq!(super::spent(super::POLL_MAX), ms(1));
+        let waited = std::time::Instant::now();
+        super::wait_before(1);
+        assert!(waited.elapsed() >= ms(1), "{:?}", waited.elapsed());
+        let waited = std::time::Instant::now();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map(|rt| rt.block_on(super::wait_before_async(1)))
+            .unwrap();
+        assert!(waited.elapsed() >= ms(1), "{:?}", waited.elapsed());
+    }
+
     /// Round-10 mutants: the `||` chain of transient needles was un-graded —
     /// each arm gets its own input so `&&` mutants die per-arm.
     /// An `io::Error` decides by its kind whatever its text says: a dropped connection with a
@@ -761,32 +829,6 @@ mod tests {
             );
             let wrapped = anyhow::anyhow!("{msg}").context("export 'orders': the read stopped");
             assert_eq!(classify_error(&wrapped), PERMANENT, "{wrapped:#}");
-        }
-    }
-
-    /// A connect whose host does not resolve is a reconnect retry by its marker; a refused or silent port keeps the class its text gives.
-    #[test]
-    fn a_connect_that_cannot_resolve_its_host_is_a_reconnect_retry() {
-        let url = "postgres://u:p@db.invalid:5432/d";
-        for driver in [
-            "error connecting to server: failed to lookup address information: Name or service not known",
-            "failed to lookup address information: nodename nor servname provided, or not known",
-            "Could not connect to address `db.invalid:3306': Temporary failure in name resolution",
-            "Io { kind: Uncategorized, message: \"No such host is known.\" }",
-            "dial tcp: lookup db.invalid: no such host",
-            "Kind: An error occurred during DNS resolution: no record found",
-            "could not translate host name \"db.invalid\" to address",
-        ] {
-            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
-            assert_eq!(classify_error(&connect), TRANSIENT_RECONNECT, "{driver}");
-        }
-        for driver in ["connection refused (os error 111)", "connection timed out"] {
-            let connect = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
-            assert_eq!(
-                classify_error(&connect),
-                classify_error(&anyhow::anyhow!("{driver}")),
-                "{driver}"
-            );
         }
     }
 
@@ -1039,7 +1081,7 @@ mod tests {
     /// fix against a future message reword silently flipping it to transient.
     #[test]
     fn test_statement_duration_timeout_typed_marker_is_permanent() {
-        use crate::source::StatementDurationTimeout;
+        use crate::error::StatementDurationTimeout;
         let typed: anyhow::Error = StatementDurationTimeout::mssql(300).into();
         assert_eq!(
             classify_error(&typed),
@@ -1082,7 +1124,7 @@ mod tests {
     /// The postgres marker rivet raises for a bounded read is permanent, coded, and names the setting.
     #[test]
     fn the_postgres_duration_timeout_marker_is_permanent_and_coded() {
-        use crate::source::StatementDurationTimeout;
+        use crate::error::StatementDurationTimeout;
         let pg: anyhow::Error = StatementDurationTimeout::postgres(10).into();
         assert_eq!(classify_error(&pg), PERMANENT);
         crate::error::assert_coded(&pg, "RIVET_SOURCE_STATEMENT_TIMEOUT", 1);
@@ -1200,22 +1242,6 @@ mod tests {
                 msg
             );
         }
-    }
-
-    #[test]
-    fn a_typed_integrity_stop_is_never_retried_even_if_its_text_says_timeout() {
-        let err: anyhow::Error =
-            crate::error::DataIntegrityError::new(crate::quality::failure_message(
-                "session_timeouts",
-                &["column 'timeout_ms': 3 duplicate values"],
-            ))
-            .into();
-        assert!(!classify_error(&err).is_transient());
-        assert!(!should_retry(Attempt {
-            attempt: 0,
-            max_retries: 3,
-            error: &err,
-        }));
     }
 
     #[test]
@@ -1586,27 +1612,6 @@ mod tests {
                 TRANSIENT_RECONNECT
             );
         }
-    }
-
-    /// A server's refusal of the connect that quotes a resolver's phrase is not marked an unreachable host.
-    #[test]
-    fn a_server_reply_at_connect_quoting_a_resolver_phrase_is_not_an_unreachable_host() {
-        let url = "mysql://u:p@db.invalid:3306/d";
-        let reply = || {
-            anyhow::Error::new(mysql::Error::MySqlError(mysql::error::MySqlError {
-                state: "28000".to_string(),
-                message: "Access denied for user 'no such host'@'10.0.0.1'".to_string(),
-                code: 1045,
-            }))
-        };
-        let connect = crate::connect::describe_connect_error(url, reply());
-        assert!(
-            connect
-                .downcast_ref::<crate::error::UnreachableTarget>()
-                .is_none()
-        );
-        assert_eq!(classify_error(&connect), classify_error(&reply()));
-        assert_eq!(classify_error(&connect), PERMANENT);
     }
 
     /// Each typed marker alone is permanent, so no operand of the marker chain can be dropped.

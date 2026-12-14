@@ -766,7 +766,6 @@ mod tests {
     }
 
     /// The `Finished` event a child prints for a run of `name`.
-    #[expect(clippy::as_conversions)]
     fn finished(name: &str, rows: i64) -> super::super::ipc::ChildEvent {
         super::super::ipc::ChildEvent::Finished {
             export_name: name.into(),
@@ -774,12 +773,12 @@ mod tests {
             status: "success".into(),
             total_rows: rows,
             files_produced: 1,
-            bytes_written: rows as u64 * 10,
+            bytes_written: u64::try_from(rows).unwrap() * 10,
             duration_ms: 5,
             peak_rss_mb: 1,
             error_message: None,
             dest_retries: 0,
-            bytes_read: rows as u64 * 20,
+            bytes_read: u64::try_from(rows).unwrap() * 20,
             mode: "full".into(),
         }
     }

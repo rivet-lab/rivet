@@ -446,17 +446,23 @@ fn value_ceiling_ignores_null_cells() {
 
 /// One column of `ty` holding `values` (strings, or their bytes for a binary type).
 fn sized_batch(ty: DataType, values: &[&str]) -> RecordBatch {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let col: ArrayRef = match ty {
-        DataType::Utf8 => Arc::new(StringArray::from(values.to_vec())),
-        DataType::LargeUtf8 => Arc::new(LargeStringArray::from(values.to_vec())),
-        DataType::Binary => Arc::new(BinaryArray::from_iter_values(
-            values.iter().map(|v| v.as_bytes()),
-        )),
-        DataType::LargeBinary => Arc::new(LargeBinaryArray::from_iter_values(
-            values.iter().map(|v| v.as_bytes()),
-        )),
-        _ => unreachable!(),
+    let col: ArrayRef = {
+        let matched = &ty;
+        if let DataType::Utf8 = matched {
+            Arc::new(StringArray::from(values.to_vec()))
+        } else if let DataType::LargeUtf8 = matched {
+            Arc::new(LargeStringArray::from(values.to_vec()))
+        } else if let DataType::Binary = matched {
+            Arc::new(BinaryArray::from_iter_values(
+                values.iter().map(|v| v.as_bytes()),
+            ))
+        } else if let DataType::LargeBinary = matched {
+            Arc::new(LargeBinaryArray::from_iter_values(
+                values.iter().map(|v| v.as_bytes()),
+            ))
+        } else {
+            unreachable!()
+        }
     };
     let schema = Arc::new(Schema::new(vec![Field::new("body", ty, true)]));
     RecordBatch::try_new(schema, vec![col]).unwrap()
@@ -498,11 +504,15 @@ fn text_form_field(ty: DataType, form: Option<&str>) -> Field {
 }
 
 fn text_form_batch(ty: DataType, form: Option<&str>, value: &str) -> RecordBatch {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let col: ArrayRef = match ty {
-        DataType::Utf8 => Arc::new(StringArray::from(vec![value])),
-        DataType::LargeUtf8 => Arc::new(LargeStringArray::from(vec![value])),
-        _ => unreachable!(),
+    let col: ArrayRef = {
+        let matched = &ty;
+        if let DataType::Utf8 = matched {
+            Arc::new(StringArray::from(vec![value]))
+        } else if let DataType::LargeUtf8 = matched {
+            Arc::new(LargeStringArray::from(vec![value]))
+        } else {
+            unreachable!()
+        }
     };
     let schema = Arc::new(Schema::new(vec![text_form_field(ty, form)]));
     RecordBatch::try_new(schema, vec![col]).unwrap()
@@ -900,10 +910,11 @@ fn make_int_batch(n_rows: usize, n_cols: usize) -> RecordBatch {
         .map(|i| Field::new(format!("c{i}"), DataType::Int64, false))
         .collect();
     let schema = Arc::new(Schema::new(fields));
-    #[expect(clippy::as_conversions)]
     let cols: Vec<Arc<dyn arrow::array::Array>> = (0..n_cols)
         .map(|_| {
-            Arc::new(Int64Array::from_iter_values(0..n_rows as i64)) as Arc<dyn arrow::array::Array>
+            crate::test_arrow::array_ref(Int64Array::from_iter_values(
+                0..i64::try_from(n_rows).unwrap(),
+            ))
         })
         .collect();
     RecordBatch::try_new(schema, cols).unwrap()
@@ -940,14 +951,12 @@ fn fail_policy_returns_error_on_oversized_batch() {
         })
         .collect();
     let schema = std::sync::Arc::new(arrow::datatypes::Schema::new(schema_fields.clone()));
-    #[expect(clippy::as_conversions)]
     let batch = RecordBatch::try_new(
         schema.clone(),
         schema_fields
             .iter()
             .map(|_| {
-                std::sync::Arc::new(arrow::array::Int64Array::from_iter_values(0..100i64))
-                    as std::sync::Arc<dyn arrow::array::Array>
+                crate::test_arrow::array_ref(arrow::array::Int64Array::from_iter_values(0..100i64))
             })
             .collect(),
     )
@@ -1599,8 +1608,7 @@ fn bytes_read_accumulates_across_sinks_sharing_the_plan_counter() {
         vec![Arc::new(StringArray::from(vec!["alice", "bob"]))],
     )
     .unwrap();
-    #[expect(clippy::as_conversions)]
-    let expect_one = batch.get_array_memory_size() as u64;
+    let expect_one = u64::try_from(batch.get_array_memory_size()).unwrap();
     assert!(expect_one > 0, "fixture batch must have a non-zero size");
 
     for _ in 0..2 {

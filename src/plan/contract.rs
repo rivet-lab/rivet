@@ -71,6 +71,11 @@ pub struct KeysetPlan {
 }
 
 impl KeysetPlan {
+    /// Whether this export runs the range-worker runner instead of the single seek loop.
+    pub fn fans_out(&self) -> bool {
+        crate::config::parallel_fans_out(self.parallel)
+    }
+
     /// Every key column in seek order.
     pub fn columns(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.key_column.as_str()).chain(self.key_rest.iter().map(String::as_str))
@@ -325,7 +330,7 @@ impl ExtractionStrategy {
 
     /// True for strategies that spawn parallel worker threads during execution.
     pub fn requires_parallel_execution(&self) -> bool {
-        matches!(self, ExtractionStrategy::Chunked(cp) if cp.parallel > 1)
+        matches!(self, ExtractionStrategy::Chunked(cp) if crate::config::parallel_fans_out(cp.parallel))
     }
 
     /// True for strategies that support crash-resume via a persisted checkpoint.

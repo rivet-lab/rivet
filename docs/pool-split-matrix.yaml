@@ -10,7 +10,7 @@
 # SourceType). The three SQL engines range-split; Mongo is an `na` column on every
 # scenario, by construction:
 #   * Mongo — no inline SQL range literal (`inline_literal` is unreachable), so
-#     `source_type_supports_split` leaves a Mongo giant WHOLE (it fans out via its own
+#     `the engine capability seam (Capability::RangeSplit)` leaves a Mongo giant WHOLE (it fans out via its own
 #     keyset/parallel path). Every cell is `na`.
 #   * incremental (`cursor_column`) and CDC — refused by `splittable_key` (a single
 #     per-export cursor / a stream is not a range to partition), so a split is never
@@ -33,6 +33,7 @@
 # (`dir_manifest_copy_id_set` — manifest-declared parts, orphan-immune; a raw parquet
 # read counts crash orphans and reads false-clean). 0 gaps.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
@@ -41,7 +42,7 @@ scenarios:
     postgres: { test: stand_pool_split_resume_grows_postgres }
     mysql:    { test: stand_pool_split_resume_grows_mysql }
     mssql:    { test: stand_pool_split_resume_grows_mssql }
-    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — source_type_supports_split leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
+    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — the engine capability seam (Capability::RangeSplit) leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
     oracle:   { test: stand_pool_split_resume_grows_oracle }
 
   - id: range_split_junk_gappy_key
@@ -49,7 +50,7 @@ scenarios:
     postgres: { test: stand_pool_split_gappy_key_postgres }
     mysql:    { test: stand_pool_split_gappy_key_mysql }
     mssql:    { test: stand_pool_split_gappy_key_mssql }
-    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — source_type_supports_split leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
+    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — the engine capability seam (Capability::RangeSplit) leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
     oracle:   { test: stand_pool_split_gappy_key_oracle }
 
   - id: keyset_split_crash_resume_completes
@@ -57,7 +58,7 @@ scenarios:
     postgres: { test: stand_pool_split_keyset_recovers_a_crash_postgres }
     mysql:    { test: stand_pool_split_keyset_recovers_a_crash_mysql }
     mssql:    { test: stand_pool_split_keyset_recovers_a_crash_mssql }
-    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — source_type_supports_split leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
+    mongo:    { na: "no inline SQL range literal (inline_literal is unreachable for Mongo) — the engine capability seam (Capability::RangeSplit) leaves a Mongo giant WHOLE; it fans out via its own keyset/parallel path, never a range split" }
     oracle:   { test: stand_pool_split_keyset_recovers_a_crash_oracle }
 
   # ── Engine-AGNOSTIC split merge-back / reconstruct guarantees (post-0.24.3 review) ──

@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rivet::config::SourceType;
+use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::enum_variants_in;
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const BODIES: &str = "tests/scenarios/src/lib.rs";
@@ -48,12 +50,36 @@ fn row_of(phase: UnitPhase) -> String {
     format!("{ROW_PREFIX}{}", phase.hook())
 }
 
+/// The variant idents of `enum {enum_name} {` in `text`, or `None` when it is not declared there.
+fn enum_variants_in(text: &str, enum_name: &str) -> Option<BTreeSet<String>> {
+    let needle = format!("enum {enum_name} {{");
+    let body = &text[text.find(&needle)? + needle.len()..];
+    let mut out = BTreeSet::new();
+    let mut depth = 1usize;
+    for line in body.lines() {
+        let t = line.trim_start();
+        let opens = t.matches('{').count();
+        let closes = t.matches('}').count();
+        if depth == 1 && !t.starts_with("//") && !t.starts_with('#') {
+            let ident: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                out.insert(ident);
+            }
+        }
+        depth = depth + opens - closes.min(depth);
+        if depth == 0 {
+            break;
+        }
+    }
+    Some(out)
+}
+
 /// The ids the enum declares.
 pub fn declared(text: &str) -> BTreeSet<String> {
-    enum_variants_in(text, ENUM)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+    enum_variants_in(text, ENUM).unwrap_or_default()
 }
 
 /// The ids each phase's body declares, keyed by the ledger row that pins them.
@@ -97,7 +123,6 @@ pub fn ledger_rows(ledger: &Value) -> BTreeMap<String, BTreeSet<String>> {
 /// The `(row id, guarantee id)` of every `{ guarantee: <Id> }` cell in a matrix document.
 pub fn cites_in(doc: &Value) -> Vec<(String, String)> {
     fn walk(v: &Value, row: &str, out: &mut Vec<(String, String)>) {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match v {
             Value::Mapping(m) => {
                 let row = m.get("id").and_then(Value::as_str).unwrap_or(row);
@@ -111,7 +136,11 @@ pub fn cites_in(doc: &Value) -> Vec<(String, String)> {
                 }
             }
             Value::Sequence(s) => s.iter().for_each(|v| walk(v, row, out)),
-            _ => {}
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Tagged(_) => {}
         }
     }
     let mut out = Vec::new();
@@ -366,4 +395,147 @@ fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
     let (known, held) = (declared(ENUM_SAMPLE), held_sample());
     assert_eq!(placement_in(&known, &held, "two", "Two"), None);
     assert!(placement_in(&known, &held, "two", "One").is_some());
+}
+
+/// Every `SourceType` variant of `src/config/source.rs`, parsed through the config's own spelling.
+fn source_types() -> Vec<SourceType> {
+    let mut labels: Vec<String> = super::chunking_matrix_guard::source_engine_variants()
+        .into_iter()
+        .collect();
+    labels.sort();
+    labels
+        .iter()
+        .map(|l| {
+            serde_yaml_ng::from_str(l).unwrap_or_else(|e| panic!("`{l}` is no SourceType: {e}"))
+        })
+        .collect()
+}
+
+/// The runners the crash matrix grades: every runner of the dispatch that has crash cells.
+fn crash_runners() -> Vec<BatchRunner> {
+    BatchRunner::ALL
+        .iter()
+        .copied()
+        .filter(|r| r.has_crash_cells())
+        .collect()
+}
+
+/// The ledger key of a runner on an engine: the engine column for its column runner, else `<engine>_<runner label>` under `runners:`.
+fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
+    if runner == leftover::column_runner(kind) {
+        &row[kind.label()]
+    } else {
+        &row["runners"][format!("{}_{}", kind.label(), runner.label())]
+    }
+}
+
+/// The runner x engine pairs where the ledger and the product's answer part: a phase graded where the product refuses the pair, a pair with no cell at all, or every phase `na:` where it accepts it.
+fn cells_where_ledger_and_product_disagree(
+    ledger: &Value,
+    has_runner: impl Fn(SourceType, BatchRunner) -> bool,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    for runner in crash_runners() {
+        for kind in source_types() {
+            let na_by_phase: Vec<(String, Option<bool>)> = UnitPhase::ALL
+                .iter()
+                .map(|phase| {
+                    let id = row_of(*phase);
+                    let row = ledger["scenarios"]
+                        .as_sequence()
+                        .and_then(|rows| rows.iter().find(|r| r["id"].as_str() == Some(&id)));
+                    let at = row.map_or(&Value::Null, |r| ledger_cell(r, kind, runner));
+                    (id, (!at.is_null()).then(|| at["na"].as_str().is_some()))
+                })
+                .collect();
+            let pair = format!("{} x {}", runner.label(), kind.label());
+            if has_runner(kind, runner) {
+                if na_by_phase.iter().all(|(_, na)| *na == Some(true)) {
+                    found.push(format!(
+                        "{pair}: the product accepts it, the ledger marks every phase na"
+                    ));
+                }
+            } else {
+                for (id, na) in &na_by_phase {
+                    if *na != Some(true) {
+                        found.push(format!(
+                            "{id} x {pair}: the product refuses it, the ledger does not mark it na"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The ledger marks `na:` exactly the chunked runner x engine pairs the product's config check refuses.
+#[test]
+fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let apart =
+        cells_where_ledger_and_product_disagree(&ledger, |kind, runner| runner.runs_on(kind));
+    assert!(
+        apart.is_empty(),
+        "the ledger's na cells and the product's answer part: {apart:?}"
+    );
+    let refused = crash_runners()
+        .iter()
+        .map(|r| source_types().iter().filter(|k| !r.runs_on(**k)).count())
+        .sum::<usize>();
+    assert!(
+        refused > 0,
+        "the product refuses at least one runner x engine pair"
+    );
+}
+
+/// A pair the product refuses but the ledger grades, and one it accepts but the ledger marks na in every phase, are both reported.
+#[test]
+fn a_ledger_and_product_that_part_are_reported() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let refuses_postgres_chunked = |kind: SourceType, runner: BatchRunner| {
+        runner.runs_on(kind) && !(kind == SourceType::Postgres && runner != BatchRunner::Single)
+    };
+    let found = cells_where_ledger_and_product_disagree(&ledger, refuses_postgres_chunked);
+    assert!(
+        found.iter().any(|p| p.contains("the product refuses it")),
+        "a graded pair the product refuses is reported: {found:?}"
+    );
+    let accepts_mongo_chunked = |kind: SourceType, runner: BatchRunner| {
+        runner.runs_on(kind) || (kind == SourceType::Mongo && runner != BatchRunner::Single)
+    };
+    let found = cells_where_ledger_and_product_disagree(&ledger, accepts_mongo_chunked);
+    assert!(
+        found.iter().any(|p| p.contains("marks every phase na")),
+        "a refused pair the product would accept is reported: {found:?}"
+    );
+}
+
+/// The Mongo engine column grades the keyset runner its live crash row drives, and `mongo_single` the single runner.
+#[test]
+fn the_mongo_column_is_graded_as_the_keyset_runner_its_crash_row_drives() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let row = &ledger["scenarios"][0];
+    assert!(
+        crash_runners().contains(&BatchRunner::KeysetSequential),
+        "the keyset runner is a crash runner: {:?}",
+        crash_runners()
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::KeysetSequential),
+            &row["mongo"]
+        ),
+        "the mongo column grades the keyset runner"
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::Single),
+            &row["runners"]["mongo_single"]
+        ),
+        "mongo_single grades the single runner"
+    );
 }

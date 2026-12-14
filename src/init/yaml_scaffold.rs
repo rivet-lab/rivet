@@ -826,13 +826,13 @@ fn load_block_lines(
     cdc_source: Option<crate::config::SourceType>,
     d: &mut ScaffoldDecisions,
 ) -> Vec<String> {
-    let refused = |target: &str| {
+    let refused = || {
         cdc_source
-            .and_then(|s| crate::config::load::cdc_refusal_into(target, s))
-            .map(|why| {
+            .and_then(|s| s.refusal(crate::config::capability::Capability::CdcLoad))
+            .map(|r| {
                 vec![
                     String::new(),
-                    format!("{NO_LOAD_BLOCK}{why}."),
+                    format!("{NO_LOAD_BLOCK}{}.", r.why),
                     "# `rivet run` still captures every table to Parquet under its `destination:`."
                         .to_string(),
                 ]
@@ -844,7 +844,7 @@ fn load_block_lines(
             .map(crate::secret::Secret::expose),
         dest.clickhouse_database.as_deref(),
     ) {
-        if let Some(lines) = refused("clickhouse") {
+        if let Some(lines) = refused() {
             d.load_refused = true;
             return lines;
         }
@@ -870,7 +870,7 @@ fn load_block_lines(
         ];
     }
     if let Some(sf) = &dest.snowflake {
-        if let Some(lines) = refused("snowflake") {
+        if let Some(lines) = refused() {
             d.load_refused = true;
             return lines;
         }
@@ -913,7 +913,7 @@ fn load_block_lines(
     ) else {
         return Vec::new();
     };
-    if let Some(lines) = refused("bigquery") {
+    if let Some(lines) = refused() {
         d.load_refused = true;
         return lines;
     }
@@ -1984,7 +1984,7 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                let refused = crate::config::load::cdc_refusal_into(warehouse, st);
+                let refused = st.refusal(crate::config::capability::Capability::CdcLoad);
                 for Scaffold {
                     text: yaml,
                     decisions,
@@ -2164,12 +2164,9 @@ mod tests {
             let on = scaffolds.iter().filter(|s| f(&s.decisions)).count();
             on > 0 && on < scaffolds.len()
         };
-        #[expect(clippy::as_conversions)]
-        for (field, f) in [
-            (
-                "has_baseline",
-                (|d| d.has_baseline) as fn(&ScaffoldDecisions) -> bool,
-            ),
+        type Flag = fn(&ScaffoldDecisions) -> bool;
+        let fields: [(&str, Flag); 10] = [
+            ("has_baseline", |d| d.has_baseline),
             ("has_load", |d| d.has_load),
             ("compacts", |d| d.compacts),
             ("has_delta", |d| d.has_delta),
@@ -2179,7 +2176,8 @@ mod tests {
             ("needs_cursor", |d| !d.needs_cursor.is_empty()),
             ("insert_only", |d| !d.insert_only.is_empty()),
             ("no_chunk_key", |d| !d.no_chunk_key.is_empty()),
-        ] {
+        ];
+        for (field, f) in fields {
             assert!(flips(f), "the matrix never flips `{field}`");
         }
     }

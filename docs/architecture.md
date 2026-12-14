@@ -265,7 +265,11 @@ src/
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
   sync.rs                 Mutex locking that recovers a poisoned guard
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
+  host_env.rs             Env read seam for new reads; under test a process-global overlay replaces set_var
+  test_num.rs             Test-only integer to float conversions
+  test_arrow.rs           Test-only coercion to an Arrow array ref
   test_hook.rs            Test-only fault injection (see reference/testing.md)
+  skip_log.rs             Test-only live-test skip recorder (see reference/testing.md)
 
   cli/                    Clap surface, validation, dispatch (split from a 1000-line main.rs)
     mod.rs                  Re-exports Cli + dispatch

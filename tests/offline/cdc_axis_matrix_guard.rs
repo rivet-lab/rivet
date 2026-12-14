@@ -256,12 +256,13 @@ fn uncovered_axes_do_not_grow() {
         .iter()
         .filter(|r| field(r, "coverage").as_deref() == Some("gap"))
         .count();
-    #[expect(clippy::as_conversions)]
-    let declared = matrix()
-        .get("gap_ratchet")
-        .and_then(|v| v.as_u64())
-        .unwrap_or_else(|| panic!("{MATRIX} must declare `gap_ratchet:`"))
-        as usize;
+    let declared = usize::try_from(
+        matrix()
+            .get("gap_ratchet")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| panic!("{MATRIX} must declare `gap_ratchet:`")),
+    )
+    .unwrap();
     assert_eq!(
         declared, GAP_RATCHET,
         "{MATRIX}'s `gap_ratchet` and this test's constant disagree — they are one number in two \

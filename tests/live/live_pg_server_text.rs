@@ -265,15 +265,15 @@ fn source_text(table: &str) -> Vec<Vec<Option<String>>> {
     let mut pg = pg_connect();
     pg.simple_query("SET datestyle = 'ISO, MDY'; SET TimeZone = 'UTC'; SET extra_float_digits = 3")
         .expect("the oracle session settings");
-    #[expect(clippy::wildcard_enum_match_arm)]
     pg.simple_query(&format!("SELECT * FROM {table} ORDER BY id"))
         .expect("the source's rows")
         .into_iter()
-        .filter_map(|m| match m {
-            postgres::SimpleQueryMessage::Row(r) => {
+        .filter_map(|m| {
+            if let postgres::SimpleQueryMessage::Row(r) = m {
                 Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
+            } else {
+                None
             }
-            _ => None,
         })
         .collect()
 }

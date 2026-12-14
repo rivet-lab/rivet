@@ -116,7 +116,6 @@ fn files_holding_the_password(dir: &Path, root: &Path, out: &mut Vec<String>) {
 fn a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink() {
     require_alive(LiveService::Postgres);
     const ROWS: i64 = 40;
-    #[expect(clippy::as_conversions)]
     for (form, password, quote) in [
         ("unquoted", "Kv9Zq4LiveSecretP40x", ""),
         ("quoted with a space", "Kv9Zq4Live SecretP40x", "'"),
@@ -164,7 +163,7 @@ fn a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink()
             );
         }
         assert_eq!(
-            dir_parquet_id_set(&rig.out_dir()).len() as i64,
+            i64::try_from(dir_parquet_id_set(&rig.out_dir()).len()).unwrap(),
             ROWS,
             "{form}: the second run resumed from the stored cursor and delivered nothing twice"
         );

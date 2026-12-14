@@ -149,7 +149,6 @@ mod tests {
         }
     }
 
-    #[expect(clippy::as_conversions)]
     fn manifest(parts: Vec<ManifestPart>) -> RunManifest {
         RunManifest {
             split_window: None,
@@ -177,7 +176,7 @@ mod tests {
             compression: "zstd".into(),
             schema_fingerprint: "xxh3:0".into(),
             row_count: parts.iter().map(|p| p.rows).sum(),
-            part_count: parts.len() as u32,
+            part_count: u32::try_from(parts.len()).unwrap(),
             parts,
             column_checksums: None,
             checksum_key_column: None,

@@ -3,6 +3,37 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Declares a unit-variant enum written out as usual and gives it `ALL`, its variants in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
+macro_rules! enum_with_all {
+    (@all $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident),+ $(,)? }) => {
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: [$name; [$(stringify!($variant)),+].len()] = [$($name::$variant),+];
+        }
+    };
+    ($($declaration:tt)*) => {
+        $($declaration)*
+        $crate::engine::enum_with_all!(@all $($declaration)*);
+    };
+}
+pub(crate) use enum_with_all;
+
+/// Declares an enum with data-carrying variants written out as usual and gives it `VARIANT_NAMES`, the variant names in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
+macro_rules! enum_with_variant_names {
+    (@names $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident $({ $($field:tt)* })?),+ $(,)? }) => {
+        impl $name {
+            /// Every variant's name, in declaration order.
+            pub const VARIANT_NAMES: [&'static str; [$(stringify!($variant)),+].len()] = [$(stringify!($variant)),+];
+        }
+    };
+    ($($declaration:tt)*) => {
+        $($declaration)*
+        $crate::engine::enum_with_variant_names!(@names $($declaration)*);
+    };
+}
+pub(crate) use enum_with_variant_names;
+
+enum_with_all! {
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceType {
@@ -20,14 +51,11 @@ pub enum SourceType {
     /// canonical `ChangeStream` seam separately.
     Mongo,
 }
-
-const _: () = {
-    let _ = SourceType::ALL;
-};
+}
 
 impl SourceType {
     /// Whether this engine speaks SQL (the relational read seam.
-    pub fn is_sql(self) -> bool {
+    pub const fn is_sql(self) -> bool {
         !matches!(self, SourceType::Mongo)
     }
 
@@ -46,32 +74,6 @@ impl SourceType {
             SourceType::Mongo => "mongo",
         }
     }
-
-    /// Every engine in declaration order; a variant added without a slot here fails to compile.
-    pub const ALL: [SourceType; 5] = {
-        const fn slot(s: SourceType) -> usize {
-            match s {
-                SourceType::Postgres => 0,
-                SourceType::Mysql => 1,
-                SourceType::Mssql => 2,
-                SourceType::Oracle => 3,
-                SourceType::Mongo => 4,
-            }
-        }
-        let all = [
-            SourceType::Postgres,
-            SourceType::Mysql,
-            SourceType::Mssql,
-            SourceType::Oracle,
-            SourceType::Mongo,
-        ];
-        let mut i = 0;
-        while i < all.len() {
-            assert!(slot(all[i]) == i);
-            i += 1;
-        }
-        all
-    };
 
     /// The engine's name inside a persisted source key; fixed forever, whatever a variant or a label is later called.
     pub(crate) fn key_name(self) -> &'static str {

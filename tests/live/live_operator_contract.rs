@@ -823,7 +823,6 @@ fn dropped_source_table(engine: SqlEngine) {
         .also_batch_export("sibling", &sibling, "full");
     rig.run_ok();
     engine.exec(&format!("DROP TABLE {table}"));
-    #[expect(clippy::as_conversions)]
     for cycle in 1..=2 {
         let out = rig.run();
         assert_refused(&out, Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1));
@@ -839,7 +838,7 @@ fn dropped_source_table(engine: SqlEngine) {
         );
         assert_eq!(
             parquet_rows(&rig.out_dir_for("sibling")),
-            ROWS as usize * (cycle + 1),
+            usize::try_from(ROWS).unwrap() * (cycle + 1),
             "cycle {cycle}: every run so far delivered the sibling"
         );
     }
@@ -857,7 +856,6 @@ fn concurrent_full_runs_on(rig: Rig) {
 
 /// Start `rig`, start it again `after_ms` later while the first is alive: both exiting 0 must not leave more than `N` rows, and at least one delivers. Each run is reaped, and so graded, as it ends: a refused run is graded while the other is still alive, so the other one's writes are not taken for its own. Which of the two is refused is not fixed: a first run that is still creating its state database takes the lease no earlier than the second.
 #[allow(non_snake_case)]
-#[expect(clippy::as_conversions)]
 fn two_full_runs(rig: Rig, N: i64, after_ms: u64) {
     let mut first = rig.spawn_args_env(&[], &[]);
     std::thread::sleep(std::time::Duration::from_millis(after_ms));
@@ -883,7 +881,7 @@ fn two_full_runs(rig: Rig, N: i64, after_ms: u64) {
         "neither of two concurrent full runs delivered: {first:?}, {second:?}"
     );
     assert!(
-        !(first.success() && second.success()) || rows as i64 == N,
+        !(first.success() && second.success()) || i64::try_from(rows).unwrap() == N,
         "two concurrent full runs both exited 0 and the prefix holds {rows} rows for {N} keys"
     );
 }
@@ -1387,7 +1385,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
     let slot = unique_name("oc_noslot");
     let _guard = Slot::new(slot.clone());
     let table = unique_name("oc_absent");
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let mut rig = Rig::pg_cdc(&table, &slot);
     if baseline {
         rig = rig.cdc("initial: snapshot");
@@ -1406,7 +1404,7 @@ fn pg_cdc_missing_table_leaves_no_slot(baseline: bool) {
             "Create the table",
             Then::DeliversTheSource,
             |_| {
-                let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+                let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                     .expect("connect postgres-cdc");
                 let left: i64 = pg
                     .query_one(
@@ -1807,8 +1805,8 @@ fn pg_dropped_slot_is_refused_by_code(after_a_changes_run: bool) {
     let slot = unique_name("oc_slotgone_slot");
     let _slot = Slot::new(slot.clone());
     let table = unique_name("oc_slotgone");
-    let mut pg =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     pg.batch_execute(&format!("CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO {table} VALUES (1, 1), (2, 2)"))
         .unwrap();
     let _table = PgCdcTable(table.clone());
@@ -1847,7 +1845,7 @@ fn slot_of(rig: &Rig) -> String {
 /// Move the slot named in the rig's config to the server's current WAL position.
 fn advance_the_slot(rig: &mut Rig) {
     let slot = slot_of(rig);
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute(
             "SELECT pg_replication_slot_advance($1, pg_current_wal_lsn())",
@@ -1861,7 +1859,7 @@ struct PgCdcTable(String);
 
 impl Drop for PgCdcTable {
     fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = c.batch_execute(&format!("DROP TABLE IF EXISTS {}", self.0));
         }
     }
@@ -1977,8 +1975,7 @@ fn mongo_second_run_beside_a_live_resumable_one() {
     let rig = Rig::mongo_batch("t")
         .source_url(&url)
         .mongo("page_size: 500, resume: true");
-    #[expect(clippy::as_conversions)]
-    second_run_beside(rig, MONGO_SLOW as usize);
+    second_run_beside(rig, usize::try_from(MONGO_SLOW).unwrap());
 }
 
 /// RESULTS 12 on MongoDB: `--resume` over a complete paged snapshot names `--force`, and `--resume --force` runs as a plain run does; `resume: true` makes the export a cursor (ADR-0041 owner decision 7).
@@ -2479,13 +2476,14 @@ fn keyed_table_with_stale_estimate(
         int
     };
     let (table, guard) = engine.create(tag, &format!("{id} {key} PRIMARY KEY, {v} {int} NOT NULL"));
-    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     match engine {
         SqlEngine::Mysql => engine.exec(&format!("ALTER TABLE {table} STATS_AUTO_RECALC = 0")),
         SqlEngine::Pg => engine.exec(&format!(
             "ALTER TABLE {table} SET (autovacuum_enabled = false)"
         )),
-        _ => {}
+        SqlEngine::Mssql => {}
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => {}
     }
     insert_ids(engine, &table, 1..=analyzed);
     engine.refresh_row_estimate(&table);
@@ -2494,7 +2492,6 @@ fn keyed_table_with_stale_estimate(
 }
 
 /// What `check` printed for `rig`, then how many range-chunk parts its `run` wrote (0 for one unchunked pass).
-#[expect(clippy::as_conversions)]
 fn check_then_run(rig: Rig) -> (String, usize) {
     let c = rig.run_after(&["check"], &[], Pairing::SameRefusal);
     let check = text(&c.preflight);
@@ -2510,7 +2507,7 @@ fn check_then_run(rig: Rig) -> (String, usize) {
         .collect();
     assert_eq!(
         parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "fixture: the run delivers the table"
     );
     let chunk_parts = parts.iter().filter(|n| n.contains("_chunk")).count();
@@ -3204,9 +3201,9 @@ fn pg_cdc_first_run_refused_after_the_anchor_releases_it() {
     let slot = unique_name("oc_relslot");
     let _guard = Slot::new(slot.clone());
     let table = unique_name("oc_rel");
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
-    let mut pg =
-        postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect postgres-cdc");
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
+    let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect postgres-cdc");
     pg.batch_execute(&format!(
         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts TIMESTAMP); \
          INSERT INTO {table} SELECT g, TIMESTAMP '2024-01-01' + g * INTERVAL '1 second' FROM generate_series(1, 5) g"
@@ -3257,7 +3254,7 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_mysql() {
     use mysql::prelude::Queryable as _;
     let table = unique_name("oc_rel");
     let _table = MysqlCdcTable(table.clone());
-    mysql::Conn::new(MYSQL_CDC_URL)
+    mysql::Conn::new(mysql_cdc_url())
         .expect("connect mysql-cdc")
         .query_drop(format!(
             "CREATE TABLE {table} (id BIGINT PRIMARY KEY, ts DATETIME(6)); \
@@ -3408,7 +3405,7 @@ fn a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql() {
             "Create the table",
             Then::DeliversTheSource,
             |_| {
-                mysql::Conn::new(MYSQL_CDC_URL)
+                mysql::Conn::new(mysql_cdc_url())
                     .expect("connect mysql-cdc")
                     .query_drop(format!(
                         "CREATE TABLE {table} (id BIGINT PRIMARY KEY, v BIGINT)"
@@ -4083,7 +4080,6 @@ fn a_nameless_backlog_is_refused_by_code_mysql() {
 fn an_unrepresentable_value_is_refused_by_code(e: SqlEngine) {
     e.alive();
     let (id, t) = (e.col("id"), e.col("t"));
-    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     let (col_type, plain, hostile, mapped, cast_sentence) = match e {
         SqlEngine::Pg => (
             "TIMESTAMP",
@@ -4099,7 +4095,13 @@ fn an_unrepresentable_value_is_refused_by_code(e: SqlEngine) {
             format!("CAST({t} AS CHAR)"),
             "Declare `decimal(20,0)` to keep the integer".to_string(),
         ),
-        other => panic!("no unrepresentable-value fixture on {other:?}"),
+        other @ SqlEngine::Mssql => {
+            panic!("no unrepresentable-value fixture on {other:?}")
+        }
+        #[cfg(feature = "oracle")]
+        other @ SqlEngine::Oracle => {
+            panic!("no unrepresentable-value fixture on {other:?}")
+        }
     };
     let (table, _guard) = e.create(
         "unrep",
@@ -4387,7 +4389,7 @@ fn a_cell_the_stream_cannot_carry_is_refused_by_code_postgres() {
                 "leave the column out of the capture",
                 Then::DeliversTheSource,
                 move |r| {
-                    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+                    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                         .expect("connect postgres-cdc")
                         .batch_execute(&format!("ALTER TABLE {table} DROP COLUMN n"))
                         .expect("leave the column out at the source");
@@ -4403,7 +4405,7 @@ struct PgDomains(Vec<String>);
 
 impl Drop for PgDomains {
     fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = c.batch_execute(&format!(
                 "DROP DOMAIN IF EXISTS {} CASCADE",
                 self.0.join(", ")
@@ -4425,7 +4427,7 @@ fn move_the_destination_out_and_clear_the_snapshot_rows(rig: &Rig, tag: &str) ->
 }
 
 fn drop_the_slot(slot: &str) {
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
         .expect("connect postgres-cdc")
         .execute("SELECT pg_drop_replication_slot($1)", &[&slot])
         .expect("drop the cell's own slot");
@@ -4813,7 +4815,7 @@ fn cdc_stdout_refuses_a_partial_image_mysql(image: &str, set: &str) {
     let ckpt = s.rig.checkpoint();
     assert!(ckpt.exists(), "the anchor wrote a checkpoint");
     let mut writer = mysql::Conn::new(
-        mysql::Opts::from_url(&MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")).unwrap(),
+        mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
     .expect("connect as root");
     writer
@@ -4960,7 +4962,7 @@ fn cdc_files_refuse_a_partial_image_mysql(
     let ckpt = s.rig.checkpoint();
     assert!(ckpt.exists(), "{what}: the anchor wrote a checkpoint");
     let mut writer = mysql::Conn::new(
-        mysql::Opts::from_url(&MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")).unwrap(),
+        mysql::Opts::from_url(&mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")).unwrap(),
     )
     .expect("connect as root");
     writer
@@ -5231,7 +5233,7 @@ fn the_config_init_writes_runs_full_mongo() {
 fn the_config_init_writes_runs_cdc_postgres() {
     let mut s = CdcScenario::pg_with("oc_initc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
     s.insert(1);
-    let cfg = init_config(POSTGRES_CDC_URL, &s.table, "cdc");
+    let cfg = init_config(postgres_cdc_url(), &s.table, "cdc");
     let _slot = cfg.field("slot").map(Slot::new);
     generated_config_runs(&cfg);
 }
@@ -5241,7 +5243,7 @@ fn the_config_init_writes_runs_cdc_postgres() {
 fn the_config_init_writes_runs_cdc_mysql() {
     let mut s = CdcScenario::mysql_with("oc_initc", "id BIGINT PRIMARY KEY, v BIGINT", |r, _| r);
     s.insert(1);
-    init_config_runs(MYSQL_CDC_URL, &s.table, "cdc");
+    init_config_runs(mysql_cdc_url(), &s.table, "cdc");
 }
 
 #[test]
@@ -5260,7 +5262,7 @@ fn init_cdc_writes_the_capture_instance_the_catalog_holds_mssql() {
     enable_cdc(&table, &ci);
     mssql_cdc_exec(&format!("INSERT INTO dbo.{table} VALUES (1, 1)"));
     wait_for_capture(&ci, 1);
-    let cfg = init_config(MSSQL_CDC_URL, &format!("dbo.{table}"), "cdc");
+    let cfg = init_config(mssql_cdc_url(), &format!("dbo.{table}"), "cdc");
     assert_eq!(
         cfg.field("capture_instance").as_deref(),
         Some(ci.as_str()),
@@ -5661,11 +5663,12 @@ fn resume_without_a_checkpoint_is_refused(engine: SqlEngine) {
 /// `table` under the name `to` in the same schema, so a run of it fails before it writes.
 fn rename_table(engine: SqlEngine, from: &str, to: &str) {
     let target = to.rsplit('.').next().unwrap_or(to);
-    #[cfg_attr(feature = "oracle", expect(clippy::wildcard_enum_match_arm))]
     match engine {
         SqlEngine::Mssql => engine.exec(&format!("EXEC sp_rename '{from}', '{target}'")),
         SqlEngine::Mysql => engine.exec(&format!("RENAME TABLE {from} TO {to}")),
-        _ => engine.exec(&format!("ALTER TABLE {from} RENAME TO {target}")),
+        SqlEngine::Pg => engine.exec(&format!("ALTER TABLE {from} RENAME TO {target}")),
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => engine.exec(&format!("ALTER TABLE {from} RENAME TO {target}")),
     }
 }
 

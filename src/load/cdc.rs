@@ -45,19 +45,22 @@ pub enum SourceEngine {
 impl TryFrom<crate::config::SourceType> for SourceEngine {
     type Error = anyhow::Error;
 
-    /// The change log an engine's stream loads from; Oracle's preview stream is refused, coded.
+    /// The change log an engine's stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
     fn try_from(t: crate::config::SourceType) -> anyhow::Result<Self> {
         use crate::config::SourceType;
+        use crate::config::capability::Capability;
+        if let Some(refusal) = t.refusal(Capability::CdcLoad) {
+            return Err(refusal.raise());
+        }
         match t {
             SourceType::Postgres => Ok(Self::Postgres),
             SourceType::Mysql => Ok(Self::MySql),
             SourceType::Mssql => Ok(Self::SqlServer),
             SourceType::Mongo => Ok(Self::Mongo),
-            SourceType::Oracle => crate::rivet_bail!(
-                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "{}",
-                crate::config::load::ORACLE_CDC_NOT_LOADABLE
-            ),
+            SourceType::Oracle => Err(crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "Oracle answers a CDC load as supported but has no change-log layout",
+            )),
         }
     }
 }
@@ -812,11 +815,22 @@ mod tests {
         ] {
             assert_eq!(super::SourceEngine::try_from(t).unwrap(), want, "{t:?}");
         }
+        for t in S::ALL {
+            assert_eq!(
+                super::SourceEngine::try_from(t).is_ok(),
+                t.refusal(crate::config::capability::Capability::CdcLoad)
+                    .is_none(),
+                "{t:?}: the change-log layout and the CdcLoad answer name the same engines"
+            );
+        }
         let err = super::SourceEngine::try_from(S::Oracle).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
         assert_eq!(
             err.to_string(),
-            crate::config::load::ORACLE_CDC_NOT_LOADABLE
+            S::Oracle
+                .refusal(crate::config::capability::Capability::CdcLoad)
+                .expect("Oracle refuses a CDC load")
+                .why
         );
     }
 

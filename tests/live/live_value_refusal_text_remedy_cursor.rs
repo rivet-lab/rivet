@@ -72,19 +72,16 @@ fn a_temporal_cursor_declared_text_is_refused_on_every_command_postgres() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_text_cursor_declared_text_and_a_temporal_cursor_declared_nothing_advance_once_postgres() {
-    #[expect(clippy::as_conversions)]
-    for (label, ddl, literal) in [
-        (
-            "varchar",
-            "VARCHAR(20)",
-            Box::new(|i| format!("'v{i}'")) as Box<dyn Fn(i64) -> String>,
-        ),
+    type Literal = Box<dyn Fn(i64) -> String>;
+    let cases: [(&str, &str, Literal); 2] = [
+        ("varchar", "VARCHAR(20)", Box::new(|i| format!("'v{i}'"))),
         (
             "timestamp",
             "TIMESTAMP",
             Box::new(|i| format!("TIMESTAMP '2026-01-01 00:00:0{i}'")),
         ),
-    ] {
+    ];
+    for (label, ddl, literal) in cases {
         let (table, _guard) = cursor_table(ddl, literal);
         let lines: &[&str] = match label {
             "varchar" => &["cursor_column: c", "columns:", "  c: \"text\""],

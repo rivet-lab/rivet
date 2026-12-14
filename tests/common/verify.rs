@@ -785,13 +785,15 @@ impl Case {
                     let out = self.local_out(e).ok()?;
                     let [seen, _] = before.as_ref().ok()?;
                     let [now, _] = self.manifests_of(e, &out);
-                    #[expect(clippy::as_conversions)]
                     Some(
-                        now.difference(seen)
-                            .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
-                            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .filter_map(|d| d["row_count"].as_u64())
-                            .sum::<u64>() as usize,
+                        usize::try_from(
+                            now.difference(seen)
+                                .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
+                                .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                                .filter_map(|d| d["row_count"].as_u64())
+                                .sum::<u64>(),
+                        )
+                        .unwrap(),
                     )
                 })
                 .sum()
@@ -1726,8 +1728,9 @@ pub(crate) fn oracle_python() -> &'static str {
 
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+    use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
-    matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS))
+    matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
 }
 
 /// `(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -1787,8 +1790,6 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    #[expect(clippy::as_conversions)]
-    let group = child.id() as i32;
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1797,15 +1798,9 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::kill(-group, libc::SIGABRT)
-            };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::ABORT);
             std::thread::sleep(std::time::Duration::from_secs(2));
-            #[expect(clippy::undocumented_unsafe_blocks)]
-            unsafe {
-                libc::kill(-group, libc::SIGKILL)
-            };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::KILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };

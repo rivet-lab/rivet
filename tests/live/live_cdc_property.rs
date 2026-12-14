@@ -47,7 +47,7 @@ fn setup_and_apply(
     table: &str,
     ops: &[Op],
 ) -> (tempfile::TempDir, std::path::PathBuf, HashMap<u32, i32>) {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -124,12 +124,13 @@ fn replay(rows: Vec<(String, i32, Option<i32>)>) -> HashMap<u32, i32> {
     for (op, id, v) in rows {
         match op.as_str() {
             "insert" | "update" => {
-                #[expect(clippy::as_conversions)]
-                m.insert(id as u32, v.expect("insert/update carries v"));
+                m.insert(
+                    u32::try_from(id).unwrap(),
+                    v.expect("insert/update carries v"),
+                );
             }
             "delete" => {
-                #[expect(clippy::as_conversions)]
-                m.remove(&(id as u32));
+                m.remove(&u32::try_from(id).unwrap());
             }
             other => panic!("unexpected __op {other:?}"),
         }

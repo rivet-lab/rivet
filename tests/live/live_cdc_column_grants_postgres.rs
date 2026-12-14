@@ -7,7 +7,8 @@ use crate::common::*;
 const SECRET: &str = "SECRET-";
 
 fn root() -> postgres::Client {
-    postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("connect as the superuser")
+    postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
+        .expect("connect as the superuser")
 }
 
 /// A replication role that may SELECT only `columns` of `table`; dropped with the guard.
@@ -37,7 +38,7 @@ impl GrantRole {
     }
 
     fn url(&self) -> String {
-        POSTGRES_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
+        postgres_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
 
@@ -60,7 +61,7 @@ fn seeded(label: &str, identity: &str) -> (String, PgTable) {
              INSERT INTO {table} VALUES (1, 'ann', '{SECRET}1'), (2, 'bob', '{SECRET}2'), (3, 'cid', '{SECRET}3')"
         ))
         .unwrap();
-    let guard = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let guard = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     (table, guard)
 }
 
@@ -501,7 +502,7 @@ fn an_unchanged_toast_hidden_column_poisons_nothing_in_cdc_postgres() {
              INSERT INTO {table} VALUES (1, 'ann', '{SECRET}' || repeat(md5(random()::text), 200))"
         ))
         .unwrap();
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let slot = unique_name("cg_pg_slot");
     let _slot = Slot::new(slot.clone());
     let role = GrantRole::new(&table, "id, name");
@@ -573,7 +574,7 @@ fn a_bit_column_is_delivered_when_the_role_reads_it_and_absent_when_it_may_not_i
                  INSERT INTO {table} VALUES (1, 'ann', B'110')"
             ))
             .unwrap();
-        let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+        let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
         let slot = unique_name("cg_pg_bit_slot");
         let _slot = Slot::new(slot.clone());
         let role = GrantRole::new(&table, columns);

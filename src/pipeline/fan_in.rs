@@ -276,10 +276,9 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     fn chunk_kind(_: usize, u: UnitId) -> PartKind {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match u {
             UnitId::Chunk(i) => PartKind::Chunk { chunk_index: i },
-            _ => PartKind::Chunk { chunk_index: -1 },
+            UnitId::Run | UnitId::Page(_) | UnitId::Range(_) => PartKind::Chunk { chunk_index: -1 },
         }
     }
 
@@ -471,10 +470,11 @@ mod tests {
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
         for (i, p) in synthetic_parts(2).into_iter().enumerate() {
-            #[expect(clippy::as_conversions)]
-            fan.part(UnitId::Chunk(i as i64), p);
-            #[expect(clippy::as_conversions)]
-            fan.contribute(UnitId::Chunk(i as i64), UnitChecksums::default());
+            fan.part(UnitId::Chunk(i64::try_from(i).unwrap()), p);
+            fan.contribute(
+                UnitId::Chunk(i64::try_from(i).unwrap()),
+                UnitChecksums::default(),
+            );
         }
         fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
             .unwrap();
@@ -551,8 +551,7 @@ mod tests {
                 Observations::default(),
                 Ok(UnitChecksums::default()),
                 |s| {
-                    #[expect(clippy::as_conversions)]
-                    let recorded = 2 * (n as usize + 1);
+                    let recorded = 2 * (usize::try_from(n).unwrap() + 1);
                     assert_eq!(s.files_committed, recorded, "checkpoint before a part");
                     Ok(())
                 },

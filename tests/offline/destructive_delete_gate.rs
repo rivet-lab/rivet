@@ -89,13 +89,12 @@ fn fn_bodies(src: &str) -> Vec<(String, String)> {
         let mut depth = 0i32;
         let mut body = String::new();
         let mut started = false;
-        #[expect(clippy::as_conversions)]
         while i < lines.len() {
             let l = lines[i];
             body.push_str(l);
             body.push('\n');
-            depth += l.matches('{').count() as i32;
-            depth -= l.matches('}').count() as i32;
+            depth += i32::try_from(l.matches('{').count()).unwrap();
+            depth -= i32::try_from(l.matches('}').count()).unwrap();
             if l.contains('{') {
                 started = true;
             }

@@ -154,8 +154,7 @@ fn python_repr(s: &str) -> String {
             '\n' => "\\n".chars().collect(),
             '\r' => "\\r".chars().collect(),
             '\t' => "\\t".chars().collect(),
-            #[expect(clippy::as_conversions)]
-            c if (c as u32) < 0x20 => format!("\\x{:02x}", c as u32).chars().collect(),
+            c if u32::from(c) < 0x20 => format!("\\x{:02x}", u32::from(c)).chars().collect(),
             c => vec![c],
         })
         .collect();
@@ -552,34 +551,38 @@ impl OracleEngine {
 
     /// Scanner settings run before the ATTACH so the scanner does not narrow what it reads.
     pub fn scanner_settings(self) -> &'static str {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => "SET pg_use_text_protocol = true;",
             Self::MysqlCdc | Self::MysqlMain => {
                 "SET mysql_tinyint1_as_boolean = false; SET mysql_session_time_zone = '+00:00';"
             }
-            _ => "",
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => "",
         }
     }
 
     /// The server's own text of `{c}` (its type output function), where the engine has one.
     pub fn server_text(self) -> Option<&'static str> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => {
                 Some("CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END")
             }
-            _ => None,
+            Self::MysqlMain
+            | Self::MssqlMain
+            | Self::MongoMain
+            | Self::MysqlCdc
+            | Self::MssqlCdc
+            | Self::MongoRs => None,
         }
     }
 
     /// The server's own cast of `{c}` to text, for a column the scanner would read as a number.
     pub fn cast_text(self) -> &'static str {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Postgres | Self::PostgresCdc => "{c}::text",
             Self::MysqlCdc | Self::MysqlMain => "CAST({c} AS CHAR)",
-            _ => panic!("{self:?} has no text cast"),
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => {
+                panic!("{self:?} has no text cast")
+            }
         }
     }
 

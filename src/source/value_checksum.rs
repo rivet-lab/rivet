@@ -1257,7 +1257,6 @@ mod tests {
             lb.append(true);
             let mut ub = [7u8; 16];
             ub[15] = uuid_last;
-            #[expect(clippy::as_conversions)]
             RecordBatch::try_new(
                 schema.clone(),
                 vec![
@@ -1270,7 +1269,7 @@ mod tests {
                             .with_precision_and_scale(50, 10)
                             .unwrap(),
                     ),
-                    Arc::new(lb.finish()) as Arc<dyn Array>,
+                    crate::test_arrow::array_ref(lb.finish()),
                 ],
             )
             .unwrap()

@@ -140,8 +140,7 @@ mod tests {
     use parquet::file::properties::WriterProperties;
 
     fn part(rows: &[Option<&str>], with_pos: bool) -> Vec<u8> {
-        #[expect(clippy::as_conversions)]
-        let ids = arrow::array::Int64Array::from_iter_values(0..rows.len() as i64);
+        let ids = arrow::array::Int64Array::from_iter_values(0..i64::try_from(rows.len()).unwrap());
         let mut fields = vec![Field::new("id", DataType::Int64, false)];
         let mut columns: Vec<Arc<dyn Array>> = vec![Arc::new(ids)];
         if with_pos {

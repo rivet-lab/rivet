@@ -21,38 +21,40 @@ impl Delivery {
     }
 }
 
-/// The closed set of canonical text renderings (ADR-0038 CP5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TextForm {
-    /// Rendered by [`decimal_plain`].
-    DecimalPlain,
-    /// Rendered by [`iso8601_duration`].
-    Iso8601Duration,
-    /// Rendered by [`iso_timestamp_nanos`].
-    IsoTimestampNanos,
-    /// Rendered by [`time_of_day_offset`].
-    TimeOfDayOffset,
-    /// Rendered by [`time_beyond_day`].
-    TimeBeyondDay,
-    /// Rendered by [`uuid36`].
-    Uuid36,
-    /// Engine-produced: the source's RFC 8259 text, passed through.
-    Json,
-    /// Standard WKB in lowercase hex; a value with an SRID other than 0 is refused, not delivered without it.
-    HexWkb,
-    /// Rendered by [`hex_bytes`].
-    HexBytes,
-    /// Rendered by [`bit_string`].
-    BitString,
-    /// Engine-produced: the server's canonical address text (`/n` for a network).
-    InetText,
-    /// Engine-produced: the server's range literal, e.g. `[lo,hi)`.
-    RangeText,
-    /// Engine-produced: the server's XML serialization.
-    XmlText,
-    /// Engine-produced: the server's own exact output for a type with no portable form.
-    ServerText,
+crate::engine::enum_with_all! {
+    /// The closed set of canonical text renderings (ADR-0038 CP5).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TextForm {
+        /// Rendered by [`decimal_plain`].
+        DecimalPlain,
+        /// Rendered by [`iso8601_duration`].
+        Iso8601Duration,
+        /// Rendered by [`iso_timestamp_nanos`].
+        IsoTimestampNanos,
+        /// Rendered by [`time_of_day_offset`].
+        TimeOfDayOffset,
+        /// Rendered by [`time_beyond_day`].
+        TimeBeyondDay,
+        /// Rendered by [`uuid36`].
+        Uuid36,
+        /// Engine-produced: the source's RFC 8259 text, passed through.
+        Json,
+        /// Standard WKB in lowercase hex; a value with an SRID other than 0 is refused, not delivered without it.
+        HexWkb,
+        /// Rendered by [`hex_bytes`].
+        HexBytes,
+        /// Rendered by [`bit_string`].
+        BitString,
+        /// Engine-produced: the server's canonical address text (`/n` for a network).
+        InetText,
+        /// Engine-produced: the server's range literal, e.g. `[lo,hi)`.
+        RangeText,
+        /// Engine-produced: the server's XML serialization.
+        XmlText,
+        /// Engine-produced: the server's own exact output for a type with no portable form.
+        ServerText,
+    }
 }
 
 impl TextForm {
@@ -456,13 +458,12 @@ mod tests {
     fn hex_bytes_matches_a_digit_table_for_every_byte_and_the_mssql_lsn_shape() {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let all: Vec<u8> = (0..=255u8).collect();
-        #[expect(clippy::as_conversions)]
         let expected: String = all
             .iter()
             .flat_map(|b| {
                 [
-                    DIGITS[(b >> 4) as usize] as char,
-                    DIGITS[(b & 15) as usize] as char,
+                    char::from(DIGITS[usize::from(b >> 4)]),
+                    char::from(DIGITS[usize::from(b & 15)]),
                 ]
             })
             .collect();

@@ -19,41 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The same `RIVET-SKIP` marker the live suite uses, defined locally because this
-/// suite is deliberately self-contained (no shared `mod common` — see the module
-/// doc on tests/offline_suite.rs).
-///
-/// These skips fire when the binary is not built, which is exactly the vacuous
-/// pass this marker exists to make visible: `cargo test` prints `ok` either way.
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
+use crate::skip::skip_live;
 use rivet::config::{DestinationConfig, DestinationType};
 use rivet::journal::PlanSnapshot;
 use rivet::manifest::{
@@ -187,11 +153,13 @@ fn build_manifest(run_id: &str, status: ManifestStatus, parts: Vec<ManifestPart>
         .filter(|p| p.status == PartStatus::Committed)
         .map(|p| p.rows)
         .sum();
-    #[expect(clippy::as_conversions)]
-    let part_count = parts
-        .iter()
-        .filter(|p| p.status == PartStatus::Committed)
-        .count() as u32;
+    let part_count = u32::try_from(
+        parts
+            .iter()
+            .filter(|p| p.status == PartStatus::Committed)
+            .count(),
+    )
+    .unwrap();
     RunManifest {
         split_window: None,
         checksum_render: None,
@@ -1762,15 +1730,14 @@ fn dataset_dir() -> tempfile::TempDir {
 }
 
 fn parts_with_payloads(payloads: &[&[u8]]) -> Vec<ManifestPart> {
-    #[expect(clippy::as_conversions)]
     payloads
         .iter()
         .enumerate()
         .map(|(i, b)| ManifestPart {
-            part_id: (i + 1) as u32,
+            part_id: u32::try_from(i + 1).unwrap(),
             path: format!("part-{:06}.parquet", i + 1),
-            rows: 10 * (i as i64 + 1),
-            size_bytes: b.len() as u64,
+            rows: 10 * (i64::try_from(i).unwrap() + 1),
+            size_bytes: u64::try_from(b.len()).unwrap(),
             content_fingerprint: format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(b)),
             content_md5: String::new(),
             status: PartStatus::Committed,
@@ -1859,18 +1826,18 @@ fn verify_at_destination_flags_missing_part_with_part_id() {
     assert!(!v.passed);
     assert_eq!(v.parts_verified, 1);
     assert_eq!(v.parts_failed, 1);
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let missing = v.failures.iter().find_map(|f| match f {
-        ManifestVerificationFailure::PartMissing { part_id, path } => {
+    let missing = v.failures.iter().find_map(|f| {
+        let matched = f;
+        if let ManifestVerificationFailure::PartMissing { part_id, path } = matched {
             Some((*part_id, path.clone()))
+        } else {
+            None
         }
-        _ => None,
     });
     assert_eq!(missing, Some((2, parts[1].path.clone())));
 }
 
 #[test]
-#[expect(clippy::as_conversions)]
 fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
     let dir = dataset_dir();
     let payloads: &[&[u8]] = &[b"original-12B"];
@@ -1882,19 +1849,27 @@ fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
 
     let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
     assert!(!v.passed);
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let mismatch = v.failures.iter().find_map(|f| match f {
-        ManifestVerificationFailure::PartSizeMismatch {
+    let mismatch = v.failures.iter().find_map(|f| {
+        let matched = f;
+        if let ManifestVerificationFailure::PartSizeMismatch {
             part_id,
             expected,
             actual,
             ..
-        } => Some((*part_id, *expected, *actual)),
-        _ => None,
+        } = matched
+        {
+            Some((*part_id, *expected, *actual))
+        } else {
+            None
+        }
     });
     assert_eq!(
         mismatch,
-        Some((1, payloads[0].len() as u64, b"shorter".len() as u64))
+        Some((
+            1,
+            u64::try_from(payloads[0].len()).unwrap(),
+            u64::try_from(b"shorter".len()).unwrap()
+        ))
     );
 }
 
@@ -2296,8 +2271,11 @@ fn rivet_validate_subcommand_exits_nonzero_on_missing_part() {
         part(2, 200, 8192, "xxh3:2222222222222222"),
     ];
     for p in &parts {
-        #[expect(clippy::as_conversions)]
-        std::fs::write(dest_dir.join(&p.path), vec![0u8; p.size_bytes as usize]).unwrap();
+        std::fs::write(
+            dest_dir.join(&p.path),
+            vec![0u8; usize::try_from(p.size_bytes).unwrap()],
+        )
+        .unwrap();
     }
     let m = build_manifest(
         "rivet_validate_fail",

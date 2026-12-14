@@ -893,8 +893,7 @@ mod tests {
     fn dangerous_control_bytes(s: &str) -> Vec<char> {
         s.chars()
             .filter(|&c| {
-                #[expect(clippy::as_conversions)]
-                let cp = c as u32;
+                let cp = u32::from(c);
                 (cp <= 0x1f && c != '\t' && c != '\n') || cp == 0x7f || (0x80..=0x9f).contains(&cp)
             })
             .collect()

@@ -22,11 +22,9 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 from dev.pytools import evidence
 from dev.release_oracle import stand_health
-from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, self_skipped
+from dev.release_oracle.core import SKIP_ALLOWED, Ledger, SkipCause, isolate_state_db, nextest_filter, nextest_outcomes, nextest_panics, read_yaml, self_skipped
 from dev.release_oracle.live_modules import EXCLUSIVE_ENV, exclusive_tests, live_modules_env
 from dev.seeded import run_record
 from dev.seeded.patch_seeds import PATCH_SEEDS
@@ -116,13 +114,13 @@ RUNNER_NAME = re.compile(r"\b(\w+): [A-Z]\w*")
 
 
 def generated_cell(scenario: str, boundary: str, engine: str, root: Path = ROOT) -> str:
-    """The test id `<scenario>::<hook>::<runner>` that `runner_cells!` generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
+    """The test id `<scenario>::<hook>::<runner>` that the `cells! { body: .. }` table generates in tests/live/<scenario>.rs for a hook of the `UnitPhase` table; ValueError when the file, the hook or the runner's cell is missing."""
     path = root / "tests" / "live" / f"{scenario}.rs"
     if not path.is_file():
         raise ValueError(f"selector scenario {scenario!r}: no tests/live/{scenario}.rs")
     text = path.read_text()
-    if not re.search(r"\bfor_each_unit_phase!\(\s*phase_cells\b", text):
-        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `for_each_unit_phase!(phase_cells, ..)` cells")
+    if not re.search(r"\bcells!\s*\{\s*body:", text):
+        raise ValueError(f"selector {scenario}/{boundary}: tests/live/{scenario}.rs unfolds no `cells! {{ body: .. }}` cells")
     table = root / PHASE_TABLE
     hooks = PHASE_HOOK.findall(table.read_text()) if table.is_file() else []
     if boundary not in hooks:
@@ -552,7 +550,7 @@ def recompiled(build_out: str) -> bool:
 
 def gate_ceiling(key: str, matrix: Path = GATE_MATRIX) -> int:
     """The gate matrix's integer bound `key` on the `seeded_recall` row."""
-    rows = (yaml.safe_load(matrix.read_text()) or {}).get("infra") or []
+    rows = (read_yaml(matrix) or {}).get("infra") or []
     row = next((r for r in rows if r.get("id") == "seeded_recall"), None)
     if row is None or not isinstance(row.get(key), int):
         raise SystemExit(f"{matrix}: the seeded_recall row names no integer {key}")
@@ -957,7 +955,7 @@ def pool_self_test() -> None:
 def switch_self_test() -> None:
     """The switch seam: a row and a source site must name each other, a stray RIVET_SEED never reaches a clean build, no gate flag turns the feature on."""
     import tempfile
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert any(r.switch for r in rows), "no row declares a switch"
     assert switch_problems(rows) == [], switch_problems(rows)
     with tempfile.TemporaryDirectory() as d:
@@ -982,8 +980,7 @@ def switch_self_test() -> None:
 def selector_self_test() -> None:
     """The cell selector: one `{scenario, boundary, engines}` entry names the generated cell of each engine it covers, and a stale one is refused."""
     import tempfile
-    macro = ('runner_cells! {\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
-             'for_each_unit_phase!(phase_cells, {\n    Postgres => "live: x" [postgres: Postgres];\n});\n')
+    macro = 'cells! {\n    body: cell, engine: E;\n    Postgres => "live: x" [postgres: Postgres];\n    Mongo => "live: y" [mongo: MongoKeyset, mongo_single: MongoSingle];\n}\n'
     table = ("for_each_unit_phase {\n    SourceRead => first, parks: true;\n    FileWrite => second, parks: false;\n}\n")
     why = "the code path does not exist on this engine"
     sel = {"scenario": "scn", "boundary": "first"}
@@ -1023,7 +1020,7 @@ def selector_self_test() -> None:
                 raise AssertionError(f"{label} was accepted")
         row = Row("s", "postgres", None, ("scn::first::postgres",), switch="sw")
         assert unknown_cells([row], root) == []
-        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("for_each_unit_phase!(phase_cells", "other_cells!(phase_cells"))
+        (root / "tests" / "live" / "scn.rs").write_text(macro.replace("cells! {", "other! {"))
         assert [c for _, c in unknown_cells([row], root)] == ["scn::first::postgres"], "a removed unfolding leaves its cell unknown"
         (root / "tests" / "live" / "scn.rs").write_text(macro)
         (root / PHASE_TABLE).write_text(table.replace("first", "renamed"))
@@ -1038,13 +1035,13 @@ def selector_self_test() -> None:
     gone = dict(skips)
     drop_skips(gone, "m::first::postgres")
     assert gone == {}
-    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    real = parse_manifest(read_yaml(MANIFEST))
     assert any(c == "resilience_batch_crash::after_file_write::postgres" for r in real for c in r.cells), "the standing batch-crash seeds name their generated cells"
 
 
 def patch_form_self_test() -> None:
     """The patch-form freeze: the real manifest matches the ledger, a new patch seed, a stale ledger line and an undated reason are each named."""
-    rows = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    rows = parse_manifest(read_yaml(MANIFEST))
     assert not patch_form_problems(rows, PATCH_SEEDS), "\n".join(patch_form_problems(rows, PATCH_SEEDS))
     assert PATCH_SEEDS, "the ledger lists no patch seed"
     new = Row("brand-new", "postgres", "brand-new/shared.patch", ("c",))
@@ -1236,10 +1233,10 @@ def self_test() -> int:
         green = record(led, [Verdict(pg, CAUGHT, "t2"), Verdict(Row("s", "mysql", "p", ()), status, "x"),
                              Verdict(Row("s", "mongo", na="x"), NA, "x")], ceiling=0)
         assert led.red and not green and [c.status.name for c in led.cells] == ["PASS", "FAIL", "NA"], (status, led.cells)
-    real = parse_manifest(yaml.safe_load(MANIFEST.read_text()))
+    real = parse_manifest(read_yaml(MANIFEST))
     assert not unknown_cells(real), unknown_cells(real)
     why = "the code path does not exist on this engine"
-    grown = {"seeds": [*yaml.safe_load(MANIFEST.read_text())["seeds"],
+    grown = {"seeds": [*read_yaml(MANIFEST)["seeds"],
                        {"name": "zz-new-na-seed", "scope": "source", "engines": {e: {"na": why} for e in SCOPES["source"]}}]}
     added = [r for r in parse_manifest(grown) if r.seed == "zz-new-na-seed"]
     assert len(added) == len(SCOPES["source"]) and all(r.na == why for r in added), "a new seed of N/A rows parses with no other file edited"
@@ -1440,8 +1437,8 @@ def main(argv: list[str] | None = None) -> int:
     if ns.self_test:
         return self_test()
     if ns.build_archive:
-        return build_archive(parse_manifest(yaml.safe_load(MANIFEST.read_text())), Path(ns.build_archive))
-    rows = select(parse_manifest(yaml.safe_load(MANIFEST.read_text())), ns.seeds, ns.engines)
+        return build_archive(parse_manifest(read_yaml(MANIFEST)), Path(ns.build_archive))
+    rows = select(parse_manifest(read_yaml(MANIFEST)), ns.seeds, ns.engines)
     if ns.platform_rows:
         rows = platform_rows(rows)
     led = Ledger()

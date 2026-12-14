@@ -240,7 +240,6 @@ pub fn mssql_governor_query_i64(sql: &str) -> i64 {
 /// Panics rather than proceeding when the log never settles: a bounded wait that
 /// gives up quietly is a `sleep` wearing a loop, and would hand the caller the
 /// same unestablished precondition it was called to establish.
-#[expect(clippy::as_conversions)]
 pub fn wait_for_quiet_mssql_governor_log() {
     const FLUSH_WAITS: &str = "SELECT cntr_value FROM sys.dm_os_performance_counters \
                                WHERE counter_name LIKE 'Log Flush Waits%' \
@@ -278,7 +277,8 @@ pub fn wait_for_quiet_mssql_governor_log() {
         "the governor instance's log never went quiet within {}s (Log Flush Waits still \
          advancing, last={last}) — an idle-source assertion taken now would grade the \
          fixture's own seed, not the run",
-        (MAX_ATTEMPTS as u64 * INTERVAL.as_millis() as u64) / 1000
+        (u64::try_from(MAX_ATTEMPTS).unwrap() * u64::try_from(INTERVAL.as_millis()).unwrap())
+            / 1000
     );
 }
 
@@ -426,10 +426,9 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 if i > start {
                     sql.push_str(", ");
                 }
-                #[expect(clippy::as_conversions)]
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    (i as f64) * 1.5,
+                    super::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }

@@ -65,15 +65,17 @@ pub struct DestinationConfig {
     pub oneshot_budget_mb: Option<u64>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum DestinationType {
-    #[default]
-    Local,
-    S3,
-    Gcs,
-    Azure,
-    Stdout,
+crate::engine::enum_with_all! {
+    #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
+    #[serde(rename_all = "lowercase")]
+    pub enum DestinationType {
+        #[default]
+        Local,
+        S3,
+        Gcs,
+        Azure,
+        Stdout,
+    }
 }
 
 impl DestinationType {

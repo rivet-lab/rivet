@@ -56,106 +56,72 @@ impl TimeUnit {
     }
 }
 
-/// Canonical Rivet type. Every source-driver column maps into exactly one
-/// of these variants before we ever look at `arrow::DataType`.
-///
-/// Variants are kept narrow on purpose: adding a new variant is a deliberate
-/// architectural choice (it usually means "we figured out how to safely
-/// export a new shape of data"). Anything outside this enum becomes
-/// [`RivetType::Unsupported`] until the type system gains first-class
-/// support for it.
-// `UInt64` and `Decimal` are live in MySQL/PG mappers once column overrides
-// (Chunk 6) and exact decimal (Milestone 2) land; `Second`/`Millisecond`/
-// `Nanosecond` TimeUnit variants serve future drivers.
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RivetType {
-    /// Boolean.
-    Bool,
+crate::engine::enum_with_variant_names! {
+    /// Canonical Rivet type: every source column maps into exactly one variant before any `arrow::DataType` is read.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum RivetType {
+        /// Boolean.
+        Bool,
 
-    /// Signed 16-bit integer (PostgreSQL `int2`, MySQL `smallint`).
-    Int16,
-    /// Signed 32-bit integer (PostgreSQL `int4`, MySQL `int`).
-    Int32,
-    /// Signed 64-bit integer (PostgreSQL `int8`, MySQL `bigint signed`).
-    Int64,
-    /// Unsigned 64-bit integer (MySQL `bigint unsigned`).
-    /// Target compatibility check required (BigQuery has no unsigned 64).
-    UInt64,
+        /// Signed 16-bit integer.
+        Int16,
+        /// Signed 32-bit integer.
+        Int32,
+        /// Signed 64-bit integer.
+        Int64,
+        /// Unsigned 64-bit integer (MySQL `bigint unsigned`); BigQuery has no unsigned 64.
+        UInt64,
 
-    /// IEEE-754 32-bit float. Marked `exact-ish` in the roadmap mappings
-    /// because float→float is bit-exact but float→target may not round-trip.
-    Float32,
-    /// IEEE-754 64-bit float.
-    Float64,
+        /// IEEE-754 32-bit float.
+        Float32,
+        /// IEEE-754 64-bit float.
+        Float64,
 
-    /// Fixed-precision decimal. Precision/scale are *required* — the whole
-    /// point of having a separate variant from `Float64` is that we never
-    /// route money/decimal through floats. Mapped to Arrow Decimal128 when
-    /// `precision <= 38`, Decimal256 otherwise (roadmap §12).
-    Decimal {
-        /// Total number of significant digits.
-        precision: u8,
-        /// Digits to the right of the decimal point. Signed because
-        /// PostgreSQL `numeric` allows negative scale.
-        scale: i8,
-    },
+        /// Fixed-precision decimal; scale is signed because PostgreSQL `numeric` allows a negative one.
+        Decimal {
+            /// Total number of significant digits.
+            precision: u8,
+            /// Digits to the right of the decimal point.
+            scale: i8,
+        },
 
-    /// Calendar date (no time, no timezone).
-    Date,
+        /// Calendar date.
+        Date,
 
-    /// Time-of-day with the given resolution.
-    Time { unit: TimeUnit },
+        /// Time-of-day with the given resolution.
+        Time { unit: TimeUnit },
 
-    /// Timestamp with explicit timezone semantics. `timezone: None` means
-    /// "no timezone" (PostgreSQL `timestamp`, MySQL `datetime`);
-    /// `timezone: Some("UTC")` means timezone-normalized to UTC
-    /// (PostgreSQL `timestamptz`, MySQL `timestamp` with session tz=+00:00).
-    Timestamp {
-        unit: TimeUnit,
-        timezone: Option<String>,
-    },
+        /// Timestamp; `timezone: None` is a wall-clock value, `Some("UTC")` a UTC-normalised one.
+        Timestamp {
+            unit: TimeUnit,
+            timezone: Option<String>,
+        },
 
-    /// Variable-length string (PostgreSQL `varchar`, `text`, `bpchar`,
-    /// `name`; MySQL `varchar`, `text`).
-    String,
-    /// Long-form text. Currently treated identically to `String` on the
-    /// Arrow layer (both → `Utf8`), but kept as a separate variant so the
-    /// type-report can distinguish "the source declared this as text" from
-    /// "the source declared this as fixed-length char".
-    Text,
-    /// Variable-length binary (PostgreSQL `bytea`, MySQL `varbinary`/`blob`).
-    Binary,
+        /// Variable-length string.
+        String,
+        /// Long-form text, kept apart from `String` so the type report shows what the source declared.
+        Text,
+        /// Variable-length binary.
+        Binary,
 
-    /// JSON / JSONB. Stored as `Utf8 + metadata logical=json` until proper
-    /// struct inference is implemented (roadmap §14).
-    Json,
-    /// UUID. Stored as `Utf8 + metadata logical=uuid` by default; can be
-    /// switched to FixedSizeBinary(16) by policy later (roadmap §14).
-    Uuid,
+        /// JSON or JSONB, stored as `Utf8` with `logical=json` metadata.
+        Json,
+        /// UUID, stored as `Utf8` with `logical=uuid` metadata.
+        Uuid,
 
-    // ── M6: Complex Types ─────────────────────────────────────────────────
-    /// Database enum type (PostgreSQL `ENUM`, MySQL `ENUM`/`SET`).
-    /// Stored as `Utf8 + metadata logical=enum` (roadmap §15).
-    Enum,
+        /// Database enum type, stored as `Utf8` with `logical=enum` metadata.
+        Enum,
 
-    /// Time interval (PostgreSQL `interval`).
-    /// Stored as Arrow `Utf8` (ISO 8601 duration string, e.g. `"P1Y2M3D"`).
-    /// `Interval(MonthDayNano)` cannot be written to Parquet, so lossless
-    /// text serialisation is used instead (roadmap §15).
-    Interval,
+        /// Time interval, stored as an ISO 8601 duration string.
+        Interval,
 
-    /// One-dimensional array of a scalar Rivet type.
-    /// PostgreSQL `int8[]`, `text[]`, `bool[]`, etc.
-    /// Stored as Arrow `List(inner_type)` (roadmap §15).
-    List { inner: Box<RivetType> },
+        /// One-dimensional array of a scalar Rivet type, stored as Arrow `List`.
+        List { inner: Box<RivetType> },
 
-    /// The driver knows about the type but Rivet does not have a safe
-    /// mapping for it (e.g. PostgreSQL `geometry`, `hstore`).
-    /// Carries enough context for an actionable error message in the
-    /// type-report and policy layer.
-    Unsupported { native_type: String, reason: String },
+        /// A type the driver knows and Rivet has no safe mapping for; carries what the refusal message needs.
+        Unsupported { native_type: String, reason: String },
+    }
 }
 
 impl RivetType {

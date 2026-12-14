@@ -451,7 +451,9 @@ mod child_reaper {
 
     /// Far above any real export fan-out; the registry is fixed so the handler touches no allocator.
     const CAP: usize = 512;
-    static SLOTS: [AtomicI32; CAP] = [const { AtomicI32::new(0) }; CAP];
+    /// The value of a slot that holds no child.
+    const EMPTY: i32 = 0;
+    static SLOTS: [AtomicI32; CAP] = [const { AtomicI32::new(EMPTY) }; CAP];
     static INSTALLED: AtomicBool = AtomicBool::new(false);
 
     /// Record a live child PID so the handler can signal it.
@@ -463,7 +465,7 @@ mod child_reaper {
         let pid = pid as i32;
         for slot in &SLOTS {
             if slot
-                .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange(EMPTY, pid, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 return;
@@ -477,18 +479,33 @@ mod child_reaper {
         #[expect(clippy::as_conversions)]
         let pid = pid as i32;
         for slot in &SLOTS {
-            let _ = slot.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
+            let _ = slot.compare_exchange(pid, EMPTY, Ordering::AcqRel, Ordering::Acquire);
         }
+    }
+
+    /// A slot holds a child while it is not the empty marker.
+    fn holds_child(pid: i32) -> bool {
+        pid != EMPTY
     }
 
     extern "C" fn handle(sig: libc::c_int) {
         for slot in &SLOTS {
             let pid = slot.load(Ordering::Acquire);
-            if pid != 0 {
+            if holds_child(pid) {
+                #[expect(
+                    unsafe_code,
+                    reason = "a signal handler may only call async-signal-safe libc"
+                )]
                 // SAFETY: `kill` is async-signal-safe and takes a plain PID, no pointer.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM)
+                };
             }
         }
+        #[expect(
+            unsafe_code,
+            reason = "a signal handler may only call async-signal-safe libc"
+        )]
         // SAFETY: `signal` and `raise` are async-signal-safe and take no pointer.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
@@ -497,6 +514,7 @@ mod child_reaper {
     }
 
     /// Install the SIGTERM/SIGINT handler exactly once for the parent process.
+    #[expect(unsafe_code, reason = "sigaction has no safe spelling")]
     pub(super) fn install_once() {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
@@ -510,6 +528,34 @@ mod child_reaper {
             act.sa_flags = 0;
             libc::sigaction(libc::SIGTERM, &act, std::ptr::null_mut());
             libc::sigaction(libc::SIGINT, &act, std::ptr::null_mut());
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Only the empty marker is a free slot.
+        #[test]
+        fn only_the_empty_marker_is_a_free_slot() {
+            assert!(!super::holds_child(super::EMPTY));
+            assert!(super::holds_child(1));
+            assert!(super::holds_child(i32::MAX));
+        }
+
+        /// A registered pid holds a slot until it is deregistered.
+        #[test]
+        fn a_registered_pid_holds_a_slot_until_deregistered() {
+            const PID: i32 = 4_194_301;
+            let held = || {
+                super::SLOTS
+                    .iter()
+                    .map(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                    .any(|v| v == PID && super::holds_child(v))
+            };
+            let pid = u32::try_from(PID).unwrap();
+            super::register(pid);
+            assert!(held());
+            super::deregister(pid);
+            assert!(!held());
         }
     }
 }
@@ -868,8 +914,7 @@ mod tests {
         let dangerous = |s: &str| -> Vec<char> {
             s.chars()
                 .filter(|&c| {
-                    #[expect(clippy::as_conversions)]
-                    let cp = c as u32;
+                    let cp = u32::from(c);
                     (cp <= 0x1f && c != '\t' && c != '\n')
                         || cp == 0x7f
                         || (0x80..=0x9f).contains(&cp)
@@ -946,10 +991,8 @@ mod representative_tests {
     fn representative_collapses_random_alphanumeric_suffixes() {
         let failed: Vec<(String, String)> = (0..40)
             .map(|i| {
-                #[expect(clippy::as_conversions)]
-                let a = (b'a' + (i % 20) as u8) as char;
-                #[expect(clippy::as_conversions)]
-                let b = (b'A' + ((i * 3) % 20) as u8) as char;
+                let a = char::from(b'a' + u8::try_from(i % 20).unwrap());
+                let b = char::from(b'A' + u8::try_from((i * 3) % 20).unwrap());
                 let suffix = format!("{a}{i}x{b}{}k", i * 7 + 3);
                 (
                     format!("child{i}"),

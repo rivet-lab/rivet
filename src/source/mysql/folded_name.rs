@@ -433,12 +433,11 @@ mod tests {
         let alphabet = [b'k', b'K', b'i', b'x', 0x81, 0x90, 0xaa, 0x32, 0x60, b'y'];
         let name_letters = [b'k', b'i', b'x', b'K'];
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-        #[expect(clippy::as_conversions)]
         let mut roll = move |n: usize| {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            ((seed >> 33) as usize) % n
+            usize::try_from(seed >> 33).unwrap() % n
         };
         let mut seen = [0usize; 2];
         for _ in 0..40_000 {
@@ -457,13 +456,14 @@ mod tests {
 
     fn spelled_in(spelling: Spelling, cp: u32) -> Vec<u8> {
         let letter = FOLDED_TO_ASCII.iter().find(|&&(c, _)| c == cp).unwrap().1;
-        #[expect(clippy::wildcard_enum_match_arm)]
         let set: &[(&[u8], u8)] = match spelling {
             Spelling::Utf8 => UTF8_SPELLINGS,
             Spelling::Gb18030 => GB18030_SPELLINGS,
             Spelling::Ujis => UJIS_SPELLINGS,
             Spelling::Latin5 => LATIN5_SPELLINGS,
-            other => panic!("{other:?} has no table"),
+            other @ (Spelling::Plain | Spelling::Unknown) => {
+                panic!("{other:?} has no table")
+            }
         };
         set.iter()
             .find(|&&(_, l)| l == letter)

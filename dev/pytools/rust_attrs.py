@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import gc
 import posixpath
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 LEVELS = frozenset({"allow", "warn", "expect", "deny", "forbid"})
 LOWERING = frozenset({"allow", "warn", "expect"})
@@ -22,10 +24,11 @@ NEVER_LOWERED = "renamed_and_removed_lints"
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 RAW_OPEN = re.compile(r"(#*)\"")
 NUMBER = re.compile(r"[0-9][A-Za-z0-9_]*")
+_FAST = re.compile(r"[^\S\n]*(?:(\n)|(//[^\n]*)|([A-Za-z_][A-Za-z0-9_]*)|([0-9][A-Za-z0-9_]*)|([!#$%&()*+,\-.:;<=>?@\[\]^`{|}~]|/(?![/*]))|(.|\Z))", re.S)
+_PREFIXED = frozenset({"r", "br", "cr", "b", "c"})
 
 
-@dataclass(frozen=True)
-class Tok:
+class Tok(NamedTuple):
     """One token: `id`, `str`, `lit` or `p` (punctuation), its text and its 1-based line."""
 
     kind: str
@@ -60,76 +63,113 @@ def _quoted(text: str, i: int, quote: str) -> int:
     return min(i + 1, len(text))
 
 
+def _step(text: str, i: int, line: int, out: list[Tok]) -> tuple[int, int]:
+    """One step of the per-character lexer at `i`: the next index and line, with any token appended to `out`."""
+    n = len(text)
+    c = text[i]
+    if c == "\n":
+        line += 1
+        i += 1
+    elif c.isspace():
+        i += 1
+    elif text.startswith("//", i):
+        while i < n and text[i] != "\n":
+            i += 1
+    elif text.startswith("/*", i):
+        depth = 0
+        while i < n:
+            if text.startswith("/*", i):
+                depth, i = depth + 1, i + 2
+            elif text.startswith("*/", i):
+                depth, i = depth - 1, i + 2
+                if depth == 0:
+                    break
+            else:
+                line += text[i] == "\n"
+                i += 1
+    elif c == '"' or (c in "bc" and text.startswith('"', i + 1)):
+        j = _quoted(text, i + 1 + (c != '"'), '"')
+        out.append(Tok("str", text[i:j], line))
+        line += text.count("\n", i, j)
+        i = j
+    elif c == "'":
+        if text.startswith("\\", i + 1) or text.startswith("'", i + 2):
+            j = _quoted(text, i + 1, "'")
+            out.append(Tok("lit", text[i:j], line))
+            i = j
+        else:
+            m = IDENT.match(text, i + 1)
+            j = m.end() if m else i + 1
+            out.append(Tok("lit", text[i:j], line))
+            i = j
+    elif c.isdigit():
+        m = NUMBER.match(text, i)
+        out.append(Tok("lit", m.group(0) if m else c, line))
+        i = m.end() if m else i + 1
+    elif c.isalpha() or c == "_":
+        m = IDENT.match(text, i)
+        word = m.group(0) if m else c
+        j = m.end() if m else i + 1
+        raw = RAW_OPEN.match(text, j) if word in ("r", "br", "cr") else None
+        if raw:
+            end = text.find('"' + raw.group(1), raw.end())
+            k = n if end < 0 else end + 1 + len(raw.group(1))
+            out.append(Tok("str", text[i:k], line))
+            line += text.count("\n", i, k)
+            i = k
+        elif word == "b" and text.startswith("'", j):
+            k = _quoted(text, j + 1, "'")
+            out.append(Tok("lit", text[i:k], line))
+            i = k
+        elif word == "r" and text.startswith("#", j) and IDENT.match(text, j + 1):
+            m2 = IDENT.match(text, j + 1)
+            out.append(Tok("id", m2.group(0) if m2 else word, line))
+            i = m2.end() if m2 else j + 1
+        else:
+            out.append(Tok("id", word, line))
+            i = j
+    else:
+        out.append(Tok("p", c, line))
+        i += 1
+    return i, line
+
+
 def lex(text: str) -> list[Tok]:
     """Tokens of Rust source with comments, whitespace and the inside of literals dropped; line numbers kept."""
+    paused = gc.isenabled()
+    gc.disable()
+    try:
+        return _lex(text)
+    finally:
+        if paused:
+            gc.enable()
+
+
+def _lex(text: str) -> list[Tok]:
+    """The tokens of `lex`, read by the fast pattern and by `_step` where it does not match."""
     out: list[Tok] = []
     i, line, n = 0, 1, len(text)
+    new = tuple.__new__
     while i < n:
-        c = text[i]
-        if c == "\n":
-            line += 1
-            i += 1
-        elif c.isspace():
-            i += 1
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-        elif text.startswith("/*", i):
-            depth = 0
-            while i < n:
-                if text.startswith("/*", i):
-                    depth, i = depth + 1, i + 2
-                elif text.startswith("*/", i):
-                    depth, i = depth - 1, i + 2
-                    if depth == 0:
-                        break
-                else:
-                    line += text[i] == "\n"
-                    i += 1
-        elif c == '"' or (c in "bc" and text.startswith('"', i + 1)):
-            j = _quoted(text, i + 1 + (c != '"'), '"')
-            out.append(Tok("str", text[i:j], line))
-            line += text.count("\n", i, j)
-            i = j
-        elif c == "'":
-            if text.startswith("\\", i + 1) or text.startswith("'", i + 2):
-                j = _quoted(text, i + 1, "'")
-                out.append(Tok("lit", text[i:j], line))
-                i = j
-            else:
-                m = IDENT.match(text, i + 1)
-                j = m.end() if m else i + 1
-                out.append(Tok("lit", text[i:j], line))
-                i = j
-        elif c.isdigit():
-            m = NUMBER.match(text, i)
-            out.append(Tok("lit", m.group(0) if m else c, line))
-            i = m.end() if m else i + 1
-        elif c.isalpha() or c == "_":
-            m = IDENT.match(text, i)
-            word = m.group(0) if m else c
-            j = m.end() if m else i + 1
-            raw = RAW_OPEN.match(text, j) if word in ("r", "br", "cr") else None
-            if raw:
-                end = text.find('"' + raw.group(1), raw.end())
-                k = n if end < 0 else end + 1 + len(raw.group(1))
-                out.append(Tok("str", text[i:k], line))
-                line += text.count("\n", i, k)
-                i = k
-            elif word == "b" and text.startswith("'", j):
-                k = _quoted(text, j + 1, "'")
-                out.append(Tok("lit", text[i:k], line))
-                i = k
-            elif word == "r" and text.startswith("#", j) and IDENT.match(text, j + 1):
-                m2 = IDENT.match(text, j + 1)
-                out.append(Tok("id", m2.group(0) if m2 else word, line))
-                i = m2.end() if m2 else j + 1
-            else:
-                out.append(Tok("id", word, line))
-                i = j
-        else:
-            out.append(Tok("p", c, line))
-            i += 1
+        for m in _FAST.finditer(text, i):
+            group = m.lastindex
+            if group == 1:
+                line += 1
+            elif group == 3:
+                word = m.group(3)
+                if word in _PREFIXED:
+                    i = m.start(3)
+                    break
+                out.append(new(Tok, ("id", word, line)))
+            elif group == 4:
+                out.append(new(Tok, ("lit", m.group(4), line)))
+            elif group == 5:
+                out.append(new(Tok, ("p", m.group(5), line)))
+            elif group == 6:
+                i = m.start(6)
+                break
+        if i < n:
+            i, line = _step(text, i, line, out)
     return out
 
 
@@ -316,16 +356,98 @@ def literal(tok: Tok) -> str | None:
     return tok.text[1:-1] if tok.kind == "str" and tok.text.startswith('"') and "\\" not in tok.text else None
 
 
-def path_values(body: tuple[Tok, ...]) -> list[str | None]:
-    """The target of every `path = "..."` an attribute body names, looking through cfg_attr; None where the value is not a plain literal."""
+def path_targets(body: tuple[Tok, ...], world: World | None = None) -> list[tuple[str | None, bool | None]]:
+    """(target, gate) of every `path = "..."` an attribute body names, looking through cfg_attr; target None where the value is not a plain literal, gate the value of the cfg_attr predicates around it in `world` (a target under a False one is left out; with no world every gate is True)."""
     head, i = _path(body)
     args = body[i + 1:-1] if i < len(body) and body[i].text == "(" and body[-1].text == ")" else ()
     if head == ("cfg_attr",):
-        return [v for item in _split(args)[1:] for v in path_values(item)]
+        items = _split(args)
+        if not items:
+            return []
+        held = True if world is None else _value(items[0], world)
+        found = [(v, g) for item in items[1:] for v, g in path_targets(item, world)]
+        return [] if held is False else [(v, conj([held, g])) for v, g in found]
     if head == ("path",) and i < len(body) and body[i].text == "=":
         rest = body[i + 1:]
-        return [literal(rest[0]) if len(rest) == 1 else None]
+        return [(literal(rest[0]) if len(rest) == 1 else None, True)]
     return []
+
+
+def path_values(body: tuple[Tok, ...]) -> list[str | None]:
+    """The target of every `path = "..."` an attribute body names, looking through cfg_attr; None where the value is not a plain literal."""
+    return [target for target, _ in path_targets(body)]
+
+
+@dataclass(frozen=True)
+class World:
+    """The build a cfg is read for: whether `test` is set and which cargo features are on (None: any may be)."""
+
+    test: bool
+    features: frozenset[str] | None
+
+
+class CfgError(ValueError):
+    """A cfg predicate that is not a name, `name = "text"`, `not(..)`, `all(..)` or `any(..)`."""
+
+
+def conj(values: list[bool | None]) -> bool | None:
+    """The three-valued conjunction: False when any is False, else None when any is None."""
+    return False if False in values else None if None in values else True
+
+
+def disj(values: list[bool | None]) -> bool | None:
+    """The three-valued disjunction: True when any is True, else None when any is None."""
+    return True if True in values else None if None in values else False
+
+
+def _value(tokens: tuple[Tok, ...], world: World) -> bool | None:
+    """The value of the cfg predicate in `tokens` in `world`: True or False, or None when a predicate this reader does not know (`coverage`, `unix`, `target_os = "x"`) or a feature set it was not given decides it."""
+    head, i = _path(tokens)
+    if len(head) != 1:
+        raise CfgError(f"cfg predicate does not start with a name: {' '.join(t.text for t in tokens)!r}")
+    name = head[0]
+    if i < len(tokens) and tokens[i].text == "(":
+        if tokens[-1].text != ")" or _group_end(tokens, i) != len(tokens):
+            raise CfgError(f"cfg predicate `{name}(..)` is followed by more tokens")
+        args = [_value(item, world) for item in _split(tokens[i + 1:-1])]
+        if name == "not" and len(args) == 1:
+            return None if args[0] is None else not args[0]
+        if name in ("all", "any"):
+            return (conj if name == "all" else disj)(args)
+        raise CfgError(f"cfg function `{name}` with {len(args)} argument(s) is not one a cfg takes")
+    if i == len(tokens):
+        return {"test": world.test, "true": True, "false": False}.get(name)
+    text = literal(tokens[i + 1]) if i + 2 == len(tokens) and tokens[i].text == "=" else None
+    if text is None:
+        raise CfgError(f"cfg predicate `{name}` is not `{name}` or `{name} = \"..\"`")
+    return None if name != "feature" or world.features is None else text in world.features
+
+
+def _group_end(tokens: tuple[Tok, ...], i: int) -> int:
+    """The index after the bracket group that opens at token `i`."""
+    depth = 0
+    for j in range(i, len(tokens)):
+        depth += (tokens[j].text in "([{") - (tokens[j].text in ")]}") if tokens[j].kind == "p" else 0
+        if depth == 0:
+            return j + 1
+    return len(tokens)
+
+
+def gate(body: tuple[Tok, ...], world: World) -> bool | None:
+    """Whether the attribute with this body keeps its item in `world`: False when it drops it (`cfg(..)` false, or a `test` attribute outside a test build), True when it keeps it, None when a predicate this reader does not know decides; a malformed cfg is a CfgError."""
+    head, i = _path(body)
+    args = body[i + 1:-1] if i < len(body) and body[i].text == "(" and body[-1].text == ")" else ()
+    if head == ("cfg",):
+        if not args:
+            raise CfgError("cfg attribute is not `cfg(..)`")
+        return _value(args, world)
+    if head == ("cfg_attr",):
+        items = _split(args)
+        if not items:
+            raise CfgError("cfg_attr attribute is not `cfg_attr(.., ..)`")
+        held, inner = _value(items[0], world), conj([gate(item, world) for item in items[1:]])
+        return True if held is False or inner is True else inner if held is True else None
+    return world.test if head and head[-1] == "test" else True
 
 
 def include_call(tokens: list[Tok], i: int) -> bool:

@@ -1333,9 +1333,9 @@ def stand_target(engine: str) -> dict | None:
         from ..pytools import registry
     except ImportError:  # pragma: no cover
         import registry  # type: ignore
-    if engine not in registry.load()["sources"]:
+    if engine not in registry.sources():
         return None
-    m = re.search(r":(\d+)(?:/|$|\?)", registry.source(engine)["url"].split("@")[-1])
+    m = re.search(r":(\d+)(?:/|$|\?)", registry.stand_source(engine)["url"].split("@")[-1])
     port = int(m.group(1)) if m else None
     if port is None:
         return None
@@ -1373,7 +1373,7 @@ def state_role(port: int):
         from ..pytools import registry
     except ImportError:  # pragma: no cover
         import registry  # type: ignore
-    container = registry.source("postgres")["container"]
+    container = registry.stand_source("postgres")["container"]
 
     def sql(text: str) -> None:
         """Run one statement as the stand superuser inside the stand container."""

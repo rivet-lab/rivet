@@ -14,6 +14,8 @@ use tokio::runtime::Runtime;
 
 use crate::config::{MongoConfig, MongoJsonMode, MongoReadConcern, TlsConfig};
 use crate::error::Result;
+use crate::source::catalog::Catalog;
+use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
@@ -625,20 +627,52 @@ fn flush(
     Ok(())
 }
 
+impl Catalog for MongoSource {
+    /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
+    }
+
+    fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(vec!["_id".to_string()]))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns_for_batch(&self.session, table).map(Some)
+    }
+
+    fn column_nullable(&mut self, _query: &str, _column: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+}
+
 impl Source for MongoSource {
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Mongo)
     }
 
-    fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
-        MongoSource::pin_incarnation(self, collection, incarnation);
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
     }
 
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_columns_for_batch(&self.session, table).map(Some)
+    fn pin_incarnation(&mut self, collection: &str, incarnation: &str) {
+        MongoSource::pin_incarnation(self, collection, incarnation);
     }
 
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>> {
@@ -777,19 +811,6 @@ impl Source for MongoSource {
 
         log::info!("total: {total} documents (collection '{coll_name}')");
         Ok(())
-    }
-
-    /// The JSON-blob model has a fixed two-column schema; the flat `_id` is labelled by the BSON types the named collection holds.
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        self.flat_mappings(crate::sql::strip_select_star_from(query), column_overrides)
-    }
-
-    fn primary_key(&mut self, _table: &str) -> Result<Option<Vec<String>>> {
-        Ok(Some(vec!["_id".to_string()]))
     }
 
     /// The only scalar rivet asks a `mode: full` source is the reconcile row count.
@@ -1056,8 +1077,7 @@ mod tests {
 
     #[test]
     fn batch_byte_cap_is_clamped_below_the_i32_offset_ceiling() {
-        #[expect(clippy::as_conversions)]
-        let ceiling = i32::MAX as usize;
+        let ceiling = usize::try_from(i32::MAX).unwrap();
         for mb in [2048usize, 4096, 65_536, usize::MAX / (1024 * 1024)] {
             let cap = super::mongo_batch_byte_cap(Some(mb));
             assert!(
@@ -1195,11 +1215,10 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::as_conversions)]
     fn roast_default_batch_byte_cap_is_bounded_not_unlimited() {
         let cap = mongo_batch_byte_cap(None);
         assert!(
-            cap > 0 && cap < (i32::MAX as usize),
+            cap > 0 && cap < usize::try_from(i32::MAX).unwrap(),
             "cap must be finite + sub-2GiB"
         );
         assert_eq!(mongo_batch_byte_cap(Some(64)), 64 * 1024 * 1024);

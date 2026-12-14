@@ -16,7 +16,6 @@ use crate::common::*;
 /// to the decider by the test.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn single_commit_error_still_counts_the_durable_parts_postgres() {
     require_alive(LiveService::Postgres);
     let table = unique_name("single_abort");
@@ -67,7 +66,7 @@ fn single_commit_error_still_counts_the_durable_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed single run must count the parts it left durable — the retry \
          duplicate guard reads this and nothing else"
     );
