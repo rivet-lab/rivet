@@ -862,9 +862,8 @@ fn apply_warns_when_the_same_export_degrades_run_over_run() {
         "a mode switch is refused as ModeChanged — both applies must record the same \
          export mode; got {rows:?}"
     );
-    #[expect(clippy::as_conversions)]
-    let ratio = (base.total_rows as f64 / base.duration_ms as f64)
-        / (degraded.total_rows as f64 / degraded.duration_ms as f64);
+    let ratio = (f64_of(base.total_rows) / f64_of(base.duration_ms))
+        / (f64_of(degraded.total_rows) / f64_of(degraded.duration_ms));
     assert!(
         ratio >= 1.5,
         "REGRESSION_RATIO: the fixture must degrade throughput ≥ 1.5× or there is \

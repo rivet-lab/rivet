@@ -87,10 +87,9 @@ pub fn seed_mysql_numeric_table(row_count: i64) -> MysqlTable {
             if i > 0 {
                 sql.push_str(", ");
             }
-            #[expect(clippy::as_conversions)]
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, DATE_SUB(NOW(), INTERVAL {} SECOND))",
-                (i as f64) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
@@ -105,7 +104,7 @@ pub struct MysqlCdcTable(pub String);
 impl Drop for MysqlCdcTable {
     fn drop(&mut self) {
         use mysql::prelude::Queryable as _;
-        if let Ok(pool) = mysql::Pool::new(super::env::MYSQL_CDC_URL)
+        if let Ok(pool) = mysql::Pool::new(super::env::mysql_cdc_url())
             && let Ok(mut c) = pool.get_conn()
         {
             let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.0));
@@ -113,37 +112,9 @@ impl Drop for MysqlCdcTable {
     }
 }
 
-/// RAII cross-process lock serializing tests that either FLIP server-wide
-/// MySQL tmp-table globals (`internal_tmp_mem_storage_engine`,
-/// `tmp_table_size`) or measure WALL-CLOCK ratios against the shared MySQL
-/// server. Cargo runs integration binaries in parallel, so a flipped global
-/// can slow an unrelated test's queries into flakiness, and a heavy sibling
-/// can skew an A/B timing bound (bughunt 2026-08-13). Same advisory
-/// `flock(2)` shape as `toxiproxy_guard` — the kernel releases it on drop,
-/// panic included.
-pub struct MysqlGlobalsGuard {
-    _file: std::fs::File,
-}
-
-pub fn mysql_globals_guard() -> MysqlGlobalsGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join("rivet_qa_mysql_globals.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open mysql globals lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    MysqlGlobalsGuard { _file: file }
+/// The cross-process lock for tests that flip MySQL server globals or time against the shared server.
+pub fn mysql_globals_guard() -> super::held_lock::HeldLock {
+    super::held_lock::HeldLock::take("rivet_qa_mysql_globals.lock")
 }
 
 /// RAII guard for a MySQL GLOBAL variable — restores the PREVIOUS value on scope

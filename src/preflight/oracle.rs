@@ -8,6 +8,7 @@ use super::schema_error::PreflightSchemaError;
 use crate::config::{ExportConfig, ExportMode, TlsConfig};
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 use crate::sql::strip_select_star_from;
 
@@ -229,7 +230,7 @@ fn override_case_fail_oracle(
     if keys.is_empty() {
         return Ok(());
     }
-    let mappings = conn.type_mappings(base_query, &Default::default())?;
+    let mappings = Catalog::type_mappings(conn, base_query, &Default::default())?;
     let names: Vec<&str> = mappings.iter().map(|m| m.column_name.as_str()).collect();
     crate::types::refuse_override_case_miss(&keys, &names)
 }

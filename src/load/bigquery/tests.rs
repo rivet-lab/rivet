@@ -616,7 +616,6 @@ fn an_existing_tables_shape_conflicts_when_partitioning_or_clustering_differ() {
 
 /// A table a 0.23 load created unclustered meets a 0.26 config whose `cluster_by` defaults to `auto` (= the key).
 #[test]
-#[expect(clippy::as_conversions)]
 fn an_unwritten_cluster_by_follows_the_table_it_overwrites() {
     let unclustered = TableShape::default();
     let on_v = TableShape {
@@ -631,7 +630,7 @@ fn an_unwritten_cluster_by_follows_the_table_it_overwrites() {
     let written = Clustering::Written(vec!["id".into()]);
     assert_eq!(
         table_clustering(&auto, Some(&unclustered)),
-        &[] as &[String]
+        &Vec::<String>::new()
     );
     assert_eq!(table_clustering(&auto, Some(&on_v)), ["v"]);
     assert_eq!(
@@ -902,7 +901,7 @@ fn export_fixture(loader: &BigQueryLoader, bucket: &str, name: &str, select: &st
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_load_round_trips() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
     let table = format!("rivet_bq_live_test_{}_0", std::process::id());
@@ -940,7 +939,7 @@ fn bigquery_live_load_round_trips() {
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
 fn bigquery_rest_transport_live_round_trips_a_query_job() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
     let region = std::env::var("BIGQUERY_TEST_LOCATION")
@@ -1026,7 +1025,7 @@ fn bigquery_rest_transport_live_round_trips_a_query_job() {
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_cdc_view_dedups_at_least_once() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
     let specs: Vec<TargetColumnSpec> = [("id", "INT64"), ("val", "STRING")]
@@ -1113,7 +1112,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT"]
 fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
     let Ok(project) = std::env::var("BIGQUERY_TEST_PROJECT") else {
-        return crate::test_hook::skip_live("BIGQUERY_TEST_PROJECT unset");
+        return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
     let loader = BigQueryLoader::new(&project, &dataset);
@@ -1202,7 +1201,10 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
 #[test]
 fn an_unpartitioned_target_packs_into_one_job_without_reading_footers() {
     let dest: crate::config::DestinationConfig =
-        serde_yaml_ng::from_str("type: gcs\nbucket: nonexistent-bughunt\nprefix: x").unwrap();
+        serde_yaml_ng::from_str(
+            "type: gcs\nbucket: nonexistent-bughunt\nprefix: x\nendpoint: http://127.0.0.1:1\nallow_anonymous: true",
+        )
+        .unwrap();
     let partition = partition_at(time_key(Some("ts"), Granularity::Day), None, false);
     let loader = BigQueryLoader::new("p", "d")
         .partition(partition.clone())
@@ -1722,10 +1724,7 @@ fn row_count_as(
         ("RIVET_BQ_ACCESS_TOKEN", static_token),
     ];
     for (k, v) in set {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::set_var(k, v)
-        };
+        crate::host_env::set(k, v);
     }
     let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
@@ -1737,10 +1736,7 @@ fn row_count_as(
     let loader = crate::load::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            std::env::remove_var(k)
-        };
+        crate::host_env::remove(k);
     }
     counted
 }

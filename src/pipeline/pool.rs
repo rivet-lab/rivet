@@ -668,7 +668,6 @@ mod prediction_tests {
             ("big", "r3", 600_000, "interrupted"),
             ("big", "r4", 300_000, "failed"),
         ]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&s, "big") {
             PredictedFrom::FailedAttemptFloor(secs) => {
                 assert!(
@@ -677,7 +676,11 @@ mod prediction_tests {
                      shortest, first or most recent attempt), got {secs}"
                 );
             }
-            _ => panic!("failed-only history must be a FailedAttemptFloor, not a placeholder"),
+            PredictedFrom::Measured(_)
+            | PredictedFrom::SeededSplit(_)
+            | PredictedFrom::Placeholder(_) => {
+                panic!("failed-only history must be a FailedAttemptFloor, not a placeholder")
+            }
         }
     }
 
@@ -692,16 +695,20 @@ mod prediction_tests {
             .map(|(e, r, d, s)| (*e, r.as_str(), *d, *s))
             .collect();
         let s = store_with(&owned);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&s, "t") {
             PredictedFrom::Measured(secs) => assert!((secs - 120.0).abs() < 1.0, "got {secs}"),
-            _ => panic!("a successful run must classify as Measured even past 25 failures"),
+            PredictedFrom::FailedAttemptFloor(_)
+            | PredictedFrom::SeededSplit(_)
+            | PredictedFrom::Placeholder(_) => {
+                panic!("a successful run must classify as Measured even past 25 failures")
+            }
         }
         let empty = store_with(&[]);
-        #[expect(clippy::wildcard_enum_match_arm)]
         match predict_secs(&empty, "unknown") {
             PredictedFrom::Placeholder(secs) => assert_eq!(secs, POOL_PLACEHOLDER_SECS),
-            _ => panic!("no history must classify as Placeholder"),
+            PredictedFrom::Measured(_)
+            | PredictedFrom::FailedAttemptFloor(_)
+            | PredictedFrom::SeededSplit(_) => panic!("no history must classify as Placeholder"),
         }
         let quick = store_with(&[("q", "r1", 1_000, "failed")]);
         assert!(predict_secs(&quick, "q").secs() >= POOL_PLACEHOLDER_SECS);

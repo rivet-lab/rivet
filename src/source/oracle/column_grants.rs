@@ -6,7 +6,6 @@ use std::sync::Arc;
 use super::{Ora as _, OracleSource};
 use crate::config::TlsConfig;
 use crate::error::Result;
-use crate::source::Source;
 use crate::source::cdc::ReadableColumns;
 use crate::sql::quote_ident;
 
@@ -137,7 +136,10 @@ pub(crate) fn resolve_grants(
         let (owner, table, readable) = readable_relation(&mut src, cfg)?;
         let (key, from) = match declared.get(cfg) {
             Some(k) => (k.clone(), "the `load.pk` of this export"),
-            None => (src.primary_key(cfg)?.unwrap_or_default(), "the primary key"),
+            None => (
+                crate::source::catalog::primary_key_or_empty(&mut src, cfg)?,
+                "the primary key",
+            ),
         };
         refuse_unreadable_key(&owner, &table, &readable.columns, &key, from)?;
         out.insert(cfg.clone(), readable);

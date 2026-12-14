@@ -580,7 +580,6 @@ fn full_mode_resume_flag_is_rejected() {
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn chunked_resume_force_overrides_success_gate() {
     // ADR-0013 / ADR-0012 M8: `--resume` against a completed run (`_SUCCESS`
     // present) refuses; `--resume --force` overrides the gate and proceeds. The
@@ -659,7 +658,12 @@ fn chunked_resume_force_overrides_success_gate() {
             manifest["row_count"].as_i64(),
             manifest["part_count"].as_u64(),
         ),
-        (true, Some("success"), Some(20), Some(before as u64)),
+        (
+            true,
+            Some("success"),
+            Some(20),
+            Some(u64::try_from(before).unwrap())
+        ),
         "manifest.json describes only the new run, as the refusal says"
     );
 }

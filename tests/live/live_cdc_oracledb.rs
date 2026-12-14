@@ -1507,8 +1507,7 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
     let mut unmet = Vec::new();
     let out = d.path().join("out");
     for n in 0..RUNS {
-        #[expect(clippy::as_conversions)]
-        let base = FILL_BASE + n as i64 * FILL;
+        let base = FILL_BASE + i64::try_from(n).unwrap() * FILL;
         ora_exec(&format!(
             "INSERT INTO {} SELECT {base} + LEVEL, LEVEL FROM dual CONNECT BY LEVEL <= {FILL}",
             t.name()
@@ -1560,9 +1559,8 @@ fn oracle_cdc_a_redo_log_switch_during_mining_is_re_mined_not_failed() {
         "{} of {RUNS} runs failed with {groups} log switches each: {failures:#?}",
         failures.len()
     );
-    #[expect(clippy::as_conversions)]
     let want: Vec<(i64, String)> = (1..=written)
-        .chain(FILL_BASE + 1..=FILL_BASE + RUNS as i64 * FILL)
+        .chain(FILL_BASE + 1..=FILL_BASE + i64::try_from(RUNS).unwrap() * FILL)
         .map(|i| (i, "insert".to_string()))
         .collect();
     assert_eq!(

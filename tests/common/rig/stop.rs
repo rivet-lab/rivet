@@ -8,6 +8,8 @@
 
 use super::sabotage::Survived;
 use super::*;
+use crate::common::signal::signal_pid;
+use rustix::process::Signal;
 
 /// The signal that stops the run.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,39 +23,31 @@ pub enum Stop {
 }
 
 impl Stop {
-    /// The signal number.
-    fn signal(self) -> i32 {
+    /// The signal.
+    fn signal(self) -> Signal {
         match self {
-            Stop::Kill => libc::SIGKILL,
-            Stop::Term => libc::SIGTERM,
-            Stop::Int => libc::SIGINT,
+            Stop::Kill => Signal::KILL,
+            Stop::Term => Signal::TERM,
+            Stop::Int => Signal::INT,
         }
     }
 }
 
 /// A process held still by SIGSTOP; dropping this sends SIGCONT, on a panic too.
-pub struct Held(i32);
+pub struct Held(u32);
 
 impl Held {
     /// Stop the child `pid` this test started.
     pub fn stop(pid: u32) -> Self {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as i32, libc::SIGSTOP)
-        };
-        assert_eq!(rc, 0, "SIGSTOP was not delivered to {pid}");
-        #[expect(clippy::as_conversions)]
-        Self(pid as i32)
+        signal_pid(pid, Signal::STOP)
+            .unwrap_or_else(|e| panic!("SIGSTOP was not delivered to {pid}: {e}"));
+        Self(pid)
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        unsafe {
-            libc::kill(self.0, libc::SIGCONT)
-        };
+        let _ = signal_pid(self.0, Signal::CONT);
     }
 }
 
@@ -95,8 +89,8 @@ pub struct StoppedRun {
 /// Why `left` is not what a stopped run may leave, else `None`.
 pub(crate) fn not_a_stop(left: &Left, how: Stop) -> Option<String> {
     let class = match (left.exit, left.signal) {
-        (None, Some(s)) if s == how.signal() => None,
-        (Some(c), None) if (1..=5).contains(&c) || c == 128 + how.signal() => None,
+        (None, Some(s)) if s == how.signal().as_raw() => None,
+        (Some(c), None) if (1..=5).contains(&c) || c == 128 + how.signal().as_raw() => None,
         (Some(0), _) => Some("exited 0: a stopped run reported success".to_string()),
         (exit, signal) => Some(format!(
             "ended outside the exit-class table (exit {exit:?}, signal {signal:?})"
@@ -114,14 +108,17 @@ pub fn graceful_is_worse(graceful: &StoppedRun, killed: &StoppedRun) -> Option<S
     let more = |what: &str, g: i64, k: i64| {
         (g > k).then(|| format!("left {g} {what}, the SIGKILL left {k}"))
     };
-    #[expect(clippy::as_conversions)]
-    more("staged `.tmp` file(s)", g.staged as i64, k.staged as i64)
-        .or_else(|| more("`running` run_status row(s)", g.running, k.running))
-        .or_else(|| more("run lease row(s)", g.leases, k.leases))
-        .or_else(|| {
-            (killed.next == Survived::Delivered && graceful.next != Survived::Delivered)
-                .then(|| "the next run was refused, after the SIGKILL it delivered".to_string())
-        })
+    more(
+        "staged `.tmp` file(s)",
+        i64::try_from(g.staged).unwrap(),
+        i64::try_from(k.staged).unwrap(),
+    )
+    .or_else(|| more("`running` run_status row(s)", g.running, k.running))
+    .or_else(|| more("run lease row(s)", g.leases, k.leases))
+    .or_else(|| {
+        (killed.next == Survived::Delivered && graceful.next != Survived::Delivered)
+            .then(|| "the next run was refused, after the SIGKILL it delivered".to_string())
+    })
 }
 
 /// The count of `running` run_status rows of the export that the process `pid` opened (a run id ends in `_<pid>`).
@@ -136,12 +133,11 @@ pub(crate) fn its_running_rows(pid: u32) -> String {
 
 /// Why a run seen with `parts` committed and `staged` staged files is not parked at `at` yet, else `None`.
 pub(crate) fn not_parked(at: Parked, parts: usize, staged: usize) -> Option<&'static str> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match at {
         Parked::FirstPartStaged if parts > 0 => Some("a part is committed already"),
         Parked::APartCommitted if parts == 0 => Some("no part is committed"),
         _ if staged == 0 => Some("no part is staged"),
-        _ => None,
+        Parked::FirstPartStaged | Parked::APartCommitted => None,
     }
 }
 
@@ -179,12 +175,8 @@ impl Rig {
             "stop: the run ended before the signal"
         );
         let pid = run.id();
-        #[expect(clippy::undocumented_unsafe_blocks)]
-        let rc = unsafe {
-            #[expect(clippy::as_conversions)]
-            libc::kill(pid as i32, how.signal())
-        };
-        assert_eq!(rc, 0, "stop: the signal was not delivered");
+        signal_pid(pid, how.signal())
+            .unwrap_or_else(|e| panic!("stop: the signal was not delivered: {e}"));
         assert!(
             seen.elapsed().as_millis() < u128::from(WINDOW_MS / 2),
             "stop: the signal went {:?} after the run was seen parked, past half its window",
@@ -240,19 +232,22 @@ mod tests {
     #[test]
     fn a_stop_is_the_signal_itself_or_an_exit_of_the_class_table_and_never_a_success() {
         assert_eq!(
-            not_a_stop(&left(None, Some(libc::SIGKILL)), Stop::Kill),
+            not_a_stop(&left(None, Some(Signal::KILL.as_raw())), Stop::Kill),
             None
         );
         assert_eq!(not_a_stop(&left(Some(1), None), Stop::Term), None);
         assert_eq!(
-            not_a_stop(&left(Some(128 + libc::SIGINT), None), Stop::Int),
+            not_a_stop(&left(Some(128 + Signal::INT.as_raw()), None), Stop::Int),
             None
         );
         assert_eq!(
             not_a_stop(&left(Some(0), None), Stop::Term).as_deref(),
             Some("exited 0: a stopped run reported success")
         );
-        for other in [left(Some(101), None), left(None, Some(libc::SIGSEGV))] {
+        for other in [
+            left(Some(101), None),
+            left(None, Some(Signal::SEGV.as_raw())),
+        ] {
             let why = not_a_stop(&other, Stop::Term).expect("outside the table");
             assert!(
                 why.starts_with("ended outside the exit-class table"),
@@ -261,7 +256,7 @@ mod tests {
         }
         let marked = Left {
             success: true,
-            ..left(None, Some(libc::SIGTERM))
+            ..left(None, Some(Signal::TERM.as_raw()))
         };
         assert_eq!(
             not_a_stop(&marked, Stop::Term).as_deref(),
@@ -271,8 +266,8 @@ mod tests {
 
     #[test]
     fn a_graceful_stop_is_worse_when_it_leaves_more_or_the_next_run_no_longer_delivers() {
-        let killed = stopped(left(None, Some(libc::SIGKILL)), Survived::Delivered);
-        let same = stopped(left(None, Some(libc::SIGTERM)), Survived::Delivered);
+        let killed = stopped(left(None, Some(Signal::KILL.as_raw())), Survived::Delivered);
+        let same = stopped(left(None, Some(Signal::TERM.as_raw())), Survived::Delivered);
         assert_eq!(graceful_is_worse(&same, &killed), None);
         let cleaner = Left {
             staged: 0,
@@ -283,7 +278,7 @@ mod tests {
             graceful_is_worse(&stopped(cleaner, Survived::Delivered), &killed),
             None
         );
-        let term = || left(None, Some(libc::SIGTERM));
+        let term = || left(None, Some(Signal::TERM.as_raw()));
         let more = [
             (
                 Left {
@@ -314,7 +309,7 @@ mod tests {
             );
         }
         let refused = stopped(
-            left(None, Some(libc::SIGTERM)),
+            left(None, Some(Signal::TERM.as_raw())),
             Survived::Refused("Error: [RIVET_X] no".to_string()),
         );
         assert_eq!(

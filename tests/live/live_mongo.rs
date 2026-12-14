@@ -126,7 +126,6 @@ fn mongo_parallel_export_records_form_b_checksum() {
 /// `gc_orphans` debris, not evidence about what the run reported.
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
-#[expect(clippy::as_conversions)]
 fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     require_alive(LiveService::Mongo);
     let db = unique_name("mwcnt");
@@ -153,7 +152,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     let run_id = sdb.latest_run_id(rig.export_name());
     assert_eq!(
         sdb.metrics_row(&run_id).files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed parallel-Mongo run must count the parts it left durable \
          ({on_disk} on disk) — the retry guard reads this and nothing else"
     );

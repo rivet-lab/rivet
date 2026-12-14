@@ -481,7 +481,6 @@ impl RunManifest {
     /// `parts` are `(path, rows)`; everything else is a defensible constant. Adjust
     /// what a test cares about with struct-update syntax and let the compiler name
     /// anything new.
-    #[expect(clippy::as_conversions)]
     pub(crate) fn for_test(run_id: &str, parts: &[(&str, i64)]) -> Self {
         Self {
             manifest_version: MANIFEST_VERSION,
@@ -506,12 +505,12 @@ impl RunManifest {
             compression: "zstd".into(),
             schema_fingerprint: String::new(),
             row_count: parts.iter().map(|(_, r)| *r).sum(),
-            part_count: parts.len() as u32,
+            part_count: u32::try_from(parts.len()).unwrap(),
             parts: parts
                 .iter()
                 .enumerate()
                 .map(|(i, (path, rows))| ManifestPart {
-                    part_id: (i + 1) as u32,
+                    part_id: u32::try_from(i + 1).unwrap(),
                     path: (*path).into(),
                     rows: *rows,
                     size_bytes: 1,
@@ -633,14 +632,13 @@ mod tests {
         );
     }
 
-    #[expect(clippy::as_conversions)]
     fn part(id: u32, rows: i64, size: u64) -> ManifestPart {
         ManifestPart {
             part_id: id,
             path: format!("part-{id:06}.parquet"),
             rows,
             size_bytes: size,
-            content_fingerprint: format!("xxh3:{:016x}", id as u64),
+            content_fingerprint: format!("xxh3:{:016x}", u64::from(id)),
             content_md5: String::new(),
             status: PartStatus::Committed,
         }
@@ -652,11 +650,13 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
-        #[expect(clippy::as_conversions)]
-        let part_count = parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+        let part_count = u32::try_from(
+            parts
+                .iter()
+                .filter(|p| p.status == PartStatus::Committed)
+                .count(),
+        )
+        .unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -953,6 +953,17 @@ mod tests {
         let parsed: RunManifest = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.run_id, "r1");
         assert_eq!(parsed.validate_self_consistency(), Ok(()));
+    }
+
+    #[test]
+    fn manifest_inconsistency_classifies_to_3() {
+        use crate::error::classify_exit;
+        let err: anyhow::Error = super::ManifestInconsistency::DuplicatePartId(1).into();
+        assert_eq!(
+            classify_exit(&err),
+            3,
+            "manifest self-consistency failure is a data-integrity stop"
+        );
     }
 }
 

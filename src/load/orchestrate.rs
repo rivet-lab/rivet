@@ -2493,10 +2493,10 @@ mod load_ledger_tests {
     #[test]
     fn pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let state = StateStore::open_at_ref(&crate::state::StateRef::Postgres(url.into())).unwrap();
         let table = format!("orders_split_{}", std::process::id());
@@ -2645,10 +2645,9 @@ mod load_ledger_tests {
     #[test]
     fn a_part_outside_bigquery_range_is_refused_before_the_warehouse_write() {
         use crate::types::target::{BqType, TargetColumnSpec, TargetStatus};
-        use arrow::array::{ArrayRef, Date32Array};
+        use arrow::array::Date32Array;
         let part = |days: i32| {
-            #[expect(clippy::as_conversions)]
-            let col = std::sync::Arc::new(Date32Array::from(vec![days])) as ArrayRef;
+            let col = crate::test_arrow::array_ref(Date32Array::from(vec![days]));
             let batch = arrow::record_batch::RecordBatch::try_from_iter([("d", col)]).unwrap();
             let mut buf = Vec::new();
             let mut w =
@@ -2708,7 +2707,7 @@ mod load_ledger_tests {
     #[test]
     fn a_null_list_part_is_refused_before_the_warehouse_write() {
         use crate::types::target::{BqType, TargetColumnSpec, TargetStatus};
-        use arrow::array::{ArrayRef, Int32Builder, ListBuilder, StringArray};
+        use arrow::array::{Int32Builder, ListBuilder, StringArray};
         let part = |tags: &[Option<Vec<Option<i32>>>], ops: Option<&[&str]>| {
             let mut b = ListBuilder::new(Int32Builder::new());
             for t in tags {
@@ -2720,8 +2719,7 @@ mod load_ledger_tests {
                     None => b.append(false),
                 }
             }
-            #[expect(clippy::as_conversions)]
-            let mut cols = vec![("tags", std::sync::Arc::new(b.finish()) as ArrayRef)];
+            let mut cols = vec![("tags", crate::test_arrow::array_ref(b.finish()))];
             if let Some(ops) = ops {
                 cols.push(("__op", std::sync::Arc::new(StringArray::from(ops.to_vec()))));
             }
@@ -2914,7 +2912,6 @@ mod load_ledger_tests {
     }
 
     /// Stage CDC run `run` as a `Success` manifest holding exactly `parts`, the way each roll rewrites it.
-    #[expect(clippy::as_conversions)]
     fn stage_cdc_parts(dir: &tempfile::TempDir, run: &str, started_at: &str, parts: &[&str]) {
         let mut m = super::live_only_decisions::success_manifest(run, parts[0]);
         m.mode = "cdc".into();
@@ -2924,7 +2921,7 @@ mod load_ledger_tests {
             .iter()
             .enumerate()
             .map(|(i, path)| crate::manifest::ManifestPart {
-                part_id: i as u32,
+                part_id: u32::try_from(i).unwrap(),
                 path: (*path).into(),
                 rows: 1,
                 size_bytes: 1,
@@ -2933,8 +2930,8 @@ mod load_ledger_tests {
                 status: crate::manifest::PartStatus::Committed,
             })
             .collect();
-        m.part_count = parts.len() as u32;
-        m.row_count = parts.len() as i64;
+        m.part_count = u32::try_from(parts.len()).unwrap();
+        m.row_count = i64::try_from(parts.len()).unwrap();
         for part in parts {
             super::live_only_decisions::write_at(dir, &format!("p/{part}"), b"x");
         }
@@ -2965,8 +2962,7 @@ mod load_ledger_tests {
                         .iter()
                         .map(|u| u.rsplit('/').next().unwrap().to_string()),
                 );
-                #[expect(clippy::as_conversions)]
-                Ok((inputs.uris.len() as u64, ()))
+                Ok((u64::try_from(inputs.uris.len()).unwrap(), ()))
             },
             |_, _| {},
         )

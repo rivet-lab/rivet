@@ -256,15 +256,13 @@ fn is_call_paren(t: &Toks, open: usize) -> bool {
 /// Token indexes of the literals that denote `want` where text is searched or split: inside a call's arguments, or an operand of `=`, `==` or `!=`.
 fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     let punct = |i: Option<usize>| {
-        #[expect(clippy::wildcard_enum_match_arm)]
         i.and_then(|i| tok(t, i)).and_then(|x| match x {
             Tok::Punct(c) => Some(*c),
-            _ => None,
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Lit(_) => None,
         })
     };
     let (mut open, mut sites) = (Vec::<bool>::new(), Vec::new());
     for (i, (x, _)) in t.iter().enumerate() {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match x {
             Tok::Punct('(') => open.push(is_call_paren(t, i)),
             Tok::Punct('[' | '{') => open.push(false),
@@ -281,7 +279,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
                     sites.push(i);
                 }
             }
-            _ => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     sites
@@ -319,10 +317,11 @@ fn found_bypasses(seam: &Seam, files: &[Product]) -> BTreeMap<String, usize> {
         if home || !scope.iter().any(|s| f.rel.starts_with(s)) {
             continue;
         }
-        let spans = fn_spans(&f.toks);
+        let spans = std::cell::OnceCell::new();
         for pat in patterns.iter().filter(|p| !p.is_empty()) {
             for at in pattern_sites(pat, &f.toks) {
-                let key = format!("{}::{}", f.rel, enclosing_fn(&spans, at));
+                let spans = spans.get_or_init(|| fn_spans(&f.toks));
+                let key = format!("{}::{}", f.rel, enclosing_fn(spans, at));
                 found.entry(key).or_insert(f.toks[at].1);
             }
         }

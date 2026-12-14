@@ -56,7 +56,6 @@ fn csv_data_rows(dir: &std::path::Path) -> (usize, Vec<(std::path::PathBuf, usiz
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
 #[ignore = "live: requires docker compose postgres"]
-#[expect(clippy::as_conversions)]
 fn roast_chunked_split_parts_all_rows_reach_destination() {
     require_alive(LiveService::Postgres);
 
@@ -94,7 +93,8 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
         "chunked export must produce at least one csv part file at the destination"
     );
     assert_eq!(
-        total, ROWS as usize,
+        total,
+        usize::try_from(ROWS).unwrap(),
         "DATA LOSS: only {total} of {ROWS} seeded rows survive across the destination part \
          files {per_file:?} — maybe_split rotated parts into sink.completed_parts, but the \
          chunked runner uploaded only sink.tmp (the last partial part) and the rotated parts \
@@ -120,7 +120,6 @@ fn roast_chunked_split_parts_all_rows_reach_destination() {
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
 #[ignore = "live: requires docker compose up -d mysql"]
-#[expect(clippy::as_conversions)]
 fn roast_keyset_split_parts_all_rows_reach_destination() {
     require_alive(LiveService::Mysql);
 
@@ -185,7 +184,7 @@ fn roast_keyset_split_parts_all_rows_reach_destination() {
     // DuckDB parses the CSV itself and shares none of that code — which is
     // what the batch oracle gate asks of a name that claims completeness.
     assert_eq!(
-        duckdb_dir_csv_rows(out.path()) as usize,
+        usize::try_from(duckdb_dir_csv_rows(out.path())).unwrap(),
         N,
         "DATA LOSS by an independent reader: DuckDB counts a different number \
          of rows at the destination than the seeded {N}"

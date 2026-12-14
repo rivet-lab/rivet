@@ -84,6 +84,8 @@ struct Ways {
     pressure_sql: &'static [&'static str],
     /// The schemas a sink is handed for a result with no row: the query's columns (`true`) or none (`false`), in order.
     empty_result_schemas: &'static [bool],
+    /// A table body holding one timestamp finer than a microsecond and one coarser, with the finer one's name; none where the engine has no such type.
+    finer_ddl: Option<(&'static str, &'static str)>,
 }
 
 fn ways(engine: SqlEngine) -> Ways {
@@ -100,6 +102,7 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: true,
             empty_result_schemas: &[false],
+            finer_ddl: None,
         },
         SqlEngine::Mysql => Ways {
             source_type: SourceType::Mysql,
@@ -112,6 +115,7 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: true,
             int_is_integer: true,
             empty_result_schemas: &[true, false],
+            finer_ddl: None,
         },
         SqlEngine::Mssql => Ways {
             source_type: SourceType::Mssql,
@@ -124,6 +128,10 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: true,
             empty_result_schemas: &[true],
+            finer_ddl: Some((
+                "id INT PRIMARY KEY, t7 DATETIME2(7) NULL, t6 DATETIME2(6) NULL",
+                "t7",
+            )),
         },
         #[cfg(feature = "oracle")]
         SqlEngine::Oracle => Ways {
@@ -135,6 +143,10 @@ fn ways(engine: SqlEngine) -> Ways {
             adds_native_types: false,
             int_is_integer: false,
             empty_result_schemas: &[true],
+            finer_ddl: Some((
+                "id INT PRIMARY KEY, t9 TIMESTAMP(9) NULL, t6 TIMESTAMP(6) NULL",
+                "t9",
+            )),
         },
     }
 }
@@ -170,7 +182,6 @@ fn counters_are_the_engines_own(source: &mut dyn Source, prefix: &str) {
     }
 }
 
-#[expect(clippy::as_conversions)]
 fn conforms(engine: SqlEngine) {
     engine.alive();
     let way = ways(engine);
@@ -190,6 +201,11 @@ fn conforms(engine: SqlEngine) {
     let mut source =
         rivet::source::connect(way.source_type, engine.url(), None, None).expect("connect");
     let s = source.as_mut();
+    assert_eq!(
+        s.source_type(),
+        Some(way.source_type),
+        "the engine it reads"
+    );
 
     // query_scalar: a number as text, a NULL as none.
     let scalar = |s: &mut dyn Source, sql: String| s.query_scalar(&sql).expect("query_scalar");
@@ -210,9 +226,15 @@ fn conforms(engine: SqlEngine) {
     );
 
     // primary_key: the key columns in KEY order, none for a table without a key.
-    assert_eq!(s.primary_key(&table).unwrap(), Some(cols(&["id"])));
-    assert_eq!(s.primary_key(&two_key).unwrap(), Some(cols(&["b", "a"])));
-    assert_eq!(s.primary_key(&keyless).unwrap(), None);
+    assert_eq!(
+        s.catalog().primary_key(&table).unwrap(),
+        Some(cols(&["id"]))
+    );
+    assert_eq!(
+        s.catalog().primary_key(&two_key).unwrap(),
+        Some(cols(&["b", "a"]))
+    );
+    assert_eq!(s.catalog().primary_key(&keyless).unwrap(), None);
 
     // introspect_for_chunking: the integer key, the keyset keys with the primary key first, the row count.
     let seen = s.introspect_for_chunking(&table).expect("introspect");
@@ -240,6 +262,7 @@ fn conforms(engine: SqlEngine) {
 
     // type_mappings: every column of the query, in order, with a native and an Arrow type.
     let types = s
+        .catalog()
         .type_mappings(&format!("SELECT * FROM {table}"), &Default::default())
         .expect("type_mappings");
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
@@ -256,7 +279,10 @@ fn conforms(engine: SqlEngine) {
     assert_eq!(types[5].arrow_type, Some(DataType::Utf8));
 
     // native_column_types: full types where the wire lacks them, nothing elsewhere.
-    let native = s.native_column_types(&table).expect("native_column_types");
+    let native = s
+        .catalog()
+        .native_column_types(&table)
+        .expect("native_column_types");
     match way.adds_native_types {
         true => assert!(
             native.contains(&("server_time".to_string(), "datetime(6)".to_string()))
@@ -264,6 +290,48 @@ fn conforms(engine: SqlEngine) {
             "{native:?}"
         ),
         false => assert_eq!(native, vec![]),
+    }
+
+    let readable = s
+        .catalog()
+        .readable_columns(&table)
+        .expect("readable_columns")
+        .expect("the engine says which columns are readable");
+    assert_eq!(readable.columns, cols(&COLUMNS));
+    assert!(
+        readable.select.contains(&col("label")) && readable.select.contains(&table),
+        "{}",
+        readable.select
+    );
+
+    let probe = format!("SELECT * FROM {table}");
+    let nullable =
+        |s: &mut dyn Source, name: &str| s.catalog().column_nullable(&probe, &col(name)).unwrap();
+    assert_eq!(nullable(s, "id"), Some(false));
+    assert_eq!(nullable(s, "server_time"), Some(false));
+    assert_eq!(nullable(s, "updated_at"), Some(true));
+    assert_eq!(nullable(s, "no_such_column"), None);
+
+    assert_eq!(
+        s.catalog().finer_than_microsecond_columns(&table).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        s.catalog().finer_than_microsecond_in_query(&probe).unwrap(),
+        Vec::<String>::new()
+    );
+    if let Some((ddl, wide)) = way.finer_ddl {
+        let (finer, _finer_guard) = engine.create("conf_ns", ddl);
+        assert_eq!(
+            s.catalog().finer_than_microsecond_columns(&finer).unwrap(),
+            cols(&[wide])
+        );
+        assert_eq!(
+            s.catalog()
+                .finer_than_microsecond_in_query(&format!("SELECT * FROM {finer}"))
+                .unwrap(),
+            cols(&[wide])
+        );
     }
 
     context_names_the_engine(s, way.label);
@@ -291,7 +359,7 @@ fn conforms(engine: SqlEngine) {
     let mut ids = all.first_column.clone();
     ids.sort_unstable();
     assert_eq!(
-        (all.rows as i64, ids),
+        (i64::try_from(all.rows).unwrap(), ids),
         (ROWS, (1..=ROWS).collect::<Vec<_>>())
     );
     let none = read(s, &format!("SELECT * FROM {table} WHERE id < 0"), None);
@@ -330,11 +398,11 @@ fn a_source_answers_every_method_mssql() {
 #[ignore = "live: requires the oracle service"]
 fn a_source_answers_every_method_oracle() {
     conforms(SqlEngine::Oracle);
+    super::live_keyset_parallel::assert_oracle_scalar_within_obeys_its_budget();
 }
 
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
-#[expect(clippy::as_conversions)]
 fn a_source_answers_every_method_mongo() {
     require_alive(LiveService::Mongo);
     let db = unique_name("conf");
@@ -353,24 +421,56 @@ fn a_source_answers_every_method_mongo() {
     )
     .expect("connect");
     let s = source.as_mut();
+    assert_eq!(
+        s.source_type(),
+        Some(SourceType::Mongo),
+        "the engine it reads"
+    );
 
     // The reconcile count is the one scalar MongoDB answers; any other is none.
     let count = "SELECT COUNT(*) FROM (SELECT * FROM t) AS _rivet_reconcile";
     assert_eq!(s.query_scalar(count).unwrap().as_deref(), Some("40"));
     assert_eq!(s.query_scalar("SELECT MIN(_id) FROM t").unwrap(), None);
-    assert_eq!(s.primary_key("t").unwrap(), Some(vec!["_id".to_string()]));
+    assert_eq!(
+        s.catalog().primary_key("t").unwrap(),
+        Some(vec!["_id".to_string()])
+    );
     let refused = s.introspect_for_chunking("t").expect_err("no chunked mode");
     assert!(
         format!("{refused:#}").contains("chunked mode is not supported"),
         "{refused:#}"
     );
     let types = s
+        .catalog()
         .type_mappings("SELECT * FROM t", &Default::default())
         .unwrap();
     let names: Vec<&str> = types.iter().map(|t| t.column_name.as_str()).collect();
     assert_eq!(names, ["_id", "document"]);
     assert!(types.iter().all(|t| t.arrow_type == Some(DataType::Utf8)));
-    assert_eq!(s.native_column_types("t").unwrap(), vec![]);
+    assert_eq!(
+        s.catalog().native_column_types("t").unwrap(),
+        Vec::<(String, String)>::new()
+    );
+    let unreadable = s
+        .catalog()
+        .readable_columns("t")
+        .expect_err("a collection with no column-grant view is refused");
+    assert_eq!(
+        rivet::error::error_code(&unreadable),
+        Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
+        "{unreadable:#}"
+    );
+    assert_eq!(s.catalog().column_nullable("t", "_id").unwrap(), None);
+    assert_eq!(
+        s.catalog().finer_than_microsecond_columns("t").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        s.catalog()
+            .finer_than_microsecond_in_query("SELECT * FROM t")
+            .unwrap(),
+        Vec::<String>::new()
+    );
     context_names_the_engine(s, "mongodb");
     counters_are_the_engines_own(s, "mongo_");
     assert_eq!(
@@ -382,7 +482,7 @@ fn a_source_answers_every_method_mongo() {
     let document = vec!["_id".to_string(), "document".to_string()];
     let all = read(s, "SELECT * FROM t", Some("t"));
     assert_eq!(
-        (all.rows as i64, &all.schemas),
+        (i64::try_from(all.rows).unwrap(), &all.schemas),
         (ROWS, &vec![document.clone()])
     );
     let none = read(s, "SELECT * FROM none", Some("none"));

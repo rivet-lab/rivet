@@ -1,5 +1,5 @@
 # Load-spec matrix (ADR-0034) — `load.partition` form × granularity × warehouse target.
-# Columns are the LOAD targets (`load_targets: true` — the guard derives them from
+# Columns are the LOAD targets (`axis: LoadTargetKind` — the guard derives them from
 # `LoadTargetKind`). Cell = { test } | { na } | { gap }.
 #
 # What this guards: rivet writes the warehouse partition expression from the column type
@@ -13,7 +13,7 @@
 # column (ADR-0035 CH8): the forms are one expression test plus live cells; it has no shape
 # control beyond refusing a change log whose declared partition differs.
 
-load_targets: true
+axis: LoadTargetKind
 engines: [bigquery, snowflake, clickhouse]
 
 scenarios:

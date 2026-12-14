@@ -7,15 +7,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod bigquery;
 mod canon;
 mod cells;
+pub mod child_process;
 mod clickhouse;
 mod destination;
 mod duckdb;
 mod env;
 mod forward;
+mod held_lock;
 mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
+#[path = "../../src/test_num.rs"]
+mod num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -25,13 +29,17 @@ mod registry;
 mod rig;
 mod runner;
 mod sf_reader;
+pub mod signal;
+mod skip;
 mod snowflake;
 mod sql_engine;
+mod stand;
 mod state;
 mod state_db;
 mod storage;
 mod tls_stub;
 mod toxi;
+pub mod type_legs;
 mod verify;
 mod warehouse;
 
@@ -47,6 +55,7 @@ pub use mongo::*;
 pub use mongo_hold::*;
 pub use mssql::*;
 pub use mysql::*;
+pub use num::*;
 #[cfg(feature = "oracle")]
 pub use oracle::*;
 pub use parquet::*;
@@ -55,6 +64,7 @@ pub use refusal::{FAILED_RUN_LEAVES_ENV, Leftover};
 pub use registry::*;
 pub use rig::*;
 pub use runner::*;
+pub use skip::skip_live;
 pub use snowflake::*;
 pub use sql_engine::*;
 pub use state::*;
@@ -99,33 +109,6 @@ pub fn assert_wall_clock(measured: std::time::Duration, bound: std::time::Durati
         measured <= bound,
         "{what}: took {measured:?}, bound {bound:?}"
     );
-}
-
-/// Record a live-test skip: print `RIVET-SKIP <test> — <why>` and append it to the skip log the gate grades.
-pub fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
-    }
 }
 
 /// The Postgres state URL `RIVET_TEST_STATE_URL` names, or `None` after recording the skip.
@@ -461,45 +444,27 @@ fn host_tag_of(host: &[u8]) -> String {
     format!("{hash:08x}")
 }
 
-/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
-pub fn host_unique_name(prefix: &str) -> String {
-    let mut buf = [0u8; 256];
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    assert_eq!(rc, 0, "gethostname failed");
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    unique_name(&format!("{prefix}_h{}", host_tag_of(&buf[..len])))
+/// `f` with its fraction cut off, as an `i64`; panics when it is not finite or does not fit.
+pub fn i64_trunc(f: f64) -> i64 {
+    format!("{:.0}", f.trunc()).parse().unwrap()
 }
 
-/// RAII cross-process lock for the suite's QUIET WINDOW.
-pub struct QuietWindowGuard {
-    _file: std::fs::File,
+/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
+pub fn host_unique_name(prefix: &str) -> String {
+    let nodename = rustix::system::uname();
+    unique_name(&format!(
+        "{prefix}_h{}",
+        host_tag_of(nodename.nodename().to_bytes())
+    ))
 }
 
 /// Cross-PROCESS serialization keyed by `name`.
-pub fn cross_process_serial(name: &str) -> QuietWindowGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join(format!("rivet_qa_serial_{name}.lock"));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open serial lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    QuietWindowGuard { _file: file }
+pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
+    held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
 }
 
 /// The stand's pgBouncer (one server connection) for one cell alone.
-pub fn pgbouncer_alone() -> QuietWindowGuard {
+pub fn pgbouncer_alone() -> held_lock::HeldLock {
     require_alive(LiveService::PgBouncer);
     cross_process_serial("pgbouncer")
 }
@@ -593,48 +558,8 @@ impl Drop for BgWriter {
     }
 }
 
-pub fn quiet_window_guard() -> QuietWindowGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join("rivet_qa_quiet_window.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open quiet-window lock {}: {e}", path.display()));
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    QuietWindowGuard { _file: file }
-}
-
-/// Peak resident memory of any child process this test binary has reaped, in bytes.
-#[cfg(unix)]
-pub fn peak_child_rss_bytes() -> u64 {
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) } != 0 {
-        return 0;
-    }
-    #[expect(clippy::as_conversions)]
-    let raw = ru.ru_maxrss.max(0) as u64;
-    if cfg!(target_os = "macos") {
-        raw
-    } else {
-        raw * 1024
-    }
-}
-
-#[cfg(not(unix))]
-pub fn peak_child_rss_bytes() -> u64 {
-    0
+pub fn quiet_window_guard() -> held_lock::HeldLock {
+    held_lock::HeldLock::take("rivet_qa_quiet_window.lock")
 }
 
 #[cfg(test)]

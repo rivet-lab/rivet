@@ -69,10 +69,9 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
         159,
     ),
-    ("src/pipeline/chunked/exec.rs::run_chunked_parallel#1", 188),
     (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint#1",
-        329,
+        272,
     ),
     (
         "src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions#1",
@@ -80,14 +79,14 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     (
         "src/pipeline/chunked/sequential_checkpoint.rs::run_chunked_sequential_checkpoint#1",
-        196,
+        168,
     ),
     ("src/pipeline/cli.rs::show_journal#1", 156),
     ("src/pipeline/finalize.rs::write_run_manifest#1", 162),
-    ("src/pipeline/job.rs::execute_resolved_plan#1", 226),
+    ("src/pipeline/job.rs::execute_resolved_plan#1", 205),
     ("src/pipeline/job.rs::run_export_job_inner#1", 204),
-    ("src/pipeline/keyset.rs::run_keyset#1", 200),
-    ("src/pipeline/keyset.rs::run_keyset_parallel#1", 330),
+    ("src/pipeline/keyset.rs::run_keyset#1", 165),
+    ("src/pipeline/keyset.rs::run_keyset_parallel#1", 306),
     (
         "src/pipeline/parallel_children.rs::run_exports_as_child_processes#1",
         310,
@@ -201,11 +200,12 @@ fn python_orphans(files: &[(String, String)]) -> Vec<String> {
         let path_ref = format!("{parent}/{name}.py");
         let dotted_ref = format!("{parent}.{name}");
         let by_import = Regex::new(&format!(r"\b{}\b", regex::escape(name))).unwrap();
-        let referenced = files.iter().any(|(other, other_text)| {
-            other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
-        }) || import_lines
+        let referenced = import_lines
             .iter()
-            .any(|(other, lines)| *other != rel && by_import.is_match(lines));
+            .any(|(other, lines)| *other != rel && by_import.is_match(lines))
+            || files.iter().any(|(other, other_text)| {
+                other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
+            });
         if !referenced {
             orphans.push(rel.clone());
         }

@@ -27,7 +27,6 @@ const SMALL_ROWS: i64 = 15_000;
 
 #[test]
 #[ignore = "live: requires docker compose up -d postgres toxiproxy"]
-#[expect(clippy::as_conversions)]
 fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
     let _lock = toxiproxy_guard();
     ensure_toxi_proxy("postgres", 15432, "postgres:5432");
@@ -75,14 +74,13 @@ fn pool_apply_through_a_bandwidth_capped_link_is_exact_and_grades_itself() {
 
     // 1. Correctness: exact per-export row counts read back independently.
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         HEAVY_ROWS,
         "heavy export must be exact under the pool"
     );
-    #[expect(clippy::as_conversions)]
     for name in ["pool_s1", "pool_s2", "pool_s3"] {
         assert_eq!(
-            duckdb_total_parquet_rows(&rig.out_dir_for(name)) as i64,
+            i64::try_from(duckdb_total_parquet_rows(&rig.out_dir_for(name))).unwrap(),
             SMALL_ROWS,
             "safe export {name} must be exact under the pool"
         );
@@ -151,7 +149,6 @@ fn pool_apply_resume_skips_complete_exports_and_loses_nothing() {
 /// under the test's own wall-clock; the pool has no internal timeout).
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn pool_apply_two_heavy_exports_both_complete() {
     let _lock = toxiproxy_guard();
     ensure_toxi_proxy("postgres", 15432, "postgres:5432");
@@ -174,12 +171,12 @@ fn pool_apply_two_heavy_exports_both_complete() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         8000,
         "heavy #1"
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir_for("pool_h2")) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir_for("pool_h2"))).unwrap(),
         6000,
         "heavy #2 must not starve behind the first"
     );
@@ -205,7 +202,6 @@ fn pool_apply_two_heavy_exports_both_complete() {
 /// and RED if any seam drops/dups a row (distinct != HEAVY).
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
     const HEAVY: i64 = 200_000;
     const SMALL: i64 = 1_000;
@@ -278,13 +274,13 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
 
     // 4. The union is exact: every key once, no gap/dup at the range seams.
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap(),
         HEAVY,
         "the split union must read back every row of the giant exactly"
     );
     let ids = duckdb_dir_parquet_id_set(&rig.out_dir());
     assert_eq!(
-        ids.len() as i64,
+        i64::try_from(ids.len()).unwrap(),
         HEAVY,
         "distinct ids must equal HEAVY — a seam that drops or duplicates a key fails here"
     );
@@ -313,7 +309,10 @@ fn pool_split_realizes_the_range_split_and_the_union_is_exact() {
         "the non-dominating export must not be split"
     );
     assert_eq!(
-        duckdb_total_parquet_rows(&rig.out_dir_for("pool_split_small")) as i64,
+        i64::try_from(duckdb_total_parquet_rows(
+            &rig.out_dir_for("pool_split_small")
+        ))
+        .unwrap(),
         SMALL,
         "the small export must still be exact"
     );
@@ -455,7 +454,6 @@ fn pool_split_prefix_is_manifest_coherent() {
 /// resumes with no fault and must complete the whole table exactly once.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres"]
-#[expect(clippy::as_conversions)]
 fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
     require_alive(LiveService::Postgres);
     const N: i64 = 300_000;
@@ -505,8 +503,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
     );
     // The fixture is not inert: SOME of the giant's parts made it to disk, but not
     // the whole table (a unit crashed).
-    #[expect(clippy::as_conversions)]
-    let partial = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let partial = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     assert!(
         partial < N,
         "run 1 must leave the split INCOMPLETE (a unit crashed), got {partial} of {N}"
@@ -530,8 +527,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
         String::from_utf8_lossy(&resumed.stderr)
     );
 
-    #[expect(clippy::as_conversions)]
-    let rows = duckdb_total_parquet_rows(&rig.out_dir()) as i64;
+    let rows = i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap();
     let ids = duckdb_dir_parquet_id_set(&rig.out_dir());
     assert_eq!(
         rows, N,
@@ -540,7 +536,7 @@ fn pool_split_resume_recovers_a_crashed_partial_with_no_gap_or_dup() {
          overwritten): got {rows}"
     );
     assert_eq!(
-        ids.len() as i64,
+        i64::try_from(ids.len()).unwrap(),
         N,
         "distinct ids must equal {N} — a resume that duplicated a completed unit's \
          parts, or re-ran with a fresh run_id beside the survivors, fails here"
@@ -626,8 +622,8 @@ fn pool_split_over_a_nullable_chunk_column_refuses_instead_of_dropping_null_keys
                 .is_some_and(|n| n.contains(&format!("{}#", rig.export_name())))
         })
         .count();
-    #[expect(clippy::as_conversions)]
-    let delivered = (range_parts > 0).then(|| duckdb_total_parquet_rows(&rig.out_dir()) as i64);
+    let delivered = (range_parts > 0)
+        .then(|| i64::try_from(duckdb_total_parquet_rows(&rig.out_dir())).unwrap());
     assert!(
         !out.status.success()
             && log.contains(

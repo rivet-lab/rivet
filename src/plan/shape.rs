@@ -143,9 +143,8 @@ mod tests {
         let fields = plan_fields();
         assert!(fields.len() > 20, "the declaration was read: {fields:?}");
         for field in &fields {
-            #[expect(clippy::as_conversions)]
-            let listed = NOT_SHAPING.contains(&field.as_str()) as u8
-                + SHAPING.contains(&field.as_str()) as u8;
+            let listed = u8::from(NOT_SHAPING.contains(&field.as_str()))
+                + u8::from(SHAPING.contains(&field.as_str()));
             assert_eq!(
                 listed, 1,
                 "plan field `{field}` must be in exactly one of SHAPING and NOT_SHAPING (src/plan/shape.rs)"

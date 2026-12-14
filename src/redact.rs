@@ -698,6 +698,12 @@ pub type LogRoute = fn(String) -> bool;
 
 struct UiRoutedLogger(env_logger::Logger, LogRoute);
 
+/// A logger over `inner` that hands each formatted line to `route`.
+#[cfg(test)]
+pub(crate) fn routed_logger_for_test(inner: env_logger::Logger, route: LogRoute) -> impl log::Log {
+    UiRoutedLogger(inner, route)
+}
+
 impl log::Log for UiRoutedLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
         self.0.enabled(metadata)
@@ -752,102 +758,6 @@ mod logger_tests {
             };
             assert_eq!(redact_secrets(same), want, "{same}");
         }
-    }
-    use log::Log as _;
-    use std::sync::{Arc, Mutex};
-
-    /// An `env_logger` at `warn` whose stderr is this buffer, routed as the binary routes it.
-    fn logger(sink: Arc<Mutex<Vec<u8>>>) -> UiRoutedLogger {
-        struct Sink(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for Sink {
-            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(b);
-                Ok(b.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let inner = env_logger::Builder::new()
-            .filter_level(log::LevelFilter::Warn)
-            .target(env_logger::Target::Pipe(Box::new(Sink(sink))))
-            .build();
-        UiRoutedLogger(inner, crate::cli::LOG_ROUTE)
-    }
-
-    /// Every ERROR line the logger writes is counted, a WARN line is not.
-    #[test]
-    fn the_logger_counts_its_error_lines() {
-        // Logs through the routed logger, so it must not run while another test owns the in-process tx.
-        let _serial = crate::pipeline::parent_ui::retry_counter_test_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let l = logger(Arc::new(Mutex::new(Vec::new())));
-        let before = errors_logged();
-        l.log(&record(log::Level::Error, format_args!("one")));
-        l.log(&record(log::Level::Error, format_args!("two")));
-        assert!(errors_logged() >= before + 2, "two ERROR lines counted");
-    }
-
-    fn record<'a>(level: log::Level, args: std::fmt::Arguments<'a>) -> log::Record<'a> {
-        log::Record::builder()
-            .level(level)
-            .target("rivet::t")
-            .args(args)
-            .build()
-    }
-
-    /// The renderer's channel gets the line (formatted + redacted) while one is
-    /// installed and stderr stays silent; with none, stderr gets it. A record
-    /// under the filter reaches neither.
-    #[test]
-    fn a_log_line_goes_to_the_renderer_when_one_owns_the_screen_else_to_stderr() {
-        // The in-process tx is one global; every test that installs one holds this.
-        let _serial = crate::pipeline::parent_ui::retry_counter_test_lock()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let sink = Arc::new(Mutex::new(Vec::new()));
-        let lg = logger(sink.clone());
-        assert!(lg.enabled(&log::Metadata::builder().level(log::Level::Warn).build()));
-        assert!(!lg.enabled(&log::Metadata::builder().level(log::Level::Info).build()));
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        crate::pipeline::ipc::install_in_process_tx(tx);
-        lg.log(&record(
-            log::Level::Warn,
-            format_args!("slow mysql://u:pw@h/db"),
-        ));
-        lg.log(&record(log::Level::Info, format_args!("chatter")));
-        crate::pipeline::ipc::clear_in_process_tx();
-        #[expect(clippy::wildcard_enum_match_arm)]
-        let routed: Vec<String> = rx
-            .try_iter()
-            .map(|m| match m {
-                crate::pipeline::parent_ui::UiMessage::Log(l) => l,
-                other => panic!("not a log line: {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            routed.len(),
-            1,
-            "the WARN routed, the INFO filtered: {routed:?}"
-        );
-        assert!(
-            routed[0].contains("WARN rivet::t] slow") && !routed[0].contains("pw@"),
-            "formatted through the redacting line: {}",
-            routed[0]
-        );
-        assert!(
-            sink.lock().unwrap().is_empty(),
-            "nothing reached stderr while the renderer owned the screen"
-        );
-
-        lg.log(&record(
-            log::Level::Warn,
-            format_args!("after the renderer"),
-        ));
-        let stderr = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
-        assert!(stderr.contains("after the renderer"), "{stderr:?}");
     }
 }
 
@@ -2515,12 +2425,11 @@ mod tests {
     struct Xorshift(u64);
 
     impl Xorshift {
-        #[expect(clippy::as_conversions)]
         fn below(&mut self, n: usize) -> usize {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
-            (self.0 % n as u64) as usize
+            usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
         }
 
         fn token<'a>(&mut self, tokens: &[&'a str]) -> &'a str {

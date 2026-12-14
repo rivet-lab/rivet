@@ -968,8 +968,10 @@ mod tests {
             let (prec, scale) = match (data_type, p, s) {
                 ("FLOAT", ..) => (126u8, -127i8),
                 (_, None, None) => (0, -127),
-                #[expect(clippy::as_conversions)]
-                (_, p, s) => (p.unwrap_or(0) as u8, s.unwrap_or(0) as i8),
+                (_, p, s) => (
+                    u8::try_from(p.unwrap_or(0)).unwrap(),
+                    i8::try_from(s.unwrap_or(0)).unwrap(),
+                ),
             };
             let rivet = autodetect(OraKind::Number, "number", prec, scale, "number");
             let mapping =
@@ -1348,17 +1350,16 @@ mod tests {
         assert_eq!(a(OraKind::Clob, "clob"), RivetType::String);
         assert_eq!(a(OraKind::Raw, "raw"), RivetType::Binary);
         assert_eq!(a(OraKind::Blob, "blob"), RivetType::Binary);
-        #[expect(clippy::wildcard_enum_match_arm)]
-        match a(OraKind::Other, "bfile") {
-            RivetType::Unsupported {
-                native_type,
-                reason,
-            } => {
-                assert_eq!(native_type, "lbl");
-                assert!(reason.contains("Oracle column type lbl has no Rivet mapping"));
-            }
-            other => panic!("{other:?}"),
-        }
+        let other = a(OraKind::Other, "bfile");
+        let RivetType::Unsupported {
+            native_type,
+            reason,
+        } = other
+        else {
+            panic!("{other:?}");
+        };
+        assert_eq!(native_type, "lbl");
+        assert!(reason.contains("Oracle column type lbl has no Rivet mapping"));
     }
 
     #[test]

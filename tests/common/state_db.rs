@@ -115,42 +115,44 @@ pub trait FromCell: Sized {
 
 impl FromCell for String {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Text(s) => Ok(s.clone()),
-            other => Err(format!("{other:?} is not text")),
+            other @ (Cell::Null | Cell::Int(_) | Cell::Bool(_)) => {
+                Err(format!("{other:?} is not text"))
+            }
         }
     }
 }
 
 impl FromCell for i64 {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Int(n) => Ok(*n),
-            other => Err(format!("{other:?} is not an integer")),
+            other @ (Cell::Null | Cell::Bool(_) | Cell::Text(_)) => {
+                Err(format!("{other:?} is not an integer"))
+            }
         }
     }
 }
 
 impl FromCell for bool {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Bool(b) => Ok(*b),
             Cell::Int(0) => Ok(false),
             Cell::Int(1) => Ok(true),
-            other => Err(format!("{other:?} is not a flag")),
+            other @ (Cell::Null | Cell::Int(_) | Cell::Text(_)) => {
+                Err(format!("{other:?} is not a flag"))
+            }
         }
     }
 }
 
 impl<T: FromCell> FromCell for Option<T> {
     fn from_cell(cell: &Cell) -> Result<Self, String> {
-        #[expect(clippy::wildcard_enum_match_arm)]
         match cell {
             Cell::Null => Ok(None),
-            other => T::from_cell(other).map(Some),
+            other @ (Cell::Int(_) | Cell::Bool(_) | Cell::Text(_)) => T::from_cell(other).map(Some),
         }
     }
 }
@@ -196,14 +198,13 @@ fn for_sqlite(sql: &str) -> String {
 }
 
 fn sqlite_cell(v: ValueRef<'_>) -> Result<Cell, String> {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         ValueRef::Null => Ok(Cell::Null),
         ValueRef::Integer(n) => Ok(Cell::Int(n)),
         ValueRef::Text(t) => String::from_utf8(t.to_vec())
             .map(Cell::Text)
             .map_err(|e| e.to_string()),
-        other => Err(format!(
+        other @ (ValueRef::Real(_) | ValueRef::Blob(_)) => Err(format!(
             "a {:?} cell: cast it in the query",
             other.data_type()
         )),
@@ -293,10 +294,9 @@ impl StateDb {
                 Ok(out)
             }
             Conn::Postgres(c) => {
-                #[expect(clippy::as_conversions)]
                 let args: Vec<&(dyn postgres::types::ToSql + Sync)> = params
                     .iter()
-                    .map(|p| p as &(dyn postgres::types::ToSql + Sync))
+                    .map(|p| -> &(dyn postgres::types::ToSql + Sync) { p })
                     .collect();
                 let rows = c
                     .borrow_mut()
@@ -343,10 +343,9 @@ impl StateDb {
                 .map(|n| u64::try_from(n).expect("a row count"))
                 .unwrap_or_else(|e| refused(e.to_string())),
             Conn::Postgres(c) => {
-                #[expect(clippy::as_conversions)]
                 let args: Vec<&(dyn postgres::types::ToSql + Sync)> = params
                     .iter()
-                    .map(|p| p as &(dyn postgres::types::ToSql + Sync))
+                    .map(|p| -> &(dyn postgres::types::ToSql + Sync) { p })
                     .collect();
                 c.borrow_mut().execute(sql, &args).unwrap_or_else(|e| {
                     refused(format!("{e}: {:?}", std::error::Error::source(&e)))

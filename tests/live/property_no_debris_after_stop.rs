@@ -236,10 +236,15 @@ fn parked_and_signalled(
     let armed = hook.armed(PARK_MS);
     let mut envs: Vec<(&str, &str)> = base_envs.to_vec();
     envs.push((hook.kind.env(), &armed));
-    #[expect(clippy::wildcard_enum_match_arm)]
     match hook.kind {
         axes::Kind::PauseAt => envs.push(("RIVET_TEST_PAUSE_MARKER", &marker_text)),
-        _ => envs.push(("RIVET_TEST_BLOCK_MS", PARK_MS)),
+        axes::Kind::PanicAt
+        | axes::Kind::PanicAtChunk
+        | axes::Kind::ExitAtIndex
+        | axes::Kind::FailAt
+        | axes::Kind::ErrorAtIndex
+        | axes::Kind::TransientOnce
+        | axes::Kind::BlockAt => envs.push(("RIVET_TEST_BLOCK_MS", PARK_MS)),
     }
     let mut run = rig.spawn_args_env(&[], &envs);
     let t0 = std::time::Instant::now();
@@ -248,10 +253,15 @@ fn parked_and_signalled(
         if gone(&mut run) {
             return Err(format!("the run ended before it parked at {}", hook.name));
         }
-        #[expect(clippy::wildcard_enum_match_arm)]
         let ready = match hook.kind {
             axes::Kind::PauseAt => marker.exists(),
-            _ => {
+            axes::Kind::PanicAt
+            | axes::Kind::PanicAtChunk
+            | axes::Kind::ExitAtIndex
+            | axes::Kind::FailAt
+            | axes::Kind::ErrorAtIndex
+            | axes::Kind::TransientOnce
+            | axes::Kind::BlockAt => {
                 let seen = format!(
                     "{:?}/{}/{}",
                     files_under(&rig.out_dir()),
@@ -294,19 +304,14 @@ fn parked_and_signalled(
         ));
     }
     let sig = match how {
-        axes::Stop::Kill => libc::SIGKILL,
-        axes::Stop::Term => libc::SIGTERM,
+        axes::Stop::Kill => rustix::process::Signal::KILL,
+        axes::Stop::Term => rustix::process::Signal::TERM,
         axes::Stop::Fault | axes::Stop::HostCrash | axes::Stop::SourceEvent => {
             unreachable!("only a parked run takes a signal")
         }
     };
-    #[expect(clippy::undocumented_unsafe_blocks)]
-    let rc = unsafe {
-        #[expect(clippy::as_conversions)]
-        libc::kill(run.id() as i32, sig)
-    };
-    if rc != 0 {
-        return Err("the signal was not delivered".into());
+    if let Err(e) = crate::common::signal::signal_pid(run.id(), sig) {
+        return Err(format!("the signal was not delivered: {e}"));
     }
     run.wait().map(|_| note).map_err(|e| format!("reap: {e}"))
 }
@@ -520,13 +525,18 @@ fn grade_variant(
     v: &axes::Variant,
     clean: &mut BTreeMap<axes::Shape, Vec<i64>>,
 ) -> (axes::Verdict, String) {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match v.axis {
         axes::Axis::Warehouse => (
             axes::Verdict::NotGraded,
             "only the ClickHouse leg of a load is on the stand".into(),
         ),
-        _ => {
+        axes::Axis::Mutation
+        | axes::Axis::Refusal
+        | axes::Axis::RunEnd
+        | axes::Axis::Entry
+        | axes::Axis::State
+        | axes::Axis::Parallel
+        | axes::Axis::Destination => {
             let (verdict, evidence, _) = grade(src, &v.base, Some((v.axis, &v.value)), clean);
             (verdict, evidence)
         }
