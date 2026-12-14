@@ -1125,7 +1125,10 @@ fn an_anchored_non_unit_stub_is_ungraded_and_the_pin_holds_both_ways() {
     let at = vec![String::new(); ANCHORED_UNGRADED_CEILING];
     assert_eq!(anchored_ungraded_problem(&at), None);
     let above = vec![String::new(); ANCHORED_UNGRADED_CEILING + 1];
-    assert!(anchored_ungraded_problem(&above).is_some_and(|p| p.contains("teach this gate") && !p.contains("unanchor")));
+    assert!(
+        anchored_ungraded_problem(&above)
+            .is_some_and(|p| p.contains("teach this gate") && !p.contains("unanchor"))
+    );
     let below = vec![String::new(); ANCHORED_UNGRADED_CEILING - 1];
     assert!(anchored_ungraded_problem(&below).is_some_and(|p| p.contains("lower the pin")));
 }
