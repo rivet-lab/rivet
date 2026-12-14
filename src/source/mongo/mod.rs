@@ -1678,6 +1678,106 @@ mod collection_identity_tests {
             crate::types::TypeFidelity::LogicalString
         );
     }
+
+    /// The token of an integer `_id`, as the keyset cursor carries it.
+    fn token(id: i32) -> String {
+        encode_id_cursor(&Bson::Int32(id))
+    }
+
+    /// A Mongo source answers the parallel key space itself.
+    #[test]
+    fn a_mongo_source_samples_its_own_key_space() {
+        let fake = FakeMongo::serving(&FIRST, documents(10));
+        let mut src = source(&fake);
+        assert!(Source::key_sampler(&mut src).is_some());
+    }
+
+    /// The ceiling is the highest `_id` past the floor, and there is none when no `_id` lies past it.
+    #[test]
+    fn the_key_ceiling_is_the_highest_id_past_the_floor() {
+        use crate::source::KeySampler;
+        let fake = FakeMongo::serving(&FIRST, documents(100));
+        let mut src = source(&fake);
+        let q = "SELECT * FROM t";
+        assert_eq!(src.key_ceiling("e", q, None).unwrap(), Some(token(99)));
+        assert_eq!(
+            src.key_ceiling("e", q, Some(&token(50))).unwrap(),
+            Some(token(99))
+        );
+        assert_eq!(src.key_ceiling("e", q, Some(&token(99))).unwrap(), None);
+    }
+
+    /// The bounds cut the sampled `_id`s inside the window at even quantiles, never at the ceiling.
+    #[test]
+    fn the_key_bounds_cut_the_window_at_even_quantiles() {
+        use crate::source::KeySampler;
+        let fake = FakeMongo::serving(&FIRST, documents(100));
+        let mut src = source(&fake);
+        let q = "SELECT * FROM t";
+        assert_eq!(
+            src.key_bounds("e", q, 4, None, None).unwrap(),
+            vec![token(25), token(50), token(75)]
+        );
+        assert_eq!(
+            src.key_bounds("e", q, 2, Some(&token(9)), Some(&token(19)))
+                .unwrap(),
+            vec![token(15)]
+        );
+    }
+
+    /// A parallel `_id`-range read needs a bare collection; a hand-written query is refused by code.
+    #[test]
+    fn a_sampled_collection_is_the_bare_collection_of_a_table_shortcut() {
+        assert_eq!(sampled_collection("e", "SELECT * FROM t").unwrap(), "t");
+        let err = sampled_collection("e", "SELECT a FROM t WHERE b = 1").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_MODE_SETTING_INVALID", 1);
+    }
+
+    /// The `_id` window is exclusive at the floor and inclusive at the ceiling; no bound filters nothing.
+    #[test]
+    fn the_id_window_is_open_at_the_floor_and_closed_at_the_ceiling() {
+        assert_eq!(
+            id_window(Some(&token(3)), Some(&token(7))).unwrap(),
+            doc! { "_id": { "$gt": 3, "$lte": 7 } }
+        );
+        assert_eq!(
+            id_window(None, Some(&token(7))).unwrap(),
+            doc! { "_id": { "$lte": 7 } }
+        );
+        assert_eq!(id_window(None, None).unwrap(), doc! {});
+    }
+
+    /// Quantile cuts are ascending and distinct, skip the ceiling, and need two sampled `_id`s.
+    #[test]
+    fn quantile_cuts_are_distinct_skip_the_top_and_need_two_ids() {
+        let ids = |v: &[i32]| v.iter().map(|i| Bson::Int32(*i)).collect::<Vec<_>>();
+        let ten = ids(&(1..=10).collect::<Vec<_>>());
+        assert_eq!(quantile_ids(&ten, 4, None), ids(&[3, 6, 8]));
+        assert_eq!(quantile_ids(&ten, 4, Some(&Bson::Int32(8))), ids(&[3, 6]));
+        assert_eq!(quantile_ids(&ids(&[1, 1, 1, 2]), 4, None), ids(&[1, 2]));
+        assert_eq!(quantile_ids(&ids(&[1, 2]), 2, None), ids(&[2]));
+        assert_eq!(quantile_ids(&ids(&[1]), 4, None), ids(&[]));
+    }
+
+    /// A paged read refuses a collection whose `_id` types a keyset cannot seek across; a whole read only warns.
+    #[test]
+    fn a_paged_read_refuses_mixed_id_types_and_a_whole_read_does_not() {
+        let mixed = vec![doc! { "_id": 1, "v": 1 }, doc! { "_id": "a", "v": 2 }];
+        let fake = FakeMongo::serving(&FIRST, mixed);
+        let mut src = source(&fake);
+        let (whole, rows) = read(&mut src, None);
+        assert!(whole.is_ok() && rows == 2, "{whole:?}");
+        let (paged, _) = read(&mut src, Some(10));
+        assert!(
+            paged.is_err(),
+            "a keyset page over mixed `_id` types is refused"
+        );
+        let (again, _) = read(&mut source(&fake), Some(10));
+        assert!(
+            again.is_err(),
+            "the first page of a fresh source checks the types"
+        );
+    }
 }
 
 #[cfg(test)]

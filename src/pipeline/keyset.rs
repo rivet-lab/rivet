@@ -3087,6 +3087,71 @@ mod tests {
         );
     }
 
+    /// An integer key on a SQL engine is cut into `RANGES_PER_WORKER` ranges per worker.
+    #[test]
+    fn an_integer_key_is_cut_into_ranges_per_worker() {
+        let plan = crate::plan::test_support::test_plan();
+        let mut src = Indexed::postgres(keys(1..=1000), true);
+        let got = sample_parallel_ranges(&mut src, &plan, "k", 2, None, None).unwrap();
+        assert_eq!(got.len(), 2 * RANGES_PER_WORKER, "{got:?}");
+        assert_eq!(got.first().map(|r| r.1.clone()), Some(None));
+        assert_eq!(got.last().map(|r| r.2.clone()), Some(None));
+    }
+
+    /// A fresh incremental pass reads from its anchor to the highest key past it, and nothing when no key lies past it.
+    #[test]
+    fn the_incremental_window_runs_from_the_anchor_to_the_highest_key_past_it() {
+        let plan = crate::plan::test_support::test_plan();
+        let kp = KeysetPlan {
+            key_column: "k".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: true,
+            parallel: 2,
+            key_rest: Vec::new(),
+        };
+        let mut src = Indexed::postgres(keys(1..=1000), true);
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, s("500")).unwrap(),
+            Some((s("500"), s("1000")))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, None).unwrap(),
+            Some((None, s("1000")))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, s("1000")).unwrap(),
+            None
+        );
+    }
+
+    /// Range workers pin the incarnation the run is bound to; a run with none and no sampler of its own pins nothing.
+    #[test]
+    fn a_worker_pins_the_runs_bound_incarnation() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.base_query = "SELECT * FROM t".into();
+        let mut src = Indexed::postgres(keys(1..=10), true);
+        assert_eq!(worker_pin(&mut src, &plan), None);
+        plan.collection_incarnation = Some("ab01".into());
+        assert_eq!(worker_pin(&mut src, &plan), Some(("t", "ab01".to_string())));
+    }
+
+    /// A source handed back to the pool is the one the next range takes, so no new connection is opened.
+    #[test]
+    fn a_source_handed_back_is_reused_by_the_next_range() {
+        let mut plan = crate::plan::test_support::test_plan();
+        plan.source.url = Some(crate::secret::Secret::new("not a url".to_string()));
+        let pool = SourcePool::new(&plan, None);
+        assert!(pool.take().is_err(), "an empty pool opens a new source");
+        pool.give_back(Box::new(Indexed::postgres(keys(1..=3), true)));
+        assert!(pool.take().is_ok(), "the handed-back source is reused");
+        assert!(
+            pool.take().is_err(),
+            "each handed-back source is taken once"
+        );
+    }
+
     /// Every SQL dialect samples by first-row seeks alone and lands on the same boundaries, for number and text keys.
     #[test]
     fn every_dialect_samples_by_seeks_to_the_same_boundaries() {
