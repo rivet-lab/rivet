@@ -211,6 +211,8 @@ mod silent_degrade_ratchet;
 mod site_ledger;
 #[path = "offline/slot_guard_order_guard.rs"]
 mod slot_guard_order_guard;
+#[path = "offline/source_tree.rs"]
+mod source_tree;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
 #[path = "common/stand.rs"]

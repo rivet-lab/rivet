@@ -458,43 +458,73 @@ fn fn_bodies(src: &str) -> HashMap<String, String> {
     out.into_iter().collect()
 }
 
-/// True when `body` calls the fn `name` (a whole identifier followed by `(`).
-fn calls(body: &str, name: &str) -> bool {
-    body.match_indices(name).any(|(i, _)| {
-        let before = body[..i].chars().next_back();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            && body[i + name.len()..].starts_with('(')
-    })
+/// Every name written right before a `(` in `body`: the maximal identifier run ending there, empty when none.
+fn called_names(body: &str) -> HashSet<&str> {
+    body.match_indices('(')
+        .map(|(p, _)| {
+            let start = body[..p]
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+                .last()
+                .map_or(p, |(i, _)| i);
+            &body[start..p]
+        })
+        .collect()
 }
 
-/// True when fn `from`, or a fn it calls in the same file, contains `needle`.
-fn reaches(
-    bodies: &HashMap<String, String>,
-    from: &str,
-    needle: &str,
-    seen: &mut HashSet<String>,
-) -> bool {
-    let Some(body) = bodies.get(from).filter(|_| seen.insert(from.to_string())) else {
-        return false;
-    };
-    body.contains(needle)
-        || bodies
-            .keys()
-            .any(|n| calls(body, n) && reaches(bodies, n, needle, seen))
+/// The top-level fns of one source text with, per fn, the fns of the same text it calls.
+struct Module {
+    bodies: HashMap<String, String>,
+    callees: HashMap<String, Vec<String>>,
 }
 
-/// The compose services a test of `src` named `test` needs beyond the base stack, read from the seam table.
-fn services_needed(src: &str, test: &str, table: &[(String, String, String)]) -> Vec<String> {
-    let bodies = fn_bodies(src);
-    let Some(body) = bodies.get(test) else {
+impl Module {
+    /// The fns of `src` and their call edges, read once.
+    fn read(src: &str) -> Self {
+        let bodies = fn_bodies(src);
+        let callees = bodies
+            .iter()
+            .map(|(name, body)| {
+                let called = called_names(body);
+                let to = bodies
+                    .keys()
+                    .filter(|k| called.contains(k.as_str()))
+                    .cloned()
+                    .collect();
+                (name.clone(), to)
+            })
+            .collect();
+        Self { bodies, callees }
+    }
+
+    /// The bodies of fn `from` and of every fn it calls in the same text, transitively.
+    fn reached(&self, from: &str) -> Vec<&str> {
+        let (mut seen, mut todo, mut out) = (HashSet::new(), vec![from], Vec::new());
+        while let Some(n) = todo.pop() {
+            let Some(body) = self.bodies.get(n).filter(|_| seen.insert(n)) else {
+                continue;
+            };
+            out.push(body.as_str());
+            todo.extend(self.callees[n].iter().map(String::as_str));
+        }
+        out
+    }
+}
+
+/// The compose services a test of `module` named `test` needs beyond the base stack, read from the seam table.
+fn services_needed(module: &Module, test: &str, table: &[(String, String, String)]) -> Vec<String> {
+    let Some(body) = module.bodies.get(test) else {
         return Vec::new();
     };
+    let reached = module.reached(test);
+    let reaches = |needle: &str| reached.iter().any(|b| b.contains(needle));
     table
         .iter()
         .filter(|(variant, _, accessor)| {
-            let second = body.contains(&format!("SqlEngine::{variant}"))
-                && reaches(&bodies, test, ".second_database(", &mut HashSet::new());
-            second || reaches(&bodies, test, &format!("{accessor}("), &mut HashSet::new())
+            let second =
+                body.contains(&format!("SqlEngine::{variant}")) && reaches(".second_database(");
+            second || reaches(&format!("{accessor}("))
         })
         .map(|(_, service, _)| service.clone())
         .collect()
@@ -507,13 +537,16 @@ fn a_live_test_needing_a_second_service_runs_only_on_a_stack_that_starts_it() {
     let table = second_database_services(
         &std::fs::read_to_string(root().join("tests/common/sql_engine.rs")).unwrap(),
     );
-    let mut sources: HashMap<String, String> = HashMap::new();
+    let mut sources: HashMap<String, Module> = HashMap::new();
     let mut found = 0;
     let mut bad = Vec::new();
     for t in live_tests_checked() {
         let (module, name) = t.path.split_once("::").unwrap();
         let src = sources.entry(module.to_string()).or_insert_with(|| {
-            std::fs::read_to_string(root().join("tests/live").join(format!("{module}.rs"))).unwrap()
+            Module::read(
+                &std::fs::read_to_string(root().join("tests/live").join(format!("{module}.rs")))
+                    .unwrap(),
+            )
         });
         for service in services_needed(src, name, &table) {
             found += 1;
@@ -576,7 +609,8 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         #[test]\nfn generic_oracle() {\n    generic(SqlEngine::Oracle);\n}\n\
         #[test]\nfn direct() {\n    let u = two_url();\n}\n\
         #[test]\nfn generic_oracle_twin() {\n    not_generic(SqlEngine::Oracle);\n}\n";
-    let need = |t: &str| services_needed(template, t, &table);
+    let template = Module::read(template);
+    let need = |t: &str| services_needed(&template, t, &table);
     assert_eq!(
         need("generic_oracle"),
         ["svc-two"],

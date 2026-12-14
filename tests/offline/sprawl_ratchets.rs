@@ -200,11 +200,12 @@ fn python_orphans(files: &[(String, String)]) -> Vec<String> {
         let path_ref = format!("{parent}/{name}.py");
         let dotted_ref = format!("{parent}.{name}");
         let by_import = Regex::new(&format!(r"\b{}\b", regex::escape(name))).unwrap();
-        let referenced = files.iter().any(|(other, other_text)| {
-            other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
-        }) || import_lines
+        let referenced = import_lines
             .iter()
-            .any(|(other, lines)| *other != rel && by_import.is_match(lines));
+            .any(|(other, lines)| *other != rel && by_import.is_match(lines))
+            || files.iter().any(|(other, other_text)| {
+                other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
+            });
         if !referenced {
             orphans.push(rel.clone());
         }

@@ -3,6 +3,7 @@
 use super::stand::{Publish, read_services, repo_files};
 use regex::Regex;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -23,17 +24,20 @@ fn compose_files() -> Vec<PathBuf> {
 
 /// Spellings of a `docker run` publish that do not name the loopback host IP.
 fn unbound_runtime_publishes(text: &str) -> Vec<String> {
-    let argv = Regex::new(r#""(?:-p|--publish)"\s*,\s*f?"([0-9{\[$][^"]*)""#).unwrap();
-    let cli =
-        Regex::new(r"docker (?:run|create)[^\n]*?\s(?:-p|--publish)[ =]([^\s\x22']+)").unwrap();
-    let all = Regex::new(r#""--publish-all"|"-P"\s*,\s*"--"#).unwrap();
-    let mut out: Vec<String> = argv
+    static ARGV: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""(?:-p|--publish)"\s*,\s*f?"([0-9{\[$][^"]*)""#).unwrap());
+    static CLI: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"docker (?:run|create)[^\n]*?\s(?:-p|--publish)[ =]([^\s\x22']+)").unwrap()
+    });
+    static ALL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""--publish-all"|"-P"\s*,\s*"--"#).unwrap());
+    let mut out: Vec<String> = ARGV
         .captures_iter(text)
-        .chain(cli.captures_iter(text))
+        .chain(CLI.captures_iter(text))
         .map(|c| c[1].to_string())
         .filter(|spec| !spec.starts_with(&format!("{LOOPBACK}:")))
         .collect();
-    out.extend(all.find_iter(text).map(|m| m.as_str().to_string()));
+    out.extend(ALL.find_iter(text).map(|m| m.as_str().to_string()));
     out
 }
 

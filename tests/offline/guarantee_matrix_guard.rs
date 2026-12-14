@@ -1,11 +1,11 @@
 //! Drift guard for `docs/guarantee-matrix.yaml`: every guarantee rivet states to its users,
 //! tied to the sentence that states it and to the cells that would fail if it were false.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{all_test_fn_names, test_closure};
+use super::chunking_matrix_guard::{all_test_fn_names, closure_items};
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const MATRIX: &str = "docs/guarantee-matrix.yaml";
@@ -51,6 +51,21 @@ fn list(row: &Value, k: &str) -> Vec<Value> {
 /// Whitespace-insensitive form, so a sentence the doc wraps over lines is found as written.
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `squash` of `test_closure(name)`, built from each reached item squashed once into `memo`.
+fn squashed_closure(name: &str, memo: &mut HashMap<usize, String>) -> String {
+    closure_items(name)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            memo.entry(item.id)
+                .or_insert_with(|| squash(&item.text))
+                .clone()
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One cell: a Rust test, a gate stage, a boundary-body guarantee id, or an admitted gap.
@@ -265,6 +280,7 @@ fn every_row_is_well_formed() {
 fn every_cited_cell_runs_and_carries_its_assertion() {
     let tests = all_test_fn_names();
     let gate = gate_sources();
+    let mut squashed = HashMap::new();
     let mut bad = Vec::new();
     for row in rows() {
         for (col, cell) in cells(&row).unwrap_or_default() {
@@ -275,8 +291,8 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
                             "`{name}` is not a test function under src/ or tests/"
                         ))
                     } else {
-                        let body = test_closure(&name).unwrap_or_default();
-                        (!squash(&body).contains(&squash(&asserts))).then(|| {
+                        let body = squashed_closure(&name, &mut squashed);
+                        (!body.contains(&squash(&asserts))).then(|| {
                             format!("`{name}` and what it reaches in its file do not contain {asserts:?}")
                         })
                     }
