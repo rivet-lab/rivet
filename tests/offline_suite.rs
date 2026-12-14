@@ -7,6 +7,7 @@
 //! harness still collects every `#[test]` from each module.
 //!
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "offline/attestation_matrix_guard.rs"]
@@ -95,6 +96,8 @@ mod format_fuzz;
 mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
+#[path = "offline/harness_census_ratchet.rs"]
+mod harness_census_ratchet;
 #[path = "offline/harness_env_hygiene_guard.rs"]
 mod harness_env_hygiene_guard;
 #[path = "offline/harness_metrics_guard.rs"]
@@ -208,6 +211,8 @@ mod silent_degrade_ratchet;
 mod site_ledger;
 #[path = "offline/slot_guard_order_guard.rs"]
 mod slot_guard_order_guard;
+#[path = "offline/source_tree.rs"]
+mod source_tree;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
 #[path = "common/stand.rs"]
@@ -220,10 +225,14 @@ mod stand_refusal_guard;
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]
 mod state_compat;
+#[path = "offline/state_identity_pinned.rs"]
+mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
 #[path = "offline/test_checks_guard.rs"]
 mod test_checks_guard;
+#[path = "offline/test_process_helpers.rs"]
+mod test_process_helpers;
 #[path = "offline/time_window.rs"]
 mod time_window;
 #[path = "offline/trust_artifacts_integration.rs"]

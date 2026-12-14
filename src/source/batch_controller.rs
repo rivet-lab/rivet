@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn each_engine_rule_carries_its_own_floors() {
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let rule = CapRule::for_engine(engine, Some(1), None);
             assert_eq!(rule.floor_rows, engine_floor(engine), "{engine:?}");
         }
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn each_engine_floor_holds_on_a_row_wider_than_the_budget() {
         let wide = 1 << 30;
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let floor = engine_floor(engine);
             let rule = CapRule::for_engine(engine, Some(1), None);
             let mut c = AdaptiveBatchController::new(&tuning(false, 0), usize::MAX);
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn each_engine_module_builds_its_rule_for_its_own_engine() {
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let label = engine.source_type().label();
             let path = format!("{}/src/source/{label}/mod.rs", env!("CARGO_MANIFEST_DIR"));
             let text: String = std::fs::read_to_string(&path)
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn only_postgres_keeps_an_unset_budget_unset_and_a_one_byte_width_floor() {
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let rule = CapRule::for_engine(engine, None, None);
             if engine == SqlEngine::Postgres {
                 assert_eq!(rule.budget_mb, None, "{engine:?}");

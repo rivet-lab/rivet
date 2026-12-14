@@ -53,7 +53,7 @@
 //! cleaned up must have its ceiling LOWERED in the same diff, so every
 //! extraction is banked and cannot be spent later as silent slack.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Decisions counted in one live-only body, per shape.
 ///
@@ -80,6 +80,15 @@ impl Decisions {
     }
     fn exceeds(self, cap: Decisions) -> bool {
         self.and > cap.and || self.or > cap.or || self.not > cap.not || self.cmp > cap.cmp
+    }
+    /// Element-wise sum: the twin `cfg` items of one name add up, an empty twin adds nothing.
+    fn add(self, other: Decisions) -> Decisions {
+        Decisions {
+            and: self.and + other.and,
+            or: self.or + other.or,
+            not: self.not + other.not,
+            cmp: self.cmp + other.cmp,
+        }
     }
     fn under(self, cap: Decisions) -> bool {
         self.and < cap.and || self.or < cap.or || self.not < cap.not || self.cmp < cap.cmp
@@ -337,22 +346,28 @@ fn parse_exclusion(pat: &str) -> Result<Option<Claim>, String> {
     }
 }
 
-/// Byte ranges of every `impl … { }` block whose self type is `ty`, and of `trait ty { }`
-/// (cargo-mutants names a trait's default method `Trait::f`).
-fn impl_ranges(code: &str, ty: &str) -> Vec<(usize, usize)> {
-    let b: Vec<char> = code.chars().collect();
+/// Char ranges in `b` of every `impl … { }` block whose self type is `ty`, and of `trait ty { }` and `mod ty { }`.
+fn impl_ranges(b: &[char], ty: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 5 < b.len() {
         let word = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == '_');
-        if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
-            let named: String = b[i + 6..]
+        let kw_len = if word && b[i..].starts_with(&['t', 'r', 'a', 'i', 't', ' ']) {
+            6
+        } else if word && b[i..].starts_with(&['m', 'o', 'd', ' ']) {
+            4
+        } else {
+            0
+        };
+        if kw_len > 0 {
+            let named: String = b[i + kw_len..]
                 .iter()
                 .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
                 .collect();
             if named == ty
-                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{')
-                && let Some(end) = match_brace(&b, open)
+                && let Some(open) = (i..b.len()).find(|&k| b[k] == '{' || b[k] == ';')
+                && b[open] == '{'
+                && let Some(end) = match_brace(b, open)
             {
                 out.push((open, end));
             }
@@ -373,7 +388,7 @@ fn impl_ranges(code: &str, ty: &str) -> Vec<(usize, usize)> {
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 if named == ty
-                    && let Some(end) = match_brace(&b, open)
+                    && let Some(end) = match_brace(b, open)
                 {
                     out.push((open, end));
                 }
@@ -532,13 +547,8 @@ fn raw_string_start(b: &[char], i: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// Every `fn <name>` in `code` (already blanked), as `(return type, body)`.
-///
-/// The body is the brace-matched text INCLUDING its braces; the return type is
-/// the text between a depth-0 `->` and the opening brace, empty when the
-/// function returns unit.
-fn fn_sites(code: &str, name: &str) -> Vec<(usize, String, String)> {
-    let b: Vec<char> = code.chars().collect();
+/// Every `fn <name>` in the blanked chars `b`, as `(offset, return type, body with its braces)`.
+fn fn_sites(b: &[char], name: &str) -> Vec<(usize, String, String)> {
     let needle: Vec<char> = format!("fn {name}").chars().collect();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -564,7 +574,7 @@ fn fn_sites(code: &str, name: &str) -> Vec<(usize, String, String)> {
                         '>' => depth -= 1,
                         ';' if depth <= 0 => break, // a trait signature, no body
                         '{' if depth <= 0 => {
-                            let body_end = match_brace(&b, k);
+                            let body_end = match_brace(b, k);
                             let ret = ret_at
                                 .map(|r| b[r..k].iter().collect::<String>().trim().to_string())
                                 .unwrap_or_default();
@@ -723,25 +733,21 @@ fn comparisons_in_conditions(b: &[char]) -> usize {
 
 // ── the graded set ───────────────────────────────────────────────────────
 
-/// Every `<path>::<fn>` site a whole-function exclusion covers, with its
-/// decision counts.
-fn graded_sites() -> BTreeMap<String, Decisions> {
-    let root = super::nonvacuity::repo_root().join("src");
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    let mut stack = vec![root.clone()];
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).expect("read src/").flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                files.push(p);
-            }
+/// Every identifier written as `fn <ident>` after a word boundary in the blanked chars `b`: a superset of the names `fn_sites` can find there.
+fn fn_names(b: &[char]) -> HashSet<String> {
+    let ident = |c: &char| c.is_ascii_alphanumeric() || *c == '_';
+    let mut out = HashSet::new();
+    for i in 0..b.len() {
+        if b[i..].starts_with(&['f', 'n', ' ']) && (i == 0 || !ident(&b[i - 1])) {
+            out.insert(b[i + 3..].iter().take_while(|c| ident(c)).collect());
         }
     }
-    files.sort();
-    // The walk is itself a subject: `src/` reorganising under a gate that
-    // reads it is how `destructive_delete_gate` went blind while passing.
+    out
+}
+
+/// Every `<path>::<fn>` site a whole-function exclusion covers, with its decision counts.
+fn graded_sites() -> BTreeMap<String, Decisions> {
+    let files = super::source_tree::files("src", "rs");
     super::nonvacuity::require_enumerated(
         files.len(),
         60,
@@ -749,7 +755,7 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
         "The crate's sources moved — re-point this gate, or it will grade zero live-only \
          bodies and call every one of them pure.",
     );
-    let blanked: Vec<(String, String)> = files
+    let blanked: Vec<(String, Vec<char>, HashSet<String>)> = files
         .iter()
         .map(|p| {
             let rel = p
@@ -757,25 +763,24 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
                 .expect("under repo root")
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = super::nonvacuity::subject_text(&rel);
-            (rel, blank_noncode(&text))
+            let code: Vec<char> = blank_noncode(&super::nonvacuity::subject_text(&rel))
+                .chars()
+                .collect();
+            let names = fn_names(&code);
+            (rel, code, names)
         })
         .collect();
 
     let mut sites: BTreeMap<String, Decisions> = BTreeMap::new();
     for (file, name, ret, owner) in live_only_functions() {
         let mut hits = 0usize;
-        let needle = format!("fn {name}");
-        for (rel, code) in &blanked {
+        for (rel, code, names) in &blanked {
             if file.as_ref().is_some_and(|f| f != rel) {
                 continue;
             }
-            // The prebuilt std's search first: the char scans below are unoptimised in a test build.
-            if !code.contains(&needle) {
+            if !names.contains(&name) {
                 continue;
             }
-            // A qualified exclusion (`<impl Drop for LoadLease>::drop`) names ONE impl's
-            // function; matching the bare name graded every `fn drop` in the tree.
             let scope = owner.as_deref().map(|t| impl_ranges(code, t));
             for (at, actual_ret, body) in fn_sites(code, &name) {
                 if let Some(ranges) = &scope
@@ -796,7 +801,9 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
                     continue;
                 }
                 hits += 1;
-                sites.insert(format!("{rel}::{name}"), decisions(&body));
+                let found = decisions(&body);
+                let at_site = sites.entry(format!("{rel}::{name}")).or_default();
+                *at_site = at_site.add(found);
             }
         }
         // NON-VACUITY, per name: an exclusion whose function was renamed,

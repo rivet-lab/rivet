@@ -1721,7 +1721,7 @@ fn row_count_as(
         ("RIVET_BQ_ACCESS_TOKEN", static_token),
     ];
     for (k, v) in set {
-        crate::test_env::set(k, v);
+        crate::host_env::set(k, v);
     }
     let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
@@ -1733,7 +1733,7 @@ fn row_count_as(
     let loader = crate::load::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
-        crate::test_env::remove(k);
+        crate::host_env::remove(k);
     }
     counted
 }

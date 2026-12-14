@@ -114,6 +114,10 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 - **State catalog and cross-backend equivalence (candidate 5).** `StateBackend::ALL` derives from `StateRef`. A width-aware catalog census per ladder version does not normalise INTEGER; `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) carries one dated exemption until its BIGINT migration, which is owner decision 13 of ADR-0042 D8. One typed scenario runs on every backend, reads the state through `StateDb`, and asserts equal canonical logical state across backends. It replaces the 7 PG twins in `migrations.rs`, the 16 in `live_pg_state.rs` and the 3 parity tests.
 - **PR order.** After #1516, #1515 and #1513 land: (1) `cells!` takes the engine and the runner as values; (2) the per-phase reach answer; (3) `codes::ALL` from one declaration; (4) the row axis declared; (5) the typed delivery outcome; (6) the state catalog census; (7) the state equivalence scenarios; (8) one state-test selector; (9 and later) the scenario matrices become bodies in #1512's order. Each PR is behaviour-preserving and carries the RED proof of its candidate in ADR-0042 D8.
 
+2026-12-13 (measured): H9 census baseline pinned by the ratchet, measured by `dev/pytools/harness_census.py`: `cell_macros` 1, `engine_lists` 199, `sibling_families` 14, `copied_lines` 3528, `copied_crash_lines` 1654; targets unchanged.
+2026-12-13: re-measured after merging main at 8f553023 (which includes be129917); +1 from be129917 (`engine_lists` 199 to 200, `dev/release_oracle/typed_seed.py` `ENGINES`); 8f553023 adds no count; the other four counts are unchanged.
+2026-12-13: #1515 derives one engine axis from ALL (`engine_lists` 200 to 199); the other four counts are unchanged.
+
 ### H0 as implemented
 
 - `tests/offline/stand_census_ratchet.rs` counts, outside `tests/offline`, the six numbers of the baseline table and fails when any differs from its pin. Each pin carries a `ratchet-pin:` marker, so `pr_ready.py pins` reports a raise.

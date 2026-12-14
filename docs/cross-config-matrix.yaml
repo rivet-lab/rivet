@@ -7,6 +7,7 @@
 # ride the shared matrix/differential harness for the happy path. The ratchet makes
 # the holes visible and un-growable; fill them by writing the per-engine test.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

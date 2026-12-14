@@ -47,6 +47,11 @@ pub(crate) fn primary_key_of(
     }
 }
 
+/// The primary key of `table` in key order for a read that must not guess: empty when the table has none or the engine does not say, and a failed read stays the read's error.
+pub(crate) fn primary_key_or_empty(catalog: &mut dyn Catalog, table: &str) -> Result<Vec<String>> {
+    catalog.primary_key(table).map(Option::unwrap_or_default)
+}
+
 /// The answers of a scriptable catalog: the one fake the offline tests hand a `Source`.
 #[cfg(test)]
 pub(crate) mod scripted {
@@ -443,6 +448,24 @@ mod tests {
         assert_eq!(primary_key_of(&mut refused, "e", "t"), None);
         let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
         assert_eq!(primary_key_of(&mut failing, "e", "t"), None);
+    }
+
+    #[test]
+    fn the_stopping_key_read_gives_the_key_an_empty_key_and_the_reads_own_error() {
+        let mut keyed =
+            ScriptedCatalog::default().key_with(|_| Ok(Some(vec!["a".into(), "b".into()])));
+        assert_eq!(primary_key_or_empty(&mut keyed, "t").unwrap(), ["a", "b"]);
+        let mut unknown = ScriptedCatalog::default().key_with(|_| Ok(None));
+        assert!(primary_key_or_empty(&mut unknown, "t").unwrap().is_empty());
+        let mut refused = ScriptedCatalog::default().key_with(|_| Err(refusal()));
+        let err = primary_key_or_empty(&mut refused, "t").expect_err("a refusal stops");
+        assert_eq!(
+            crate::error::code_of(&err),
+            Some(codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED)
+        );
+        let mut failing = ScriptedCatalog::default().key_with(|_| Err(plain_failure()));
+        let err = primary_key_or_empty(&mut failing, "t").expect_err("a failed read stops");
+        assert_eq!(format!("{err:#}"), "connection reset");
     }
 
     #[test]
