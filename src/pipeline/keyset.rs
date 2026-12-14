@@ -1169,7 +1169,8 @@ pub(crate) fn run_keyset_parallel(
     )?;
 
     let incremental = kp.incremental;
-    let (floor, ceil): KeyWindow = if incremental && resume_run_id.is_none() {
+    let (floor, ceil): KeyWindow = if reads_incremental_window(incremental, resume_run_id.is_some())
+    {
         let anchor = progress.cursor()?.last_cursor_value;
         let Some(window) = incremental_window(src, plan, kp, anchor)? else {
             log::info!(
@@ -1549,6 +1550,11 @@ fn seeks_from_persisted_cursor(
     checkpoint && (recovering_crash || incremental)
 }
 
+/// Does a parallel run read the `(anchor, ceiling]` window past the stored cursor, rather than the whole key space or the ranges a crashed run left?
+fn reads_incremental_window(incremental: bool, resuming_crash: bool) -> bool {
+    incremental && !resuming_crash
+}
+
 /// Is the resume anchor released as soon as the data is complete?
 fn releases_anchor_at_data_complete(checkpoint: bool, incremental: bool) -> bool {
     checkpoint && !incremental
@@ -1805,6 +1811,38 @@ mod tests {
         assert_eq!(logged.len(), 1, "the range's part is logged");
         assert_eq!(logged[0].file_name, "p0.parquet");
         assert_eq!(logged[0].row_count, 3);
+    }
+
+    /// Only an incremental export continues past its last key, and it names the setting its own engine spells.
+    #[test]
+    fn continued_by_names_the_engines_own_setting_only_for_an_incremental_export() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let kp = |incremental| KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 3,
+            checkpoint: true,
+            incremental,
+            parallel: 2,
+            key_rest: Vec::new(),
+        };
+        plan.source.source_type = crate::config::SourceType::Mongo;
+        assert_eq!(
+            continued_by(&plan, &kp(true)),
+            Some("`source.mongo.resume`")
+        );
+        assert_eq!(continued_by(&plan, &kp(false)), None);
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        assert_eq!(continued_by(&plan, &kp(true)), Some("`keyset_incremental`"));
+        assert_eq!(continued_by(&plan, &kp(false)), None);
+    }
+
+    /// Only a fresh incremental run reads the window past the stored cursor; a crash resume reads its stored ranges.
+    #[test]
+    fn only_a_fresh_incremental_run_reads_the_window_past_its_cursor() {
+        assert!(reads_incremental_window(true, false), "fresh incremental");
+        assert!(!reads_incremental_window(true, true), "crash resume");
+        assert!(!reads_incremental_window(false, false), "full pass");
+        assert!(!reads_incremental_window(false, true), "full-pass resume");
     }
 
     /// The keyset accessors read the plan's keyset strategy: its key column and page size.
@@ -3029,6 +3067,25 @@ mod tests {
             density: 1.0,
         }];
         assert_eq!(equal_row_cuts(&narrow, 8), vec![1, 2]);
+    }
+
+    /// A fresh parallel run's ranges tile the key space between the sampled boundaries, open at both ends.
+    #[test]
+    fn sampled_parallel_ranges_tile_the_key_space_open_at_both_ends() {
+        let plan = crate::plan::test_support::test_plan();
+        let text = keys(["a'0", "a'5", "b\\1", "c", "d", "e'x", "f", "g", "h"]);
+        let mut src = Indexed::postgres(text, false);
+        let got = sample_parallel_ranges(&mut src, &plan, "k", 4, None, None).unwrap();
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            got,
+            vec![
+                (0, None, s("c"), false),
+                (1, s("c"), s("e'x"), false),
+                (2, s("e'x"), s("g"), false),
+                (3, s("g"), None, false),
+            ]
+        );
     }
 
     /// Every SQL dialect samples by first-row seeks alone and lands on the same boundaries, for number and text keys.

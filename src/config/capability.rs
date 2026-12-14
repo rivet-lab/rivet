@@ -278,6 +278,21 @@ impl SourceType {
 mod tests {
     use super::*;
 
+    /// The setting a remedy names for continuing past the last key is the one each engine's config spells.
+    #[test]
+    fn the_continued_key_setting_is_the_engines_config_key() {
+        for engine in SourceType::ALL {
+            let want = match engine {
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle => "`keyset_incremental`",
+                SourceType::Mongo => "`source.mongo.resume`",
+            };
+            assert_eq!(engine.continued_key_setting(), want, "{engine:?}");
+        }
+    }
+
     /// A document store runs only `full` and `cdc`; every other engine runs every mode.
     #[test]
     fn a_document_store_supports_only_full_and_cdc() {
