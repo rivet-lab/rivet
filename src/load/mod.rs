@@ -3981,4 +3981,89 @@ pub(crate) mod tests {
             assert_eq!(e.to_string(), format!("HTTP {status}: no"));
         }
     }
+
+    /// A stop held by another live rivet process exits retryable (2) with its code, bare and through a load's pre-write seam; no refusal's remedy is to wait.
+    #[test]
+    fn a_stop_held_by_a_live_holder_exits_retryable_with_its_code() {
+        use crate::error::{Code, CodedError, ErrorKind, assert_coded, codes};
+        let busy: Vec<Code> = codes::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.kind == ErrorKind::Busy)
+            .collect();
+        assert_eq!(
+            busy.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [
+                "RIVET_STATE_RUN_IN_PROGRESS",
+                "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN",
+                "RIVET_STATE_LOCK_TIMEOUT",
+                "RIVET_STATE_LEASE_LOST",
+                "RIVET_STATE_RUN_LEASE_LOST",
+                "RIVET_LOAD_TABLE_BUSY"
+            ]
+        );
+        let waits_refused: Vec<&str> = codes::ALL
+            .iter()
+            .filter(|c| c.kind == ErrorKind::Refusal && c.action.starts_with("wait for"))
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            waits_refused,
+            Vec::<&str>::new(),
+            "a refusal whose remedy is to wait"
+        );
+        for code in busy {
+            let bare = || anyhow::Error::new(CodedError::new(code, "held"));
+            assert_coded(&bare().context("export 'orders'"), code.id, 2);
+            let stop = crate::load::before_write::<()>(Err(bare())).unwrap_err();
+            assert_coded(&stop, code.id, 2);
+        }
+    }
+
+    /// A stop before the warehouse write exits as what stopped it, and names its code.
+    #[test]
+    fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
+        use crate::error::{CodedError, classify_exit, codes, error_code};
+        type Cause = fn() -> anyhow::Error;
+        let causes: Vec<(Cause, i32, Option<&str>)> = vec![
+            (
+                || anyhow::Error::new(CodedError::new(codes::LOAD_TARGET_NOT_RIVETS, "foreign")),
+                5,
+                Some("RIVET_LOAD_TARGET_NOT_RIVETS"),
+            ),
+            (
+                || {
+                    anyhow::Error::new(CodedError::new(
+                        codes::LOAD_ADOPTION_COLUMN_MISMATCH,
+                        "columns",
+                    ))
+                },
+                5,
+                Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH"),
+            ),
+            (
+                || crate::manifest::ManifestInconsistency::DuplicatePartId(1).into(),
+                3,
+                None,
+            ),
+            (|| anyhow::anyhow!("connection reset by peer"), 2, None),
+            (|| anyhow::anyhow!("no partition statistics"), 1, None),
+        ];
+        for (cause, exit, code) in causes {
+            let stop = crate::load::before_write::<()>(Err(cause()))
+                .unwrap_err()
+                .context("loading orders");
+            assert!(stop.is::<crate::load::Refused>());
+            assert_eq!(
+                (classify_exit(&stop), error_code(&stop)),
+                (exit, code),
+                "{stop:#}"
+            );
+            assert_eq!(
+                (classify_exit(&cause()), error_code(&cause())),
+                (exit, code),
+                "the bare cause reads the same"
+            );
+        }
+    }
 }
