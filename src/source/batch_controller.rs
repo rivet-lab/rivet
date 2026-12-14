@@ -3,7 +3,8 @@
 use crate::sql::dialect::{SqlEngine, cap_floors};
 use crate::tuning::{ADAPTIVE_SAMPLE_INTERVAL, SourceTuning, next_adaptive_batch_size};
 
-pub(crate) use crate::tuning::memory::{DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE};
+pub(crate) use crate::sql::dialect::PROBE_BATCH_SIZE;
+pub(crate) use crate::tuning::memory::DEFAULT_BATCH_TARGET_MB;
 
 const BYTES_PER_MB: usize = 1024 * 1024;
 

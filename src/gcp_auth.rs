@@ -1912,7 +1912,7 @@ mod error_code_tests {
 #[cfg(test)]
 mod token_endpoint_tests {
     use super::*;
-    use crate::load::bq_rest::stand::{
+    use crate::test_stub::http::{
         SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
     };
 

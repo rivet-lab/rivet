@@ -236,64 +236,76 @@ fn the_json_view_is_the_committed_stand_json() {
     );
 }
 
+const STAND_SOURCE_COUNT: usize = 10; // ratchet-pin: stand-sources (review 2027-02-01) min
+
+/// Every primary source and every always-on engine entry is a source, and the `source: true` count is the pinned floor.
 #[test]
-fn the_registry_yaml_rows_equal_the_compose_files() {
-    let service_of = |key: &str| match key {
-        "mongo_shard" => "mongos".to_string(),
-        k => k.replace('_', "-"),
-    };
-    let yaml = registry::stand();
-    let sources = yaml["sources"].as_mapping().expect("sources map");
-    for (key, row) in sources {
-        let key = key.as_str().expect("source key");
-        let entry = compose_defaults()
-            .entry(&service_of(key))
-            .expect("source entry");
-        assert_eq!(
-            row["container"].as_str(),
-            Some(entry.container.as_str()),
-            "{key}: container"
-        );
-        assert_eq!(
-            row["url"].as_str(),
-            entry.compose_url().as_deref(),
-            "{key}: url"
-        );
-    }
-    let profiles = yaml["gate_profiles"]
-        .as_mapping()
-        .expect("gate_profiles map");
-    let gates: std::collections::BTreeSet<&str> = compose_defaults()
-        .entries()
+fn the_stand_sources_cover_every_primary_and_always_on_engine() {
+    let entries = compose_defaults().entries();
+    let marked: std::collections::BTreeSet<&str> = entries
         .iter()
-        .filter_map(|e| e.gate.as_deref())
+        .filter(|e| e.source)
+        .map(|e| e.service.as_str())
         .collect();
-    let rows: std::collections::BTreeSet<&str> =
-        profiles.keys().filter_map(|k| k.as_str()).collect();
-    assert_eq!(
-        gates, rows,
-        "gate keys and gate_profiles rows name different services"
+    let required: std::collections::BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| {
+            e.primary_source || (matches!(e.subject, stand::Subject::Engine(_)) && e.gate.is_none())
+        })
+        .map(|e| e.service.as_str())
+        .collect();
+    let missing: Vec<&&str> = required.difference(&marked).collect();
+    assert!(
+        missing.is_empty(),
+        "primary or always-on engine entries not marked `source: true`: {missing:?}"
     );
-    for (key, row) in profiles {
-        let key = key.as_str().expect("profile key");
-        let entry = compose_defaults()
-            .entries()
+    assert_eq!(
+        marked.len(),
+        STAND_SOURCE_COUNT,
+        "the compose `source: true` count moved: change STAND_SOURCE_COUNT in the same commit and give the dated reason"
+    );
+}
+
+/// The rows dev/pytools/registry.py's self-test grades the Python resolver by, read here against the Rust one.
+#[test]
+fn the_shared_port_rows_resolve_here_as_in_python() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stand_port_resolution.json");
+    let text =
+        std::fs::read_to_string(&path).expect("read tests/fixtures/stand_port_resolution.json");
+    let table: serde_json::Value = serde_json::from_str(&text).expect("port rows parse");
+    let rows = table["rows"].as_array().expect("a `rows` array");
+    assert!(rows.len() >= 10, "the port rows file lost its rows");
+    for row in rows {
+        let service = row["service"].as_str().expect("service");
+        let why = row["why"].as_str().expect("why");
+        let env: std::collections::BTreeMap<String, String> = row["env"]
+            .as_object()
+            .expect("env")
             .iter()
-            .find(|e| e.gate.as_deref() == Some(key))
-            .expect("gate entry");
+            .map(|(k, v)| (k.clone(), v.as_str().expect("env value").to_string()))
+            .collect();
+        let process = |name: &str| env.get(name).cloned();
+        let sources = [
+            stand::Source {
+                file: "docker-compose.yaml",
+                text: include_str!("../../docker-compose.yaml"),
+                dotenv: row["dotenv"].as_str().expect("dotenv"),
+            },
+            stand::Source {
+                file: "dev/stand/docker-compose.yaml",
+                text: include_str!("../../dev/stand/docker-compose.yaml"),
+                dotenv: "",
+            },
+        ];
+        let got = stand::Stand::parse_with(&sources, &process)
+            .and_then(|s| s.entry(service).and_then(|e| e.port_at(&process)));
+        let want = row["port"].as_u64().and_then(|p| u16::try_from(p).ok());
         assert_eq!(
-            row["url"].as_str(),
-            entry.compose_url().as_deref(),
-            "{key}: url"
+            got.clone().ok().flatten(),
+            want,
+            "{service}: {why}: {got:?}"
         );
-        assert_eq!(
-            row["services"][0].as_str(),
-            Some(entry.service.as_str()),
-            "{key}: service"
-        );
-        if let Some(profile) = row["profile"].as_str() {
-            assert_eq!(profile, entry.profile, "{key}: profile");
-        }
     }
 }
 
@@ -323,8 +335,8 @@ fn no_published_port_is_a_literal() {
 
 /// Published-port variables that predate the naming rule: (service, variable, why, what closes it).
 const LEGACY_PORT_VARS: &[(&str, &str)] = &[
-    ("mongo-rs", "MONGO_RS_HOST_PORT"), // 2026-12-12: pre-ADR-0043 name, other tooling sets it; closes when H1 PR 2 renames it with its readers
-    ("mongo-auth-rs", "MONGO_AUTH_RS_HOST_PORT"), // 2026-12-12: pre-ADR-0043 name, other tooling sets it; closes when H1 PR 2 renames it with its readers
+    ("mongo-rs", "MONGO_RS_HOST_PORT"), // 2026-12-13: kept, a renamed port variable breaks setups that export it; closes when the rename ships in the changelog
+    ("mongo-auth-rs", "MONGO_AUTH_RS_HOST_PORT"), // 2026-12-13: kept, a renamed port variable breaks setups that export it; closes when the rename ships in the changelog
 ];
 
 /// True when `var` is `RIVET_<SERVICE>_PORT`, optionally followed by `_<container port>`, for `service`.
