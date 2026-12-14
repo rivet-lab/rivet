@@ -1027,7 +1027,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     listing = out / "mutants-list.log"
     with listing.open("w") as fh, (out / "mutants-list.err").open("w") as err:
-        rc = subprocess.run([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
+        rc = subprocess.run([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
                             cwd=ROOT, env=env, stdout=fh, stderr=err).returncode
     if rc != 0:
         return "FAIL", f"cargo mutants --list exited {rc}: cannot tell 'no mutants' from a broken tool; log {listing}"
@@ -1038,7 +1038,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     if count > budget:
         return "NOT RUN", f"{count} mutants > CI budget {budget}: CI does not grade this diff either; split the PR"
     log = out / "mutants.log"
-    rc = run_logged([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
+    rc = run_logged([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
                      "--colors=never", "--", "--lib", "--bins"], log, env=env)
     verdict, line = mutant_verdict(out / "mutants.out", rc, log.read_text(errors="ignore"))
     return verdict, f"{line} (whole diff; CI may excuse a miss in a function the offline suite never executes)"

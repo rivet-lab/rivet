@@ -11,8 +11,23 @@
 # `cargo test` suite the mutation gate runs — so a body-stub mutant on them is
 # uncatchable HERE by construction (the parsers they call ARE mutation-covered
 # via their normal code paths).
+# 2026-12-14: every package of the workspace is mutated (`--workspace` in CI and pr_ready, ADR-0044 step 1), and
+# every mutant runs the tests of every package, as each did when rivet-core was part of the one crate.
+test_workspace = true
+
 exclude_globs = [
     "src/fuzz.rs",
+    # 2026-12-14: the two files of the scenario harness package, test code that no gate mutated before `--workspace` reached it.
+    "tests/scenarios/src/leftover.rs",
+    "tests/scenarios/src/lib.rs",
+    # 2026-12-14: the rivet-core testkit modules and test-only `types` tables were `#[cfg(test)]` (never mutated); the `testkit` feature only reopens them to tests above rivet-core.
+    "crates/rivet-core/src/skip_log.rs",
+    "crates/rivet-core/src/test_arrow.rs",
+    "crates/rivet-core/src/test_budget.rs",
+    "crates/rivet-core/src/test_num.rs",
+    "crates/rivet-core/src/test_stub.rs",
+    "crates/rivet-core/src/types/characterization.rs",
+    "crates/rivet-core/src/types/kind_doc.rs",
     # crates/rivet-core/src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
     # (RIVET_TEST_PANIC_AT / _ERROR_AT / _PAUSE_AT) and a no-op in production,
     # and the code that READS the env is exercised only by the LIVE
@@ -521,8 +536,8 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace SourceType::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in SourceType::ensure_anchor",
+    "replace <impl CdcPrerequisites for SourceType>::ensure_anchor -> Result<\\(\\)>",
+    "delete match arm .* in <impl CdcPrerequisites for SourceType>::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs
@@ -1101,4 +1116,16 @@ exclude_re = [
     "replace child_reaper::handle with \\(\\)$",
     # 2026-12-13: child_reaper::install_once installs that handler, unkillable under --lib --bins; its stub is RED by hand on the same live cell
     "replace child_reaper::install_once with \\(\\)$",
+    # 2026-12-14: the rivet-core items behind the `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code.
+    "replace assert_coded with \\(\\)$",
+    "replace AdcCredentials::user_for_test -> Self with ",
+    "replace AdcCredentials::user_at_for_test -> Self with ",
+    "replace isolated_loader_for_test -> AdcUserTokenLoader with ",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
+    "replace assert_engine_only_rows_are_declared with \\(\\)$",
+    "replace assert_rows_are_declared with \\(\\)$",
+    "replace == with != in assert_rows_are_declared$",
+    "in <impl PartialEq<&str> for TargetType>::eq$",
+    "replace <impl PartialEq<&str> for TargetType>::eq -> bool with ",
 ]

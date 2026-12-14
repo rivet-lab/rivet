@@ -288,7 +288,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup component add llvm-tools-preview
-          cargo llvm-cov --lib --bins --json --output-path cov.json
+          cargo llvm-cov --workspace --lib --bins --json --output-path cov.json
           python3 .github/scripts/mutants_classify.py reach cov.json fn-extents.tsv
       - name: Plan the graded set
         id: plan
@@ -321,7 +321,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               say state tool-error
               say result tool-error
@@ -358,7 +358,7 @@ jobs:
           if [ -s fn-extents.tsv ]; then
             REACH=measured
             python3 "$CLASSIFY" partition diff-list.txt --extents fn-extents.tsv \
-              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src
+              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src,crates
           else
             REACH=unmeasured
             python3 "$CLASSIFY" partition diff-list.txt \
@@ -511,7 +511,7 @@ jobs:
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
           rc=0
-          cargo mutants --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
+          cargo mutants --workspace --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
             --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest -- --lib --bins || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
@@ -770,7 +770,7 @@ jobs:
           # plain-text exclusion patterns match nothing. That failed this job
           # on 2026-08-14 with all 18 entries reported dead. The checker also
           # strips ANSI defensively; this is the belt.
-          cargo mutants --list --no-config --colors=never > mutants-corpus.txt
+          cargo mutants --workspace --list --no-config --colors=never > mutants-corpus.txt
           python3 .github/scripts/mutants_exclusions.py mutants-corpus.txt
       # Did the exclusions eat this PR's own diff? The UNFILTERED list is the
       # discriminator: zero mutants is the CORRECT answer for a diff that
@@ -797,8 +797,8 @@ jobs:
           # failure ends the step, which is the whole difference between "the
           # tool found nothing" and "the tool broke". The counting below runs on
           # files that a SUCCESSFUL invocation wrote.
-          cargo mutants --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
-          cargo mutants --in-diff pr.diff --list --colors=never > diff-graded.txt
+          cargo mutants --workspace --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
+          cargo mutants --workspace --in-diff pr.diff --list --colors=never > diff-graded.txt
           all=$(grep -c . diff-all.txt || true)
           graded=$(grep -c . diff-graded.txt || true)
           echo "graded=$graded" >> "$GITHUB_OUTPUT"
@@ -882,7 +882,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               state tool-error
               echo "::error::cargo mutants --list failed (exit $rc) while auditing the untiered subset ($*) — this gate cannot tell 'no mutants' from 'the tool broke', and refuses to report the reassuring one."
