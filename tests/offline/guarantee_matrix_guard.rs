@@ -1,15 +1,14 @@
 //! Drift guard for `docs/guarantee-matrix.yaml`: every guarantee rivet states to its users,
 //! tied to the sentence that states it and to the cells that would fail if it were false.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{all_test_fn_names, test_closure};
+use super::chunking_matrix_guard::{all_test_fn_names, closure_items};
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const MATRIX: &str = "docs/guarantee-matrix.yaml";
-const KNOWN_RED: &str = "dev/release_oracle/known_red.py";
 const GATE_DIR: &str = "dev/release_oracle";
 
 // ratchet-pin: guarantee-rows-not-held (review 2027-02-01) rows docs/guarantee-matrix.yaml ^  - id: || \{ gap:|^    contradicted_by:
@@ -51,6 +50,21 @@ fn list(row: &Value, k: &str) -> Vec<Value> {
 /// Whitespace-insensitive form, so a sentence the doc wraps over lines is found as written.
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `squash` of `test_closure(name)`, built from each reached item squashed once into `memo`.
+fn squashed_closure(name: &str, memo: &mut HashMap<usize, String>) -> String {
+    closure_items(name)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            memo.entry(item.id)
+                .or_insert_with(|| squash(&item.text))
+                .clone()
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One cell: a Rust test, a gate stage, a boundary-body guarantee id, or an admitted gap.
@@ -181,12 +195,28 @@ fn file_ref_resolves(reference: &str) -> bool {
         .is_ok_and(|t| !needle.is_empty() && squash(&t).contains(&squash(needle)))
 }
 
-/// What no longer resolves among a row's contradictions.
+/// Every key the known-red ledger holds, one whole failure line each, as `known_red --keys` prints them.
+fn known_red_keys() -> String {
+    let out = std::process::Command::new("python3")
+        .args(["-m", "dev.release_oracle.known_red", "--keys"])
+        .current_dir(repo_root())
+        .output()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    assert!(
+        out.status.success(),
+        "python3 -m dev.release_oracle.known_red --keys exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// What no longer resolves among a row's contradictions: a `known_red` reference is a substring of one key the ledger holds.
 fn contradiction_problems(row: &Value, known_red: &str) -> Vec<String> {
     contradictions(row)
         .into_iter()
         .filter(|(kind, r)| match kind.as_str() {
-            "known_red" => r.len() < 12 || !known_red.contains(r.as_str()),
+            "known_red" => r.len() < 12 || !known_red.lines().any(|k| k.contains(r.as_str())),
             _ => !file_ref_resolves(r),
         })
         .map(|(kind, r)| format!("{}: {kind} `{r}` no longer resolves", id(row)))
@@ -265,6 +295,7 @@ fn every_row_is_well_formed() {
 fn every_cited_cell_runs_and_carries_its_assertion() {
     let tests = all_test_fn_names();
     let gate = gate_sources();
+    let mut squashed = HashMap::new();
     let mut bad = Vec::new();
     for row in rows() {
         for (col, cell) in cells(&row).unwrap_or_default() {
@@ -275,8 +306,8 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
                             "`{name}` is not a test function under src/ or tests/"
                         ))
                     } else {
-                        let body = test_closure(&name).unwrap_or_default();
-                        (!squash(&body).contains(&squash(&asserts))).then(|| {
+                        let body = squashed_closure(&name, &mut squashed);
+                        (!body.contains(&squash(&asserts))).then(|| {
                             format!("`{name}` and what it reaches in its file do not contain {asserts:?}")
                         })
                     }
@@ -302,7 +333,7 @@ fn every_cited_cell_runs_and_carries_its_assertion() {
 /// A contradiction names a live known-red entry, a matrix row, or a doc sentence.
 #[test]
 fn every_contradiction_still_resolves() {
-    let known_red = subject_text(KNOWN_RED);
+    let known_red = known_red_keys();
     let bad: Vec<String> = rows()
         .iter()
         .flat_map(|r| contradiction_problems(r, &known_red))
@@ -432,10 +463,11 @@ fn a_gate_cell_that_is_uncalled_or_misquoted_is_reported() {
     assert!(gate_cell_problem(&uncalled, "stage_x", "assert rss < ceiling").is_some());
 }
 
-/// A contradiction that names nothing live is reported; one that resolves is not.
+/// A contradiction that names nothing live is reported; one that resolves is not; a known-red reference resolves inside one whole key the ledger prints, never across keys or in a reason.
 #[test]
 fn a_dangling_contradiction_is_reported() {
-    let ledger = "_open(\"live_x::open_defect_a_thing_postgres\", ...)";
+    let ledger =
+        "perf[oracle/cdc]: oracle_logical_reads >\nlive_x::open_defect_a_thing_postgres — boom";
     let live = row(
         "id: x\ncontradicted_by:\n  known_red: [\"live_x::open_defect_a_thing\"]\n  doc: [\"Cargo.toml#name = \\\"rivet-cli\\\"\"]\n",
     );
@@ -444,4 +476,19 @@ fn a_dangling_contradiction_is_reported() {
         "id: x\ncontradicted_by:\n  known_red: [\"live_x::open_defect_fixed_long_ago\"]\n  matrix_gap: [\"Cargo.toml#a sentence that is not there\"]\n",
     );
     assert_eq!(contradiction_problems(&gone, ledger).len(), 2);
+    let whole = row(
+        "id: x\ncontradicted_by:\n  known_red: [\"perf[oracle/cdc]: oracle_logical_reads >\"]\n",
+    );
+    assert_eq!(contradiction_problems(&whole, ledger), Vec::<String>::new());
+    let across = row("id: x\ncontradicted_by:\n  known_red: [\"logical_reads >\\nlive_x\"]\n");
+    assert_eq!(contradiction_problems(&across, ledger).len(), 1);
+    let real = known_red_keys();
+    assert!(
+        real.lines()
+            .any(|k| k == "perf[oracle/cdc]: oracle_logical_reads >"),
+        "the ledger prints its keys whole, as the stage prints them:\n{real}"
+    );
+    let reason_only =
+        row("id: x\ncontradicted_by:\n  known_red: [\"accepted by the owner for 0.34.0\"]\n");
+    assert_eq!(contradiction_problems(&reason_only, &real).len(), 1);
 }

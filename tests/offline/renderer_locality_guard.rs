@@ -3,7 +3,10 @@
 //! the set per form may only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::OnceLock;
+
+use super::source_tree;
 
 /// A shape is a set of substrings that must all appear on one code line.
 type Shape = &'static [&'static str];
@@ -174,17 +177,26 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Every `.rs` file under `dir`, sorted.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).expect("read dir").flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
-            out.push(p);
-        }
-    }
-    out.sort();
+/// A file's `src/`-relative path and its production lines, each with its enclosing fn.
+type FileLines = (String, Vec<(String, &'static str)>);
+
+/// Every `.rs` file under `src/`, in path order, as its `src/`-relative path and its production lines; scanned once per process.
+fn src_lines() -> &'static [FileLines] {
+    static LINES: OnceLock<Vec<FileLines>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        source_tree::files("src", "rs")
+            .iter()
+            .map(|p| {
+                let rel = p
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (rel, production_lines(source_tree::text(p).unwrap()))
+            })
+            .collect()
+    })
 }
 
 /// Net `{`/`}` depth change of `line`, skipping string, raw-string and char literals; `raw` carries an open raw string's `#` count.
@@ -307,21 +319,15 @@ fn fn_name(line: &str) -> Option<String> {
 
 /// form label -> local renderer sites found under `src/source/`.
 fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
     let mut found: BTreeMap<&str, BTreeSet<String>> = CANONICAL
         .iter()
         .map(|(f, _, _)| (*f, BTreeSet::new()))
         .collect();
-    for p in files {
-        let rel = p
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = std::fs::read_to_string(&p).unwrap();
-        for (func, line) in production_lines(&text) {
+    for (rel, lines) in src_lines() {
+        let Some(rel) = rel.strip_prefix("source/") else {
+            continue;
+        };
+        for (func, line) in lines {
             for (form, _, shapes) in CANONICAL {
                 if shapes.iter().any(|s| s.iter().all(|n| line.contains(n))) {
                     found
@@ -343,22 +349,13 @@ fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
 
 /// Production call sites of `name(` anywhere under `src/`, outside delivery.rs.
 fn canonical_callers(name: &str) -> Vec<String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
     let needle = format!("{name}(");
     let mut out = Vec::new();
-    for p in files {
-        let rel = p
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+    for (rel, lines) in src_lines() {
         if rel == "types/delivery.rs" {
             continue;
         }
-        let text = std::fs::read_to_string(&p).unwrap();
-        for (func, line) in production_lines(&text) {
+        for (func, line) in lines {
             let hit = line.match_indices(&needle).any(|(i, _)| {
                 let prev = line[..i].chars().last();
                 prev.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
