@@ -33,6 +33,7 @@
 # (`dir_manifest_copy_id_set` — manifest-declared parts, orphan-immune; a raw parquet
 # read counts crash orphans and reads false-clean). 0 gaps.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

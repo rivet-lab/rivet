@@ -206,40 +206,9 @@ pub fn toxi_enable(proxy: &str) {
     assert!(code == 200, "enable {proxy}: status {code}, body:\n{body}");
 }
 
-/// RAII cross-process lock on the Toxiproxy admin API, released by an explicit unlock.
-pub struct ToxiproxyGuard {
-    file: std::fs::File,
-}
-
-impl Drop for ToxiproxyGuard {
-    /// Unlock the flock itself: a child forked while it was held keeps a copy of the descriptor.
-    fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: `file` owns the fd; `flock` does not transfer ownership.
-        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
-    }
-}
-
-/// Take the suite-wide `flock(2)` on a well-known temp file, blocking until it is free (Unix only).
-pub fn toxiproxy_guard() -> ToxiproxyGuard {
-    use std::os::unix::io::AsRawFd;
-    let path = std::env::temp_dir().join("rivet_qa_toxiproxy.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .unwrap_or_else(|e| panic!("open toxiproxy lock {}: {e}", path.display()));
-    // SAFETY: `file` owns the fd; `flock` does not transfer ownership.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        panic!(
-            "flock(LOCK_EX) on {} failed: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    ToxiproxyGuard { file }
+/// Take the suite-wide lock on the Toxiproxy admin API, blocking until it is free.
+pub fn toxiproxy_guard() -> super::held_lock::HeldLock {
+    super::held_lock::HeldLock::take("rivet_qa_toxiproxy.lock")
 }
 
 /// Run `rig` with a byte-budget cut armed on `proxy`, lift the cut once the first retry starts, and grade exactly-once delivery.

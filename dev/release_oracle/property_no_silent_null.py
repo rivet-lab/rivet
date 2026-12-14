@@ -32,7 +32,7 @@ import yaml
 
 from . import cdc, core, engines
 from . import type_edges as te
-from .core import Ledger, SkipCause
+from .core import Ledger, SkipCause, read_yaml
 from .sentinels import warned_counts
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -127,7 +127,7 @@ def axes() -> dict:
 
 def ledger_rows(engine: str) -> list[dict]:
     """The native-type rows of one engine in the type capability ledger."""
-    return yaml.safe_load(LEDGER.read_text())["engines"][engine]["rows"]
+    return read_yaml(LEDGER)["engines"][engine]["rows"]
 
 
 @dataclass(frozen=True)
@@ -287,7 +287,7 @@ def seed(engine: str, url: str) -> tuple[list[Col], dict[str, int]]:
 
 def ledger_setup(engine: str) -> list[str]:
     """Engine-level DDL the ledger rows need before the table (types they name)."""
-    return list(yaml.safe_load(LEDGER.read_text())["engines"][engine].get("setup", []))
+    return list(read_yaml(LEDGER)["engines"][engine].get("setup", []))
 
 
 _NUM = re.compile(r"[+-]?\d+(\.\d+)?([eE][+-]?\d+)?")

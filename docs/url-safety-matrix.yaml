@@ -25,6 +25,7 @@
 # scheme columns for the general log seam — the cell references it per engine so a
 # dropped scheme is still visible.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

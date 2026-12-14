@@ -20,8 +20,8 @@ const LAYERS: &[(&str, &str)] = &[
         "wall-clock ceilings of unit tests, widened under coverage",
     ),
     (
-        "test_env",
-        "the one place unit tests set or clear process env",
+        "host_env",
+        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
     ),
     (
         "test_arrow",
@@ -149,18 +149,6 @@ const CYCLES: &[PinnedCycle] = &[
         b: "load",
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: enrich -> load in src/enrich.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
-        a: "error",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: error -> load in src/error.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
-        a: "error",
-        b: "manifest",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: error -> manifest in src/error.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "error",
