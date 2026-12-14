@@ -1,4 +1,4 @@
-"""The stand registry (dev/stand/registry.yaml): every name the tests and the gate use."""
+"""Every name the tests and the gate use on the stand: the stand view (dev/stand/stand.json) and the cloud names in registry.yaml."""
 
 from __future__ import annotations
 
@@ -20,10 +20,77 @@ def load() -> dict:
     return yaml.safe_load(PATH.read_text())
 
 
+ROOT = PATH.parents[2]
+ROOT_COMPOSE = "docker-compose.yaml"
+
+
 @functools.lru_cache(maxsize=1)
 def stand_entries() -> dict[str, dict]:
-    """The stand registry's generated view (dev/stand/stand.json): service -> entry."""
+    """The stand view generated from the compose files (dev/stand/stand.json): service -> entry."""
     return json.loads((PATH.parent / "stand.json").read_text())["entries"]
+
+
+PORT_ROWS = ROOT / "tests/fixtures/stand_port_resolution.json"
+_DOTENV_NAME = re.compile(r"[A-Za-z0-9_]+")
+_PORT = re.compile(r"\+?[0-9]+")
+
+
+def parse_dotenv(text: str, file: str = ".env") -> dict[str, str]:
+    """The `NAME=value` lines of a compose `.env`, read as tests/common/stand.rs `parse_dotenv` reads them; a bad name is refused."""
+    out: dict[str, str] = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        line = line.removeprefix("export ").strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, value = (part.strip() for part in line.split("=", 1))
+        if not _DOTENV_NAME.fullmatch(name):
+            raise ValueError(f"{file}: line {n} is not `NAME=value`")
+        out[name] = _dotenv_value(value)
+    return out
+
+
+def _dotenv_value(value: str) -> str:
+    """One `.env` value: the inside of a matching quote pair, else the text before ` #`."""
+    for quote in ('"', "'"):
+        if len(value) >= 2 and value.startswith(quote) and value.endswith(quote):
+            return value[1:-1]
+    return value.split(" #", 1)[0].strip()
+
+
+def _dotenv(file: str) -> dict[str, str]:
+    """The parsed `.env` beside a compose file, empty when there is none."""
+    path = (ROOT / file).parent / ".env"
+    return parse_dotenv(path.read_text(), str(path)) if path.is_file() else {}
+
+
+def _port(text: str, name: str) -> int:
+    """A host port the way Rust's `u16` parse reads it; anything else is refused."""
+    if not _PORT.fullmatch(text) or int(text) > 65535:
+        raise ValueError(f"`{name}` = {text!r} is not a port")
+    return int(text)
+
+
+def port_of(entry: dict, env: dict | None = None, dotenv: dict | None = None) -> int | None:
+    """The entry's host port: a set `port_env`, else the compose variable from the process, then `.env`, then the default."""
+    env = os.environ if env is None else env
+    if entry["host_port"] is None:
+        return None
+    over, var = entry["port_env"], entry["host_port_var"]
+    if over and env.get(over):
+        return _port(env[over], over)
+    if not var:
+        return entry["host_port"]
+    value = env[var] if var in env else (_dotenv(entry["file"]) if dotenv is None else dotenv).get(var, "")
+    return _port(value, var) if value else entry["host_port"]
+
+
+def url_of(entry: dict, env: dict | None = None, dotenv: dict | None = None) -> str:
+    """The entry's URL at the host port `port_of` resolves."""
+    url, default, port = entry["url"], entry["host_port"], port_of(entry, env, dotenv)
+    if default is None or port == default:
+        return url
+    return url.replace(f"127.0.0.1:{default}", f"127.0.0.1:{port}", 1)
 
 
 def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
@@ -31,12 +98,21 @@ def live_services(file: str = "docker-compose.yaml") -> dict[str, str]:
     return {n: e["profile"] for n, e in stand_entries().items() if e["live"] and e["file"] == file}
 
 
-def source(name: str) -> dict:
-    """`{container, url}` of one stand source; the running container publishing the URL's
-    port stands in when compose has recreated the declared one under another index."""
-    x = dict(load()["sources"][name])
-    x["container"] = _running_container(x["container"], x["url"])
-    return x
+def sources() -> list[str]:
+    """The stand services the harness creates test objects on: the entries marked `source: true`."""
+    return [n for n, e in stand_entries().items() if e["source"]]
+
+
+def engine_of(service: str) -> str:
+    """The engine a stand service runs, from its `subject.engine` in the stand view."""
+    return stand_entries()[service]["subject"]["engine"]
+
+
+def stand_source(service: str) -> dict:
+    """`{container, url}` of one stand service; the running container that publishes its port stands in when compose renumbered it."""
+    e = stand_entries()[service]
+    url = url_of(e)
+    return {"container": _running_container(e["container"], url), "url": url}
 
 
 def _running_container(declared: str, url: str) -> str:
@@ -60,8 +136,22 @@ def _running_container(declared: str, url: str) -> str:
 
 
 def gate_profiles() -> dict[str, dict]:
-    """Compose profile → {services, url} for every profile the release gate starts itself."""
-    return dict(load()["gate_profiles"])
+    """Gate label -> {services, url, profile, stacks} (+ half, seed_sql, and project/file off the root compose file)."""
+    rows: dict[str, dict] = {}
+    for service, e in stand_entries().items():
+        if not e["gate"]:
+            continue
+        row = {"services": [service], "url": url_of(e), "profile": e["profile"], "stacks": e["stacks"]}
+        if e["half"]:
+            row["half"] = e["half"]
+        if e["seed_sql"]:
+            row["seed_sql"] = e["seed_sql"]
+        if e["file"] != ROOT_COMPOSE:
+            row.update(project=e["project"], file=e["file"])
+        if e["gate"] in rows:
+            raise ValueError(f"gate label `{e['gate']}` is carried by {rows[e['gate']]['services'][0]} and {service}")
+        rows[e["gate"]] = row
+    return rows
 
 
 def warehouse() -> tuple[str, str, str]:
@@ -107,8 +197,42 @@ def orphaned_here(name: str) -> bool:
     return re.search(rf"_h{host_tag_of(socket.gethostname().encode())}_[0-9]+_[0-9]+$", name) is not None and orphaned(name)
 
 
+def _port_rows_self_test() -> None:
+    """The shared rows of tests/fixtures/stand_port_resolution.json, the ones tests/offline/stand_registry_guard.rs grades Rust by."""
+    rows = json.loads(PORT_ROWS.read_text())["rows"]
+    assert len(rows) >= 10, "the port rows file lost its rows"
+    for row in rows:
+        try:
+            got = port_of(stand_entries()[row["service"]], row["env"], parse_dotenv(row["dotenv"]))
+        except ValueError:
+            got = None
+        assert got == row["port"], f"{row['service']}: {row['why']}: want {row['port']}, got {got}"
+
+
 def _self_test() -> None:
-    assert source("postgres")["container"] == "rivet-postgres-1"
+    """Grade the readers against the committed stand view and the shared port rows."""
+    _port_rows_self_test()
+    assert engine_of("postgres-cdc") == "postgres" and engine_of("mongos") == "mongo"
+    from unittest import mock
+
+    relabelled = {**stand_entries(), "pgbouncer": {**stand_entries()["pgbouncer"], "gate": "proxysql"}}
+    with mock.patch(f"{__name__}.stand_entries", lambda: relabelled):
+        try:
+            gate_profiles()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("two entries with one gate label were folded into one row")
+    assert stand_source("postgres")["container"] == "rivet-postgres-1"
+    default = stand_entries()["pgbouncer"]["host_port"]
+    moved = default + 7
+    os.environ["RIVET_PGBOUNCER_PORT"] = str(moved)
+    try:
+        assert gate_profiles()["pgbouncer"]["url"].endswith(f"127.0.0.1:{moved}/rivet"), "a compose port override is followed"
+    finally:
+        del os.environ["RIVET_PGBOUNCER_PORT"]
+    assert gate_profiles()["pgbouncer"]["url"].endswith(f"127.0.0.1:{default}/rivet"), "the compose default is the view's URL"
+    assert "postgres" in sources() and "postgres-cdc" in sources() and "pgbouncer" not in sources()
     assert bq_tmp("gate").startswith("rivet_tmp_")
     assert all(warehouse()), "the registry names a project, a bucket and a location"
     assert set(snowflake()) == {"connection", "warehouse", "database", "schema", "storage_integration"}
@@ -126,4 +250,8 @@ def _self_test() -> None:
 
 
 if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] not in ([], ["--self-test"]):
+        sys.exit("usage: registry.py [--self-test]")
     _self_test()

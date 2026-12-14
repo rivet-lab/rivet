@@ -59,6 +59,22 @@ labelled_enum! {
 }
 
 labelled_enum! {
+    Profile {
+        Batch => "batch",
+        Cdc => "cdc",
+        CdcStandby => "cdc-standby",
+        Governor => "governor",
+        Legacy => "legacy",
+        MysqlStmt => "mysql-stmt",
+        Observability => "observability",
+        Pool => "pool",
+        Replica => "replica",
+        Shard => "shard",
+        Tz => "tz",
+    }
+}
+
+labelled_enum! {
     WarehouseKind {
         Bigquery => "bigquery",
         Snowflake => "snowflake",
@@ -265,6 +281,10 @@ pub enum StandError {
     DuplicateLive {
         variant: String,
     },
+    DuplicateGate {
+        gate: String,
+        services: (String, String),
+    },
     SchemeMismatch {
         service: String,
         url: String,
@@ -272,6 +292,9 @@ pub enum StandError {
     Primary {
         service: String,
         why: String,
+    },
+    Source {
+        service: String,
     },
     Template {
         site: String,
@@ -331,10 +354,18 @@ impl fmt::Display for StandError {
             StandError::DuplicateLive { variant } => {
                 write!(f, "live variant `{variant}` is named by two entries")
             }
+            StandError::DuplicateGate { gate, services } => write!(
+                f,
+                "gate label `{gate}` is carried by {} and {}",
+                services.0, services.1
+            ),
             StandError::SchemeMismatch { service, url } => {
                 write!(f, "{service}: dsn `{url}` is not the subject's URL scheme")
             }
             StandError::Primary { service, why } => write!(f, "{service}: {why}"),
+            StandError::Source { service } => {
+                write!(f, "{service}: only an engine entry can be a source")
+            }
             StandError::Template { site, spec, fault } => {
                 write!(f, "{site}: `{spec}`: {fault}")
             }
@@ -734,6 +765,8 @@ pub struct Entry {
     pub role: Role,
     pub subject: Subject,
     pub primary_source: bool,
+    /// The server the harness creates test objects on (the sweep and the live cells read it).
+    pub source: bool,
     pub primary: Option<Endpoint>,
     pub port_env: Option<String>,
     pub dsn: Option<String>,
@@ -745,11 +778,29 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The host port of the primary endpoint with the entry's `port_env` override applied.
+    /// The host port of the primary endpoint with a set `port_env` from `process` applied; one that is not a port is refused.
+    pub fn port_at(&self, process: Lookup) -> Result<Option<u16>, StandError> {
+        let Some(primary) = self.primary.as_ref() else {
+            return Ok(None);
+        };
+        let Some((var, text)) = self
+            .port_env
+            .as_deref()
+            .and_then(|v| process(v).filter(|t| !t.is_empty()).map(|t| (v, t)))
+        else {
+            return Ok(Some(primary.host_port));
+        };
+        text.parse()
+            .map(Some)
+            .map_err(|_| bad(&self.service, var, &text))
+    }
+
+    /// The host port of the primary endpoint with the process's `port_env` override applied; a refused override stops the test.
     pub fn host_port(&self) -> Option<u16> {
-        let default = self.primary.as_ref()?.host_port;
-        let over = self.port_env.as_deref().and_then(|v| std::env::var(v).ok());
-        Some(over.and_then(|p| p.parse().ok()).unwrap_or(default))
+        match self.port_at(&|v| std::env::var(v).ok()) {
+            Ok(port) => port,
+            Err(e) => panic!("{e}"),
+        }
     }
 
     fn render(&self, port: Option<u16>) -> Option<String> {
@@ -782,9 +833,10 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 13] = [
+const ENTRY_KEYS: [&str; 14] = [
     "role",
     "primary",
+    "source",
     "engine",
     "destination",
     "warehouse",
@@ -1084,6 +1136,19 @@ fn entry_of(
             why: "only a batch engine entry can be the primary source".to_string(),
         });
     }
+    let source = f.flag("source")?;
+    if source && !matches!(subject, Subject::Engine(_)) {
+        return Err(StandError::Source {
+            service: name.to_string(),
+        });
+    }
+    if let Some(unknown) = service
+        .profiles
+        .iter()
+        .find(|p| Profile::parse(p).is_none())
+    {
+        return Err(bad(name, "profiles", unknown));
+    }
     let primary = primary_endpoint(service, &f)?;
     let dsn = dsn_of(&f, subject, primary.is_some(), lookup)?;
     Ok(Entry {
@@ -1098,6 +1163,7 @@ fn entry_of(
         role,
         subject,
         primary_source,
+        source,
         primary,
         port_env: f.word("port_env", is_env_name)?.map(str::to_string),
         dsn,
@@ -1182,6 +1248,14 @@ fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
                     variant: variant.clone(),
                 });
             }
+        }
+        if let Some(gate) = &entry.gate
+            && let Some(first) = before.iter().find(|e| e.gate.as_ref() == Some(gate))
+        {
+            return Err(StandError::DuplicateGate {
+                gate: gate.clone(),
+                services: (first.service.clone(), entry.service.clone()),
+            });
         }
         if entry.primary_source
             && before
@@ -1309,6 +1383,7 @@ impl Stand {
                         "role": e.role.label(),
                         "subject": {kind: name},
                         "primary_source": e.primary_source,
+                        "source": e.source,
                         "host_port": endpoint.map(|p| p.host_port),
                         "host_port_var": endpoint.and_then(|p| p.host_port_var.clone()),
                         "port_env": e.port_env,

@@ -5,6 +5,7 @@
 # Patterns: (a) exit 0 over a wrong destination, (b) a failure before the first write, (c) refusal
 # then remedy (Rig::refuses_twice_then), (d) the exit-code contract, (e) advice parity, (f) single rows.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

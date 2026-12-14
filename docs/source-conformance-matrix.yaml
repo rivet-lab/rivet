@@ -23,6 +23,7 @@
 #     Oracle, no column on PostgreSQL, and both in turn on MySQL;
 #   * the catalog gives a row size (`avg_row_bytes`) on PostgreSQL and MySQL only.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

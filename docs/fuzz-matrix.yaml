@@ -24,6 +24,7 @@
 # with a shape-guard + regression test `decode_resume_token_rejects_malformed_
 # shapes_without_panicking`. This is the matrix earning its keep.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

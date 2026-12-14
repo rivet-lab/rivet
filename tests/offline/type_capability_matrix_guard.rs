@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 
-use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
-use rivet::types::{RivetType, TimeUnit, derive_fidelity, rivet_type_to_arrow};
+use std::collections::BTreeMap;
+
+use rivet::types::target::ExportTarget;
+use rivet::types::{TargetOutcome, TextForm};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::{enum_variants, source_engine_variants};
+use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
 const DELIVERY_RS: &str = "src/types/delivery.rs";
@@ -18,18 +20,10 @@ const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY"
 #[path = "../common/canon.rs"]
 mod canon;
 use canon::CANONS;
-
-/// `IsoTimestampNanos` -> `iso_timestamp_nanos`, the label rule `TextForm::label` follows.
-fn snake(ident: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in ident.chars().enumerate() {
-        if c.is_ascii_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
-}
+#[allow(dead_code)]
+#[path = "../common/type_legs.rs"]
+mod type_legs;
+use type_legs::{LOAD_UNMAPPED, LegDefect, derived_leg, leg_defects, leg_delivery};
 
 /// The ledger parsed from the repo root.
 fn ledger() -> Value {
@@ -50,14 +44,10 @@ fn keys(v: &Value, key: &str) -> BTreeSet<String> {
 
 #[test]
 fn every_text_form_has_exactly_one_ledger_entry_with_a_recovery_per_target() {
-    let derived: BTreeSet<String> = enum_variants(DELIVERY_RS, "TextForm")
+    let derived: BTreeSet<String> = TextForm::ALL
         .iter()
-        .map(|v| snake(v))
+        .map(|f| f.label().to_string())
         .collect();
-    assert!(
-        derived.len() >= 14 && derived.contains("decimal_plain") && derived.contains("server_text"),
-        "TextForm parse produced {derived:?}"
-    );
     let doc = ledger();
     let declared = keys(&doc, "forms");
     let missing: Vec<_> = derived.difference(&declared).collect();
@@ -67,10 +57,7 @@ fn every_text_form_has_exactly_one_ledger_entry_with_a_recovery_per_target() {
         "{LEDGER} forms: out of sync with TextForm — missing {missing:?}, no such form {unknown:?}"
     );
 
-    let targets: BTreeSet<String> = enum_variants("src/types/target.rs", "ExportTarget")
-        .iter()
-        .map(|v| v.to_ascii_lowercase())
-        .collect();
+    let targets = export_target_labels();
     let source =
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(DELIVERY_RS))
             .expect("read delivery.rs");
@@ -226,26 +213,18 @@ fn row_violations(doc: &Value) -> Vec<String> {
                     bad.push(format!("{at}: `{key}:` belongs beside `known_defect:`"));
                 }
             }
-            bad.extend(leg_shape_violations(&at, r));
             let samples: Vec<&str> = r["sample"]
                 .as_sequence()
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .collect();
-            let leg_samples = LEGS
-                .iter()
-                .map(|(k, _)| (format!("{k}.defect_samples"), &r[*k]["defect_samples"]));
-            for (key, list) in std::iter::once(("defect_samples".to_string(), &r["defect_samples"]))
-                .chain(leg_samples)
-            {
-                for d in list.as_sequence().into_iter().flatten() {
-                    let d = d.as_str().unwrap_or("");
-                    if d != "NULL" && !samples.contains(&d) {
-                        bad.push(format!(
-                            "{at}: {key} names `{d}`, neither a sample nor NULL"
-                        ));
-                    }
+            for d in r["defect_samples"].as_sequence().into_iter().flatten() {
+                let d = d.as_str().unwrap_or("");
+                if d != "NULL" && !samples.contains(&d) {
+                    bad.push(format!(
+                        "{at}: defect_samples names `{d}`, neither a sample nor NULL"
+                    ));
                 }
             }
             if r["refuses"].is_string() && !r["delivery"].is_null() && kd.is_null() {
@@ -303,201 +282,6 @@ fn render_violations(engine: &str, at: &str, render: &Value) -> Vec<String> {
     bad
 }
 
-/// The type a delivery label names: a TextForm label and every text-valued column is a string, `arrow.json`/`arrow.uuid` are their kinds, anything else an Arrow display.
-fn rivet_type_of(forms: &BTreeSet<String>, d: &str) -> RivetType {
-    use arrow_schema::{DataType, TimeUnit as Unit};
-    let unit = |u: &Unit| match u {
-        Unit::Second => TimeUnit::Second,
-        Unit::Millisecond => TimeUnit::Millisecond,
-        Unit::Microsecond => TimeUnit::Microsecond,
-        Unit::Nanosecond => TimeUnit::Nanosecond,
-    };
-    if forms.contains(d) {
-        return RivetType::String;
-    }
-    match d {
-        "arrow.json" => return RivetType::Json,
-        "arrow.uuid" => return RivetType::Uuid,
-        _ => {}
-    }
-    if let Some(inner) = d.strip_prefix("List(").and_then(|e| e.strip_suffix(')')) {
-        return RivetType::List {
-            inner: Box::new(rivet_type_of(forms, inner)),
-        };
-    }
-    let parsed = d
-        .parse::<DataType>()
-        .unwrap_or_else(|e| panic!("delivery `{d}`: {e}"));
-    let t = {
-        let other = parsed;
-        if let DataType::Boolean = other {
-            RivetType::Bool
-        } else if let DataType::Int16 = other {
-            RivetType::Int16
-        } else if let DataType::Int32 = other {
-            RivetType::Int32
-        } else if let DataType::Int64 = other {
-            RivetType::Int64
-        } else if let DataType::UInt64 = other {
-            RivetType::UInt64
-        } else if let DataType::Float32 = other {
-            RivetType::Float32
-        } else if let DataType::Float64 = other {
-            RivetType::Float64
-        } else if let DataType::Decimal128(precision, scale)
-        | DataType::Decimal256(precision, scale) = other
-        {
-            RivetType::Decimal { precision, scale }
-        } else if let DataType::Date32 = other {
-            RivetType::Date
-        } else if let DataType::Time64(u) = other {
-            RivetType::Time { unit: unit(&u) }
-        } else if let DataType::Timestamp(u, tz) = other {
-            RivetType::Timestamp {
-                unit: unit(&u),
-                timezone: tz.map(|z| z.to_string()),
-            }
-        } else if let DataType::Utf8 = other {
-            RivetType::String
-        } else if let DataType::Binary = other {
-            RivetType::Binary
-        } else {
-            panic!("delivery `{d}` ({other}) has no RivetType")
-        }
-    };
-    assert_eq!(
-        rivet_type_to_arrow(&t).map(|a| a.to_string()).as_deref(),
-        Some(d),
-        "delivery `{d}` does not round-trip through RivetType"
-    );
-    t
-}
-
-/// The code a warehouse load refuses a column no type exists for.
-const LOAD_UNMAPPED: &str = "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED";
-
-/// The column type `rivet load` builds in `leg` for a column delivered as `d`, as the ledger spells it: the resolver's own type, `Nullable` around a ClickHouse scalar, ClickHouse's own name for `Decimal64(s)`.
-fn expected_leg(leg: &str, forms: &BTreeSet<String>, d: &str) -> String {
-    let rt = rivet_type_of(forms, d);
-    let target = match leg {
-        "bigquery" => ExportTarget::BigQuery,
-        "snowflake" => ExportTarget::Snowflake,
-        "clickhouse" => ExportTarget::ClickHouse,
-        other => panic!("no warehouse leg `{other}`"),
-    };
-    let spec = target.resolve_column(TargetInput {
-        column_name: "c",
-        rivet_type: &rt,
-        arrow_type: None,
-        fidelity: derive_fidelity(&rt),
-    });
-    if spec.status == TargetStatus::Fail {
-        return LOAD_UNMAPPED.to_string();
-    }
-    let t = spec.target_type.to_string();
-    if leg != "clickhouse" {
-        return t;
-    }
-    let t = canonical_decimal64(&t).replace("JSON", "String");
-    if t.starts_with("Array(") {
-        t
-    } else {
-        format!("Nullable({t})")
-    }
-}
-
-/// `Decimal64(s)` spelled the way `system.columns` prints it, `Decimal(18, s)`, also inside an Array.
-fn canonical_decimal64(t: &str) -> String {
-    match t.split_once("Decimal64(") {
-        Some((head, tail)) => {
-            let (s, rest) = tail.split_once(')').expect("Decimal64 closes");
-            format!("{head}Decimal(18, {s}){}", canonical_decimal64(rest))
-        }
-        None => t.to_string(),
-    }
-}
-
-/// The delivery a row's warehouse legs are derived from: a `List(Utf8)` whose `items` are `json` is a list of JSON documents.
-fn leg_delivery(r: &Value, d: &str) -> String {
-    match (r["items"].as_str(), d) {
-        (Some("json"), "List(Utf8)") => "List(arrow.json)".to_string(),
-        _ => d.to_string(),
-    }
-}
-
-/// Whether a defect leg's `type` is the one refusal the resolver emits (a registered code) or the type it builds for the row's own delivery.
-fn defect_target_known(forms: &BTreeSet<String>, leg: &str, delivery: &str, got: &str) -> bool {
-    match got.strip_prefix("refuse:") {
-        Some(code) => got == LOAD_UNMAPPED && rivet::error::codes::ALL.iter().any(|c| c.id == code),
-        None => expected_leg(leg, forms, delivery) == got,
-    }
-}
-
-/// Every delivering row whose `clickhouse`, `bigquery` or `snowflake` leg is absent or names a type the resolver does not build for its delivery (and, on a `known_defect` row, for its `today_delivery`).
-fn leg_violations(doc: &Value) -> Vec<String> {
-    let forms = keys(doc, "forms");
-    let mut bad = Vec::new();
-    for engine in keys(doc, "engines") {
-        for (native, r) in rows(doc, &engine) {
-            let Some(delivered) = r["delivery"].as_str() else {
-                continue;
-            };
-            let d = leg_delivery(r, delivered);
-            let d = d.as_str();
-            for (leg, name) in LEGS {
-                let at = format!("engines.{engine}.rows[{native}].{leg}");
-                let want = expected_leg(leg, &forms, d);
-                let Some(got) = r[leg]["type"].as_str() else {
-                    bad.push(format!(
-                        "{at}: a delivering row names its {name} type, `rivet load` builds `{want}`"
-                    ));
-                    continue;
-                };
-                if !r[leg]["defect"].is_null() {
-                    if !defect_target_known(&forms, leg, d, got) {
-                        bad.push(format!(
-                            "{at}.type: `{got}` is neither the resolver's registered refusal `{LOAD_UNMAPPED}` nor the type `rivet load` builds for this row's delivery"
-                        ));
-                    }
-                    let built = expected_leg(
-                        leg,
-                        &forms,
-                        &leg_delivery(r, r["today_delivery"].as_str().unwrap_or(delivered)),
-                    );
-                    match r[leg]["today"].as_str() {
-                        Some(today) if today != built => bad.push(format!(
-                            "{at}.today: `{today}`, `rivet load` builds `{built}`"
-                        )),
-                        Some(today) if got == today => bad.push(format!(
-                            "{at}.type: `{got}` is what `rivet load` builds today, the target must differ"
-                        )),
-                        _ => {}
-                    }
-                    continue;
-                }
-                if got != want {
-                    bad.push(format!("{at}.type: `{got}`, `rivet load` builds `{want}`"));
-                }
-                if r["known_defect"].is_null() {
-                    continue;
-                }
-                let Some(td) = r["today_delivery"].as_str() else {
-                    continue;
-                };
-                let want = expected_leg(leg, &forms, &leg_delivery(r, td));
-                match r[leg]["today"].as_str() {
-                    Some(today) if today == want => {}
-                    Some(today) => bad.push(format!(
-                        "{at}.today: `{today}`, `rivet load` builds `{want}`"
-                    )),
-                    None => bad.push(format!("{at}.today: missing, `rivet load` builds `{want}`")),
-                }
-            }
-        }
-    }
-    bad
-}
-
 /// Rows per engine; a ledger may grow past these, never fall below them.
 const ROW_FLOOR: [(&str, usize); 5] = [
     // ratchet-pin: type-ledger-rows (review 2027-02-01) sum min
@@ -518,8 +302,7 @@ fn every_ledger_row_has_a_sample_and_a_real_delivery() {
             "engines.{engine}.rows lost rows: {got}, the floor is {floor}"
         );
     }
-    let mut bad = row_violations(&doc);
-    bad.extend(leg_violations(&doc));
+    let bad = row_violations(&doc);
     assert!(bad.is_empty(), "{LEDGER}:\n{}", bad.join("\n"));
 }
 
@@ -541,15 +324,13 @@ fn every_mongo_row_delivers_the_json_document_blob_alike_on_the_change_stream() 
     );
 }
 
-/// The rows the parity driver expects to miss their ADR target, as `engine:native`
-/// (` (ClickHouse)` for a clickhouse.defect). Named and marked are the same set: a fix
-/// deletes its line here, and a new defect is fixed, not added here.
+/// The rows and dated leg defects the parity driver expects to miss their ADR target, as `engine:native` (` (target)` for a leg defect); a fix deletes its line, a new defect is fixed, not added.
 const KNOWN_DEFECTS: &[&str] = &[
     // ratchet-pin: type-known-defects (review 2027-02-01) strings
 ]; // ratchet-pin: end
 
 /// The fields a ledger row may carry.
-const ROW_KEYS: [&str; 19] = [
+const ROW_KEYS: [&str; 16] = [
     "native_type",
     "sample",
     "delivery",
@@ -559,9 +340,6 @@ const ROW_KEYS: [&str; 19] = [
     "today_render",
     "today_delivery",
     "defect_samples",
-    "clickhouse",
-    "bigquery",
-    "snowflake",
     "edges",
     "refuses",
     "cdc",
@@ -736,56 +514,436 @@ fn csv_violations(at: &str, r: &Value) -> Vec<String> {
     bad
 }
 
-/// The warehouse legs of a row: ledger key and the name `KNOWN_DEFECTS` spells.
-const LEGS: [(&str, &str); 3] = [
-    ("clickhouse", "ClickHouse"),
-    ("bigquery", "BigQuery"),
-    ("snowflake", "Snowflake"),
-];
-
-/// The fields of a row's warehouse leg map.
-const LEG_KEYS: [&str; 4] = ["type", "today", "defect", "defect_samples"];
-
-/// Every error in the shape of a row's warehouse legs: fields, `type`, markers and `today`.
-fn leg_shape_violations(at: &str, r: &Value) -> Vec<String> {
-    let mut bad = Vec::new();
-    for (key, name) in LEGS {
-        let leg = &r[key];
-        for field in leg.as_mapping().into_iter().flat_map(|m| m.keys()) {
-            let field = field.as_str().unwrap_or("");
-            if !LEG_KEYS.contains(&field) {
-                bad.push(format!("{at}: `{key}.{field}:` is not a {name} field"));
+/// The derived leg of every delivering row, keyed by (engine, native type, target label).
+fn derived_legs(doc: &Value) -> BTreeMap<(String, String, String), (TargetOutcome, String)> {
+    let mut out = BTreeMap::new();
+    for engine in keys(doc, "engines") {
+        for (native, r) in rows(doc, &engine) {
+            let Some(delivered) = r["delivery"].as_str() else {
+                continue;
+            };
+            let d = leg_delivery(r, delivered);
+            for target in ExportTarget::ALL {
+                out.insert(
+                    (engine.clone(), native.clone(), target.label().to_string()),
+                    derived_leg(&native, &d, target),
+                );
             }
         }
-        if !leg.is_null() && leg["type"].is_null() {
-            bad.push(format!("{at}: `{key}:` names no `type:`"));
-        }
-        let defect = &leg["defect"];
-        if let Some(why) = defect.as_str()
-            && !(why.contains("ADR-") && why.contains("step"))
-        {
-            bad.push(format!(
-                "{at}: {key}.defect must name the ADR and the step that fixes it"
+    }
+    out
+}
+
+/// The generated file the Python oracles read the derived legs from.
+const LEGS_FILE: &str = "docs/type-warehouse-legs.json";
+
+/// The variable that makes `the_committed_warehouse_legs_are_the_derivation` rewrite `LEGS_FILE`.
+const LEGS_WRITE_ENV: &str = "RIVET_TYPE_LEGS_WRITE";
+
+/// `LEGS_FILE` as the derivation writes it: one line per (engine, native type), the outcome and type per target, `today` beside a marker.
+fn legs_json(doc: &Value) -> String {
+    let legs = derived_legs(doc);
+    let mut lines = vec![format!(
+        "\"generated_by\": \"tests/offline/type_capability_matrix_guard.rs from {LEDGER} through TypeMapping::deliver_to; {LEGS_WRITE_ENV}=1 rewrites it\""
+    )];
+    for engine in keys(doc, "engines") {
+        let mut entries = Vec::new();
+        for (native, r) in rows(doc, &engine) {
+            if r["delivery"].is_null() {
+                continue;
+            }
+            let mut per_target = serde_json::Map::new();
+            for target in ExportTarget::ALL {
+                let key = (engine.clone(), native.clone(), target.label().to_string());
+                let (outcome, built) = &legs[&key];
+                let mut leg = serde_json::Map::new();
+                leg.insert("outcome".into(), outcome.label().into());
+                leg.insert("type".into(), built.clone().into());
+                if let Some(today) = type_legs::row_leg_today(r, target) {
+                    leg.insert("today".into(), today.into());
+                }
+                per_target.insert(target.label().into(), leg.into());
+            }
+            entries.push(format!(
+                "{}: {}",
+                serde_json::Value::from(native.clone()),
+                serde_json::Value::from(per_target)
             ));
         }
-        let marked = !r["known_defect"].is_null() || !defect.is_null();
-        match (marked, leg["today"].is_null()) {
-            (true, true) if !leg.is_null() => bad.push(format!(
-                "{at}: a marked row with a {name} type needs `{key}.today:`"
-            )),
-            (false, false) => bad.push(format!("{at}: `{key}.today:` belongs beside a marker")),
-            _ => {}
+        lines.push(format!("\"{engine}\": {{\n{}\n}}", entries.join(",\n")));
+    }
+    format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+/// The committed legs file is byte-equal to what the product derives from the ledger.
+#[test]
+fn the_committed_warehouse_legs_are_the_derivation() {
+    let want = legs_json(&ledger());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(LEGS_FILE);
+    if std::env::var(LEGS_WRITE_ENV).as_deref() == Ok("1") {
+        std::fs::write(&path, &want).unwrap_or_else(|e| panic!("write {LEGS_FILE}: {e}"));
+    }
+    let got = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {LEGS_FILE}: {e}"));
+    assert!(
+        got == want,
+        "{LEGS_FILE} is not what the product derives from {LEDGER}; review the diff after `{LEGS_WRITE_ENV}=1 cargo nextest run --test offline_suite the_committed_warehouse_legs`"
+    );
+}
+
+/// A delivery moved in the ledger leaves the committed legs file stale.
+#[test]
+fn a_stale_committed_warehouse_leg_is_refused() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "postgres", "INET").insert("delivery".into(), "Utf8".into());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(LEGS_FILE);
+    let got = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {LEGS_FILE}: {e}"));
+    assert_ne!(
+        got,
+        legs_json(&doc),
+        "a moved delivery left the committed legs equal"
+    );
+}
+
+/// The reviewed outcome of every (engine, native type) some target does not hold as `exact`: one outcome when every target agrees, else `target=outcome` per target.
+const REVIEWED_OUTCOMES: &[&str] = &[
+    // ratchet-pin: type-outcomes (review 2027-03-01) strings
+    "mongo array: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo binData (subtype 0): bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo binData (subtypes 2, 3, 4, 5, 9, 128): bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo bool: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo date: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo decimal: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo double: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo int: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo javascript: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo javascriptWithScope: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo long: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo maxKey: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo minKey: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo mixed types in one field: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo object: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo objectId: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo regex: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo string (a document at the 16 MB limit): bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo string: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mongo timestamp: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql BINARY(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql BINARY(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql DATE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=exact",
+    "mssql DATETIME2(0): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIME2(3): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIME2(6): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIME2: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIME: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIMEOFFSET(0): bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIMEOFFSET(6): bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DATETIMEOFFSET: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql DECIMAL(38,38): bigquery=exact clickhouse=exact duckdb=exact snowflake=refused",
+    "mssql GEOGRAPHY: text:hex_bytes",
+    "mssql GEOMETRY: text:hex_bytes",
+    "mssql HIERARCHYID: text:hex_bytes",
+    "mssql IMAGE: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql SMALLDATETIME: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mssql SQL_VARIANT: text:server_text",
+    "mssql TIME(0): bigquery=exact clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql TIME(3): bigquery=exact clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql TIME(6): bigquery=exact clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql TIME: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql UNIQUEIDENTIFIER: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "mssql VARBINARY(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(MAX): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql BIGINT UNSIGNED: bigquery=declared clickhouse=exact duckdb=exact snowflake=declared",
+    "mysql BINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql BIT(64): bigquery=declared clickhouse=exact duckdb=exact snowflake=declared",
+    "mysql BLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql DATE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=exact",
+    "mysql DATETIME(3): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql DATETIME(6): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql DATETIME: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql DECIMAL(39,0): bigquery=refused clickhouse=exact duckdb=declared snowflake=refused",
+    "mysql DECIMAL(65,0): bigquery=refused clickhouse=exact duckdb=declared snowflake=refused",
+    "mysql DECIMAL(65,30): bigquery=exact clickhouse=exact duckdb=declared snowflake=refused",
+    "mysql GEOMETRY: text:hex_wkb",
+    "mysql GEOMETRYCOLLECTION: text:hex_wkb",
+    "mysql JSON: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "mysql LINESTRING: text:hex_wkb",
+    "mysql LONGBLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql MEDIUMBLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql MULTILINESTRING: text:hex_wkb",
+    "mysql MULTIPOINT: text:hex_wkb",
+    "mysql MULTIPOLYGON: text:hex_wkb",
+    "mysql POINT: text:hex_wkb",
+    "mysql POLYGON: text:hex_wkb",
+    "mysql TIME(1): text:time_beyond_day",
+    "mysql TIME(3): text:time_beyond_day",
+    "mysql TIME(5): text:time_beyond_day",
+    "mysql TIME(6): text:time_beyond_day",
+    "mysql TIME: text:time_beyond_day",
+    "mysql TIMESTAMP NULL: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql TIMESTAMP(0) NULL: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql TIMESTAMP(3) NULL: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql TIMESTAMP(6) NULL: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "mysql TINYBLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql VARBINARY(255): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle BLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle DATE: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle FLOAT(10): text:decimal_plain",
+    "oracle FLOAT: text:decimal_plain",
+    "oracle INTERVAL DAY(2) TO SECOND(0): text:iso8601_duration",
+    "oracle INTERVAL DAY(9) TO SECOND(9): text:iso8601_duration",
+    "oracle INTERVAL YEAR(2) TO MONTH: text:iso8601_duration",
+    "oracle INTERVAL YEAR(9) TO MONTH: text:iso8601_duration",
+    "oracle JSON: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "oracle LONG RAW: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle NUMBER(38,38): bigquery=exact clickhouse=exact duckdb=exact snowflake=refused",
+    "oracle NUMBER: text:decimal_plain",
+    "oracle RAW(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle RAW(2000): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle TIMESTAMP(0) WITH LOCAL TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(0) WITH TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(0): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(3): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(6) WITH LOCAL TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(6) WITH TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(6): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "oracle TIMESTAMP(9) WITH LOCAL TIME ZONE: text:iso_timestamp_nanos",
+    "oracle TIMESTAMP(9) WITH TIME ZONE: text:iso_timestamp_nanos",
+    "oracle TIMESTAMP(9): text:iso_timestamp_nanos",
+    "postgres \"char\": text:server_text",
+    "postgres BIGINT[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres BIT VARYING(16): text:server_text",
+    "postgres BIT VARYING[]: text:server_text",
+    "postgres BIT(1): text:server_text",
+    "postgres BIT(5)[]: text:server_text",
+    "postgres BIT(64): text:server_text",
+    "postgres BIT(8): text:server_text",
+    "postgres BOOLEAN[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres BOX: text:server_text",
+    "postgres BYTEA: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "postgres BYTEA[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres CHAR(5)[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres CID: text:server_text",
+    "postgres CIDR: text:server_text",
+    "postgres CIRCLE: text:server_text",
+    "postgres DATE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=exact",
+    "postgres DATERANGE: text:server_text",
+    "postgres DATE[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres DOUBLE PRECISION[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres INET: text:server_text",
+    "postgres INET[]: text:server_text",
+    "postgres INT4MULTIRANGE: text:server_text",
+    "postgres INT4RANGE: text:server_text",
+    "postgres INT4RANGE[]: text:server_text",
+    "postgres INT8RANGE: text:server_text",
+    "postgres INTEGER[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres INTERVAL: text:iso8601_duration",
+    "postgres INTERVAL[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres JSON: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres JSONB: bigquery=declared clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres JSONB[]: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres JSON[]: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres LINE: text:server_text",
+    "postgres LSEG: text:server_text",
+    "postgres MACADDR8: text:server_text",
+    "postgres MACADDR: text:server_text",
+    "postgres MONEY: text:server_text",
+    "postgres MONEY[]: text:server_text",
+    "postgres NUMERIC(10,2)[]: text:server_text",
+    "postgres NUMERIC(1000,0): text:server_text",
+    "postgres NUMERIC(38,38): bigquery=exact clickhouse=exact duckdb=exact snowflake=refused",
+    "postgres NUMERIC(60,10): bigquery=refused clickhouse=exact duckdb=declared snowflake=refused",
+    "postgres NUMERIC(76,0): bigquery=refused clickhouse=exact duckdb=declared snowflake=refused",
+    "postgres NUMERIC: text:server_text",
+    "postgres NUMERIC[]: text:server_text",
+    "postgres NUMRANGE: text:server_text",
+    "postgres OID[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres PATH: text:server_text",
+    "postgres PG_LSN: text:server_text",
+    "postgres POINT: text:server_text",
+    "postgres POINT[]: text:server_text",
+    "postgres POLYGON: text:server_text",
+    "postgres REAL[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres REGCLASS: text:server_text",
+    "postgres REGTYPE: text:server_text",
+    "postgres SMALLINT[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TEXT[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TID: text:server_text",
+    "postgres TIME(3): bigquery=exact clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres TIME: bigquery=exact clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres TIMESTAMP(0): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMESTAMP(3): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMESTAMP: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMESTAMPTZ: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMESTAMPTZ[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMESTAMP[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres TIMETZ: text:server_text",
+    "postgres TIME[]: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres TSQUERY: text:server_text",
+    "postgres TSRANGE: text:server_text",
+    "postgres TSTZRANGE: text:server_text",
+    "postgres TSVECTOR: text:server_text",
+    "postgres UUID: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres UUID[]: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
+    "postgres VARCHAR(10)[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+    "postgres XID8: text:server_text",
+    "postgres XID: text:server_text",
+    "postgres XML: text:server_text",
+    "postgres rivet_pair: text:server_text",
+    "postgres rivet_status[]: bigquery=caveat clickhouse=caveat duckdb=exact snowflake=declared",
+]; // ratchet-pin: end
+
+/// Every (engine, native type) of `doc` some target does not hold as `exact`, spelled as `REVIEWED_OUTCOMES` spells it.
+fn non_exact_outcomes(doc: &Value) -> BTreeSet<String> {
+    let mut per_row: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
+    for ((engine, native, target), (outcome, _)) in derived_legs(doc) {
+        per_row
+            .entry((engine, native))
+            .or_default()
+            .push((target, outcome.label()));
+    }
+    per_row
+        .into_iter()
+        .filter(|(_, legs)| legs.iter().any(|(_, o)| o != "exact"))
+        .map(|((engine, native), legs)| {
+            let first = &legs[0].1;
+            let spelled = if legs.iter().all(|(_, o)| o == first) {
+                first.clone()
+            } else {
+                legs.iter()
+                    .map(|(t, o)| format!("{t}={o}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            format!("{engine} {native}: {spelled}")
+        })
+        .collect()
+}
+
+/// Every non-exact outcome `named` does not pin and every pin the derivation no longer yields.
+fn outcomes_against(doc: &Value, named: &[&str]) -> Vec<String> {
+    let named: BTreeSet<String> = named.iter().map(|s| s.to_string()).collect();
+    let derived = non_exact_outcomes(doc);
+    derived
+        .symmetric_difference(&named)
+        .map(|o| {
+            if derived.contains(o) {
+                format!("{o}: derived, not in REVIEWED_OUTCOMES")
+            } else {
+                format!("{o}: pinned in REVIEWED_OUTCOMES, no longer derived")
+            }
+        })
+        .collect()
+}
+
+/// Every non-exact outcome the product derives is pinned, and every pin is still derived.
+#[test]
+fn the_reviewed_outcomes_are_the_derivation() {
+    let bad = outcomes_against(&ledger(), REVIEWED_OUTCOMES);
+    assert_eq!(bad, Vec::<String>::new(), "{}", bad.join("\n"));
+}
+
+/// A PostgreSQL text form flipped to a native delivery turns the reviewed pin red offline.
+#[test]
+fn a_postgres_text_form_flipped_to_native_turns_the_reviewed_pin_red() {
+    let mut doc = ledger();
+    row_mut(&mut doc, "postgres", "INTERVAL")
+        .insert("delivery".into(), "Timestamp(µs, \"UTC\")".into());
+    assert_eq!(
+        outcomes_against(&doc, REVIEWED_OUTCOMES),
+        [
+            "postgres INTERVAL: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared: derived, not in REVIEWED_OUTCOMES",
+            "postgres INTERVAL: text:iso8601_duration: pinned in REVIEWED_OUTCOMES, no longer derived"
+        ]
+    );
+}
+
+/// Every error in the dated leg-defect ledger: a key off the type ledger or its targets, an undated reason, a target equal to what `rivet load` builds today, a sample off the row.
+fn leg_defect_violations(doc: &Value, defects: &[LegDefect]) -> Vec<String> {
+    let legs = derived_legs(doc);
+    let mut seen = BTreeSet::new();
+    let mut bad = Vec::new();
+    for d in defects {
+        let at = format!(
+            "{}[{} {} {}]",
+            type_legs::KNOWN_DEFECTS_LEDGER,
+            d.engine,
+            d.native_type,
+            d.target
+        );
+        if !seen.insert((&d.engine, &d.native_type, &d.target)) {
+            bad.push(format!("{at}: listed twice"));
         }
-        if !leg["defect_samples"].is_null() && defect.is_null() {
+        let key = (d.engine.clone(), d.native_type.clone(), d.target.clone());
+        let Some((_, built)) = legs.get(&key) else {
             bad.push(format!(
-                "{at}: `{key}.defect_samples:` belongs beside `{key}.defect:`"
+                "{at}: no delivering row of {LEDGER} and no target of ExportTarget::ALL"
             ));
+            continue;
+        };
+        if !dated_reason(&format!("{}: {}", d.since, d.reason)) {
+            bad.push(format!(
+                "{at}: `since:` is a YYYY-MM-DD day and `reason:` says why"
+            ));
+        }
+        if &d.ideal == built {
+            bad.push(format!(
+                "{at}: `ideal: {}` is what `rivet load` builds today; the defect is fixed, delete the entry",
+                d.ideal
+            ));
+        }
+        if d.ideal.starts_with("refuse:") && d.ideal != LOAD_UNMAPPED {
+            bad.push(format!(
+                "{at}: `ideal: {}` is not the resolver's registered refusal `{LOAD_UNMAPPED}`",
+                d.ideal
+            ));
+        }
+        let samples: Vec<String> = rows(doc, &d.engine)
+            .into_iter()
+            .find(|(n, _)| n == &d.native_type)
+            .map(|(_, r)| {
+                r["sample"]
+                    .as_sequence()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for s in &d.defect_samples {
+            if s != "NULL" && !samples.contains(s) {
+                bad.push(format!(
+                    "{at}: defect_samples names `{s}`, neither a sample nor NULL"
+                ));
+            }
         }
     }
     bad
 }
 
-/// Every marked row of `doc` as `KNOWN_DEFECTS` spells it.
+/// Every dated leg defect names a delivering row, a target and an ideal other than today's leg.
+#[test]
+fn every_dated_leg_defect_names_a_delivering_row_and_a_target_other_than_today() {
+    let bad = leg_defect_violations(&ledger(), &leg_defects(&type_legs::known_defects_doc()));
+    assert_eq!(bad, Vec::<String>::new(), "{}", bad.join("\n"));
+}
+
+/// A synthetic dated leg defect on postgres NUMERIC(38,38) in Snowflake, the fixture the leg-defect tests edit.
+fn leg_defect_fixture() -> LegDefect {
+    LegDefect {
+        engine: "postgres".into(),
+        native_type: "NUMERIC(38,38)".into(),
+        target: "snowflake".into(),
+        ideal: "NUMBER(38,38)".into(),
+        since: "2026-12-14".into(),
+        reason: "synthetic leg-defect fixture for the guard tests".into(),
+        defect_samples: Vec::new(),
+    }
+}
+
+/// Every marked row of `doc` as `KNOWN_DEFECTS` spells it, and every dated leg defect as `engine:native (target)`.
 fn marked(doc: &Value) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for e in keys(doc, "engines") {
@@ -793,12 +951,10 @@ fn marked(doc: &Value) -> BTreeSet<String> {
             if !r["known_defect"].is_null() {
                 out.insert(format!("{e}:{n}"));
             }
-            for (key, name) in LEGS {
-                if !r[key]["defect"].is_null() {
-                    out.insert(format!("{e}:{n} ({name})"));
-                }
-            }
         }
+    }
+    for d in leg_defects(&type_legs::known_defects_doc()) {
+        out.insert(format!("{}:{} ({})", d.engine, d.native_type, d.target));
     }
     out
 }
@@ -862,16 +1018,6 @@ fn ledger_with_marked_inet() -> Value {
             "synthetic fixture for the guard tests: ADR-0038 step 1".into(),
         );
     }
-    for (native, leg, today) in [
-        ("INET", "clickhouse", "Nullable(String)"),
-        ("CIDR", "clickhouse", "Nullable(String)"),
-        ("INET", "bigquery", "STRING"),
-        ("CIDR", "bigquery", "STRING"),
-        ("INET", "snowflake", "TEXT"),
-        ("CIDR", "snowflake", "TEXT"),
-    ] {
-        leg_mut(&mut doc, "postgres", native, leg).insert("today".into(), today.into());
-    }
     doc
 }
 
@@ -910,91 +1056,82 @@ fn a_known_defect_without_today_delivery_is_refused() {
     row_mut(&mut doc, "postgres", "INET")
         .remove("today_delivery")
         .unwrap();
-    row_mut(&mut doc, "postgres", "CIDR")
-        .get_mut("clickhouse")
-        .and_then(Value::as_mapping_mut)
-        .unwrap()
-        .remove("today")
-        .unwrap();
     let bad = row_violations(&doc);
-    for want in ["needs `today_delivery:`", "needs `clickhouse.today:`"] {
-        assert!(bad.iter().any(|b| b.contains(want)), "{want}: {bad:?}");
-    }
+    assert!(
+        bad.iter()
+            .any(|b| b.contains("rows[INET]: known_defect needs `today_delivery:`")),
+        "{bad:?}"
+    );
 }
 
-/// The leg map `leg` of `engine`'s row `native`, for a test to edit.
-fn leg_mut<'a>(
-    doc: &'a mut Value,
-    engine: &str,
-    native: &str,
-    leg: &str,
-) -> &'a mut serde_yaml_ng::Mapping {
-    row_mut(doc, engine, native)
-        .get_mut(leg)
-        .and_then(Value::as_mapping_mut)
-        .unwrap_or_else(|| panic!("no {engine} row {native} leg {leg}"))
-}
-
+/// A warehouse leg written by hand on a ledger row is refused.
 #[test]
-fn a_warehouse_type_the_resolver_does_not_build_is_refused() {
+fn a_hand_warehouse_leg_on_a_ledger_row_is_refused() {
     for (engine, native, leg) in [
         ("mssql", "BIGINT", "bigquery"),
         ("postgres", "TEXT", "snowflake"),
         ("mysql", "VARCHAR(200)", "clickhouse"),
-        ("oracle", "NUMBER(18)", "clickhouse"),
+        ("oracle", "NUMBER(18)", "duckdb"),
     ] {
         let mut doc = ledger();
-        leg_mut(&mut doc, engine, native, leg).insert("type".into(), "BLOB".into());
-        let bad = leg_violations(&doc);
-        let at = format!("engines.{engine}.rows[{native}].{leg}.type: `BLOB`");
-        assert!(bad.iter().any(|b| b.starts_with(&at)), "{at}: {bad:?}");
+        row_mut(&mut doc, engine, native)
+            .insert(leg.into(), serde_yaml_ng::from_str("{type: BLOB}").unwrap());
+        let want = format!("engines.{engine}.rows[{native}]: `{leg}:` is not a row field");
+        assert!(row_violations(&doc).contains(&want), "{want}");
     }
 }
 
+/// Every delivering row derives one leg per ExportTarget.
 #[test]
-fn a_delivering_row_without_a_warehouse_leg_is_refused() {
-    for (engine, native, leg, name) in [
-        ("mysql", "VARCHAR(200)", "snowflake", "Snowflake"),
-        ("oracle", "NUMBER(18)", "clickhouse", "ClickHouse"),
-        ("postgres", "NUMERIC", "bigquery", "BigQuery"),
-    ] {
-        let mut doc = ledger();
-        row_mut(&mut doc, engine, native).remove(leg).unwrap();
-        let bad = leg_violations(&doc);
-        let want = format!(
-            "engines.{engine}.rows[{native}].{leg}: a delivering row names its {name} type"
-        );
-        assert!(bad.iter().any(|b| b.starts_with(&want)), "{want}: {bad:?}");
-    }
+fn every_delivering_row_derives_a_leg_in_every_target() {
+    let doc = ledger();
+    let delivering: usize = keys(&doc, "engines")
+        .iter()
+        .map(|e| {
+            rows(&doc, e)
+                .iter()
+                .filter(|(_, r)| !r["delivery"].is_null())
+                .count()
+        })
+        .sum();
+    assert_eq!(
+        derived_legs(&doc).len(),
+        delivering * ExportTarget::ALL.len()
+    );
 }
 
+/// A marked row derives its leg today from `today_delivery`.
 #[test]
-fn a_leg_today_the_resolver_does_not_build_is_refused() {
-    let mut doc = ledger_with_marked_inet();
-    leg_mut(&mut doc, "postgres", "CIDR", "bigquery").insert("today".into(), "INT64".into());
-    leg_mut(&mut doc, "postgres", "INET", "snowflake")
-        .remove("today")
+fn a_marked_row_derives_its_leg_today_from_today_delivery() {
+    let doc = ledger_with_marked_inet();
+    let row = rows(&doc, "postgres")
+        .into_iter()
+        .find(|(n, _)| n == "CIDR")
+        .map(|(_, r)| r.clone())
         .unwrap();
-    let bad = leg_violations(&doc);
-    for want in [
-        "engines.postgres.rows[CIDR].bigquery.today: `INT64`, `rivet load` builds `STRING`",
-        "engines.postgres.rows[INET].snowflake.today: missing, `rivet load` builds `TEXT`",
+    for (target, today) in [
+        (ExportTarget::ClickHouse, "Nullable(String)"),
+        (ExportTarget::BigQuery, "STRING"),
+        (ExportTarget::Snowflake, "TEXT"),
     ] {
-        assert!(bad.iter().any(|b| b == want), "{want}: {bad:?}");
+        assert_eq!(
+            type_legs::row_leg_today(&row, target).as_deref(),
+            Some(today)
+        );
+        assert_eq!(
+            type_legs::row_leg(&row, target).map(|(o, _)| o),
+            Some(TargetOutcome::Text(TextForm::InetText))
+        );
     }
 }
 
+/// A leg defect without a dated reason or listed twice is refused.
 #[test]
-fn a_leg_today_without_a_marker_or_an_unknown_leg_field_is_refused() {
-    let mut doc = ledger();
-    let leg = leg_mut(&mut doc, "mssql", "BIGINT", "bigquery");
-    leg.insert("today".into(), "INT64".into());
-    leg.insert("note".into(), "x".into());
-    let bad = row_violations(&doc);
-    for want in [
-        "`bigquery.today:` belongs beside a marker",
-        "`bigquery.note:` is not a BigQuery field",
-    ] {
+fn a_leg_defect_without_a_dated_reason_or_listed_twice_is_refused() {
+    let mut undated = leg_defect_fixture();
+    undated.since = "soon".into();
+    let bad = leg_defect_violations(&ledger(), &[undated.clone(), undated]);
+    for want in ["listed twice", "`since:` is a YYYY-MM-DD day"] {
         assert!(bad.iter().any(|b| b.contains(want)), "{want}: {bad:?}");
     }
 }
@@ -1214,32 +1351,26 @@ fn a_json_list_row_derives_its_warehouse_legs_from_its_json_items() {
         assert_eq!(r["items"].as_str(), Some("json"), "{native}");
         assert_eq!(r["delivery"].as_str(), Some("List(Utf8)"), "{native}");
     }
-    let forms = keys(&doc, "forms");
-    assert_eq!(
-        expected_leg("bigquery", &forms, "List(arrow.json)"),
-        "ARRAY<STRUCT<item JSON>>"
-    );
-    assert_eq!(
-        expected_leg("clickhouse", &forms, "List(arrow.json)"),
-        "Array(Nullable(String))"
-    );
-    assert_eq!(
-        expected_leg("snowflake", &forms, "List(arrow.json)"),
-        "ARRAY"
-    );
+    for (target, want) in [
+        (ExportTarget::BigQuery, "ARRAY<STRUCT<item JSON>>"),
+        (ExportTarget::ClickHouse, "Array(Nullable(String))"),
+        (ExportTarget::Snowflake, "ARRAY"),
+    ] {
+        assert_eq!(derived_leg("JSON[]", "List(arrow.json)", target).1, want);
+    }
 }
 
 #[test]
 fn a_json_list_row_without_its_items_key_is_graded_as_a_list_of_text() {
     let mut doc = ledger();
     row_mut(&mut doc, "postgres", "JSON[]").remove("items");
-    let bad = leg_violations(&doc);
-    assert!(
-        bad.iter().any(|b| b.contains("rows[JSON[]].bigquery.type")
-            && b.contains("ARRAY<STRUCT<item JSON>>")
-            && b.contains("ARRAY<STRUCT<item STRING>>")),
-        "{bad:?}"
+    let key = (
+        "postgres".to_string(),
+        "JSON[]".to_string(),
+        "bigquery".to_string(),
     );
+    assert_eq!(derived_legs(&doc)[&key].1, "ARRAY<STRUCT<item STRING>>");
+    assert_eq!(derived_legs(&ledger())[&key].1, "ARRAY<STRUCT<item JSON>>");
 }
 
 #[test]
@@ -1284,85 +1415,50 @@ fn a_today_render_is_exempt_by_the_delivery_it_grades_not_the_declared_one() {
     assert_eq!(bad.len(), 1, "{bad:?}");
 }
 
-/// The ledger with a synthetic defect leg on postgres NUMERIC(38,38) snowflake, the fixture the leg-defect tests edit.
-fn ledger_with_leg_defect() -> Value {
-    let mut doc = ledger();
-    leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake").insert(
-        "defect".into(),
-        "2026-11-29: synthetic leg-defect fixture for the guard tests".into(),
-    );
-    doc
-}
-
+/// A leg defect whose ideal is what `rivet load` builds today is refused as fixed.
 #[test]
-fn a_leg_defect_names_what_the_resolver_builds_today_and_a_different_target() {
-    let mut doc = ledger_with_leg_defect();
-    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-    leg.insert("today".into(), "NUMBER(38,0)".into());
-    let bad = leg_violations(&doc);
-    let want = "engines.postgres.rows[NUMERIC(38,38)].snowflake.today: `NUMBER(38,0)`, `rivet load` builds `refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED`";
-    assert!(bad.iter().any(|b| b == want), "{bad:?}");
-    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-    leg.insert(
-        "today".into(),
-        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
+fn a_leg_defect_whose_ideal_is_what_rivet_load_builds_today_is_refused() {
+    let doc = ledger();
+    assert_eq!(
+        leg_defect_violations(&doc, &[leg_defect_fixture()]),
+        Vec::<String>::new()
     );
-    leg.insert(
-        "type".into(),
-        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
-    );
-    let bad = leg_violations(&doc);
+    let mut fixed = leg_defect_fixture();
+    fixed.ideal = LOAD_UNMAPPED.into();
+    let bad = leg_defect_violations(&doc, &[fixed]);
     assert!(
-        bad.iter().any(|b| b.contains("the target must differ")),
+        bad.iter()
+            .any(|b| b.contains("is what `rivet load` builds today")),
         "{bad:?}"
     );
 }
 
+/// A leg defect off the ledger, off the registry or naming a non-sample is refused.
 #[test]
-fn a_leg_defect_target_off_the_registry_and_the_rows_own_delivery_is_refused() {
-    for target in [
-        "refuse:RIVET_NO_SUCH_CODE",
-        "refuse:RIVET_CONFIG_NO_EXPORTS",
-        "refuse:RIVET_LOAD_WAREHOUSE_REJECTED",
-        "refuse:",
-        "NUMBER(38,99)",
-        "garbage",
-        "BOOLEAN",
-        "TEXT",
-        "VARIANT",
-        "FLOAT",
-        "NUMBER(38,0)",
+fn a_leg_defect_off_the_ledger_off_the_registry_or_off_the_samples_is_refused() {
+    let doc = ledger();
+    for (field, value, want) in [
+        ("engine", "db2", "no delivering row"),
+        ("native_type", "NUMERIC(99,99)", "no delivering row"),
+        ("target", "redshift", "no delivering row"),
+        (
+            "ideal",
+            "refuse:RIVET_NO_SUCH_CODE",
+            "is not the resolver's registered refusal",
+        ),
+        ("sample", "'42'", "neither a sample nor NULL"),
     ] {
-        let mut doc = ledger_with_leg_defect();
-        let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-        leg.insert("type".into(), target.into());
-        let bad = leg_violations(&doc);
-        assert!(
-            bad.iter().any(|b| b.contains(&format!(
-                ".snowflake.type: `{target}` is neither the resolver's registered refusal"
-            ))),
-            "{target}: {bad:?}"
-        );
+        let mut d = leg_defect_fixture();
+        match field {
+            "engine" => d.engine = value.into(),
+            "native_type" => d.native_type = value.into(),
+            "target" => d.target = value.into(),
+            "ideal" => d.ideal = value.into(),
+            _ => d.defect_samples = vec![value.into()],
+        }
+        let bad = leg_defect_violations(&doc, &[d]);
+        assert!(bad.iter().any(|b| b.contains(want)), "{field}: {bad:?}");
     }
-    let bad = leg_violations(&ledger());
-    assert!(
-        !bad.iter().any(|b| b.contains("is neither the resolver's")),
-        "the ledger's own refusal leg: {bad:?}"
-    );
-    let mut doc = ledger_with_leg_defect();
-    let row = row_mut(&mut doc, "postgres", "NUMERIC(38,38)");
-    row.insert("today_delivery".into(), "Float64".into());
-    let leg = leg_mut(&mut doc, "postgres", "NUMERIC(38,38)", "snowflake");
-    leg.insert("today".into(), "FLOAT".into());
-    leg.insert(
-        "type".into(),
-        "refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED".into(),
-    );
-    let bad = leg_violations(&doc);
-    assert!(
-        !bad.iter().any(|b| b.contains("is neither the resolver's")),
-        "{bad:?}"
-    );
 }
 
 const FIDELITY: &str = "docs/cdc-type-fidelity-matrix.yaml";
