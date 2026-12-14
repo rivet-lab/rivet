@@ -140,12 +140,12 @@ impl BatchRunner {
     /// Whether the crash-point cells of `resilience_batch_crash` grade this runner; the others are graded by their own recovery cells.
     pub const fn has_crash_cells(self) -> bool {
         match self {
-            BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
-                true
-            }
+            BatchRunner::Single
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::KeysetSequential => true,
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetSequential
             | BatchRunner::KeysetParallel
             | BatchRunner::MongoParallel => false,
         }
@@ -1231,7 +1231,15 @@ mod tests {
             .filter(|r| r.has_crash_cells())
             .map(|r| r.label())
             .collect();
-        assert_eq!(with, ["single", "chunked_sequential", "chunked_parallel"]);
+        assert_eq!(
+            with,
+            [
+                "single",
+                "chunked_sequential",
+                "chunked_parallel",
+                "keyset_sequential"
+            ]
+        );
     }
 
     /// A source whose page is three rows over three distinct days of `d`.

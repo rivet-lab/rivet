@@ -1,5 +1,6 @@
 //! What a run that did not exit 0 may leave: the leftover kinds, the env a raw run declares them by, the role of each state table, and the stand facts the crash bodies read.
 
+use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
 
 macro_rules! define_leftover {
@@ -138,6 +139,15 @@ pub fn rows_in_first_parts(page_size: Option<i64>, parts: usize, rows: i64) -> i
     match page_size {
         Some(page) => rows.min(page.saturating_mul(i64::try_from(parts).unwrap_or(i64::MAX))),
         None => rows,
+    }
+}
+
+/// The runner a crash row's engine column grades: the single runner on a SQL engine, the keyset runner on MongoDB; `runners:` holds the others.
+pub const fn column_runner(kind: SourceType) -> BatchRunner {
+    if kind.is_sql() {
+        BatchRunner::Single
+    } else {
+        BatchRunner::KeysetSequential
     }
 }
 

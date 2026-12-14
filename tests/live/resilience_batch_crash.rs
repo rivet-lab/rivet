@@ -487,7 +487,7 @@ macro_rules! sql_runner {
         const $row: Runner = Runner {
             service: LiveService::$engine,
             name: $name,
-            kind: BatchRunner::Single,
+            kind: leftover::column_runner(SourceType::$engine),
             mode: ExportMode::Incremental,
             id_column: "id",
             value_expr: "v",
@@ -512,7 +512,7 @@ sql_runner!(ORACLE, Oracle, "oracle");
 const MONGO: Runner = Runner {
     service: LiveService::Mongo,
     name: "mongo",
-    kind: BatchRunner::KeysetSequential,
+    kind: leftover::column_runner(SourceType::Mongo),
     mode: ExportMode::Full,
     id_column: "_id",
     value_expr: "json_extract_string(document, '$.v')",
@@ -761,7 +761,7 @@ cells! {
 
 /// The cells the unfolding generated are every phase by every built runner.
 #[test]
-fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
+fn the_generated_cells_are_every_phase_by_every_built_runner() {
     let cells = all_cells();
     let axis: Vec<&str> = KINDS
         .iter()
@@ -797,13 +797,18 @@ fn the_generated_cells_are_every_phase_by_every_runner_minus_the_ledger_na() {
         sorted, expected,
         "the runner axis is exactly these runners; a runner dropped from or added to cells! is a decision"
     );
-    for kind in KINDS.iter().filter(|k| is_built(**k)) {
-        for runner in BatchRunner::ALL.iter().filter(|r| r.has_crash_cells()) {
-            assert!(
-                kinds_of(*kind).contains(runner),
-                "{kind:?} has no adapter for the product runner {runner:?}"
-            );
-        }
+    let built: Vec<SourceType> = KINDS.iter().copied().filter(|k| is_built(*k)).collect();
+    for kind in &built {
+        assert!(
+            kinds_of(*kind).contains(&leftover::column_runner(*kind)),
+            "{kind:?} has no adapter for its column runner"
+        );
+    }
+    for runner in BatchRunner::ALL.iter().filter(|r| r.has_crash_cells()) {
+        assert!(
+            built.iter().any(|k| kinds_of(*k).contains(runner)),
+            "no engine has an adapter for the product runner {runner:?}"
+        );
     }
     assert_eq!(
         cells.len(),
