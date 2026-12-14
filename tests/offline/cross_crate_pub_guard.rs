@@ -41,6 +41,26 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-14: the return type of `cap_floors`, whose fields the batch controller reads without naming the type",
     ),
     (
+        "crates/rivet-core/src/types/delivery.rs::bit_string",
+        "2026-12-14: the canonical renderer of `TextForm::BitString` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
+    ),
+    (
+        "crates/rivet-core/src/types/delivery.rs::time_of_day_offset",
+        "2026-12-14: the canonical renderer of `TextForm::TimeOfDayOffset` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
+    ),
+    (
+        "crates/rivet-core/src/types/mod.rs::TargetDelivery",
+        "2026-12-14: the `types` re-export of the return type of `TargetOutcome::deliver_to`",
+    ),
+    (
+        "crates/rivet-core/src/types/mod.rs::bit_string",
+        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::bit_string`",
+    ),
+    (
+        "crates/rivet-core/src/types/mod.rs::time_of_day_offset",
+        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::time_of_day_offset`",
+    ),
+    (
         "crates/rivet-core/src/types/outcome.rs::TargetDelivery",
         "2026-12-14: the return type of `TargetOutcome::deliver_to`, which rivet calls without naming the type",
     ),
@@ -57,9 +77,7 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
 /// Whether `attrs` hold `#[cfg(test)]`: such an item is compiled only for rivet-core's own unit tests.
 fn test_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|a| {
-        a.path().is_ident("cfg")
-            && a.parse_args::<syn::Ident>()
-                .is_ok_and(|i| i == "test")
+        a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test")
     })
 }
 
@@ -87,60 +105,90 @@ fn use_leaves(tree: &syn::UseTree, out: &mut Vec<String>) {
 /// The names of the `pub` items, `pub` associated items, `pub` fields and exported macros among `items`, `#[cfg(test)]` ones left out.
 fn pub_names(items: &[syn::Item], out: &mut Vec<String>) {
     for item in items {
-        match item {
-            syn::Item::Fn(f) if public(&f.vis) && !test_only(&f.attrs) => {
-                out.push(f.sig.ident.to_string());
-            }
-            syn::Item::Const(c) if public(&c.vis) && !test_only(&c.attrs) => {
-                out.push(c.ident.to_string());
-            }
-            syn::Item::Static(s) if public(&s.vis) && !test_only(&s.attrs) => {
-                out.push(s.ident.to_string());
-            }
-            syn::Item::Type(t) if public(&t.vis) && !test_only(&t.attrs) => {
-                out.push(t.ident.to_string());
-            }
-            syn::Item::Trait(t) if public(&t.vis) && !test_only(&t.attrs) => {
-                out.push(t.ident.to_string());
-            }
-            syn::Item::Enum(e) if public(&e.vis) && !test_only(&e.attrs) => {
-                out.push(e.ident.to_string());
-            }
-            syn::Item::Struct(s) if public(&s.vis) && !test_only(&s.attrs) => {
-                out.push(s.ident.to_string());
-                for field in s.fields.iter().filter(|f| public(&f.vis)) {
-                    if let Some(name) = &field.ident {
-                        out.push(name.to_string());
-                    }
+        if let syn::Item::Fn(f) = item
+            && public(&f.vis)
+            && !test_only(&f.attrs)
+        {
+            out.push(f.sig.ident.to_string());
+        }
+        if let syn::Item::Const(c) = item
+            && public(&c.vis)
+            && !test_only(&c.attrs)
+        {
+            out.push(c.ident.to_string());
+        }
+        if let syn::Item::Static(st) = item
+            && public(&st.vis)
+            && !test_only(&st.attrs)
+        {
+            out.push(st.ident.to_string());
+        }
+        if let syn::Item::Type(t) = item
+            && public(&t.vis)
+            && !test_only(&t.attrs)
+        {
+            out.push(t.ident.to_string());
+        }
+        if let syn::Item::Trait(t) = item
+            && public(&t.vis)
+            && !test_only(&t.attrs)
+        {
+            out.push(t.ident.to_string());
+        }
+        if let syn::Item::Enum(e) = item
+            && public(&e.vis)
+            && !test_only(&e.attrs)
+        {
+            out.push(e.ident.to_string());
+        }
+        if let syn::Item::Struct(st) = item
+            && public(&st.vis)
+            && !test_only(&st.attrs)
+        {
+            out.push(st.ident.to_string());
+            out.extend(
+                st.fields
+                    .iter()
+                    .filter(|f| public(&f.vis))
+                    .filter_map(|f| f.ident.as_ref().map(ToString::to_string)),
+            );
+        }
+        if let syn::Item::Use(u) = item
+            && public(&u.vis)
+            && !test_only(&u.attrs)
+        {
+            use_leaves(&u.tree, out);
+        }
+        if let syn::Item::Mod(m) = item
+            && !test_only(&m.attrs)
+            && let Some((_, inner)) = &m.content
+        {
+            pub_names(inner, out);
+        }
+        if let syn::Item::Impl(imp) = item
+            && !test_only(&imp.attrs)
+            && imp.trait_.is_none()
+        {
+            for member in &imp.items {
+                if let syn::ImplItem::Fn(f) = member
+                    && public(&f.vis)
+                    && !test_only(&f.attrs)
+                {
+                    out.push(f.sig.ident.to_string());
+                }
+                if let syn::ImplItem::Const(c) = member
+                    && public(&c.vis)
+                    && !test_only(&c.attrs)
+                {
+                    out.push(c.ident.to_string());
                 }
             }
-            syn::Item::Use(u) if public(&u.vis) && !test_only(&u.attrs) => {
-                use_leaves(&u.tree, out);
-            }
-            syn::Item::Mod(m) if !test_only(&m.attrs) => {
-                if let Some((_, inner)) = &m.content {
-                    pub_names(inner, out);
-                }
-            }
-            syn::Item::Impl(i) if !test_only(&i.attrs) && i.trait_.is_none() => {
-                for member in &i.items {
-                    match member {
-                        syn::ImplItem::Fn(f) if public(&f.vis) && !test_only(&f.attrs) => {
-                            out.push(f.sig.ident.to_string());
-                        }
-                        syn::ImplItem::Const(c) if public(&c.vis) && !test_only(&c.attrs) => {
-                            out.push(c.ident.to_string());
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            syn::Item::Macro(m) if exported(&m.attrs) => {
-                if let Some(name) = &m.ident {
-                    out.push(name.to_string());
-                }
-            }
-            _ => {}
+        }
+        if let syn::Item::Macro(m) = item
+            && exported(&m.attrs)
+            && let Some(name) = &m.ident
+        {
+            out.push(name.to_string());
         }
     }
 }
@@ -255,7 +303,9 @@ fn every_pub_item_of_rivet_core_is_named_outside_it_or_pinned() {
     for (_, text) in &core {
         let mut names = Vec::new();
         pub_names(
-            &syn::parse_file(text).expect("a rivet-core file parses").items,
+            &syn::parse_file(text)
+                .expect("a rivet-core file parses")
+                .items,
             &mut names,
         );
         every += names.len();
@@ -270,8 +320,7 @@ fn every_pub_item_of_rivet_core_is_named_outside_it_or_pinned() {
     for item in &found {
         println!("core-pub-unnamed | {item}");
     }
-    let errors = verdict(&found, PUB_UNNAMED_OUTSIDE);
-    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+    assert_eq!(verdict(&found, PUB_UNNAMED_OUTSIDE).join("\n"), "");
 }
 
 #[test]

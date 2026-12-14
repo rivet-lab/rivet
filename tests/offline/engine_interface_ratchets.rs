@@ -30,7 +30,10 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
 ];
 
 /// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
-const ENGINE_INTERFACE_HOMES: &[&str] = &["crates/rivet-core/src/sql/dialect.rs", "src/config/capability.rs"];
+const ENGINE_INTERFACE_HOMES: &[&str] = &[
+    "crates/rivet-core/src/sql/dialect.rs",
+    "src/config/capability.rs",
+];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
@@ -120,11 +123,14 @@ fn cfg_is_test(m: &Meta) -> bool {
                 false
             }
         }
-        Meta::NameValue(_) => false,
+        Meta::NameValue(nv) => {
+            nv.path.is_ident("feature")
+                && matches!(&nv.value, syn::Expr::Lit(l) if matches!(&l.lit, syn::Lit::Str(s) if s.value() == "testkit"))
+        }
     }
 }
 
-/// Whether the attributes make the item test-only.
+/// Whether the attributes make the item test-only: `cfg(test)`, or the rivet-core `testkit` feature no release build turns on.
 fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
@@ -210,10 +216,11 @@ fn parse_product(file: &str, text: &str) -> syn::File {
     ast
 }
 
-/// Every product file of `src/` with its crate-relative path and text, from the one read `product_texts` makes.
+/// Every product file of `src/` and `crates/` with its repo-relative path and text, from the one read `product_texts` makes per tree.
 fn product_sources() -> Vec<(String, String)> {
-    product_texts("src")
+    ["src", "crates"]
         .into_iter()
+        .flat_map(product_texts)
         .map(|(path, text)| (rel(&path), text))
         .collect()
 }

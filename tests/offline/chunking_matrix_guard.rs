@@ -550,7 +550,7 @@ fn load_matrix(rel: &str) -> Matrix {
 /// per-cell existence check is a set lookup, not a re-scan.
 fn all_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_fn_names(&repo_root().join(dir), &mut names);
     }
     names
@@ -567,7 +567,7 @@ fn all_fn_names() -> HashSet<String> {
 /// the test runner will execute.
 pub(super) fn all_test_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_test_fn_names(&repo_root().join(dir), &mut names);
     }
     names

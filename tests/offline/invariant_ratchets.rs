@@ -370,11 +370,12 @@ fn needle_offsets(code: &str) -> Vec<usize> {
 
 /// The text needles of the product code of the crate-relative `file`, one id per needle: its function and its number there.
 fn needles_in(file: &str) -> Vec<String> {
-    let found = product_sources("src")
+    let found = ["src", "crates"]
         .into_iter()
+        .flat_map(product_sources)
         .find(|(f, _)| rel(f) == file)
         .unwrap_or_else(|| {
-            panic!("{file} is not a product file under src/: the ratchet reads the wrong path")
+            panic!("{file} is not a product file under src/ or crates/: the ratchet reads the wrong path")
         });
     number(
         needle_offsets(&found.1)

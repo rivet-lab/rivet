@@ -77,7 +77,10 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == "crates/rivet-core/src/secret.rs" || rel.contains("/tests/") || rel.ends_with("/tests.rs") {
+        if rel == "crates/rivet-core/src/secret.rs"
+            || rel.contains("/tests/")
+            || rel.ends_with("/tests.rs")
+        {
             continue;
         }
         let ceiling = CEILINGS

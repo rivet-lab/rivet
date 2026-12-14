@@ -20,7 +20,7 @@ fn the_hook_primitives_are_the_ones_the_scanner_knows() {
     let text = std::fs::read_to_string(root().join("crates/rivet-core/src/test_hook.rs")).unwrap();
     let in_code: BTreeSet<String> = text
         .lines()
-        .filter_map(|l| l.strip_prefix("pub(crate) fn maybe_"))
+        .filter_map(|l| l.strip_prefix("pub fn maybe_"))
         .map(|l| format!("maybe_{}", l.split('(').next().unwrap()))
         .collect();
     let known: BTreeSet<String> = Kind::ALL.iter().map(|k| k.function().to_string()).collect();
@@ -154,13 +154,14 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
 
 #[test]
 fn the_engine_axis_is_the_source_type_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "crates/rivet-core/src/engine.rs", "SourceType")
-        .iter()
-        .map(|v| match v.as_str() {
-            "Postgres" => "pg".to_string(),
-            other => other.to_lowercase(),
-        })
-        .collect();
+    let scanned: BTreeSet<String> =
+        enum_variants(&root(), "crates/rivet-core/src/engine.rs", "SourceType")
+            .iter()
+            .map(|v| match v.as_str() {
+                "Postgres" => "pg".to_string(),
+                other => other.to_lowercase(),
+            })
+            .collect();
     let declared: BTreeSet<String> = ENGINES.iter().map(|e| e.to_string()).collect();
     assert_eq!(scanned, declared, "ENGINES must be the SourceType variants");
     let sql: BTreeSet<String> = enum_variants(&root(), "tests/common/sql_engine.rs", "SqlEngine")

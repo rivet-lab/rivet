@@ -371,7 +371,8 @@ fn canonical_callers(name: &str) -> Vec<String> {
 
 /// The `TextForm` labels, read from `TextForm::label` in delivery.rs.
 fn text_form_labels() -> BTreeSet<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs");
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .filter_map(|l| {

@@ -1872,8 +1872,11 @@ fn missing_code(e: SourceType) -> &'static str {
 /// The text classifiers whose needles the word axis names a missing relation after.
 const CLASSIFIERS: &[(&str, &str)] = &[
     ("crates/rivet-core/src/error/retry.rs", "classify_error"),
+    (
+        "crates/rivet-core/src/error/source_verdict.rs",
+        "categorize_source_error",
+    ),
     ("src/pipeline/job.rs", "classify_error_message"),
-    ("src/preflight/doctor.rs", "categorize_source_error"),
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 

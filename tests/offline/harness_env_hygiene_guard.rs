@@ -302,7 +302,10 @@ fn hook_fns() -> Vec<String> {
 /// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`.
 fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
-    assert!(hooks.len() >= 5, "found only {hooks:?} in crates/rivet-core/src/test_hook.rs");
+    assert!(
+        hooks.len() >= 5,
+        "found only {hooks:?} in crates/rivet-core/src/test_hook.rs"
+    );
     let env = regex::Regex::new(
         r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+(?:std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
     )

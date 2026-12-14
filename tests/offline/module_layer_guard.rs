@@ -7,6 +7,7 @@ use std::path::Path;
 
 /// Top-level modules of `src/` and `crates/rivet-core/src/`, bottom layer first: (module, what the layer is for).
 const LAYERS: &[(&str, &str)] = &[
+    ("engine", "the engine identity every layer names"),
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
@@ -45,7 +46,6 @@ const LAYERS: &[(&str, &str)] = &[
         "the credential type every formatting prints as REDACTED",
     ),
     ("tuning", "source tuning profiles and adaptive sizing"),
-    ("engine", "the engine identity every layer names"),
     ("types", "the internal type system and delivered text forms"),
     (
         "gcp_auth",
@@ -74,7 +74,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),
-    ("lib", "the crate roots of rivet and rivet-core and their re-export windows"),
+    (
+        "lib",
+        "the crate roots of rivet and rivet-core and their re-export windows",
+    ),
     ("main", "the rivet binary"),
     ("bin", "the side binaries: rivet-mcp, seed"),
 ];
@@ -1468,7 +1471,13 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     let present: BTreeSet<&str> = files
         .iter()
-        .map(|(rel, _)| rel.split('/').next().unwrap().trim_end_matches(".rs"))
+        .map(|(rel, _)| {
+            module_rel(rel)
+                .split('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".rs")
+        })
         .collect();
     for module in &present {
         if !rank.contains_key(module) {
@@ -1479,7 +1488,7 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     for module in rank.keys().filter(|m| !present.contains(*m)) {
         errors.push(format!(
-            "LAYERS places `{module}`, which src/ no longer has: delete its line"
+            "LAYERS places `{module}`, which neither src/ nor rivet-core has: delete its line"
         ));
     }
     if exceptions.windows(2).any(|w| w[0] >= w[1]) {
@@ -1955,7 +1964,11 @@ fn the_rivet_core_crate_holds_exactly_the_rivet_core_rows_of_the_placement_table
         .intersection(&core)
         .copied()
         .collect();
-    assert_eq!(left, Vec::<&str>::new(), "a rivet-core module is still under src/");
+    assert_eq!(
+        left,
+        Vec::<&str>::new(),
+        "a rivet-core module is still under src/"
+    );
 }
 
 #[test]

@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 /// The one remedy allowed to say `re-snapshot` in its own words: a `columns:` override fix, whose stream position is intact.
 const OWN_WORDING: &[(&str, &str)] = &[
-    ("crates/rivet-core/src/error.rs", "CDC: then re-snapshot the table)"),
+    (
+        "crates/rivet-core/src/error.rs",
+        "CDC: then re-snapshot the table)",
+    ),
     ("src/source/cdc/value.rs", "then re-snapshot \\"),
 ];
 

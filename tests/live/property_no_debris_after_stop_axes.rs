@@ -588,7 +588,8 @@ fn first_literal(text: &str, at: usize) -> Option<(String, bool)> {
 
 /// The names of the `crates/rivet-core/src/test_hook.rs` doc table (`//! | \`name\` | ...`), `:{N}` stripped.
 pub fn documented(root: &Path) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root.join("crates/rivet-core/src/test_hook.rs")).expect("read test_hook.rs");
+    let text = std::fs::read_to_string(root.join("crates/rivet-core/src/test_hook.rs"))
+        .expect("read test_hook.rs");
     text.lines()
         .filter_map(|l| l.strip_prefix("//! | `"))
         .filter_map(|l| l.split('`').next())

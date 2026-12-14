@@ -12,8 +12,6 @@
 
 use serde::Serialize;
 
-use super::RivetType;
-
 /// Metadata captured from the source database for a single column,
 /// before it is mapped to a [`RivetType`].
 ///

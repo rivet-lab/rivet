@@ -75,7 +75,10 @@ fn costed<I, R>(run: &impl Fn(&I) -> R, input: &I) -> (Duration, R) {
 }
 
 /// `work` on its own thread; a hang or a panic fails the test, and a hang is never the verdict of a cost.
-pub(crate) fn hang_guard<T: Send + 'static>(label: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn hang_guard<T: Send + 'static>(
+    label: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (done, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = done.send(work());
