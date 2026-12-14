@@ -1223,7 +1223,7 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
         for leg in memory_within_budget.legs(engine):
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
-            entry = kr.KnownRed(line, "2026-12-08: self-test", "2099-01-01")
+            entry = kr.KnownRed(kr.RedKey.parse(line), "2026-12-08: self-test", "2099-01-01")
             assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
             for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
                 led = Ledger(colour=False)
@@ -1815,8 +1815,8 @@ def _self_test() -> int:
     from . import known_red as kr
     # A synthetic registry, so the check does not depend on how many real reds are open.
     real_reds = kr.KNOWN_RED
-    kr.KNOWN_RED = (kr.KnownRed("probe-red-a", "self-test", "2099-01-01"),
-                    kr.KnownRed("probe-red-b", "self-test", "2099-01-01"))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), "self-test", "2099-01-01"),
+                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-b"), "self-test", "2099-01-01"))
     k = kr.KNOWN_RED[0]
     assert kr.match(k.match, _dt.date(2026, 1, 1)) == (k, True)
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
@@ -1853,8 +1853,8 @@ def _self_test() -> int:
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
-    kr.KNOWN_RED = (kr.KnownRed(full_red, "self-test", "2099-01-01"), kr.KnownRed(smoke_red, "self-test", "2099-01-01"),
-                    kr.KnownRed(offline_red, "self-test", "2099-01-01", alt=(cloud_red,)))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), "self-test", "2099-01-01"), kr.KnownRed(kr.RedKey.parse(smoke_red), "self-test", "2099-01-01"),
+                    kr.KnownRed(kr.RedKey.parse(offline_red), "self-test", "2099-01-01", alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
