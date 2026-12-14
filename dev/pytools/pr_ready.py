@@ -120,6 +120,24 @@ def git(*args: str, check: bool = True, cwd: Path | str | None = None) -> str:
     return p.stdout.decode("utf-8", "replace")
 
 
+def product_moves(revs: str, run=git) -> list[tuple[str, str]]:
+    """(old, new) of every file `revs` moves from one product `src/` root to another (ADR-0044 crate moves); a move from any other root is not one."""
+    out = []
+    for line in run("-c", "core.quotePath=false", "diff", "--name-status", "--find-renames", "--diff-filter=R", revs).splitlines():
+        _, old, new = line.split("\t")
+        if PRODUCT_SRC.match(old) and PRODUCT_SRC.match(new):
+            out.append((old, new))
+    return out
+
+
+def graded_diff(revs: str, run=git) -> str:
+    """The diff whose `+` lines a PR adds: `DIFF`, except that a file moved between product `src/` roots shows only its edits, so a moved line is not an added one."""
+    moves = product_moves(revs, run)
+    plain = run(*DIFF, revs, "--", ".", *(f":(exclude){new}" for _, new in moves))
+    renamed = tuple(a if a != "--no-renames" else "--find-renames" for a in DIFF)
+    return plain + "".join(run(*renamed, revs, "--", old, new) for old, new in moves)
+
+
 # ── text hygiene ────────────────────────────────────────────────────────────
 
 
@@ -167,6 +185,7 @@ HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
 DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
+PRODUCT_SRC = re.compile(r"^(?:src/|crates/[^/]+/src/)")
 C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
@@ -823,7 +842,7 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     if body is not None:
         bad = text_violations(body, "PR text")
         rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
-    diff = git(*DIFF, f"{mb}...HEAD")
+    diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
     rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
@@ -1324,6 +1343,24 @@ def self_test() -> int:
 
     repo, diff = real({"tests/x.rs": allow, "src/lib.rs": "fn a() {}\n"}, moved)
     assert added_line_violations(diff, denied, lambda p: (Path(repo) / p).read_text()), "a file moved into src/ is graded as added"
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text()), \
+        "a file moved from tests/ into src/ is graded as added by graded_diff too"
+    shutil.rmtree(repo)
+
+    kept = "#[expect(clippy::as_conversions)]\nfn f() -> u8 { 1u16 as u8 }\n" + "".join(f"fn g{i}() {{}}\n" for i in range(20))
+
+    def crate_move(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git_in("mv", "src/core.rs", "crates/c/src/core.rs")
+        p = Path(repo, "crates/c/src/core.rs")
+        p.write_text(p.read_text() + "#[expect(clippy::as_conversions)]\nfn h() -> u8 { 2u16 as u8 }\n")
+
+    repo, _ = real({"src/core.rs": kept, "src/lib.rs": "fn a() {}\n"}, crate_move)
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert product_moves("main...HEAD", in_repo) == [("src/core.rs", "crates/c/src/core.rs")]
+    found = added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text())
+    assert [v.split(": ")[0] for v in found] == ["crates/c/src/core.rs:23"], f"a crate move grades only the lines it adds: {found}"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:

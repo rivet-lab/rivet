@@ -414,7 +414,7 @@ fn outer_keyword(query: &str, keyword: &str) -> Option<usize> {
 /// Whether `rest` starts with `keyword`, in any letter case, as a whole word.
 fn keyword_at(rest: &[u8], keyword: &[u8]) -> bool {
     rest.len() >= keyword.len()
-        && rest[..keyword.len()].eq_ignore_ascii_case(keyword) // allow-byte-slice
+        && rest[..keyword.len()].eq_ignore_ascii_case(keyword)
         && rest.get(keyword.len()).is_none_or(|&n| !ident_byte(n))
 }
 
@@ -1165,7 +1165,7 @@ mod tests {
     fn find_from_keyword_before(s: &str) -> Option<usize> {
         let bytes = s.as_bytes();
         (0..bytes.len().saturating_sub(3)).find(|&i| {
-            s[i..i + 4].eq_ignore_ascii_case("from") // allow-byte-slice
+            s[i..i + 4].eq_ignore_ascii_case("from")
                 && (i == 0 || bytes[i - 1].is_ascii_whitespace())
                 && (i + 4 == bytes.len() || bytes[i + 4].is_ascii_whitespace())
         })
