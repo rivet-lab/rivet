@@ -136,7 +136,8 @@ impl Eng {
     /// The generated type matrix's timezone-aware column: the column of the ledger dialect's `seed.tz_native` type in `seeds/generated/<engine>.sql`.
     fn tz_column(self) -> String {
         let root = env!("CARGO_MANIFEST_DIR");
-        let read = |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        let read =
+            |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
         let ledger: serde_yaml_ng::Value =
             serde_yaml_ng::from_str(&read(format!("{root}/docs/type-capability-matrix.yaml")))
                 .expect("the type ledger parses");
@@ -147,7 +148,10 @@ impl Eng {
         read(format!("{root}/seeds/generated/{}.sql", self.ledger_key()))
             .lines()
             .filter_map(|l| l.trim().strip_suffix(','))
-            .find_map(|d| d.strip_suffix(native.as_str()).and_then(|n| n.strip_suffix(' ')))
+            .find_map(|d| {
+                d.strip_suffix(native.as_str())
+                    .and_then(|n| n.strip_suffix(' '))
+            })
             .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
             .to_string()
     }
