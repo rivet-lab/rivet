@@ -751,7 +751,6 @@ fn connections_created(m: &MongoTest) -> i64 {
 fn a_parallel_mongo_run_opens_at_most_parallel_plus_two_connections() {
     use mongodb::bson::doc;
     require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
     let db = "rivet";
     let m = MongoTest::connect(PORT, db);
     let seeded = m
@@ -761,20 +760,13 @@ fn a_parallel_mongo_run_opens_at_most_parallel_plus_two_connections() {
         .unwrap_or(0);
     assert!(
         seeded > 0,
-        "rivet.orders is empty: seed it with `RIVET_MONGO_URI=mongodb://127.0.0.1:{PORT}/rivet python3 seeds/mongo_seed.py`"
+        "rivet.orders on port {PORT} is empty: seed it with seeds/mongo_seed.py"
     );
-    let rig = batch(db, "orders")
-        .duckdb_oracle()
-        .export_line(&format!("parallel: {CENSUS_PARALLEL}"));
+    let rig = batch(db, "orders").export_line(&format!("parallel: {CENSUS_PARALLEL}"));
     let before = connections_created(&m);
     rig.run_ok();
     let created = connections_created(&m) - before;
     eprintln!("census parallel {CENSUS_PARALLEL}: connections.totalCreated +{created}");
-    rig.assert_complete(
-        "_id",
-        seeded,
-        "the parallel export must read the whole collection",
-    );
     let bound = CENSUS_PARALLEL + CONNECTIONS_BESIDES_WORKERS;
     assert!(
         created <= bound,

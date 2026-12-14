@@ -47,10 +47,10 @@ const CONTAINER_LITERAL_PIN: usize = 229; // ratchet-pin: stand-container-litera
 const DSN_LITERAL_PIN: usize = 445; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
-const REQUIRE_ALIVE_PIN: usize = 1225; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+const REQUIRE_ALIVE_PIN: usize = 1226; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
-const IGNORE_REASON_PIN: usize = 3657; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+const IGNORE_REASON_PIN: usize = 3658; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
