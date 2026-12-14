@@ -20,6 +20,7 @@ macro_rules! enum_with_all {
 pub use crate::enum_with_all;
 
 /// Declares an enum with data-carrying variants written out as usual and gives it `VARIANT_NAMES`, the variant names in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
+#[macro_export]
 macro_rules! enum_with_variant_names {
     (@names $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident $({ $($field:tt)* })? $(( $($tuple:tt)* ))?),+ $(,)? }) => {
         impl $name {
@@ -32,7 +33,7 @@ macro_rules! enum_with_variant_names {
         $crate::engine::enum_with_variant_names!(@names $($declaration)*);
     };
 }
-pub(crate) use enum_with_variant_names;
+pub use crate::enum_with_variant_names;
 
 enum_with_all! {
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
