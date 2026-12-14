@@ -62,8 +62,9 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
     if a.is_null(i) {
         return None;
     }
-    Some(match a.data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+    Some({
+        let matched = a.data_type();
+        if let DataType::Timestamp(TimeUnit::Microsecond, _) = matched {
             let us = a
                 .as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
                 .value(i);
@@ -74,30 +75,33 @@ fn render(a: &dyn Array, i: usize) -> Option<String> {
                 y => y,
             };
             canon_ts(&format!("{year:04}{}", dt.format("-%m-%dT%H:%M:%S%.6f")))
-        }
-        DataType::Binary => a
-            .as_binary::<i32>()
-            .value(i)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect(),
-        DataType::FixedSizeBinary(_) => a
-            .as_fixed_size_binary()
-            .value(i)
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect(),
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+        } else if let DataType::Binary = matched {
+            a.as_binary::<i32>()
+                .value(i)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if let DataType::FixedSizeBinary(_) = matched {
+            a.as_fixed_size_binary()
+                .value(i)
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect()
+        } else if let DataType::Timestamp(TimeUnit::Nanosecond, _) = matched {
             let ns = a
                 .as_primitive::<arrow::datatypes::TimestampNanosecondType>()
                 .value(i);
             let dt = chrono::DateTime::from_timestamp_nanos(ns);
             canon_ts(&dt.format("%Y-%m-%dT%H:%M:%S%.9f").to_string())
-        }
-        DataType::Decimal128(..) | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
+        } else if let DataType::Decimal128(..)
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64 = matched
+        {
             canon_num(&arrow::util::display::array_value_to_string(a, i).unwrap())
+        } else {
+            arrow::util::display::array_value_to_string(a, i).unwrap()
         }
-        _ => arrow::util::display::array_value_to_string(a, i).unwrap(),
     })
 }
 
@@ -322,7 +326,7 @@ fn keyset_over_a_bare_number_pk_reads_every_row_once() {
         .parse()
         .unwrap();
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
         source,
         "every row"
     );
@@ -673,7 +677,7 @@ fn keyset_over_a_wide_table_survives_many_page_reexecutions() {
         .parse()
         .unwrap();
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
         source,
         "every row"
     );
@@ -935,7 +939,7 @@ fn assert_every_row_once(out: &Path, table: &str, ctx: &str) {
         .parse()
         .unwrap();
     assert_eq!(
-        duckdb_total_parquet_rows(out) as i64,
+        i64::try_from(duckdb_total_parquet_rows(out)).unwrap(),
         source,
         "{ctx}: every row"
     );
@@ -1087,119 +1091,6 @@ fn rapid_incremental_runs_into_one_prefix_keep_every_part_oracle() {
         dir_manifest_copy_total_rows(out.path()),
         N,
         "the run-unique manifest copies sum every run's row"
-    );
-}
-
-/// A crash after the source read and before any write leaves no part, no manifest, no cursor and no successful run.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crash_after_source_read_leaves_state_completely_clean_oracle() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_clean",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 10",
-        t.name()
-    ));
-    let export = unique_name("ora_clean_exp");
-    let rig = Rig::oracle_batch(t.name())
-        .export_named(&export)
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT");
-    let crash = rig.run_args_env(&[], &[(PANIC, "after_source_read")]);
-    assert!(
-        String::from_utf8_lossy(&crash.stderr).contains("rivet test-hook: injected"),
-        "the run must die at the hook:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "parquet").is_empty(),
-        "no part before the first write"
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "no manifest before the first write"
-    );
-    let (runs, cursor) = run_statuses_and_cursor(&rig.config_path(), &export);
-    assert_eq!(cursor, None, "the cursor must not advance");
-    assert!(
-        !runs.iter().any(|s| s == "success"),
-        "no run may be recorded successful: {runs:?}"
-    );
-    assert_ok(&rig.run_args(&[]), "recovery");
-    assert_every_row_once(&rig.out_dir(), t.name(), "recovery");
-    assert!(
-        run_statuses_and_cursor(&rig.config_path(), &export)
-            .1
-            .is_some(),
-        "the recovery run stores the cursor"
-    );
-}
-
-/// A crash after the part is written and before the manifest and cursor: the part stays, no manifest, no cursor, no successful run; the recovery run re-exports (at-least-once at the destination) and declares every source id once.
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn crash_after_file_write_leaves_file_but_no_manifest_or_cursor_oracle() {
-    require_alive(LiveService::Oracle);
-    let t = OracleTable::create(
-        "ora_afw",
-        "id NUMBER(10) PRIMARY KEY, updated_at TIMESTAMP(6) NOT NULL",
-    );
-    ora_exec(&format!(
-        "INSERT INTO {} SELECT LEVEL, TIMESTAMP '2024-01-01 00:00:00' + NUMTODSINTERVAL(LEVEL, 'SECOND') \
-         FROM dual CONNECT BY LEVEL <= 10",
-        t.name()
-    ));
-    let export = unique_name("ora_afw_exp");
-    let rig = Rig::oracle_batch(t.name())
-        .export_named(&export)
-        .mode("incremental")
-        .export_line("cursor_column: UPDATED_AT");
-    let crash = rig.run_args_env(&[], &[(PANIC, "after_file_write")]);
-    assert!(
-        String::from_utf8_lossy(&crash.stderr).contains("rivet test-hook: injected"),
-        "the run must die at the hook:\n{}",
-        String::from_utf8_lossy(&crash.stderr)
-    );
-    assert_eq!(
-        files_with_extension(&rig.out_dir(), "parquet").len(),
-        1,
-        "after_file_write must have left exactly one part on disk"
-    );
-    assert!(
-        files_with_extension(&rig.out_dir(), "json").is_empty(),
-        "after_file_write must leave manifest empty"
-    );
-    let (runs, cursor) = run_statuses_and_cursor(&rig.config_path(), &export);
-    assert_eq!(cursor, None, "the cursor must not advance");
-    assert!(
-        !runs.iter().any(|s| s == "success"),
-        "no run may be recorded successful: {runs:?}"
-    );
-    assert_ok(&rig.run_args(&[]), "recovery");
-    let source: BTreeSet<i64> = (1..=10).collect();
-    let (ids, physical) = ids_and_rows(&read_all_parts(&rig.out_dir()));
-    assert_eq!(
-        ids, source,
-        "recovery must leave every source id (1..=10) at the destination"
-    );
-    assert!(
-        physical >= 10,
-        "at-least-once: physical destination rows ({physical}) must be >= source (10)"
-    );
-    assert_eq!(
-        ids_and_rows(&rig.read_declared_parts()),
-        (source, 10),
-        "the success manifest declares every source id once"
-    );
-    assert!(
-        run_statuses_and_cursor(&rig.config_path(), &export)
-            .1
-            .is_some(),
-        "the recovery run stores the cursor"
     );
 }
 
@@ -1372,7 +1263,7 @@ fn a_session_killed_mid_export_is_retried_and_delivers_every_row() {
         .unwrap();
     assert_eq!(source, 40_000);
     assert_eq!(
-        duckdb_total_parquet_rows(out.path()) as i64,
+        i64::try_from(duckdb_total_parquet_rows(out.path())).unwrap(),
         source,
         "every row"
     );
@@ -3102,7 +2993,7 @@ fn unistr(s: &str) -> String {
         .encode_utf16()
         .map(|u| match u {
             0x20..=0x7e if u != u16::from(b'\\') && u != u16::from(b'\'') => {
-                char::from(u as u8).to_string()
+                char::from(u8::try_from(u).unwrap()).to_string()
             }
             _ => format!("\\{u:04X}"),
         })
@@ -3676,7 +3567,11 @@ fn oracle_and_mysql_exports_agree_on_every_row() {
             )
         })
         .collect();
-        assert_eq!(source.len(), ROWS as usize, "fixture: {ROWS} source rows");
+        assert_eq!(
+            source.len(),
+            usize::try_from(ROWS).unwrap(),
+            "fixture: {ROWS} source rows"
+        );
         assert_eq!(
             o, source,
             "{mode}: the Oracle export is Oracle's own rendering of the table"

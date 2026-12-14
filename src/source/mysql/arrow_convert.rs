@@ -35,6 +35,7 @@ pub(super) fn mysql_native_type_name(col: &mysql::Column) -> String {
             base.into()
         }
     };
+    #[expect(clippy::wildcard_enum_match_arm)]
     match col.column_type() {
         MYSQL_TYPE_TINY if col.column_length() == 1 => "tinyint(1)".into(),
         MYSQL_TYPE_TINY => int_name("tinyint"),
@@ -94,6 +95,7 @@ const BIT_INT64_MAX_WIDTH: u32 = 63;
 fn mysql_common_kind(col: &mysql::Column) -> Option<CommonKind> {
     use mysql::consts::ColumnType::*;
     let unsigned = col.flags().contains(ColumnFlags::UNSIGNED_FLAG);
+    #[expect(clippy::wildcard_enum_match_arm)]
     Some(match col.column_type() {
         MYSQL_TYPE_TINY if col.column_length() == 1 => CommonKind::Bool,
         MYSQL_TYPE_TINY => CommonKind::I16,
@@ -161,6 +163,7 @@ fn mysql_decimal(col: &mysql::Column) -> RivetType {
 /// The type of a column this engine alone carries, or `Unsupported` for a wire type it does not map.
 fn mysql_engine_type(col: &mysql::Column) -> RivetType {
     use mysql::consts::ColumnType::*;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match col.column_type() {
         MYSQL_TYPE_LONGLONG => RivetType::UInt64,
         MYSQL_TYPE_VARCHAR
@@ -232,7 +235,7 @@ pub(super) fn mysql_schema_and_arrow_types(
     for col in columns {
         let native = mysql_native_type_name(col);
         let rivet = crate::types::resolve_column(
-            crate::types::override_table::Engine::Mysql,
+            crate::config::SourceType::Mysql,
             column_overrides,
             col.name_str().as_ref(),
             &native,
@@ -258,6 +261,7 @@ pub(super) fn mysql_schema_and_arrow_types(
                 arrow_types.push(dt);
             }
             _ => {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let reason = match &mapping.rivet_type {
                     RivetType::Unsupported { reason, .. } => reason.as_str(),
                     _ => "no Rivet mapping for this MySQL type",
@@ -325,6 +329,7 @@ pub(super) fn nulled_dates(
         if !matches!(arrow_type, DataType::Date32 | DataType::Timestamp(..)) {
             continue;
         }
+        #[expect(clippy::as_conversions)]
         let n = rows
             .iter()
             .filter(|r| match r.as_ref(col_idx) {
@@ -558,16 +563,22 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     }
     fn int16(&self, col: usize, row: usize) -> Option<i16> {
         match self.rows[row].as_ref(col) {
+            #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => Some(*v as i16),
+            #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => Some(*v as i16),
+            #[expect(clippy::as_conversions)]
             Some(Value::Bytes(bv)) => crate::types::decimal::whole_int_text(bv).map(|v| v as i16),
             _ => None,
         }
     }
     fn int32(&self, col: usize, row: usize) -> Option<i32> {
         match self.rows[row].as_ref(col) {
+            #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => Some(*v as i32),
+            #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => Some(*v as i32),
+            #[expect(clippy::as_conversions)]
             Some(Value::Bytes(bv)) => crate::types::decimal::whole_int_text(bv).map(|v| v as i32),
             _ => None,
         }
@@ -575,6 +586,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     fn int64(&self, col: usize, row: usize) -> Option<i64> {
         match self.rows[row].as_ref(col) {
             Some(Value::Int(v)) => Some(*v),
+            #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => Some(*v as i64),
             Some(Value::Bytes(bv)) => int64_from_bytes(bv, self.is_bit(col)).ok().flatten(),
             _ => None,
@@ -583,6 +595,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     fn uint64(&self, col: usize, row: usize) -> Option<u64> {
         match self.rows[row].as_ref(col) {
             Some(Value::UInt(v)) => Some(*v),
+            #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) if *v >= 0 => Some(*v as u64),
             Some(Value::Bytes(bv)) if self.is_bit(col) => Some(bit_bytes_to_u64(bv)),
             Some(Value::Bytes(bv)) => {
@@ -594,11 +607,16 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     fn float32(&self, col: usize, row: usize) -> Option<f32> {
         match self.rows[row].as_ref(col) {
             Some(Value::Float(v)) => Some(*v),
+            #[expect(clippy::as_conversions)]
             Some(Value::Double(v)) => Some(*v as f32),
-            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
+            {
+                #[expect(clippy::as_conversions)]
                 Some(*v as f32)
             }
-            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
+            {
+                #[expect(clippy::as_conversions)]
                 Some(*v as f32)
             }
             Some(Value::Bytes(bv)) => {
@@ -609,12 +627,17 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
     }
     fn float64(&self, col: usize, row: usize) -> Option<f64> {
         match self.rows[row].as_ref(col) {
+            #[expect(clippy::as_conversions)]
             Some(Value::Float(v)) => Some(*v as f64),
             Some(Value::Double(v)) => Some(*v),
-            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+            Some(Value::Int(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
+            {
+                #[expect(clippy::as_conversions)]
                 Some(*v as f64)
             }
-            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) => {
+            Some(Value::UInt(v)) if seeded!("mysql-override-unread-value-nulled", false, true) =>
+            {
+                #[expect(clippy::as_conversions)]
                 Some(*v as f64)
             }
             Some(Value::Bytes(bv)) => {
@@ -631,6 +654,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
             Some(Value::UInt(v)) => BigDecimal::from(*v),
             _ => return None,
         };
+        #[expect(clippy::as_conversions)]
         bd.with_scale_round(scale as i64, RoundingMode::Down)
             .into_bigint_and_exponent()
             .0
@@ -644,7 +668,9 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
             }),
             _ => None,
         }?;
+        #[expect(clippy::unwrap_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        #[expect(clippy::as_conversions)]
         Some((d - epoch).num_days() as i32)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
@@ -763,6 +789,7 @@ fn uint64_from_bytes(column: &str, bv: &[u8], is_bit: bool) -> Result<u64> {
 /// Decode an Int64 cell that arrived as `Value::Bytes`.
 fn int64_from_bytes(bv: &[u8], is_bit: bool) -> Result<Option<i64>> {
     if is_bit {
+        #[expect(clippy::as_conversions)]
         return Ok(Some(narrow::<i64>(bit_bytes_to_u64(bv) as i128, "bit")?));
     }
     match crate::types::decimal::whole_int_text(bv) {
@@ -776,6 +803,7 @@ fn mysql_time_micros(v: Option<&Value>) -> Result<Option<i64>> {
     let us = match v {
         None | Some(Value::NULL) => return Ok(None),
         Some(Value::Time(neg, days, h, m, s, us)) => {
+            #[expect(clippy::as_conversions)]
             let total = (*days as i64 * 86_400 + *h as i64 * 3_600 + *m as i64 * 60 + *s as i64)
                 * 1_000_000
                 + *us as i64;
@@ -858,6 +886,7 @@ fn parse_time_str_to_micros(s: &str) -> Option<i64> {
         let us_str = &rest[pos + 1..];
         let us_digits = us_str.len().min(6);
         let us = us_str[..us_digits].parse::<i64>().ok()?;
+        #[expect(clippy::as_conversions)]
         let scale = 10i64.pow((6 - us_digits) as u32);
         (&rest[..pos], us * scale)
     } else {
@@ -886,6 +915,7 @@ fn exact_float(v: i128, max: i128, kind: &str, wider: &str, column: &str) -> Res
              it. {wider}"
         );
     }
+    #[expect(clippy::as_conversions)]
     Ok(v as f64)
 }
 
@@ -902,6 +932,7 @@ fn exact_f64(v: i128, column: &str) -> Result<f64> {
 
 /// [`exact_float`] for `float4`.
 fn exact_f32(v: i128, column: &str) -> Result<f32> {
+    #[expect(clippy::as_conversions)]
     exact_float(
         v,
         F32_EXACT_INT_MAX,
@@ -1072,13 +1103,16 @@ fn build_array(
     column: &str,
     max_value_bytes: Option<usize>,
 ) -> Result<Arc<dyn Array>> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match arrow_type {
         DataType::Boolean => build_flags(col_idx, rows, is_bit, column),
         DataType::Int16 => {
             let mut b = Int16Builder::with_capacity(rows.len());
             for row in rows {
                 match row.as_ref(col_idx) {
+                    #[expect(clippy::as_conversions)]
                     Some(Value::Int(v)) => b.append_value(narrow::<i16>(*v as i128, "smallint")?),
+                    #[expect(clippy::as_conversions)]
                     Some(Value::UInt(v)) => b.append_value(narrow::<i16>(*v as i128, "smallint")?),
                     Some(Value::Bytes(bv)) => match crate::types::decimal::whole_int_text(bv) {
                         Some(v) => b.append_value(narrow::<i16>(v, "smallint")?),
@@ -1096,7 +1130,9 @@ fn build_array(
             let mut b = Int32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.as_ref(col_idx) {
+                    #[expect(clippy::as_conversions)]
                     Some(Value::Int(v)) => b.append_value(narrow::<i32>(*v as i128, "int")?),
+                    #[expect(clippy::as_conversions)]
                     Some(Value::UInt(v)) => b.append_value(narrow::<i32>(*v as i128, "int")?),
                     Some(Value::Bytes(bv)) => match crate::types::decimal::whole_int_text(bv) {
                         Some(v) => b.append_value(narrow::<i32>(v, "int")?),
@@ -1115,6 +1151,7 @@ fn build_array(
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::UInt(v)) => b.append_value(*v),
+                    #[expect(clippy::as_conversions)]
                     Some(Value::Int(v)) if *v >= 0 => b.append_value(*v as u64),
                     Some(Value::Bytes(bv)) => {
                         b.append_value(uint64_from_bytes(column, bv, is_bit)?)
@@ -1132,6 +1169,7 @@ fn build_array(
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::Int(v)) => b.append_value(*v),
+                    #[expect(clippy::as_conversions)]
                     Some(Value::UInt(v)) => b.append_value(narrow::<i64>(*v as i128, "bigint")?),
                     Some(Value::Bytes(bv)) => match int64_from_bytes(bv, is_bit)? {
                         Some(v) => b.append_value(v),
@@ -1150,15 +1188,18 @@ fn build_array(
             for row in rows {
                 match row.as_ref(col_idx) {
                     Some(Value::Float(v)) => b.append_value(*v),
+                    #[expect(clippy::as_conversions)]
                     Some(Value::Double(v)) => b.append_value(*v as f32),
                     Some(Value::Int(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
+                        #[expect(clippy::as_conversions)]
                         b.append_value(exact_f32(*v as i128, column)?)
                     }
                     Some(Value::UInt(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
+                        #[expect(clippy::as_conversions)]
                         b.append_value(exact_f32(*v as i128, column)?)
                     }
                     Some(Value::Bytes(bv)) => match bytes_to_str(bv)
@@ -1179,16 +1220,19 @@ fn build_array(
             let mut b = Float64Builder::with_capacity(rows.len());
             for row in rows {
                 match row.as_ref(col_idx) {
+                    #[expect(clippy::as_conversions)]
                     Some(Value::Float(v)) => b.append_value(*v as f64),
                     Some(Value::Double(v)) => b.append_value(*v),
                     Some(Value::Int(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
+                        #[expect(clippy::as_conversions)]
                         b.append_value(exact_f64(*v as i128, column)?)
                     }
                     Some(Value::UInt(v))
                         if seeded!("mysql-override-unread-value-nulled", false, true) =>
                     {
+                        #[expect(clippy::as_conversions)]
                         b.append_value(exact_f64(*v as i128, column)?)
                     }
                     Some(Value::Bytes(bv)) => b.append_value(float_of_bytes(column, bv)?),
@@ -1269,6 +1313,7 @@ fn build_array(
                     ),
                 };
                 match bytes {
+                    #[expect(clippy::expect_used)]
                     Some(a) => b
                         .append_value(a)
                         .expect("16 bytes always fits FixedSizeBinary(16)"),
@@ -1309,8 +1354,10 @@ fn build_array(
                 };
                 match d {
                     Some(date) => {
+                        #[expect(clippy::expect_used)]
                         let epoch =
                             chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
+                        #[expect(clippy::as_conversions)]
                         b.append_value((date - epoch).num_days() as i32);
                     }
                     None => b.append_null(),
@@ -1387,6 +1434,7 @@ fn mysql_decimal_to_decimal128(
                     }
                 }
             }
+            #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => match scale_int_to_i128(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
@@ -1399,6 +1447,7 @@ fn mysql_decimal_to_decimal128(
                     ));
                 }
             },
+            #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => match scale_int_to_i128(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
@@ -1427,6 +1476,7 @@ fn scale_int_to_i128(v: i128, scale: i8) -> Option<i128> {
     if scale < 0 {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     10i128
         .checked_pow(scale as u32)
         .and_then(|mult| v.checked_mul(mult))
@@ -1457,6 +1507,7 @@ fn mysql_decimal_to_decimal256(
                     }
                 }
             }
+            #[expect(clippy::as_conversions)]
             Some(Value::Int(v)) => match scale_int_to_i256(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
@@ -1469,6 +1520,7 @@ fn mysql_decimal_to_decimal256(
                     ));
                 }
             },
+            #[expect(clippy::as_conversions)]
             Some(Value::UInt(v)) => match scale_int_to_i256(*v as i128, scale) {
                 Some(scaled) => b.append_value(scaled),
                 None => {
@@ -1540,8 +1592,8 @@ mod scale_int_overflow_tests {
     fn scale_zero_is_identity_and_u64_max_rides_losslessly() {
         assert_eq!(scale_int_to_i128(123, 0), Some(123));
         assert_eq!(
-            scale_int_to_i128(u64::MAX as i128, 0),
-            Some(u64::MAX as i128)
+            scale_int_to_i128(i128::from(u64::MAX), 0),
+            Some(i128::from(u64::MAX))
         );
     }
 
@@ -1553,7 +1605,7 @@ mod scale_int_overflow_tests {
 
     #[test]
     fn overflow_returns_none_not_wrap() {
-        assert_eq!(scale_int_to_i128(u64::MAX as i128, 20), None);
+        assert_eq!(scale_int_to_i128(i128::from(u64::MAX), 20), None);
         assert_eq!(scale_int_to_i128(1, 39), None);
         assert_eq!(scale_int_to_i128(i128::MAX, 1), None);
     }
@@ -1563,8 +1615,8 @@ mod scale_int_overflow_tests {
         assert_eq!(narrow::<i16>(100, "smallint").unwrap(), 100i16);
         assert_eq!(narrow::<i32>(-5, "int").unwrap(), -5i32);
         assert_eq!(
-            narrow::<i64>(u32::MAX as i128, "bigint").unwrap(),
-            u32::MAX as i64
+            narrow::<i64>(i128::from(u32::MAX), "bigint").unwrap(),
+            i64::from(u32::MAX)
         );
     }
 
@@ -1573,7 +1625,7 @@ mod scale_int_overflow_tests {
         assert!(narrow::<i16>(40_000, "smallint").is_err());
         assert!(narrow::<i16>(-40_000, "smallint").is_err());
         assert!(narrow::<i32>(5_000_000_000, "int").is_err());
-        assert!(narrow::<i64>(u64::MAX as i128, "bigint").is_err());
+        assert!(narrow::<i64>(i128::from(u64::MAX), "bigint").is_err());
     }
 
     #[test]
@@ -1722,7 +1774,7 @@ mod roast_mysql_bit_decode_tests {
         use arrow::array::StringArray;
         use mysql::consts::ColumnType::MYSQL_TYPE_TIME;
 
-        let def = column_definition("c", CS_BIN, 17, MYSQL_TYPE_TIME as u8, 0, 6);
+        let def = column_definition("c", CS_BIN, 17, u8::from(MYSQL_TYPE_TIME), 0, 6);
         let cols = vec![def.clone()];
         let rows = fetch_binary_rows(
             cols,
@@ -1883,7 +1935,7 @@ mod roast_mysql_bit_decode_tests {
     #[test]
     fn a_bit_up_to_63_bits_is_still_delivered_as_int64() {
         for (width, value) in [(2u32, 3u64), (16, 0x3132), (63, (1u64 << 63) - 1)] {
-            let nbytes = width.div_ceil(8) as usize;
+            let nbytes = usize::try_from(width.div_ceil(8)).unwrap();
             let wire = vec![value.to_be_bytes()[8 - nbytes..].to_vec()];
             let (ty, col) = read_bit_column(width, wire);
             assert_eq!(ty, DataType::Int64, "BIT({width})");
@@ -1891,7 +1943,7 @@ mod roast_mysql_bit_decode_tests {
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .expect("Int64 column");
-            assert_eq!(got.value(0), value as i64, "BIT({width})");
+            assert_eq!(got.value(0), i64::try_from(value).unwrap(), "BIT({width})");
         }
     }
 
@@ -2086,7 +2138,14 @@ mod roast_mysql_bit_decode_tests {
     #[test]
     fn the_binary_protocol_server_yields_typed_values_not_text() {
         use mysql::consts::ColumnType::*;
-        let defs = vec![column_definition("i", 33, 11, MYSQL_TYPE_LONG as u8, 0, 0)];
+        let defs = vec![column_definition(
+            "i",
+            33,
+            11,
+            u8::from(MYSQL_TYPE_LONG),
+            0,
+            0,
+        )];
         let rows = fetch_binary_rows(defs, vec![vec![Some(42i32.to_le_bytes().to_vec())]]);
         assert_eq!(rows.len(), 1, "one row");
         assert_eq!(
@@ -2110,7 +2169,7 @@ mod roast_mysql_bit_decode_tests {
     fn v_int(v: i64) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_UTF8, 20, MYSQL_TYPE_LONGLONG as u8, 0, 0),
+            column_definition("c", CS_UTF8, 20, u8::from(MYSQL_TYPE_LONGLONG), 0, 0),
             v.to_le_bytes().to_vec(),
         )
     }
@@ -2119,7 +2178,14 @@ mod roast_mysql_bit_decode_tests {
     fn v_uint(v: u64) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_UTF8, 20, MYSQL_TYPE_LONGLONG as u8, F_UNSIGNED, 0),
+            column_definition(
+                "c",
+                CS_UTF8,
+                20,
+                u8::from(MYSQL_TYPE_LONGLONG),
+                F_UNSIGNED,
+                0,
+            ),
             v.to_le_bytes().to_vec(),
         )
     }
@@ -2128,7 +2194,7 @@ mod roast_mysql_bit_decode_tests {
     fn v_bytes(v: &[u8]) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_UTF8, 255, MYSQL_TYPE_VAR_STRING as u8, 0, 0),
+            column_definition("c", CS_UTF8, 255, u8::from(MYSQL_TYPE_VAR_STRING), 0, 0),
             lenc_of(v),
         )
     }
@@ -2137,7 +2203,7 @@ mod roast_mysql_bit_decode_tests {
     fn v_blob(v: &[u8]) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_BIN, 65535, MYSQL_TYPE_BLOB as u8, 0, 0),
+            column_definition("c", CS_BIN, 65535, u8::from(MYSQL_TYPE_BLOB), 0, 0),
             lenc_of(v),
         )
     }
@@ -2145,7 +2211,7 @@ mod roast_mysql_bit_decode_tests {
     fn v_float(v: f32) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_UTF8, 12, MYSQL_TYPE_FLOAT as u8, 0, 31),
+            column_definition("c", CS_UTF8, 12, u8::from(MYSQL_TYPE_FLOAT), 0, 31),
             v.to_le_bytes().to_vec(),
         )
     }
@@ -2153,7 +2219,7 @@ mod roast_mysql_bit_decode_tests {
     fn v_double(v: f64) -> (Vec<u8>, Vec<u8>) {
         use mysql::consts::ColumnType::*;
         (
-            column_definition("c", CS_UTF8, 22, MYSQL_TYPE_DOUBLE as u8, 0, 31),
+            column_definition("c", CS_UTF8, 22, u8::from(MYSQL_TYPE_DOUBLE), 0, 31),
             v.to_le_bytes().to_vec(),
         )
     }
@@ -2166,7 +2232,7 @@ mod roast_mysql_bit_decode_tests {
         b.extend_from_slice(&[mo, d, h, mi, s]);
         b.extend_from_slice(&us.to_le_bytes());
         (
-            column_definition("c", CS_BIN, 26, MYSQL_TYPE_DATETIME as u8, 0, 6),
+            column_definition("c", CS_BIN, 26, u8::from(MYSQL_TYPE_DATETIME), 0, 6),
             b,
         )
     }
@@ -2179,7 +2245,7 @@ mod roast_mysql_bit_decode_tests {
         b.extend_from_slice(&[h, m, s]);
         b.extend_from_slice(&us.to_le_bytes());
         (
-            column_definition("c", CS_BIN, 17, MYSQL_TYPE_TIME as u8, 0, 6),
+            column_definition("c", CS_BIN, 17, u8::from(MYSQL_TYPE_TIME), 0, 6),
             b,
         )
     }
@@ -2319,18 +2385,21 @@ mod roast_mysql_bit_decode_tests {
             let rows = fetch_binary_rows(vec![def], vec![vec![Some(bytes)]]);
             let a = build_array(&dt, 0, &rows, false, "c", None).unwrap();
             assert_eq!(a.null_count(), 0);
-            let got = match dt {
-                DataType::Int16 => i32::from(
+            let got = {
+                let matched = dt;
+                if let DataType::Int16 = matched {
+                    i32::from(
+                        a.as_any()
+                            .downcast_ref::<Int16Array>()
+                            .expect("int16")
+                            .value(0),
+                    )
+                } else {
                     a.as_any()
-                        .downcast_ref::<Int16Array>()
-                        .expect("int16")
-                        .value(0),
-                ),
-                _ => a
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .expect("int32")
-                    .value(0),
+                        .downcast_ref::<Int32Array>()
+                        .expect("int32")
+                        .value(0)
+                }
             };
             assert_eq!(got, 42, "{target}");
         }
@@ -2398,12 +2467,12 @@ mod roast_mysql_bit_decode_tests {
         assert_eq!(s.float64(col("i16"), 0), Some(-12345.0), "Int as float64");
         assert_eq!(
             s.float32(col("u64"), 0),
-            Some(18_000_000_000_000_000_000_u64 as f32),
+            Some(1.8e19_f32),
             "UInt as float32"
         );
         assert_eq!(
             s.float64(col("u64"), 0),
-            Some(18_000_000_000_000_000_000_u64 as f64),
+            Some(crate::test_num::f64_of(18_000_000_000_000_000_000_u64)),
             "UInt as float64"
         );
         assert_eq!(s.decimal128(col("dec"), 0, 2), Some(15005));
@@ -2626,23 +2695,28 @@ mod roast_mysql_bit_decode_tests {
             let rows = fetch_binary_rows(vec![def], vec![vec![Some(bytes)]]);
             build_array(dt, 0, &rows, false, "c", None)
         };
-        let (m53, m24) = (1i64 << 53, 1i64 << 24);
+        const F32_BITS: i32 = 24;
+        let (m53, m24) = (1i64 << 53, 1i64 << F32_BITS);
+        let f24 = 2.0_f32.powi(F32_BITS);
         for (cell, want) in [
             (v_int(7), 7.0),
             (v_int(-5), -5.0),
             (v_int(0), 0.0),
-            (v_int(m53), m53 as f64),
-            (v_int(-m53), -m53 as f64),
-            (v_uint(m53 as u64), m53 as f64),
+            (v_int(m53), crate::test_num::f64_of(m53)),
+            (v_int(-m53), crate::test_num::f64_of(-m53)),
+            (
+                v_uint(u64::try_from(m53).unwrap()),
+                crate::test_num::f64_of(m53),
+            ),
         ] {
             let a = build(cell, &DataType::Float64).unwrap();
             assert_eq!(a.as_primitive::<Float64Type>().value(0), want);
         }
         for (cell, want) in [
             (v_int(7), 7.0),
-            (v_int(m24), m24 as f32),
-            (v_int(-m24), -m24 as f32),
-            (v_uint(m24 as u64), m24 as f32),
+            (v_int(m24), f24),
+            (v_int(-m24), -f24),
+            (v_uint(1 << F32_BITS), f24),
         ] {
             let a = build(cell, &DataType::Float32).unwrap();
             assert_eq!(a.as_primitive::<Float32Type>().value(0), want);
@@ -2653,7 +2727,7 @@ mod roast_mysql_bit_decode_tests {
             (v_uint(u64::MAX), DataType::Float64),
             (v_int(m24 + 1), DataType::Float32),
             (v_int(-m24 - 1), DataType::Float32),
-            (v_uint(m24 as u64 + 1), DataType::Float32),
+            (v_uint(u64::try_from(m24).unwrap() + 1), DataType::Float32),
         ];
         for (cell, dt) in past {
             let err = build(cell, &dt).unwrap_err();
@@ -2909,59 +2983,59 @@ mod roast_mysql_bit_decode_tests {
         type WireCase = (&'static str, u16, u32, u8, u16, u8, &'static str, RivetType);
         #[rustfmt::skip]
         let cases: Vec<WireCase> = vec![
-            ("tiny1",   UTF8, 1,  MYSQL_TYPE_TINY as u8, 0, 0, "tinyint(1)", RivetType::Bool),
-            ("tiny",    UTF8, 4,  MYSQL_TYPE_TINY as u8, 0, 0, "tinyint", RivetType::Int16),
-            ("tinyu",   UTF8, 3,  MYSQL_TYPE_TINY as u8, UNSIGNED, 0, "tinyint unsigned", RivetType::Int16),
-            ("short",   UTF8, 6,  MYSQL_TYPE_SHORT as u8, 0, 0, "smallint", RivetType::Int16),
-            ("shortu",  UTF8, 5,  MYSQL_TYPE_SHORT as u8, UNSIGNED, 0, "smallint unsigned", RivetType::Int32),
-            ("int24",   UTF8, 9,  MYSQL_TYPE_INT24 as u8, 0, 0, "int", RivetType::Int32),
-            ("int24u",  UTF8, 8,  MYSQL_TYPE_INT24 as u8, UNSIGNED, 0, "int unsigned", RivetType::Int64),
-            ("long",    UTF8, 11, MYSQL_TYPE_LONG as u8, 0, 0, "int", RivetType::Int32),
-            ("longu",   UTF8, 10, MYSQL_TYPE_LONG as u8, UNSIGNED, 0, "int unsigned", RivetType::Int64),
-            ("big",     UTF8, 20, MYSQL_TYPE_LONGLONG as u8, 0, 0, "bigint", RivetType::Int64),
-            ("bigu",    UTF8, 20, MYSQL_TYPE_LONGLONG as u8, UNSIGNED, 0, "bigint unsigned", RivetType::UInt64),
-            ("year",    UTF8, 4,  MYSQL_TYPE_YEAR as u8, 0, 0, "year", RivetType::Int16),
-            ("f32",     UTF8, 12, MYSQL_TYPE_FLOAT as u8, 0, 31, "float", RivetType::Float32),
-            ("f64",     UTF8, 22, MYSQL_TYPE_DOUBLE as u8, 0, 31, "double", RivetType::Float64),
-            ("dec_s",   UTF8, 12, MYSQL_TYPE_NEWDECIMAL as u8, 0, 2, "decimal",
+            ("tiny1",   UTF8, 1,  u8::from(MYSQL_TYPE_TINY), 0, 0, "tinyint(1)", RivetType::Bool),
+            ("tiny",    UTF8, 4,  u8::from(MYSQL_TYPE_TINY), 0, 0, "tinyint", RivetType::Int16),
+            ("tinyu",   UTF8, 3,  u8::from(MYSQL_TYPE_TINY), UNSIGNED, 0, "tinyint unsigned", RivetType::Int16),
+            ("short",   UTF8, 6,  u8::from(MYSQL_TYPE_SHORT), 0, 0, "smallint", RivetType::Int16),
+            ("shortu",  UTF8, 5,  u8::from(MYSQL_TYPE_SHORT), UNSIGNED, 0, "smallint unsigned", RivetType::Int32),
+            ("int24",   UTF8, 9,  u8::from(MYSQL_TYPE_INT24), 0, 0, "int", RivetType::Int32),
+            ("int24u",  UTF8, 8,  u8::from(MYSQL_TYPE_INT24), UNSIGNED, 0, "int unsigned", RivetType::Int64),
+            ("long",    UTF8, 11, u8::from(MYSQL_TYPE_LONG), 0, 0, "int", RivetType::Int32),
+            ("longu",   UTF8, 10, u8::from(MYSQL_TYPE_LONG), UNSIGNED, 0, "int unsigned", RivetType::Int64),
+            ("big",     UTF8, 20, u8::from(MYSQL_TYPE_LONGLONG), 0, 0, "bigint", RivetType::Int64),
+            ("bigu",    UTF8, 20, u8::from(MYSQL_TYPE_LONGLONG), UNSIGNED, 0, "bigint unsigned", RivetType::UInt64),
+            ("year",    UTF8, 4,  u8::from(MYSQL_TYPE_YEAR), 0, 0, "year", RivetType::Int16),
+            ("f32",     UTF8, 12, u8::from(MYSQL_TYPE_FLOAT), 0, 31, "float", RivetType::Float32),
+            ("f64",     UTF8, 22, u8::from(MYSQL_TYPE_DOUBLE), 0, 31, "double", RivetType::Float64),
+            ("dec_s",   UTF8, 12, u8::from(MYSQL_TYPE_NEWDECIMAL), 0, 2, "decimal",
              RivetType::Decimal { precision: 10, scale: 2 }),
-            ("dec_u",   UTF8, 11, MYSQL_TYPE_NEWDECIMAL as u8, UNSIGNED, 2, "decimal",
+            ("dec_u",   UTF8, 11, u8::from(MYSQL_TYPE_NEWDECIMAL), UNSIGNED, 2, "decimal",
              RivetType::Decimal { precision: 10, scale: 2 }),
-            ("dec_i",   UTF8, 11, MYSQL_TYPE_NEWDECIMAL as u8, 0, 0, "decimal",
+            ("dec_i",   UTF8, 11, u8::from(MYSQL_TYPE_NEWDECIMAL), 0, 0, "decimal",
              RivetType::Decimal { precision: 10, scale: 0 }),
-            ("dec_old", UTF8, 11, MYSQL_TYPE_DECIMAL as u8, 0, 0, "decimal",
+            ("dec_old", UTF8, 11, u8::from(MYSQL_TYPE_DECIMAL), 0, 0, "decimal",
              RivetType::Decimal { precision: 10, scale: 0 }),
-            ("varchar",   UTF8, 255, MYSQL_TYPE_VAR_STRING as u8, 0, 0, "varchar", RivetType::String),
-            ("varbinary", BIN,  255, MYSQL_TYPE_VAR_STRING as u8, 0, 0, "varbinary", RivetType::Binary),
-            ("char",      UTF8, 10,  MYSQL_TYPE_STRING as u8, 0, 0, "char", RivetType::String),
-            ("binary",    BIN,  10,  MYSQL_TYPE_STRING as u8, 0, 0, "binary", RivetType::Binary),
-            ("varchar_oid", UTF8, 255, MYSQL_TYPE_VARCHAR as u8, 0, 0, "varchar", RivetType::String),
-            ("enum",    UTF8, 10, MYSQL_TYPE_STRING as u8, ENUM_F, 0, "enum", RivetType::Enum),
-            ("set",     UTF8, 10, MYSQL_TYPE_STRING as u8, SET_F, 0, "set", RivetType::Enum),
-            ("enum_oid", UTF8, 10, MYSQL_TYPE_ENUM as u8, 0, 0, "enum", RivetType::Enum),
-            ("set_oid",  UTF8, 10, MYSQL_TYPE_SET as u8, 0, 0, "set", RivetType::Enum),
-            ("blob",     BIN,  65535, MYSQL_TYPE_BLOB as u8, 0, 0, "blob", RivetType::Binary),
-            ("textblob", UTF8, 65535, MYSQL_TYPE_BLOB as u8, 0, 0, "blob", RivetType::Text),
-            ("tinyblob", BIN,  255,   MYSQL_TYPE_TINY_BLOB as u8, 0, 0, "blob", RivetType::Binary),
-            ("medblob",  BIN,  16777215, MYSQL_TYPE_MEDIUM_BLOB as u8, 0, 0, "blob", RivetType::Binary),
-            ("longblob", UTF8, 4294967295, MYSQL_TYPE_LONG_BLOB as u8, 0, 0, "blob", RivetType::Text),
-            ("json",     UTF8, 4294967295, MYSQL_TYPE_JSON as u8, 0, 0, "json", RivetType::Json),
-            ("date",      BIN, 10, MYSQL_TYPE_DATE as u8, 0, 0, "date", RivetType::Date),
-            ("time",      BIN, 10, MYSQL_TYPE_TIME as u8, 0, 0, "time", RivetType::Time { unit: us }),
-            ("time2",     BIN, 10, MYSQL_TYPE_TIME2 as u8, 0, 0, "time", RivetType::Time { unit: us }),
-            ("datetime",  BIN, 19, MYSQL_TYPE_DATETIME as u8, 0, 0, "datetime",
+            ("varchar",   UTF8, 255, u8::from(MYSQL_TYPE_VAR_STRING), 0, 0, "varchar", RivetType::String),
+            ("varbinary", BIN,  255, u8::from(MYSQL_TYPE_VAR_STRING), 0, 0, "varbinary", RivetType::Binary),
+            ("char",      UTF8, 10,  u8::from(MYSQL_TYPE_STRING), 0, 0, "char", RivetType::String),
+            ("binary",    BIN,  10,  u8::from(MYSQL_TYPE_STRING), 0, 0, "binary", RivetType::Binary),
+            ("varchar_oid", UTF8, 255, u8::from(MYSQL_TYPE_VARCHAR), 0, 0, "varchar", RivetType::String),
+            ("enum",    UTF8, 10, u8::from(MYSQL_TYPE_STRING), ENUM_F, 0, "enum", RivetType::Enum),
+            ("set",     UTF8, 10, u8::from(MYSQL_TYPE_STRING), SET_F, 0, "set", RivetType::Enum),
+            ("enum_oid", UTF8, 10, u8::from(MYSQL_TYPE_ENUM), 0, 0, "enum", RivetType::Enum),
+            ("set_oid",  UTF8, 10, u8::from(MYSQL_TYPE_SET), 0, 0, "set", RivetType::Enum),
+            ("blob",     BIN,  65535, u8::from(MYSQL_TYPE_BLOB), 0, 0, "blob", RivetType::Binary),
+            ("textblob", UTF8, 65535, u8::from(MYSQL_TYPE_BLOB), 0, 0, "blob", RivetType::Text),
+            ("tinyblob", BIN,  255,   u8::from(MYSQL_TYPE_TINY_BLOB), 0, 0, "blob", RivetType::Binary),
+            ("medblob",  BIN,  16777215, u8::from(MYSQL_TYPE_MEDIUM_BLOB), 0, 0, "blob", RivetType::Binary),
+            ("longblob", UTF8, 4294967295, u8::from(MYSQL_TYPE_LONG_BLOB), 0, 0, "blob", RivetType::Text),
+            ("json",     UTF8, 4294967295, u8::from(MYSQL_TYPE_JSON), 0, 0, "json", RivetType::Json),
+            ("date",      BIN, 10, u8::from(MYSQL_TYPE_DATE), 0, 0, "date", RivetType::Date),
+            ("time",      BIN, 10, u8::from(MYSQL_TYPE_TIME), 0, 0, "time", RivetType::Time { unit: us }),
+            ("time2",     BIN, 10, u8::from(MYSQL_TYPE_TIME2), 0, 0, "time", RivetType::Time { unit: us }),
+            ("datetime",  BIN, 19, u8::from(MYSQL_TYPE_DATETIME), 0, 0, "datetime",
              RivetType::Timestamp { unit: us, timezone: None }),
-            ("datetime2", BIN, 19, MYSQL_TYPE_DATETIME2 as u8, 0, 0, "datetime",
+            ("datetime2", BIN, 19, u8::from(MYSQL_TYPE_DATETIME2), 0, 0, "datetime",
              RivetType::Timestamp { unit: us, timezone: None }),
-            ("ts",        BIN, 19, MYSQL_TYPE_TIMESTAMP as u8, 0, 0, "timestamp",
+            ("ts",        BIN, 19, u8::from(MYSQL_TYPE_TIMESTAMP), 0, 0, "timestamp",
              RivetType::Timestamp { unit: us, timezone: Some("UTC".into()) }),
-            ("ts2",       BIN, 19, MYSQL_TYPE_TIMESTAMP2 as u8, 0, 0, "timestamp",
+            ("ts2",       BIN, 19, u8::from(MYSQL_TYPE_TIMESTAMP2), 0, 0, "timestamp",
              RivetType::Timestamp { unit: us, timezone: Some("UTC".into()) }),
-            ("bit1",  BIN, 1,  MYSQL_TYPE_BIT as u8, UNSIGNED, 0, "bit(1)", RivetType::Bool),
-            ("bit16", BIN, 16, MYSQL_TYPE_BIT as u8, UNSIGNED, 0, "bit", RivetType::Int64),
-            ("bit63", BIN, 63, MYSQL_TYPE_BIT as u8, UNSIGNED, 0, "bit", RivetType::Int64),
-            ("bit64", BIN, 64, MYSQL_TYPE_BIT as u8, UNSIGNED, 0, "bit", RivetType::UInt64),
-            ("geometry", BIN, 0, MYSQL_TYPE_GEOMETRY as u8, 0, 0, "geometry",
+            ("bit1",  BIN, 1,  u8::from(MYSQL_TYPE_BIT), UNSIGNED, 0, "bit(1)", RivetType::Bool),
+            ("bit16", BIN, 16, u8::from(MYSQL_TYPE_BIT), UNSIGNED, 0, "bit", RivetType::Int64),
+            ("bit63", BIN, 63, u8::from(MYSQL_TYPE_BIT), UNSIGNED, 0, "bit", RivetType::Int64),
+            ("bit64", BIN, 64, u8::from(MYSQL_TYPE_BIT), UNSIGNED, 0, "bit", RivetType::UInt64),
+            ("geometry", BIN, 0, u8::from(MYSQL_TYPE_GEOMETRY), 0, 0, "geometry",
              RivetType::Unsupported { native_type: "geometry".into(), reason: "no Rivet mapping for this MySQL type".into() }),
         ];
 
@@ -3059,13 +3133,20 @@ mod roast_mysql_bit_decode_tests {
     /// Wire cells for a flag read as a boolean: TINYINT(1), a wider TINYINT or an integer under a `bool` override, and BIT.
     fn flag_cases() -> Vec<FlagCase> {
         use mysql::consts::ColumnType::*;
-        let tiny1 = column_definition("c", CS_UTF8, 1, MYSQL_TYPE_TINY as u8, 0, 0);
-        let tiny1u = column_definition("c", CS_UTF8, 1, MYSQL_TYPE_TINY as u8, F_UNSIGNED, 0);
-        let tiny4 = column_definition("c", CS_UTF8, 4, MYSQL_TYPE_TINY as u8, 0, 0);
-        let big = column_definition("c", CS_UTF8, 20, MYSQL_TYPE_LONGLONG as u8, 0, 0);
-        let bigu = column_definition("c", CS_UTF8, 20, MYSQL_TYPE_LONGLONG as u8, F_UNSIGNED, 0);
-        let bit8 = column_definition("c", CS_BIN, 8, MYSQL_TYPE_BIT as u8, F_UNSIGNED, 0);
-        let bit1 = column_definition("c", CS_BIN, 1, MYSQL_TYPE_BIT as u8, F_UNSIGNED, 0);
+        let tiny1 = column_definition("c", CS_UTF8, 1, u8::from(MYSQL_TYPE_TINY), 0, 0);
+        let tiny1u = column_definition("c", CS_UTF8, 1, u8::from(MYSQL_TYPE_TINY), F_UNSIGNED, 0);
+        let tiny4 = column_definition("c", CS_UTF8, 4, u8::from(MYSQL_TYPE_TINY), 0, 0);
+        let big = column_definition("c", CS_UTF8, 20, u8::from(MYSQL_TYPE_LONGLONG), 0, 0);
+        let bigu = column_definition(
+            "c",
+            CS_UTF8,
+            20,
+            u8::from(MYSQL_TYPE_LONGLONG),
+            F_UNSIGNED,
+            0,
+        );
+        let bit8 = column_definition("c", CS_BIN, 8, u8::from(MYSQL_TYPE_BIT), F_UNSIGNED, 0);
+        let bit1 = column_definition("c", CS_BIN, 1, u8::from(MYSQL_TYPE_BIT), F_UNSIGNED, 0);
         vec![
             ("tinyint(1) 0", tiny1.clone(), Some(vec![0])),
             ("tinyint(1) 1", tiny1.clone(), Some(vec![1])),

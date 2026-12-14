@@ -98,6 +98,19 @@ impl FanIn {
         kind: impl Fn(usize, UnitId) -> PartKind,
         on_err: impl FnOnce(&[String]) -> anyhow::Error,
     ) -> Result<()> {
+        let errors = self.drain(plan, summary, file_log, governor, kind);
+        settle_units(plan, summary, errors, on_err)
+    }
+
+    /// [`Self::finish`] up to the bail: every unit's failure, labelled, for the caller to settle.
+    pub(crate) fn drain(
+        self,
+        plan: &ResolvedRunPlan,
+        summary: &mut RunSummary,
+        file_log: Option<&StateStore>,
+        governor: Option<GovernorHarness>,
+        kind: impl Fn(usize, UnitId) -> PartKind,
+    ) -> Vec<(String, anyhow::Error)> {
         if let Some(g) = governor {
             g.drain_into(summary);
         }
@@ -110,7 +123,7 @@ impl FanIn {
             kind,
             inner(self.committed),
         );
-        let mut errors: Vec<(String, anyhow::Error)> = inner(self.errors)
+        inner(self.errors)
             .into_iter()
             .map(|(label, e)| {
                 let e = crate::source::code_a_missing_relation(
@@ -121,14 +134,33 @@ impl FanIn {
                 );
                 (label, e)
             })
-            .collect();
-        if errors.is_empty() {
-            mark_validated(plan, summary);
-            return Ok(());
-        }
-        errors.sort_by(|a, b| a.0.cmp(&b.0));
-        Err(unit_failures(errors, on_err))
+            .collect()
     }
+}
+
+/// The end of a drained fan-in: `Ok` (and validated) without a failure, else every failure in label order.
+pub(crate) fn settle_units(
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    errors: Vec<(String, anyhow::Error)>,
+    on_err: impl FnOnce(&[String]) -> anyhow::Error,
+) -> Result<()> {
+    if errors.is_empty() {
+        mark_validated(plan, summary);
+    }
+    unit_result(errors, on_err)
+}
+
+/// `Ok` without a failure, else every failure in label order through [`unit_failures`].
+pub(crate) fn unit_result(
+    mut errors: Vec<(String, anyhow::Error)>,
+    on_err: impl FnOnce(&[String]) -> anyhow::Error,
+) -> Result<()> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    errors.sort_by(|a, b| a.0.cmp(&b.0));
+    Err(unit_failures(errors, on_err))
 }
 
 /// `on_err` over every unit's `label: cause`.
@@ -246,7 +278,7 @@ mod tests {
     fn chunk_kind(_: usize, u: UnitId) -> PartKind {
         match u {
             UnitId::Chunk(i) => PartKind::Chunk { chunk_index: i },
-            _ => PartKind::Chunk { chunk_index: -1 },
+            UnitId::Run | UnitId::Page(_) | UnitId::Range(_) => PartKind::Chunk { chunk_index: -1 },
         }
     }
 
@@ -438,8 +470,11 @@ mod tests {
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
         for (i, p) in synthetic_parts(2).into_iter().enumerate() {
-            fan.part(UnitId::Chunk(i as i64), p);
-            fan.contribute(UnitId::Chunk(i as i64), UnitChecksums::default());
+            fan.part(UnitId::Chunk(i64::try_from(i).unwrap()), p);
+            fan.contribute(
+                UnitId::Chunk(i64::try_from(i).unwrap()),
+                UnitChecksums::default(),
+            );
         }
         fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
             .unwrap();
@@ -516,7 +551,7 @@ mod tests {
                 Observations::default(),
                 Ok(UnitChecksums::default()),
                 |s| {
-                    let recorded = 2 * (n as usize + 1);
+                    let recorded = 2 * (usize::try_from(n).unwrap() + 1);
                     assert_eq!(s.files_committed, recorded, "checkpoint before a part");
                     Ok(())
                 },

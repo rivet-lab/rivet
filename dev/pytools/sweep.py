@@ -17,8 +17,8 @@ Two ports that share a name and nothing else:
   bash precisely because each carried its own copy of `norm`/`chk`.
 
 * `dev/sweep-test-cruft.sh` → `test_cruft()`
-  Drops test objects left behind by INTERRUPTED live runs, on every source in
-  `dev/stand/registry.yaml` (tables, PG slots, Mongo databases and collections,
+  Drops test objects left behind by INTERRUPTED live runs, on every stand source (`source: true` in the
+  compose x-stand blocks) (tables, PG slots, Mongo databases and collections,
   fake-gcs objects under a dead pid's prefix; the cloud with `--cloud`). Live tests name objects `<prefix>_<pid>_<counter>`
   (`tests/common::unique_name`); an object is dropped only when that pid is no
   longer running, so a concurrent live run is never swept. Cloud objects (BigQuery
@@ -99,9 +99,9 @@ ddv = cdc_soak.ddv
 SWEEP_ROWS = cdc_soak.SWEEP_ROWS
 
 # ── batch stack (the OTHER ports than the cdc profile: 5432 / 3306 / 1433) ─────
-PG_URL = registry.source("postgres")["url"]
-MY_URL = registry.source("mysql")["url"]
-MS_URL = registry.source("mssql")["url"]
+PG_URL = registry.stand_source("postgres")["url"]
+MY_URL = registry.stand_source("mysql")["url"]
+MS_URL = registry.stand_source("mssql")["url"]
 
 
 def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out: Path) -> None:
@@ -387,7 +387,7 @@ def _ora_cruft(source: str, container: str) -> None:
     """Orphaned tables in the Oracle stand's app schema, dropped with PURGE."""
     from urllib.parse import urlparse
 
-    u = urlparse(registry.source(source)["url"])
+    u = urlparse(registry.stand_source(source)["url"])
     login = f"{u.username}/{u.password}@localhost/{u.path.lstrip('/')}"
     head = "set heading off feedback off pagesize 0 linesize 4000 trimspool on\nwhenever sqlerror exit failure\n"
     q = lambda sql: shell.docker_exec(container, "sqlplus", "-s", "-L", login, stdin=f"{head}{sql}\nexit\n", timeout=300)  # noqa: E731
@@ -640,6 +640,19 @@ def _container_up(name: str) -> bool:
     return shell.docker_exec(name, "true", timeout=30).ok
 
 
+CRUFT_ARMS = {
+    "postgres": (_pg_cruft, None), "mysql": (_my_cruft, None), "mssql": (_ms_cruft, _ms_server_cruft),
+    "mongo": (None, _mongo_cruft), "oracle": (None, _ora_cruft),
+}
+
+
+def _cruft_arms(engine: str, source: str) -> tuple:
+    """(per-database sweep, per-server sweep) of an engine; a source of an engine with no arm is refused."""
+    if engine not in CRUFT_ARMS:
+        raise ValueError(f"stand source `{source}` runs engine `{engine}`, which has no sweep arm in CRUFT_ARMS")
+    return CRUFT_ARMS[engine]
+
+
 def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     """Drop test objects whose creating process is gone, on every source in the stand registry.
 
@@ -647,22 +660,16 @@ def test_cruft(cloud: bool = False, gate: bool = False) -> int:
     Objects of a live process are never touched, so a concurrent run is safe.
     """
     print("sweep-test-cruft: dropping objects `<prefix>_<pid>_<n>` whose pid is gone")
-    arms = {"postgres": _pg_cruft, "mysql": _my_cruft, "mssql": _ms_cruft}
-    for source in registry.load()["sources"]:
-        container = registry.source(source)["container"]
+    for source in registry.sources():
+        per_db, per_server = _cruft_arms(registry.engine_of(source), source)
+        container = registry.stand_source(source)["container"]
         if not _container_up(container):
             print(f"  {source}: not up — skipped")
             continue
-        if source.startswith("mongo"):
-            _mongo_cruft(source, container)
-            continue
-        if source == "oracle":
-            _ora_cruft(source, container)
-            continue
-        for db in registry.load()["databases"]:
-            arms[source.split("_")[0]](source, container, db)
-        if source.split("_")[0] == "mssql":
-            _ms_server_cruft(source, container)
+        for db in registry.load()["databases"] if per_db else []:
+            per_db(source, container, db)
+        if per_server:
+            per_server(source, container)
     for container in registry.load().get("slot_hosts", []):
         if _container_up(container):
             _pg_slots(container, container)
@@ -721,7 +728,7 @@ def _sweep_live_tmp(max_age_days: float = 2.0) -> None:
 
 def _live_self_test() -> int:
     """Live: a dead process's MySQL table whose name holds a non-ASCII character is swept, and gone when read back."""
-    container = registry.source("mysql_cdc")["container"]
+    container = registry.stand_source("mysql-cdc")["container"]
     if not _container_up(container):
         print(f"sweep live-self-test FAILED: {container} is not up, nothing was graded")
         return 1
@@ -732,7 +739,7 @@ def _live_self_test() -> int:
         if not made.ok:
             print(f"sweep live-self-test FAILED: could not create the table: {made.out}")
             return 1
-        _my_cruft("mysql_cdc", container, "rivet")
+        _my_cruft("mysql-cdc", container, "rivet")
         left = [t for t in _lines(q("SHOW TABLES")) if "sweep_selftest_" in t]
         if left:
             print(f"sweep live-self-test FAILED: the sweep left {left}")
@@ -796,14 +803,26 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"sources": {"mssql": {}}, "databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
+    narrow = {"databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
     out = io.StringIO()
-    with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "source", lambda _name: {"container": "fake-container"}), \
+    with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
+            mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \
             mock.patch.object(registry, "gate_profiles", lambda: {"fake-gcs": {"url": ""}}), \
             mock.patch.object(sys.modules[__name__], "_fake_gcs_cruft", lambda _url: None), \
             mock.patch.object(sys.modules[__name__], "_sweep_live_tmp", lambda: None), contextlib.redirect_stdout(out):
         test_cruft()
     return out.getvalue()
+
+
+def _arms_self_test() -> None:
+    """Every stand source's engine has a sweep arm, and a source of an engine with none is refused, not skipped."""
+    for source in registry.sources():
+        _cruft_arms(registry.engine_of(source), source)
+    try:
+        _cruft_arms("snowflake", "made-up")
+    except ValueError:
+        return
+    raise AssertionError("a source of an engine with no sweep arm was skipped silently")
 
 
 def _self_test() -> int:
@@ -825,7 +844,7 @@ def _self_test() -> int:
         ms = _ms_fixture(os.environ)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                _my_cruft("mysql_cdc", "fake-container", "rivet")
+                _my_cruft("mysql-cdc", "fake-container", "rivet")
                 _ora_cruft("oracle", "fake-container")
             ms_report = _ms_sweep_through_entry()
         finally:
@@ -843,6 +862,7 @@ def _self_test() -> int:
         f"a login the server refused to drop must be reported as not dropped, the sweep said: {ms_report}"
     _fake_gcs_self_test()
     _cloud_sweep_self_test()
+    _arms_self_test()
     print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle and SQL Server arms drop only a dead pid's objects, "
           "the fake-gcs arm drops only a dead pid's prefix, and the cloud sweep runs only in the gate or when named")
     return 0

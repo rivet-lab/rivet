@@ -18,10 +18,6 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
-.PHONY: rust-rules
-rust-rules:  ## The Rust rules census (dev/pytools/rust_rules.py): clippy violations per lint and file against the shrink-only ledger. ARGS=bless lowers pins, ARGS=report prints the counts.
-	python3 dev/pytools/rust_rules.py $(or $(ARGS),check)
-
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
 .PHONY: hunt hunt-dry
@@ -44,6 +40,10 @@ fix-dry:  ## The plan of a fix round (roles, lanes, branches, budgets) without c
 error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the live suite under cargo llvm-cov (needs the stand; about an hour).
 	python3 dev/pytools/error_sites.py measure
 	python3 dev/pytools/error_sites.py report
+
+.PHONY: crate-timing
+crate-timing:  ## Incremental cargo check and cargo test --no-run after a code edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --edit PATH".
+	python3 -m dev.pytools.crate_timing $(ARGS)
 
 STMT_ENGINE ?= mysql
 .PHONY: statement-truth-up statement-truth-down statement-truth-generate statement-truth-check

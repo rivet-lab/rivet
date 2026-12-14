@@ -524,7 +524,7 @@ exports:
 
 #[test]
 fn url_env_missing_var_lists_export_command_and_alternative() {
-    unsafe { std::env::remove_var("RIVET_DOCTEST_DATABASE_URL_X") };
+    crate::host_env::remove("RIVET_DOCTEST_DATABASE_URL_X");
     let yaml = r#"
 source:
   type: postgres
@@ -556,7 +556,7 @@ exports:
 
 #[test]
 fn password_env_missing_var_includes_export_hint() {
-    unsafe { std::env::remove_var("RIVET_DOCTEST_PASSWORD_Y") };
+    crate::host_env::remove("RIVET_DOCTEST_PASSWORD_Y");
     let yaml = r#"
 source:
   type: postgres
@@ -945,6 +945,97 @@ exports:
             )),
             "mongo mode:{mode} must be rejected with the mode-unsupported message, got: {msg}"
         );
+    }
+}
+
+/// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
+fn capability_probe(engine: SourceType, capability: Capability) -> Option<String> {
+    let label = engine.label();
+    let build = |mode: &str, cdc: &str, load: &str| {
+        format!(
+            "source: {{ type: {label}, host: localhost, user: u, database: db }}\n{load}exports:\n  \
+             - name: t\n    table: t\n    mode: {mode}\n    format: parquet\n{cdc}    \
+             destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
+        )
+    };
+    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
+    match capability {
+        Capability::Mode(mode) => Some(build(mode.as_str(), "", "")),
+        Capability::RangeSplit => None,
+        Capability::CdcLoad => Some(build(
+            "cdc",
+            checkpointed,
+            "load: { target: bigquery, project: p, dataset: d }\n",
+        )),
+        Capability::ContinuousCdc => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
+            "",
+        )),
+        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
+        Capability::BaselineWithoutCheckpoint => {
+            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
+        }
+        Capability::CdcPublication => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
+            "",
+        )),
+        Capability::CdcMultiTable => {
+            Some(build("cdc", checkpointed, "").replace("    table: t\n", "    tables: [a, b]\n"))
+        }
+    }
+}
+
+/// The engine x capability matrix, generated from `SourceType::ALL` and `Capability::every()`: the config check refuses a capability exactly where the seam does, with the seam's code and words.
+#[test]
+fn the_config_check_reads_the_capability_answer_on_every_engine() {
+    let mut cells = 0;
+    for engine in SourceType::ALL {
+        for capability in Capability::every() {
+            let Some(yaml) = capability_probe(engine, capability) else {
+                continue;
+            };
+            cells += 1;
+            let got = Config::from_yaml(&yaml);
+            let cell = format!("{engine:?} x {capability:?}\n{yaml}");
+            match engine.refusal(capability) {
+                Some(r) => {
+                    let err = got
+                        .err()
+                        .unwrap_or_else(|| panic!("{cell}: must be refused"));
+                    assert_eq!(crate::error::code_of(&err), Some(r.code), "{cell}: {err:#}");
+                    assert!(format!("{err:#}").contains(&r.why), "{cell}: {err:#}");
+                }
+                None => {
+                    let said = got.err().map(|e| format!("{e:#}")).unwrap_or_default();
+                    for other in SourceType::ALL {
+                        if let Some(r) = other.refusal(capability) {
+                            assert!(!said.contains(&r.why), "{cell}: {said}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        cells,
+        SourceType::ALL.len() * (Capability::every().len() - 1),
+        "every capability but the range split has a config probe on every engine"
+    );
+}
+
+#[test]
+fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
+    for engine in [SourceType::Mysql, SourceType::Oracle, SourceType::Mongo] {
+        let yaml = capability_probe(engine, Capability::CdcResumeWithoutCheckpoint)
+            .expect("every engine has the probe");
+        let said = format!(
+            "{:#}",
+            Config::from_yaml(&yaml).expect_err("must be refused")
+        );
+        let lead = format!("{engine:?} `mode: cdc` requires `cdc.checkpoint:` — ");
+        assert!(said.contains(&lead), "{said}");
     }
 }
 

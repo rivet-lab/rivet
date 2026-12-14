@@ -409,7 +409,7 @@ fn on_state(rig: Rig, tag: Option<&str>) -> (Rig, Option<ScratchStateDb>) {
     match tag {
         Some(tag) => {
             let db = ScratchStateDb::new(tag);
-            (rig.on_postgres_state(db.url()), Some(db))
+            (rig.on_state(db.url()), Some(db))
         }
         None => (rig, None),
     }
@@ -457,7 +457,7 @@ fn stored_partitions(rig: &Rig, count: usize) {
              WHERE export_name <> '{{export}}' AND export_name LIKE '{{export}}%' LIMIT 1), '7' \
              FROM n"
         ),
-        count as u64,
+        u64::try_from(count).unwrap(),
     );
     rig.edit_state(
         &format!(
@@ -467,7 +467,7 @@ fn stored_partitions(rig: &Rig, count: usize) {
              SELECT '{{export}}__' || {CLONE_LABEL}, 'incremental', '7', 'r', \
              '2026-01-01T00:00:00Z' FROM n"
         ),
-        count as u64,
+        u64::try_from(count).unwrap(),
     );
 }
 
@@ -519,7 +519,10 @@ fn reset_of_a_family_larger_than_the_open_file_limit(engine: SqlEngine, state: O
     );
     rig.run_ok();
     stored_partitions(&rig, CLONES);
-    assert!(child_rows(&rig, "export_state") > CLONES as i64, "fixture");
+    assert!(
+        child_rows(&rig, "export_state") > i64::try_from(CLONES).unwrap(),
+        "fixture"
+    );
     let rig = rig.open_files(FEW_FILES);
     let said = reset(&rig, rig.export_name());
     assert!(said.contains("partition(s)"), "{said}");
@@ -545,12 +548,12 @@ fn reset_takes_partitions_stored_under_a_respelled_source(engine: SqlEngine) {
             "UPDATE export_state SET prefix = '{respelled}' WHERE export_name <> '{{export}}' \
              AND export_name LIKE '{{export}}%'"
         ),
-        children as u64,
+        u64::try_from(children).unwrap(),
     );
     rig.edit_state(
         "DELETE FROM export_progression WHERE export_name <> '{export}' \
          AND export_name LIKE '{export}%'",
-        child_rows(&rig, "export_progression") as u64,
+        u64::try_from(child_rows(&rig, "export_progression")).unwrap(),
     );
     let said = reset(&rig, rig.export_name());
     assert_eq!(child_rows(&rig, "export_state"), 0, "{said}");
@@ -699,14 +702,16 @@ fn reset_after_a_granularity_change_takes_every_partition(engine: SqlEngine, sta
     let shown = rig.cli(&["state", "progression", "--export", &export]);
     let said = text_of(&shown);
     assert!(shown.status.success(), "{said}");
-    let day_lines = said
-        .lines()
-        .filter(|l| {
-            l.split_whitespace().next().is_some_and(|n| {
-                n.starts_with(&format!("{export}__")) && n.len() == export.len() + 2 + 10
+    let day_lines = i64::try_from(
+        said.lines()
+            .filter(|l| {
+                l.split_whitespace().next().is_some_and(|n| {
+                    n.starts_with(&format!("{export}__")) && n.len() == export.len() + 2 + 10
+                })
             })
-        })
-        .count() as i64;
+            .count(),
+    )
+    .unwrap();
     let listed = said;
     let said = reset(&rig, &export);
     assert!(said.contains("partition(s)"), "{said}");

@@ -7,6 +7,8 @@
 //! harness still collects every `#[test]` from each module.
 //!
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "offline/attestation_matrix_guard.rs"]
 mod attestation_matrix_guard;
@@ -42,6 +44,8 @@ mod property_no_silent_null_cloud_legs;
 mod renderer_locality_guard;
 #[path = "offline/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "common/skip.rs"]
+mod skip;
 #[path = "offline/skip_is_not_a_pass_guard.rs"]
 mod skip_is_not_a_pass_guard;
 #[path = "offline/tls_ca_file_sole_anchor.rs"]
@@ -88,8 +92,12 @@ mod examples_parse;
 mod extension_seam;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
+#[path = "offline/guarantee_cells.rs"]
+mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
+#[path = "offline/harness_census_ratchet.rs"]
+mod harness_census_ratchet;
 #[path = "offline/harness_env_hygiene_guard.rs"]
 mod harness_env_hygiene_guard;
 #[path = "offline/harness_metrics_guard.rs"]
@@ -155,6 +163,8 @@ mod cli_flag_coverage_guard;
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
+#[path = "offline/doc_symbol_guard.rs"]
+mod doc_symbol_guard;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
@@ -193,28 +203,44 @@ mod schema_drift;
 mod schema_evolution;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
+#[path = "offline/seam_map_guard.rs"]
+mod seam_map_guard;
 #[path = "offline/silent_degrade_ratchet.rs"]
 mod silent_degrade_ratchet;
 #[path = "offline/site_ledger.rs"]
 mod site_ledger;
 #[path = "offline/slot_guard_order_guard.rs"]
 mod slot_guard_order_guard;
+#[path = "offline/source_tree.rs"]
+mod source_tree;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
+#[path = "common/stand.rs"]
+mod stand;
+#[path = "offline/stand_census_ratchet.rs"]
+mod stand_census_ratchet;
+#[path = "offline/stand_refusal_guard.rs"]
+mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]
 mod state_compat;
+#[path = "offline/state_identity_pinned.rs"]
+mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
 #[path = "offline/test_checks_guard.rs"]
 mod test_checks_guard;
+#[path = "offline/test_process_helpers.rs"]
+mod test_process_helpers;
 #[path = "offline/time_window.rs"]
 mod time_window;
 #[path = "offline/trust_artifacts_integration.rs"]
 mod trust_artifacts_integration;
 #[path = "offline/type_capability_matrix_guard.rs"]
 mod type_capability_matrix_guard;
+#[path = "offline/typed_seed_guard.rs"]
+mod typed_seed_guard;
 #[path = "offline/validate_historical.rs"]
 mod validate_historical;
 #[path = "offline/validate_recorded_delivery.rs"]

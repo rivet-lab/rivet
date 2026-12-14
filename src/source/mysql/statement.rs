@@ -26,6 +26,7 @@ impl<'a> Tok<'a> {
 
     /// The name a quoted identifier holds (backtick, or double quote under `ANSI_QUOTES`), with its doubled quotes undone.
     pub(crate) fn identifier(&self) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Tok::Quoted {
                 quote: quote @ ('`' | '"'),
@@ -86,6 +87,7 @@ fn char_at(sql: &str, i: usize) -> Option<char> {
 
 /// Where the quote opened at `start` ends (one past its closer, or the end of the text) and whether it was closed.
 fn quote_end(sql: &str, start: usize, quote: char, mode: SqlMode) -> (usize, bool) {
+    #[expect(clippy::as_conversions)]
     let (b, q, escapes) = (sql.as_bytes(), quote as u8, mode.escapes_in(quote));
     let mut j = start + 1;
     while j < b.len() {

@@ -267,7 +267,11 @@ fn three_cdc_cycles(
 
     // Read once, after everything was written.
     let source = scn.id_v_pairs();
-    assert_eq!(source.len() as i64, FIRST + 4, "the source after the delta");
+    assert_eq!(
+        i64::try_from(source.len()).unwrap(),
+        FIRST + 4,
+        "the source after the delta"
+    );
     if w.loads() {
         let live = w.pairs(&scn.rig, &table, key, key, true, false);
         assert_eq!(
@@ -297,7 +301,7 @@ fn three_cdc_cycles(
         let snapshot =
             Warehouse::declared_pairs(&scn.rig.out_dir().join("snapshot"), key, key, false);
         assert_eq!(
-            snapshot.len() as i64,
+            i64::try_from(snapshot.len()).unwrap(),
             FIRST,
             "the snapshot leg holds the rows that were there, and the idle cycle added none"
         );

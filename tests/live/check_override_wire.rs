@@ -872,7 +872,7 @@ fn check_reads_the_first_row_of_an_overridden_export_once_mssql() {
         out.path(),
     );
     let cost = check_cost_through_forward(rig, &name, MSSQL_URL, out.path(), &|_| {
-        mssql_first_row_probes_of(&marker) as usize
+        usize::try_from(mssql_first_row_probes_of(&marker)).unwrap()
     });
     assert_eq!(
         cost.probes, 1,

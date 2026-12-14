@@ -13,10 +13,12 @@ Two numbers, both shrink-only:
     python3 dev/pytools/test_checks.py              # grade the tree
     python3 dev/pytools/test_checks.py --list-weak  # the WEAK_ONLY tests, one per line
     python3 dev/pytools/test_checks.py --self-test
+    python3 dev/pytools/test_checks.py --cell-bodies < FILE.rs   # the fns a `state_cells!(fn ..)` expands into tests, one per line
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 from pathlib import Path
@@ -70,7 +72,6 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "src/load/orchestrate.rs::record_is_a_noop_without_a_state_store": "unchecked",
     "src/notify.rs::degraded_triggers_degraded_event": "unchecked",
     "src/notify.rs::error_message_included_in_stub": "unchecked",
-    "src/notify.rs::missing_webhook_url_env_skips_silently": "unchecked",
     "src/notify.rs::multiple_triggers_any_match_fires": "unchecked",
     "src/notify.rs::no_config_does_nothing": "unchecked",
     "src/notify.rs::no_slack_does_nothing": "unchecked",
@@ -115,12 +116,13 @@ WEAK_ONLY_CEILING = 186  # ratchet-pin: tests-with-only-weak-assertions (review 
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min
 
 SCRUB = re.compile(
-    r"//[^\n]*|/\*.*?\*/"
+    r"(?=[/br\"'])(?://[^\n]*|/\*.*?\*/"
     r'|b?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"'
-    r"|b?'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'",
+    r"|b?'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])')",
     re.S,
 )
-FN = re.compile(r"((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
+FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
+CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
@@ -129,6 +131,7 @@ STRONG = re.compile(r"\b(?:panic|unreachable|unimplemented)!|\.expect_err\(|\.un
 ASSERT_OPEN = re.compile(r"\b((?:debug_|prop_)?assert\w*)!\s*\(")
 WEAK_ARG = re.compile(r"\s*!?[\w.()&:\[\]\s]*\.(?:is_ok|is_some|success|is_empty|exists|is_file)\(\)\s*")
 CALL = re.compile(r"\b([a-z_][a-z0-9_]{3,})\s*\(")
+BRACKETS = {pair: re.compile(f"[{re.escape(pair)}]") for pair in ("()", "[]", "{}")}
 
 
 def scrub(src: str) -> str:
@@ -139,13 +142,13 @@ def scrub(src: str) -> str:
 def _close(text: str, i: int, pair: str = "()") -> int:
     """Index of the bracket that closes the one at `i`."""
     depth = 0
-    for j in range(i, len(text)):
-        if text[j] == pair[0]:
+    for m in BRACKETS[pair].finditer(text, i):
+        if m.group() == pair[0]:
             depth += 1
-        elif text[j] == pair[1]:
+        else:
             depth -= 1
             if depth == 0:
-                return j
+                return m.start()
     raise ValueError(f"unbalanced {pair} from offset {i}")
 
 
@@ -169,44 +172,61 @@ def is_test(attrs: str) -> bool:
     return bool(re.search(r"#\[(?:\w+::)*test\b", attrs))
 
 
+def first_arg(body: str, m: re.Match) -> str:
+    """The first argument of the assert macro that `m` (an `ASSERT_OPEN` match) opens."""
+    args = body[m.end() : _close(body, m.end() - 1)]
+    depth = 0
+    for k, c in enumerate(args):
+        depth += c in "([{"
+        depth -= c in ")]}"
+        if c == "," and depth == 0:
+            return args[:k]
+    return args
+
+
 def only_weak(body: str) -> bool:
     """Every assertion in the body is `assert!(x.is_ok())`-shaped, and there is at least one."""
     if STRONG.search(body):
         return False
     seen = False
     for m in ASSERT_OPEN.finditer(body):
-        args = body[m.end() : _close(body, m.end() - 1)]
-        depth, first = 0, args
-        for k, c in enumerate(args):
-            depth += c in "([{"
-            depth -= c in ")]}"
-            if c == "," and depth == 0:
-                first = args[:k]
-                break
-        if m.group(1) not in ("assert", "debug_assert", "prop_assert") or not WEAK_ARG.fullmatch(first):
+        if m.group(1) not in ("assert", "debug_assert", "prop_assert") or not WEAK_ARG.fullmatch(first_arg(body, m)):
             return False
         seen = True
     return seen
 
 
-def scan(files: dict[str, str]) -> dict:
-    """Grade every test in `path → source`: totals, the tests with no check, the weak-only tests."""
+def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
+    """(every fn per file, test-code helper bodies per (file, name), the same per tree and name) of `path → source`."""
     per_file, local, shared = {}, {}, {"src": {}, "tests": {}}
     for path, src in sorted(files.items()):
         text = scrub(src)
         test_from = 0 if path.startswith("tests/") or "/tests/" in path else text.find("#[cfg(test)]")
-        fns = per_file[path] = functions(text)
+        cells = set(CELL_BODY.findall(text))
+        fns = per_file[path] = [(n, a + "#[test]" if n in cells else a, b, at) for n, a, b, at in functions(text)]
         for name, attrs, body, at in fns:
             if not is_test(attrs) and 0 <= test_from <= at:
                 local.setdefault((path, name), []).append(body)
                 shared[path.split("/")[0]].setdefault(name, []).append(body)
+    return per_file, local, shared
 
+
+def scan(files: dict[str, str]) -> dict:
+    """Grade every test in `path → source`: totals, the tests with no check, the weak-only tests."""
+    per_file, local, shared = index(files)
+
+    @functools.cache
+    def calls(body: str) -> frozenset[str]:
+        """The names `body` calls."""
+        return frozenset(CALL.findall(body))
+
+    @functools.cache
     def helper_checks(path: str, name: str, seen: tuple = ()) -> bool:
         """A test-code fn of that name (this file first, else its tree) checks, two levels deep."""
         for body in local.get((path, name)) or shared[path.split("/")[0]].get(name, []):
             if CHECK.search(body):
                 return True
-            if len(seen) < 2 and any(helper_checks(path, c, seen + (name,)) for c in set(CALL.findall(body)) - {name, *seen}):
+            if len(seen) < 2 and any(helper_checks(path, c, seen + (name,)) for c in calls(body) - {name, *seen}):
                 return True
         return False
 
@@ -218,7 +238,7 @@ def scan(files: dict[str, str]) -> dict:
             total += 1
             if "should_panic" in attrs:
                 continue
-            delegated = any(helper_checks(path, c) for c in set(CALL.findall(body)))
+            delegated = any(helper_checks(path, c) for c in calls(body))
             if not CHECK.search(body):
                 if not delegated:
                     none.add(f"{path}::{name}")
@@ -275,15 +295,16 @@ mod tests {
 }
 ''',
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
+        "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
     }
     got = scan(fixture)
-    assert got["tests"] == 14, got["tests"]
-    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")}
+    assert got["tests"] == 16, got["tests"]
+    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")} | {"tests/c.rs::cell_nothing"}
     assert got["no_check"] == want_none, got["no_check"] ^ want_none
     assert got["weak_only"] == {"src/a.rs::weak", "tests/b.rs::weak_but_delegates"}, got["weak_only"]
     allowed = dict.fromkeys(want_none, "totality")
-    assert grade(got, allowed, 2, 14) == []
-    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 15))
+    assert grade(got, allowed, 2, 16) == []
+    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 17))
     assert any("nothing has no assertion" in s for s in grade(got, {k: v for k, v in allowed.items() if "nothing" not in k}, 2, 1))
     assert any(s.startswith("STALE: src/a.rs::own") for s in grade(got, {**allowed, "src/a.rs::own": "totality"}, 2, 1))
     assert any(s.startswith("REASON") for s in grade(got, {**allowed, "src/a.rs::nothing": "listed"}, 2, 1))
@@ -295,6 +316,9 @@ mod tests {
 def main(argv: list[str]) -> int:
     if "--self-test" in argv:
         return self_test()
+    if "--cell-bodies" in argv:
+        print("\n".join(CELL_BODY.findall(scrub(sys.stdin.read()))))
+        return 0
     found = scan(tree(ROOT))
     if "--list-weak" in argv:
         print("\n".join(sorted(found["weak_only"])))

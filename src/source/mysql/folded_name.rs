@@ -162,6 +162,7 @@ fn bytes_of(text: &str, byte_per_char: bool) -> Vec<u8> {
     let mut buf = [0u8; 4];
     for c in text.chars() {
         match u32::from(c).checked_sub(BYTE_BASE) {
+            #[expect(clippy::as_conversions)]
             Some(n @ 0x80..=0xFF) => out.push(n as u8),
             _ => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
         }
@@ -436,7 +437,7 @@ mod tests {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            ((seed >> 33) as usize) % n
+            usize::try_from(seed >> 33).unwrap() % n
         };
         let mut seen = [0usize; 2];
         for _ in 0..40_000 {
@@ -460,7 +461,9 @@ mod tests {
             Spelling::Gb18030 => GB18030_SPELLINGS,
             Spelling::Ujis => UJIS_SPELLINGS,
             Spelling::Latin5 => LATIN5_SPELLINGS,
-            other => panic!("{other:?} has no table"),
+            other @ (Spelling::Plain | Spelling::Unknown) => {
+                panic!("{other:?} has no table")
+            }
         };
         set.iter()
             .find(|&&(_, l)| l == letter)

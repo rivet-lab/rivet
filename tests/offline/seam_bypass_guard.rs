@@ -39,6 +39,8 @@ const LEDGER_STATUSES: &[&str] = &[
 // 0 -> 34 (2026-10-31): first registry; 8 manifest-census, 9 run-set, 11 url-authority, 1 object-store-retry, 5 cdc-captured-tables; each closes with the fix named on its entry.
 // 34 -> 23 (2026-11-01): the 11 url-authority exceptions closed by routing every reader through url_text.
 // 23 -> 7: the hand-typed ceiling stayed at 8; the pin now counts the registry itself (#1099 S03).
+// 6 -> 16 (2026-12-10, #1456): the ten prefix-verdict exceptions shipped in v0.34.1; refusing the raise does not remove released code; shrink tracked in #1456.
+// 16 -> 17 (2026-12-10, #1456): dead_parts::of_runs lists a dead run's parts for removal, not a resume decision; routing it through inspect needs run-keyed untracked parts, tracked in #1456.
 // ratchet-pin: seam-bypass-exceptions (review 2027-02-01) count docs/seams.yaml ^      - \{at:
 const EXCEPTION_LINE: &str = "      - {at: ";
 
@@ -256,7 +258,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     let punct = |i: Option<usize>| {
         i.and_then(|i| tok(t, i)).and_then(|x| match x {
             Tok::Punct(c) => Some(*c),
-            _ => None,
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Lit(_) => None,
         })
     };
     let (mut open, mut sites) = (Vec::<bool>::new(), Vec::new());
@@ -277,7 +279,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
                     sites.push(i);
                 }
             }
-            _ => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     sites
@@ -315,10 +317,11 @@ fn found_bypasses(seam: &Seam, files: &[Product]) -> BTreeMap<String, usize> {
         if home || !scope.iter().any(|s| f.rel.starts_with(s)) {
             continue;
         }
-        let spans = fn_spans(&f.toks);
+        let spans = std::cell::OnceCell::new();
         for pat in patterns.iter().filter(|p| !p.is_empty()) {
             for at in pattern_sites(pat, &f.toks) {
-                let key = format!("{}::{}", f.rel, enclosing_fn(&spans, at));
+                let spans = spans.get_or_init(|| fn_spans(&f.toks));
+                let key = format!("{}::{}", f.rel, enclosing_fn(spans, at));
                 found.entry(key).or_insert(f.toks[at].1);
             }
         }

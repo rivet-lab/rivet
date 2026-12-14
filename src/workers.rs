@@ -103,11 +103,13 @@ where
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
+                    #[expect(clippy::unwrap_used)]
                     done.lock().unwrap().push((i, outcome));
                 }
             });
         }
     });
+    #[expect(clippy::unwrap_used)]
     let mut out = done.into_inner().unwrap();
     // EVERY item gets an answer, even one no worker ever reached — a `init` panic
     // that retires a worker (or all of them) must not silently return a SHORTER

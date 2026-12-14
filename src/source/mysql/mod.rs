@@ -24,10 +24,11 @@ use mysql::{Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 
 use crate::config::{TlsConfig, TlsMode};
 use crate::error::Result;
-use crate::source::batch_controller::{
-    AdaptiveBatchController, DEFAULT_BATCH_TARGET_MB, PROBE_BATCH_SIZE,
-};
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+use crate::source::catalog::Catalog;
+use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::ColumnOverrides;
 
@@ -49,6 +50,7 @@ pub struct MysqlSource {
 
 /// Pool options that prevent eager pre-connection.
 fn lean_pool_opts() -> PoolOpts {
+    #[expect(clippy::expect_used)]
     PoolOpts::default()
         .with_constraints(PoolConstraints::new(1, 100).expect("valid pool constraints"))
         .with_reset_connection(false)
@@ -240,7 +242,7 @@ pub(crate) fn type_mappings_on(
         .map(|col| {
             let native = mysql_native_type_name(col);
             let rivet = crate::types::resolve_column(
-                crate::types::override_table::Engine::Mysql,
+                crate::config::SourceType::Mysql,
                 column_overrides,
                 col.name_str().as_ref(),
                 &native,
@@ -436,6 +438,7 @@ fn refuse_a_session_off_utc(zone: &str, offset_s: i64) -> Result<()> {
     if offset_s == 0 || seeded!("mysql-session-off-utc-read", !zone.is_empty(), false) {
         return Ok(());
     }
+    #[expect(clippy::as_conversions)]
     let hours = offset_s as f64 / 3600.0;
     crate::rivet_bail!(
         crate::error::codes::SOURCE_SESSION_TIME_ZONE_NOT_APPLIED,
@@ -745,7 +748,6 @@ fn mysql_run_export(
     })?;
     let mut row_buf: Vec<mysql::Row> = Vec::with_capacity(ctl.target());
     let mut total_rows: usize = 0;
-    let mut memory_cap_applied = false;
     let max_value_bytes = tuning.max_value_bytes();
 
     for row_result in row_set {
@@ -759,27 +761,13 @@ fn mysql_run_export(
             for (column, n) in nulled_dates(&schema, &arrow_types, &row_buf) {
                 sink.note_nulled(&column, n);
             }
-            let batch_rows = row_buf.len();
             row_buf.clear();
 
-            if !memory_cap_applied && batch_rows > 0 {
-                let arrow_bytes = crate::tuning::SourceTuning::batch_memory_bytes(&batch);
-                let arrow_per_row = (arrow_bytes / batch_rows).max(64);
-                let target_mb = tuning
-                    .batch_size_memory_mb
-                    .unwrap_or(DEFAULT_BATCH_TARGET_MB);
-                let safe = ((target_mb * 1024 * 1024) / arrow_per_row).max(PROBE_BATCH_SIZE);
-                if let Some(new) = ctl.apply_memory_cap(safe) {
-                    log::info!(
-                        "MySQL row_buf cap: arrow≈{} B/row, target={} MB → batch_size → {} (configured={})",
-                        arrow_per_row,
-                        target_mb,
-                        new,
-                        configured_batch_size
-                    );
-                    row_buf.reserve(new.saturating_sub(row_buf.capacity()));
-                }
-                memory_cap_applied = true;
+            if let Some(new) = ctl.cap_from_first_batch(
+                FirstBatch::of(&batch),
+                &CapRule::for_engine(SqlEngine::Mysql, tuning.batch_size_memory_mb, None),
+            ) {
+                row_buf.reserve(new.saturating_sub(row_buf.capacity()));
             }
 
             sink.on_batch(&batch)?;
@@ -818,9 +806,78 @@ fn mysql_run_export(
     Ok(total_rows)
 }
 
+impl Catalog for MysqlSource {
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<crate::types::TypeMapping>> {
+        let mut conn = self.pool.get_conn()?;
+        type_mappings_on(&mut conn, query, column_overrides)
+    }
+
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+        let bare = table.replace('`', "");
+        let (schema, name) = match bare.split_once('.') {
+            Some((s, t)) => (format!("'{}'", s.replace('\'', "''")), t.to_string()),
+            None => ("DATABASE()".to_string(), bare.clone()),
+        };
+        let sql = format!(
+            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
+             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
+            name.replace('\'', "''")
+        );
+        let mut conn = self.pool.get_conn()?;
+        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
+        let cols: Vec<String> = guard.conn().query(sql)?;
+        Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        let tables = [table.to_string()];
+        let mut conn = self.pool.get_conn()?;
+        cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)
+            .map(|mut readable| readable.remove(table))
+    }
+
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        let mut conn = self.pool.get_conn()?;
+        column_nullable_on(&mut conn, query, column)
+    }
+
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>> {
+        let mut conn = self.pool.get_conn()?;
+        let default_db: Option<String> = if table.contains('.') {
+            None
+        } else {
+            conn.query_first("SELECT DATABASE()")?
+        };
+        let (schema, bare) =
+            crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
+        Ok(conn.exec(
+            "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+            (&schema, &bare),
+        )?)
+    }
+}
+
 impl super::Source for MysqlSource {
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Mysql)
+    }
+
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
     }
 
     fn introspect_for_chunking(
@@ -828,16 +885,6 @@ impl super::Source for MysqlSource {
         qualified_table: &str,
     ) -> Result<crate::source::TableIntrospection> {
         introspect_mysql_on(&mut self.pool.get_conn()?, qualified_table)
-    }
-
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        let tables = [table.to_string()];
-        let mut conn = self.pool.get_conn()?;
-        let mut readable = cdc::MysqlChangeStream::readable_for_batch(conn.as_mut(), &tables)?;
-        Ok(readable.remove(table))
     }
 
     fn export(
@@ -880,24 +927,6 @@ impl super::Source for MysqlSource {
         Ok(())
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        let bare = table.replace('`', "");
-        let (schema, name) = match bare.split_once('.') {
-            Some((s, t)) => (format!("'{}'", s.replace('\'', "''")), t.to_string()),
-            None => ("DATABASE()".to_string(), bare.clone()),
-        };
-        let sql = format!(
-            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
-             WHERE CONSTRAINT_NAME = 'PRIMARY' AND TABLE_SCHEMA = {schema} \
-             AND TABLE_NAME = '{}' ORDER BY ORDINAL_POSITION",
-            name.replace('\'', "''")
-        );
-        let mut conn = self.pool.get_conn()?;
-        let mut guard = MysqlSessionGuard::apply(&mut conn, &self.session, None)?;
-        let cols: Vec<String> = guard.conn().query(sql)?;
-        Ok(crate::source::split_key_list(Some(cols.join("\u{1f}"))))
-    }
-
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
         self.scalar_within(sql, 0)
     }
@@ -908,20 +937,6 @@ impl super::Source for MysqlSource {
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
-    }
-
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<crate::types::TypeMapping>> {
-        let mut conn = self.pool.get_conn()?;
-        type_mappings_on(&mut conn, query, column_overrides)
-    }
-
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        let mut conn = self.pool.get_conn()?;
-        column_nullable_on(&mut conn, query, column)
     }
 
     /// Governor FOREIGN-pressure proxy: `Innodb_log_waits` (redo-write pressure a read-only export cannot move).
@@ -948,22 +963,6 @@ impl super::Source for MysqlSource {
                 .map(|(k, v)| (format!("mysql_{}", k.to_lowercase()), v))
                 .collect(),
         )
-    }
-
-    fn native_column_types(&mut self, table: &str) -> Result<Vec<(String, String)>> {
-        let mut conn = self.pool.get_conn()?;
-        let default_db: Option<String> = if table.contains('.') {
-            None
-        } else {
-            conn.query_first("SELECT DATABASE()")?
-        };
-        let (schema, bare) =
-            crate::source::cdc::enrich_schema_and_table(table, default_db.as_deref());
-        Ok(conn.exec(
-            "SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS \
-             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
-            (&schema, &bare),
-        )?)
     }
 
     fn server_context(&mut self) -> Option<String> {

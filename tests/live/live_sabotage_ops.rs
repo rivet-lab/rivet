@@ -99,7 +99,7 @@ fn a_lease_nobody_can_see_dead(engine: SqlEngine, holder_sql: &str) {
         .then(|| ScratchStateDb::new("stop_owner"));
     let (rig, _guard) = rig_of(engine, "stop_owner", RANGE);
     let mut rig = match &own_state {
-        Some(db) => rig.on_postgres_state(db.url()),
+        Some(db) => rig.on_state(db.url()),
         None => rig,
     };
     rig.stopped(Parked::APartCommitted, Stop::Kill, &[]);

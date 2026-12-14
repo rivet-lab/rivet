@@ -33,25 +33,20 @@ use serde::Serialize;
 
 use super::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
 
-/// A supported downstream warehouse target. Closed, in-tree, contract-tested
-/// set; chosen at runtime from `--target X`, one per run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportTarget {
-    /// Reference consumer of Rivet Parquet — honors every native logical type
-    /// (JSON, UUID, decimal, list) on autoload.
-    DuckDb,
-    /// Cloud warehouse. Its Parquet autoloader is weaker than DuckDB's: see
-    /// the per-type `autoload_type` notes in [`bigquery`].
-    BigQuery,
-    /// Cloud warehouse. Like BigQuery, its Parquet autoload degrades JSON,
-    /// UUID, naive timestamps and TIME — see [`snowflake`]. Verified live.
-    Snowflake,
-    /// Columnar warehouse with the most faithful Parquet autoload of the
-    /// warehouse targets: native `UInt64`, `Decimal`, `DateTime64` (naive *and*
-    /// tz), and `Array`, so most types autoload exactly. Diverges only on `UUID`
-    /// (lands as `FixedString(16)`), `JSON` (lands as `String`) and `TIME` (no
-    /// native type) — see [`clickhouse`]. Verified live against `clickhouse_load`.
-    ClickHouse,
+crate::engine::enum_with_all! {
+    /// A supported downstream warehouse target. Closed, in-tree, contract-tested
+    /// set; chosen at runtime from `--target X`, one per run.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ExportTarget {
+        /// Reference consumer of Rivet Parquet.
+        DuckDb,
+        /// Cloud warehouse.
+        BigQuery,
+        /// Cloud warehouse.
+        Snowflake,
+        /// Columnar warehouse with the most faithful Parquet autoload of the warehouse targets.
+        ClickHouse,
+    }
 }
 
 impl ExportTarget {
@@ -562,6 +557,7 @@ impl<T: Clone + Into<TargetType>> Resolved<T> {
 }
 
 fn unsupported_reason(t: &RivetType) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         RivetType::Unsupported { reason, .. } => reason.clone(),
         _ => "no target mapping".into(),
@@ -1122,6 +1118,7 @@ pub(crate) const BIGQUERY_TEMPORAL_RANGES: [(TemporalKind, ValueRange); 2] = [
 
 /// The ClickHouse range of one temporal kind.
 pub(crate) fn clickhouse_range(kind: TemporalKind) -> ValueRange {
+    #[expect(clippy::expect_used)]
     CLICKHOUSE_TEMPORAL_RANGES
         .iter()
         .find(|(k, _)| *k == kind)
@@ -1936,7 +1933,7 @@ mod tests {
     #[test]
     fn decimals_below_the_snowflake_scale_ceiling_resolve_as_before() {
         for precision in 1..=38u8 {
-            for scale in 0..=precision.min(37) as i8 {
+            for scale in 0..=i8::try_from(precision.min(37)).unwrap() {
                 let rt = RivetType::Decimal { precision, scale };
                 let s = sf(&rt);
                 assert_eq!(s.status, TargetStatus::Ok, "decimal({precision},{scale})");

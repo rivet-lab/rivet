@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::config::{Config, ExportConfig, FormatType, SourceType};
 use crate::error::Result;
 use crate::source;
+use crate::source::catalog::primary_key_of;
 use crate::types::narrowing::downgrade_narrowing_overrides;
 use crate::types::{
     ColumnOverrides, TypeFidelity,
@@ -137,7 +138,7 @@ pub(crate) fn refuse_override_wire_mismatch_on(
         let overrides = unit_overrides(export, table.as_deref(), column_overrides);
         if is_stream(export) {
             source::cdc::stream_override_refusal(
-                config.source.source_type.into(),
+                config.source.source_type,
                 src,
                 &query,
                 &overrides,
@@ -286,7 +287,7 @@ fn readable_through_source(
 ) -> Result<std::collections::HashMap<String, crate::source::cdc::ReadableColumns>> {
     let mut by_table = std::collections::HashMap::new();
     for t in tables {
-        if let Some(r) = src.readable_columns(t)? {
+        if let Some(r) = src.catalog().readable_columns(t)? {
             by_table.insert(t.clone(), r);
         }
     }
@@ -446,12 +447,15 @@ pub(crate) fn finer_than_microsecond_of(
     export: &str,
 ) -> Vec<String> {
     let (read, what) = match relation {
-        Some(relation) => (src.finer_than_microsecond_columns(relation), relation),
+        Some(relation) => (
+            src.catalog().finer_than_microsecond_columns(relation),
+            relation,
+        ),
         None => (
             seeded!(
                 "load-key-query-finer-unread",
                 Ok(Vec::new()),
-                src.finer_than_microsecond_in_query(query)
+                src.catalog().finer_than_microsecond_in_query(query)
             ),
             "the export query",
         ),
@@ -496,33 +500,32 @@ pub fn capture_load_units(
     let stream = is_stream(export);
     units
         .into_iter()
-        .map(|unit| {
-            let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
-            let mappings = probe_mappings(src.as_mut(), stream, &unit.query, &overrides)?;
-            let primary_key = match unit.relation.as_deref() {
-                Some(relation) => src.primary_key(relation).unwrap_or_else(|e| {
-                    log::warn!(
-                        "export '{}': could not read the primary key of `{relation}`: {e:#}",
-                        export.name
-                    );
-                    None
-                }),
-                None => None,
-            };
-            let finer_than_microsecond = finer_than_microsecond_of(
-                src.as_mut(),
-                unit.relation.as_deref(),
-                &unit.query,
-                &export.name,
-            );
-            Ok(CapturedUnit {
-                table: unit.table,
-                mappings,
-                primary_key,
-                finer_than_microsecond,
-            })
-        })
+        .map(|unit| captured_unit(src.as_mut(), stream, export, column_overrides, unit))
         .collect()
+}
+
+/// One unit as the load later plans from it: its mappings, key and sub-microsecond columns, each read once.
+fn captured_unit(
+    src: &mut dyn source::Source,
+    stream: bool,
+    export: &ExportConfig,
+    column_overrides: &ColumnOverrides,
+    unit: ReportUnit,
+) -> Result<CapturedUnit> {
+    let overrides = unit_overrides(export, unit.table.as_deref(), column_overrides);
+    let mappings = probe_mappings(src, stream, &unit.query, &overrides)?;
+    let primary_key = match unit.relation.as_deref() {
+        Some(relation) => primary_key_of(src.catalog(), &export.name, relation),
+        None => None,
+    };
+    let finer_than_microsecond =
+        finer_than_microsecond_of(src, unit.relation.as_deref(), &unit.query, &export.name);
+    Ok(CapturedUnit {
+        table: unit.table,
+        mappings,
+        primary_key,
+        finer_than_microsecond,
+    })
 }
 
 /// Refuses an incremental export whose load orders or keys by a column that lands inexactly, from what the source resolves now.
@@ -596,14 +599,16 @@ pub(crate) fn probe_mappings(
     column_overrides: &ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
     let mut mappings = if stream {
-        let detected = src.type_mappings(query, &ColumnOverrides::new())?;
+        let detected = src
+            .catalog()
+            .type_mappings(query, &ColumnOverrides::new())?;
         source::cdc::refuse_by_override_table(src, query, &detected, column_overrides)?;
         detected
             .into_iter()
             .map(|m| source::cdc::retype_for_stream(m, column_overrides))
             .collect::<Result<Vec<_>>>()?
     } else {
-        src.type_mappings(query, column_overrides)?
+        src.catalog().type_mappings(query, column_overrides)?
     };
 
     let src = std::cell::RefCell::new(src);
@@ -612,9 +617,14 @@ pub(crate) fn probe_mappings(
         column_overrides,
         || {
             src.borrow_mut()
+                .catalog()
                 .type_mappings(query, &ColumnOverrides::new())
         },
-        || src.borrow_mut().finer_than_microsecond_in_query(query),
+        || {
+            src.borrow_mut()
+                .catalog()
+                .finer_than_microsecond_in_query(query)
+        },
     )?;
     if !stream && seeded!("check-run-refusal-split", false, true) {
         mappings = mappings.into_iter().map(refuse_unmapped).collect();
@@ -627,6 +637,7 @@ fn refuse_unmapped(m: crate::types::TypeMapping) -> crate::types::TypeMapping {
     if m.arrow_type.is_some() || m.refusal.is_some() {
         return m;
     }
+    #[expect(clippy::wildcard_enum_match_arm)]
     let reason = match &m.rivet_type {
         crate::types::RivetType::Unsupported { reason, .. } => reason.clone(),
         _ => "no Rivet mapping for this source type".to_string(),
@@ -886,6 +897,7 @@ fn col_width(rows: &[TypeReportRow], f: impl Fn(&TypeReportRow) -> usize) -> usi
 }
 
 fn fidelity_marker(f: TypeFidelity) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match f {
         TypeFidelity::Lossy | TypeFidelity::Unsupported => " ✗",
         TypeFidelity::LogicalString => " ~",
@@ -924,6 +936,7 @@ fn rivet_type_label(t: &crate::types::RivetType) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// A batch column with no Arrow type is refused under every policy, with its reason; the rest is untouched.
     #[test]
@@ -966,66 +979,63 @@ mod tests {
     #[test]
     fn the_probe_refuses_an_unmapped_column_for_batch_and_not_for_a_stream() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
-        struct Unmapped;
-        impl crate::source::Source for Unmapped {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
-                Ok(vec![TypeMapping::from_source(
+        let unmapped = || {
+            ScriptedSource::over(ScriptedCatalog::default().mapping(vec![
+                TypeMapping::from_source(
                     &SourceColumn::simple("net", "cidr", true),
                     RivetType::Unsupported {
                         native_type: "cidr".into(),
                         reason: "no arrow type".into(),
                     },
-                )])
-            }
-        }
+                ),
+            ]))
+            .exports_nothing()
+        };
         let overrides = ColumnOverrides::new();
-        let batch = super::probe_mappings(&mut Unmapped, false, "q", &overrides).unwrap();
+        let batch = super::probe_mappings(&mut unmapped(), false, "q", &overrides).unwrap();
         assert_eq!(batch[0].refusal.as_deref(), Some("no arrow type"));
-        let stream = super::probe_mappings(&mut Unmapped, true, "q", &overrides).unwrap();
+        let stream = super::probe_mappings(&mut unmapped(), true, "q", &overrides).unwrap();
         assert_eq!(stream[0].refusal, None);
+    }
+
+    /// The load capture records the key the source's catalog answers for the unit's relation, and none without a relation.
+    #[test]
+    fn the_load_capture_records_the_catalog_key_of_the_units_relation() {
+        use crate::types::ColumnOverrides;
+        let config = cfg_from(OVERRIDE_PROBE_CFG);
+        let capture = |relation: Option<&str>| {
+            let mut src = ScriptedSource::over(
+                ScriptedCatalog::default().key_with(|table| Ok(Some(vec![format!("{table}_id")]))),
+            )
+            .exports_nothing();
+            let unit = super::ReportUnit {
+                table: None,
+                query: "q".into(),
+                relation: relation.map(str::to_string),
+            };
+            super::captured_unit(
+                &mut src,
+                false,
+                &config.exports[0],
+                &ColumnOverrides::new(),
+                unit,
+            )
+            .unwrap()
+            .primary_key
+        };
+        assert_eq!(capture(Some("T")), Some(vec!["T_id".to_string()]));
+        assert_eq!(capture(None), None);
     }
 
     /// A CDC unit asks the source whether its change stream captures the table; a batch unit never does.
     #[test]
     fn only_a_stream_unit_is_asked_whether_the_source_captures_its_table() {
-        use crate::types::{ColumnOverrides, TypeMapping};
-        struct Refuses;
-        impl crate::source::Source for Refuses {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
-                Ok(Vec::new())
-            }
-            fn refuse_unstreamable(&mut self, table: &str) -> anyhow::Result<()> {
-                anyhow::bail!("{table} is not capturable")
-            }
-        }
+        use crate::types::ColumnOverrides;
+        let refuses = || {
+            ScriptedSource::default()
+                .exports_nothing()
+                .unstreamable_with(|table| anyhow::bail!("{table} is not capturable"))
+        };
         let units = |relation: Option<&str>| {
             vec![super::ReportUnit {
                 table: None,
@@ -1036,7 +1046,7 @@ mod tests {
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let read = |export: &ExportConfig, relation: Option<&str>| {
             super::reports_through(
-                &mut Refuses,
+                &mut refuses(),
                 export,
                 units(relation),
                 &ColumnOverrides::new(),
@@ -1056,23 +1066,8 @@ mod tests {
     #[test]
     fn the_stream_probe_refuses_an_integer_override_over_a_numeric_by_the_batch_table() {
         use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
-        struct Table;
-        impl crate::source::Source for Table {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> anyhow::Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                overrides: &ColumnOverrides,
-            ) -> anyhow::Result<Vec<TypeMapping>> {
+        let table = || {
+            ScriptedSource::over(ScriptedCatalog::default().mapping_with(|_, overrides| {
                 if !overrides.is_empty() {
                     crate::rivet_bail!(
                         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
@@ -1086,13 +1081,14 @@ mod tests {
                         scale: 2,
                     },
                 )])
-            }
-        }
+            }))
+            .exports_nothing()
+        };
         let declared = |t| ColumnOverrides::from([("v".to_string(), t)]);
-        let err =
-            super::probe_mappings(&mut Table, true, "q", &declared(RivetType::Int64)).unwrap_err();
+        let err = super::probe_mappings(&mut table(), true, "q", &declared(RivetType::Int64))
+            .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
-        super::probe_mappings(&mut Table, true, "q", &declared(RivetType::String))
+        super::probe_mappings(&mut table(), true, "q", &declared(RivetType::String))
             .expect("a string override is not the batch table's pair");
     }
 
@@ -1326,36 +1322,22 @@ exports:
     /// The probe on a held connection returns the refusal the source gives and nothing else.
     #[test]
     fn the_override_probe_on_a_held_connection_returns_the_sources_refusal() {
-        struct Source(bool);
-        impl crate::source::Source for Source {
-            fn export(
-                &mut self,
-                _request: &crate::source::ExportRequest<'_>,
-                _sink: &mut dyn crate::source::BatchSink,
-            ) -> Result<()> {
-                Ok(())
-            }
-            fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-                Ok(None)
-            }
-            fn type_mappings(
-                &mut self,
-                _query: &str,
-                _overrides: &ColumnOverrides,
-            ) -> Result<Vec<crate::types::TypeMapping>> {
-                match self.0 {
+        let source = |refuses: bool| {
+            ScriptedSource::over(ScriptedCatalog::default().mapping_with(
+                move |_, _| match refuses {
                     true => Err(crate::error::coded(
                         crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH,
                         "pg: column `a` is declared string",
                     )),
                     false => Ok(vec![]),
-                }
-            }
-        }
+                },
+            ))
+            .exports_nothing()
+        };
         let config = cfg_from(OVERRIDE_PROBE_CFG);
         let with =
             crate::plan::parse_column_overrides_pub(&config.exports[0].columns, "batch").unwrap();
-        let on = |src: &mut Source, overrides: &ColumnOverrides| {
+        let on = |src: &mut ScriptedSource, overrides: &ColumnOverrides| {
             refuse_override_wire_mismatch_on(
                 src,
                 &config,
@@ -1365,14 +1347,14 @@ exports:
                 None,
             )
         };
-        let refused = on(&mut Source(true), &with).unwrap_err();
+        let refused = on(&mut source(true), &with).unwrap_err();
         assert_eq!(
             crate::error::code_of(&refused).map(|c| c.id),
             Some(crate::error::codes::SOURCE_OVERRIDE_WIRE_MISMATCH.id),
             "{refused:#}"
         );
-        assert!(on(&mut Source(false), &with).is_ok());
-        assert!(on(&mut Source(true), &ColumnOverrides::new()).is_ok());
+        assert!(on(&mut source(false), &with).is_ok());
+        assert!(on(&mut source(true), &ColumnOverrides::new()).is_ok());
     }
 
     /// A multiplex `tables:` CDC export must resolve ONE unit per captured table.
@@ -2027,60 +2009,49 @@ exports:
     }
 
     /// A source whose result columns are the given `(name, native type, default type)` and whose describe names the ones typed finer than a microsecond.
-    struct Described {
-        columns: Vec<(&'static str, &'static str, RivetType)>,
-        finer: Vec<String>,
-        describe_fails: bool,
-        describes: usize,
-    }
+    struct Described;
 
     impl Described {
-        fn of(columns: &[(&'static str, &'static str, RivetType)], finer: &[&str]) -> Self {
-            Described {
-                columns: columns.to_vec(),
-                finer: finer.iter().map(|c| c.to_string()).collect(),
-                describe_fails: false,
-                describes: 0,
-            }
+        fn of(
+            columns: &[(&'static str, &'static str, RivetType)],
+            finer: &[&str],
+        ) -> ScriptedSource {
+            Self::with(columns, ScriptedCatalog::default().finer_in_query(finer))
         }
-    }
 
-    impl crate::source::Source for Described {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> anyhow::Result<()> {
-            Ok(())
+        /// The same source, whose describe is refused.
+        fn failing(
+            columns: &[(&'static str, &'static str, RivetType)],
+            finer: &[&str],
+        ) -> ScriptedSource {
+            Self::with(
+                columns,
+                ScriptedCatalog::default()
+                    .finer_in_query(finer)
+                    .finer_in_query_fails("describe refused"),
+            )
         }
-        fn query_scalar(&mut self, _sql: &str) -> anyhow::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            overrides: &ColumnOverrides,
-        ) -> anyhow::Result<Vec<crate::types::TypeMapping>> {
-            Ok(self
-                .columns
-                .iter()
-                .map(|(name, native, default)| {
-                    crate::types::TypeMapping::from_source(
-                        &crate::types::SourceColumn::simple(*name, *native, true),
-                        overrides
-                            .get(*name)
-                            .cloned()
-                            .unwrap_or_else(|| default.clone()),
-                    )
-                })
-                .collect())
-        }
-        fn finer_than_microsecond_in_query(&mut self, _query: &str) -> anyhow::Result<Vec<String>> {
-            self.describes += 1;
-            if self.describe_fails {
-                anyhow::bail!("describe refused");
-            }
-            Ok(self.finer.clone())
+
+        fn with(
+            columns: &[(&'static str, &'static str, RivetType)],
+            catalog: ScriptedCatalog,
+        ) -> ScriptedSource {
+            let columns = columns.to_vec();
+            ScriptedSource::over(catalog.mapping_with(move |_, overrides| {
+                Ok(columns
+                    .iter()
+                    .map(|(name, native, default)| {
+                        crate::types::TypeMapping::from_source(
+                            &crate::types::SourceColumn::simple(*name, *native, true),
+                            overrides
+                                .get(*name)
+                                .cloned()
+                                .unwrap_or_else(|| default.clone()),
+                        )
+                    })
+                    .collect())
+            }))
+            .exports_nothing()
         }
     }
 
@@ -2096,7 +2067,7 @@ exports:
     fn a_time_override_narrowing_a_result_column_is_lossy_on_batch_and_stream() {
         use crate::types::TimeUnit::{Microsecond, Millisecond, Nanosecond};
         let ns = || timestamp(Nanosecond, false);
-        let verdict = |source: &mut Described, stream: bool, ov: &[(&str, RivetType)]| {
+        let verdict = |source: &mut ScriptedSource, stream: bool, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
             probe_mappings(source, stream, "q", &overrides)
@@ -2200,34 +2171,41 @@ exports:
     fn the_describe_is_read_only_for_a_time_override_and_its_failure_grades_lossy() {
         use crate::types::TimeUnit::{Microsecond, Nanosecond};
         let ns = || timestamp(Nanosecond, false);
-        let probe = |source: &mut Described, ov: &[(&str, RivetType)]| {
+        let probe = |source: &mut ScriptedSource, ov: &[(&str, RivetType)]| {
             let overrides: ColumnOverrides =
                 ov.iter().map(|(c, t)| (c.to_string(), t.clone())).collect();
             probe_mappings(source, false, "q", &overrides).unwrap()
         };
-        let mut asked = Described::of(&[("d", "datetime2", ns())], &["d"]);
-        asked.describe_fails = true;
+        let mut asked = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         for ov in [("d", RivetType::String), ("d", ns())] {
             let got = probe(&mut asked, &[ov]);
             assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
             assert_eq!(got[0].fidelity, TypeFidelity::Exact);
         }
-        assert_eq!(asked.describes, 0, "no truncating override, no describe");
+        assert_eq!(
+            asked.catalog.finer_in_query_reads, 0,
+            "no truncating override, no describe"
+        );
         let mut dated = Described::of(&[("t", "date", RivetType::Date)], &[]);
         let got = probe(&mut dated, &[("t", RivetType::Date)]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
-        assert_eq!(dated.describes, 0, "a date over a date column asks nothing");
+        assert_eq!(
+            dated.catalog.finer_in_query_reads, 0,
+            "a date over a date column asks nothing"
+        );
 
-        let mut two = Described::of(
+        let mut two = Described::failing(
             &[("d", "datetime2", ns()), ("e", "datetime2", ns())],
             &["d", "e"],
         );
-        two.describe_fails = true;
         let got = probe(
             &mut two,
             &[("d", timestamp(Microsecond, false)), ("e", ns())],
         );
-        assert_eq!(two.describes, 1, "one describe for the whole query");
+        assert_eq!(
+            two.catalog.finer_in_query_reads, 1,
+            "one describe for the whole query"
+        );
         assert_eq!(got[0].fidelity, TypeFidelity::Lossy);
         assert_eq!(got[0].warnings.len(), 1, "{:?}", got[0].warnings);
         assert!(got[0].warnings[0].contains("describe refused"));
@@ -2239,8 +2217,7 @@ exports:
         assert_eq!(got[1].fidelity, TypeFidelity::Exact);
         assert!(got[1].warnings.is_empty(), "{:?}", got[1].warnings);
 
-        let mut stream = Described::of(&[("d", "datetime2", ns())], &["d"]);
-        stream.describe_fails = true;
+        let mut stream = Described::failing(&[("d", "datetime2", ns())], &["d"]);
         let overrides: ColumnOverrides = [("d".to_string(), timestamp(Microsecond, false))]
             .into_iter()
             .collect();
@@ -2271,6 +2248,6 @@ exports:
         assert_eq!(got[0].fidelity, TypeFidelity::Exact, "{:?}", got[0]);
         assert!(got[0].warnings.is_empty(), "{:?}", got[0].warnings);
         assert_eq!(got[1].fidelity, TypeFidelity::Lossy);
-        assert_eq!(source.describes, 1);
+        assert_eq!(source.catalog.finer_in_query_reads, 1);
     }
 }

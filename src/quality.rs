@@ -270,6 +270,7 @@ impl QualityTracker {
         }
         for (col, max_ratio) in &qc.null_ratio_max {
             let nulls = self.null_counts.get(col).copied().unwrap_or(0);
+            #[expect(clippy::as_conversions)]
             let ratio = nulls as f64 / total_rows as f64;
             if ratio > *max_ratio {
                 issues.push(QualityIssue {
@@ -654,5 +655,21 @@ mod tests {
             msg.contains("id") && msg.contains("name"),
             "lists available columns: {msg}"
         );
+    }
+
+    #[test]
+    fn a_typed_integrity_stop_is_never_retried_even_if_its_text_says_timeout() {
+        use crate::error::retry::{Attempt, classify_error, should_retry};
+        let err: anyhow::Error = crate::error::DataIntegrityError::new(failure_message(
+            "session_timeouts",
+            &["column 'timeout_ms': 3 duplicate values"],
+        ))
+        .into();
+        assert!(!classify_error(&err).is_transient());
+        assert!(!should_retry(Attempt {
+            attempt: 0,
+            max_retries: 3,
+            error: &err,
+        }));
     }
 }

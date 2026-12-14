@@ -123,6 +123,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                 )));
             }
         };
+        #[expect(clippy::as_conversions)]
         for batch in reader {
             let batch = match batch {
                 Ok(b) => b,
@@ -136,6 +137,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
             out.rows += batch.num_rows() as u64;
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
+                #[expect(clippy::as_conversions)]
                 let n = (col.len() - col.null_count()) as u64;
                 *out.non_null.entry(f.name().clone()).or_insert(0) += n;
             }
@@ -364,7 +366,7 @@ mod tests {
         let mut next = 0u64;
         let got = source_counts(
             &mut |sql| {
-                let n = sql.matches("COUNT(").count() as u64;
+                let n = u64::try_from(sql.matches("COUNT(").count()).unwrap();
                 asked.push(n);
                 let answer: Vec<String> = (next..next + n).map(|v| v.to_string()).collect();
                 next += n;
@@ -375,7 +377,7 @@ mod tests {
             &columns,
         )
         .unwrap();
-        assert_eq!(asked, [COUNTS_PER_STATEMENT as u64, 1]);
+        assert_eq!(asked, [u64::try_from(COUNTS_PER_STATEMENT).unwrap(), 1]);
         assert_eq!(got.rows, 0);
         assert_eq!(got.non_null.len(), columns.len());
         assert_eq!(got.non_null["c000"], 1);

@@ -5,9 +5,10 @@ use std::time::Duration;
 use super::RunSummary;
 use super::chunked::{run_chunked_sequential, run_chunked_sequential_checkpoint};
 use super::retry::{RetryClass, classify_error};
+use super::unit_driver::BatchRunner;
 use crate::error::{DataIntegrityError, Result};
 use crate::journal::RunEvent;
-use crate::plan::{ExtractionStrategy, ResolvedRunPlan};
+use crate::plan::ResolvedRunPlan;
 use crate::source::{self, Source};
 use crate::state::StateStore;
 
@@ -194,15 +195,8 @@ pub(crate) fn run_export(
 ) -> Result<()> {
     summary.state_backed = true;
 
-    if let ExtractionStrategy::Keyset(kp) = &plan.strategy {
-        if plan.source.source_type == crate::config::SourceType::Mongo && kp.parallel.max(1) > 1 {
-            return super::mongo_parallel::run_mongo_parallel(plan, summary, state, kp);
-        }
-        return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
-    }
-
-    if matches!(plan.strategy, ExtractionStrategy::Chunked(_)) {
-        if plan.strategy.is_resumable() {
+    match BatchRunner::of(plan) {
+        BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
                 src,
                 state,
@@ -212,9 +206,20 @@ pub(crate) fn run_export(
                 chunk_source,
                 progress,
             );
-        } else {
+        }
+        BatchRunner::ChunkedSequential | BatchRunner::ChunkedParallel => {
             return run_chunked_sequential(src, plan, summary, Some(state), chunk_source);
         }
+        BatchRunner::MongoParallel => {
+            return super::mongo_parallel::run_mongo_parallel(plan, summary, state);
+        }
+        BatchRunner::KeysetParallel => {
+            return super::keyset::run_keyset_parallel(src, plan, summary, Some(state), progress);
+        }
+        BatchRunner::KeysetSequential => {
+            return super::keyset::run_keyset(src, plan, summary, Some(state), progress);
+        }
+        BatchRunner::Single => {}
     }
 
     let cursor_state = if plan.strategy.needs_cursor_state() {
@@ -222,6 +227,7 @@ pub(crate) fn run_export(
     } else {
         None
     };
+    #[expect(clippy::expect_used)]
     let query = plan
         .strategy
         .resolve_query(&plan.base_query, plan.source.source_type)
@@ -297,7 +303,11 @@ pub(super) fn run_single_export(
         plan.catalog_query.as_deref()
     ))
     .with_incremental(plan.strategy.incremental_plan())
-    .with_cursor(cursor);
+    .with_cursor(seeded!(
+        "incremental-read-ignores-the-stored-cursor",
+        None,
+        cursor
+    ));
 
     let Some(sealed) = super::unit_driver::drive_unit(src, plan, summary, state, &request)? else {
         return Ok(());
@@ -374,57 +384,23 @@ mod tests {
     use crate::config::SourceConfig;
 
     /// Source that emits no schema and no batches → sink sees 0 rows.
-    struct EmptySource;
-
-    impl crate::source::Source for EmptySource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+    fn empty_source() -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().exports_nothing()
     }
 
     /// Source that emits `n` rows with a single `id: Int64` column.
-    struct RowSource(usize);
-
-    impl crate::source::Source for RowSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
+    fn row_source(n: i64) -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().export_with(move |_, sink| {
             let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
             sink.on_schema(Arc::clone(&schema))?;
-            if self.0 > 0 {
-                let ids: Vec<i64> = (0..self.0 as i64).collect();
+            if n > 0 {
+                let ids: Vec<i64> = (0..n).collect();
                 let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(ids))])
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 sink.on_batch(&batch)?;
             }
             Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     fn minimal_plan() -> ResolvedRunPlan {
@@ -499,7 +475,7 @@ mod tests {
     #[test]
     fn zero_rows_no_skip_empty_succeeds() {
         let plan = minimal_plan();
-        let (result, summary) = run(&mut EmptySource, &plan);
+        let (result, summary) = run(&mut empty_source(), &plan);
         result.expect("0 rows without skip_empty should succeed");
         assert_eq!(summary.total_rows, 0);
         assert_ne!(summary.status, "skipped");
@@ -518,7 +494,7 @@ mod tests {
             unique_columns: vec!["id".into()],
             unique_max_entries: None,
         });
-        let (result, summary) = run(&mut RowSource(3), &plan);
+        let (result, summary) = run(&mut row_source(3), &plan);
         result.expect("the runner no longer applies the gate");
         assert_eq!(summary.quality_passed, None);
         assert_eq!(summary.files_committed, 1, "a 3-row run commits its part");
@@ -540,7 +516,7 @@ mod tests {
         let mut plan = minimal_plan();
         plan.destination.path = Some(out.path().to_string_lossy().into_owned());
         let _ = reached::take();
-        let (result, _) = run(&mut RowSource(3), &plan);
+        let (result, _) = run(&mut row_source(3), &plan);
         result.unwrap();
         assert_eq!(
             reached::take(),
@@ -550,7 +526,7 @@ mod tests {
                 UnitPhase::ManifestUpdate
             ]
         );
-        let (result, _) = run(&mut EmptySource, &plan);
+        let (result, _) = run(&mut empty_source(), &plan);
         result.unwrap();
         assert_eq!(
             reached::take(),
@@ -613,7 +589,9 @@ mod tests {
                     "must chain the original error: {s}"
                 );
             }
-            other => panic!("expected BailDuplicateGuard, got {other:?}"),
+            other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
+                panic!("expected BailDuplicateGuard, got {other:?}")
+            }
         }
     }
 
@@ -623,7 +601,9 @@ mod tests {
         let d = decide_export_retry(1, 3, 2, "orders", &err);
         let synth = match d {
             ExportRetry::BailDuplicateGuard(e) => e,
-            other => panic!("expected BailDuplicateGuard, got {other:?}"),
+            other @ (ExportRetry::Retry | ExportRetry::BailOriginal) => {
+                panic!("expected BailDuplicateGuard, got {other:?}")
+            }
         };
         assert!(
             synth.downcast_ref::<DataIntegrityError>().is_some(),

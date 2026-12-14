@@ -60,7 +60,16 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
     ro.set_readonly(true);
     std::fs::set_permissions(cfgdir.path(), ro).unwrap();
 
-    let res = run_rivet_export(&cfg, &export_name);
+    let res = run_rivet_env(
+        &[
+            "run",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--export",
+            &export_name,
+        ],
+        &[("RIVET_STATE_URL", "")],
+    );
 
     // Restore write perms BEFORE asserting so TempDir cleanup always succeeds.
     use std::os::unix::fs::PermissionsExt;
@@ -649,7 +658,12 @@ fn chunked_resume_force_overrides_success_gate() {
             manifest["row_count"].as_i64(),
             manifest["part_count"].as_u64(),
         ),
-        (true, Some("success"), Some(20), Some(before as u64)),
+        (
+            true,
+            Some("success"),
+            Some(20),
+            Some(u64::try_from(before).unwrap())
+        ),
         "manifest.json describes only the new run, as the refusal says"
     );
 }

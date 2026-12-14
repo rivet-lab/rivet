@@ -192,6 +192,7 @@ impl StateStore {
             finished_at: r.text(8),
         };
         match target_table {
+            #[expect(clippy::as_conversions)]
             Some(t) => self.query(
                 &format!(
                     "SELECT {COLS} FROM load_run WHERE target_table = ?1 \
@@ -200,6 +201,7 @@ impl StateStore {
                 &[t.into(), (limit as i64).into()],
                 build,
             ),
+            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {COLS} FROM load_run ORDER BY finished_at DESC LIMIT ?1"),
                 &[(limit as i64).into()],

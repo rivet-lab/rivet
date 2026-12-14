@@ -125,7 +125,7 @@ fn ddl_removes_a_capture(
             configured.is_empty()
                 || configured.iter().any(|t| {
                     crate::source::cdc::sink::table_matches(
-                        crate::source::cdc::CdcEngine::Mongo,
+                        crate::config::SourceType::Mongo,
                         t,
                         db,
                         c,
@@ -151,6 +151,7 @@ fn dropped_capture_message(op: &OperationType, db: &str, coll: Option<&str>) -> 
 }
 
 fn classify_op(op: &OperationType) -> OpClass {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match op {
         OperationType::Insert
         | OperationType::Update
@@ -445,7 +446,7 @@ impl MongoChangeStream {
                     .filter(|c| {
                         !present.iter().any(|p| {
                             crate::source::cdc::sink::table_matches(
-                                crate::source::cdc::CdcEngine::Mongo,
+                                crate::config::SourceType::Mongo,
                                 c,
                                 &db_name,
                                 p,
@@ -668,6 +669,7 @@ fn to_change_event(
     db_name: &str,
     stamp: (u64, u64),
 ) -> Result<ChangeEvent> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let op = match cse.operation_type {
         OperationType::Insert => ChangeOp::Insert,
         OperationType::Update | OperationType::Replace => ChangeOp::Update,
@@ -836,8 +838,8 @@ fn boundary_marker(cse: &ChangeStreamEvent<Document>, stamp: (u64, u64)) -> Resu
 }
 
 impl ChangeStream for MongoChangeStream {
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Mongo
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mongo
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {

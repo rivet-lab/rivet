@@ -3,8 +3,8 @@
 use postgres::types::{Kind, Type};
 
 use super::{pg_delivery, pg_type_to_rivet};
+use crate::config::SourceType;
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
-use crate::types::override_table::Engine;
 use crate::types::{RivetType, SourceColumn, TypeMapping};
 
 /// The mapping the PostgreSQL mapper gives a column of wire type `t`.
@@ -601,11 +601,11 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_postgres_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(Engine::Postgres, &cases);
+    let wrong = wrong_rows(SourceType::Postgres, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),
         "{}",
-        table_message(Engine::Postgres, cases.len(), &wrong)
+        table_message(SourceType::Postgres, cases.len(), &wrong)
     );
 }

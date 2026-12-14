@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use rivet::config::SourceType;
 
 use super::files_with_extension;
 
@@ -164,7 +165,7 @@ pub fn duckdb_total_parquet_rows(dir: &Path) -> usize {
         return 0; // an empty destination is a legitimate expected value
     }
     let c = stage_for_duckdb(dir);
-    super::duckdb_parquet_rows(&c) as usize
+    usize::try_from(super::duckdb_parquet_rows(&c)).unwrap()
 }
 
 /// One scalar aggregate over every parquet under `dir`, read by DuckDB.
@@ -254,6 +255,30 @@ pub fn duckdb_declared_dir_scalar(dir: &Path, expr: &str) -> i64 {
         .and_then(|x| x.as_str())
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or_else(|| panic!("duckdb returned no scalar for `{sql}`: {v}"))
+}
+
+/// `(id, value)` of every row of the MANIFEST-DECLARED parts, read by DuckDB; `value` is `value_expr` cast to text.
+pub fn duckdb_declared_dir_pairs(dir: &Path, id: &str, value_expr: &str) -> Vec<(i64, String)> {
+    let staged = stage_declared_for_duckdb(dir);
+    let sql = format!(
+        "SELECT CAST({id} AS BIGINT), CAST({value_expr} AS VARCHAR) FROM read_parquet('{staged}/**/*.parquet')"
+    );
+    let v = super::duckdb_run_sql_json(&sql);
+    let rows = v["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("duckdb returned no rows array for `{sql}`: {v}"));
+    rows.iter()
+        .map(|r| {
+            let id = r[0]
+                .as_str()
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or_else(|| panic!("unparseable id cell in `{sql}`: {r}"));
+            let value = r[1]
+                .as_str()
+                .unwrap_or_else(|| panic!("null value cell in `{sql}`: {r}"));
+            (id, value.to_string())
+        })
+        .collect()
 }
 
 pub fn duckdb_dir_parquet_id_set(dir: &Path) -> BTreeSet<i64> {
@@ -348,32 +373,32 @@ pub fn parquet_ids(path: &Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("id column present");
         let col = batch.column(at);
-        match col.data_type() {
-            arrow::datatypes::DataType::Int64 => {
+        {
+            let other = col.data_type();
+            if let arrow::datatypes::DataType::Int64 = other {
                 let a = col.as_primitive::<arrow::datatypes::Int64Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(a.value(i));
                     }
                 }
-            }
-            arrow::datatypes::DataType::Int32 => {
+            } else if let arrow::datatypes::DataType::Int32 = other {
                 let a = col.as_primitive::<arrow::datatypes::Int32Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(i64::from(a.value(i)));
                     }
                 }
-            }
-            arrow::datatypes::DataType::Decimal128(_, 0) => {
+            } else if let arrow::datatypes::DataType::Decimal128(_, 0) = other {
                 let a = col.as_primitive::<arrow::datatypes::Decimal128Type>();
                 for i in 0..a.len() {
                     if !a.is_null(i) {
                         out.push(i64::try_from(a.value(i)).expect("id fits i64"));
                     }
                 }
+            } else {
+                panic!("id column: expected Int32/Int64/Decimal128(_, 0), got {other:?}")
             }
-            other => panic!("id column: expected Int32/Int64/Decimal128(_, 0), got {other:?}"),
         }
     }
     out
@@ -672,17 +697,18 @@ pub fn dir_parquet_floats(dir: &Path, col: &str) -> Vec<Option<f64>> {
         for batch in reader(&path) {
             let batch = batch.unwrap();
             let c = column_ci(&batch, col).unwrap_or_else(|| panic!("column {col} present"));
-            match c.data_type() {
-                DataType::Float32 => {
+            {
+                let other = c.data_type();
+                if let DataType::Float32 = other {
                     let a = c.as_primitive::<Float32Type>();
                     (0..a.len())
                         .for_each(|i| out.push(a.is_valid(i).then(|| f64::from(a.value(i)))));
-                }
-                DataType::Float64 => {
+                } else if let DataType::Float64 = other {
                     let a = c.as_primitive::<Float64Type>();
                     (0..a.len()).for_each(|i| out.push(a.is_valid(i).then(|| a.value(i))));
+                } else {
+                    panic!("{col} decodes as {other:?}, not a float")
                 }
-                other => panic!("{col} decodes as {other:?}, not a float"),
             }
         }
     }
@@ -721,7 +747,11 @@ pub fn assert_intra_transaction_seq(out: &Path, n: i64) {
     );
     let seqs = dir_parquet_i64(out, "__seq");
     let counters = dir_parquet_i64(out, "counter");
-    assert_eq!(seqs.len() as i64, n, "all {n} updates must be captured");
+    assert_eq!(
+        i64::try_from(seqs.len()).unwrap(),
+        n,
+        "all {n} updates must be captured"
+    );
     assert_eq!(
         dir_parquet_distinct_strings(out, "__pos").len(),
         1,
@@ -730,7 +760,11 @@ pub fn assert_intra_transaction_seq(out: &Path, n: i64) {
     let mut sorted = seqs.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted.len() as i64, n, "__seq must be distinct per change");
+    assert_eq!(
+        i64::try_from(sorted.len()).unwrap(),
+        n,
+        "__seq must be distinct per change"
+    );
     assert_eq!(
         (*sorted.first().unwrap(), *sorted.last().unwrap()),
         (0, n - 1)
@@ -762,15 +796,6 @@ pub struct CdcChange {
     pub op: String,
     pub pos: String,
     pub seq: i64,
-}
-
-/// Source engine — selects how `__pos` parses into a monotonic position.
-#[derive(Clone, Copy)]
-pub enum CdcEngine {
-    MySql,
-    Postgres,
-    SqlServer,
-    Oracle,
 }
 
 /// The parts the manifest(s) under `dir` DECLARE as committed — what a consumer
@@ -815,7 +840,8 @@ pub fn declared_manifests(dir: &Path) -> Vec<std::path::PathBuf> {
     copies
 }
 
-pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
+/// Each part the success manifests declare, with the row count the manifest claims for it.
+pub fn declared_part_claims(dir: &Path) -> Vec<(std::path::PathBuf, i64)> {
     let copies = declared_manifests(dir);
     let mut declared = Vec::new();
     for m in &copies {
@@ -853,8 +879,9 @@ pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
             }
             if let Some(name) = part.get("path").and_then(|p| p.as_str()) {
                 let cand = dir.join(name);
+                let rows = part.get("rows").and_then(|r| r.as_i64()).unwrap_or(0);
                 if cand.is_file() {
-                    declared.push(cand);
+                    declared.push((cand, rows));
                 }
             }
         }
@@ -862,6 +889,14 @@ pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
     declared.sort();
     declared.dedup();
     declared
+}
+
+/// Every part the success manifests declare.
+pub fn declared_parquet_parts(dir: &Path) -> Vec<std::path::PathBuf> {
+    declared_part_claims(dir)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
 }
 
 /// Read every CDC change (`id, v, __op, __pos, __seq`) from the `.parquet`
@@ -880,18 +915,21 @@ pub fn read_cdc_changes(dir: &Path) -> Vec<CdcChange> {
             // the CDC parquet; the original Int64-only downcast panicked on it.
             let col_i64 = |name: &str| -> Vec<i64> {
                 let col = column_ci(&b, name).unwrap_or_else(|| panic!("{name} column present"));
-                match col.data_type() {
-                    arrow::datatypes::DataType::Int64 => col
-                        .as_primitive::<arrow::datatypes::Int64Type>()
-                        .values()
-                        .to_vec(),
-                    arrow::datatypes::DataType::Int32 => col
-                        .as_primitive::<arrow::datatypes::Int32Type>()
-                        .values()
-                        .iter()
-                        .map(|v| i64::from(*v))
-                        .collect(),
-                    other => panic!("{name}: expected Int32/Int64, got {other:?}"),
+                {
+                    let other = col.data_type();
+                    if let arrow::datatypes::DataType::Int64 = other {
+                        col.as_primitive::<arrow::datatypes::Int64Type>()
+                            .values()
+                            .to_vec()
+                    } else if let arrow::datatypes::DataType::Int32 = other {
+                        col.as_primitive::<arrow::datatypes::Int32Type>()
+                            .values()
+                            .iter()
+                            .map(|v| i64::from(*v))
+                            .collect()
+                    } else {
+                        panic!("{name}: expected Int32/Int64, got {other:?}")
+                    }
                 }
             };
             let col_str = |name: &str| {
@@ -932,42 +970,45 @@ pub fn cdc_id_ops(dir: &Path) -> Vec<(i64, String)> {
 /// `__pos` → a single monotonic `u128`, per engine (`__seq` is the lower-order
 /// tiebreak, applied separately). MySQL `{file,pos}`; PostgreSQL `{lsn:"hi/lo"}`
 /// (hex halves); SQL Server `{lsn:"<fixed-width hex>"}`.
-fn pos_u128(engine: CdcEngine, pos: &str) -> u128 {
+fn pos_u128(engine: SourceType, pos: &str) -> u128 {
     let j: serde_json::Value =
         serde_json::from_str(pos).unwrap_or_else(|_| panic!("__pos is not JSON: {pos}"));
     match engine {
-        CdcEngine::MySql => {
+        SourceType::Mysql => {
             let file = j["file"].as_str().expect("__pos.file");
             let file_num: u128 = file
                 .rsplit('.')
                 .next()
                 .and_then(|s| s.parse().ok())
                 .expect("binlog file number");
-            let p = j["pos"].as_u64().expect("__pos.pos") as u128;
+            let p = u128::from(j["pos"].as_u64().expect("__pos.pos"));
             (file_num << 64) | p
         }
-        CdcEngine::Postgres => {
+        SourceType::Postgres => {
             let lsn = j["lsn"].as_str().expect("__pos.lsn");
             let (hi, lo) = lsn.split_once('/').expect("lsn hi/lo");
             let hi = u128::from_str_radix(hi, 16).expect("lsn hi hex");
             let lo = u128::from_str_radix(lo, 16).expect("lsn lo hex");
             (hi << 32) | lo
         }
-        CdcEngine::SqlServer => {
+        SourceType::Mssql => {
             let lsn = j["lsn"].as_str().expect("__pos.lsn");
             u128::from_str_radix(lsn, 16).expect("lsn hex")
         }
-        CdcEngine::Oracle => j["commit_scn"]
+        SourceType::Oracle => j["commit_scn"]
             .as_str()
             .and_then(|s| s.parse().ok())
             .expect("__pos.commit_scn"),
+        SourceType::Mongo => {
+            panic!("Mongo CDC positions are resume tokens with no ordered numeric form")
+        }
     }
 }
 
 /// Dedup the change log to current state by `(__pos, __seq)` — row order
 /// DISCARDED (the log is scrambled first, as an unordered warehouse table
 /// leaves it) — and `SUM(v)` over the surviving (non-deleted) rows.
-pub fn deduped_current_sum(mut changes: Vec<CdcChange>, engine: CdcEngine) -> i64 {
+pub fn deduped_current_sum(mut changes: Vec<CdcChange>, engine: SourceType) -> i64 {
     // Deterministic scramble: only (__pos, __seq) may decide the latest row.
     use std::hash::{Hash, Hasher};
     changes.sort_by_key(|c| {
@@ -1029,21 +1070,21 @@ pub fn cdc_sum_workload(tbl: &str) -> Vec<Vec<String>> {
     let mut extra_key = K;
     for t in 0..M {
         let mut stmts = Vec::new();
-        let key = (next() % K as u64) as i64 + 1;
+        let key = i64::try_from(next() % u64::try_from(K).unwrap()).unwrap() + 1;
         let r = 2 + next() % 3; // 2..=4 updates to the SAME key in this txn
         for _ in 0..r {
-            let delta = (next() % 100) as i64 + 1;
+            let delta = i64::try_from(next() % 100).unwrap() + 1;
             stmts.push(format!("UPDATE {tbl} SET v = v + {delta} WHERE id = {key}"));
         }
         if t % 4 == 0 {
             extra_key += 1;
-            let val = (next() % 500) as i64;
+            let val = i64::try_from(next() % 500).unwrap();
             stmts.push(format!(
                 "INSERT INTO {tbl} (id, v) VALUES ({extra_key}, {val})"
             ));
         }
         if t % 5 == 0 {
-            let dk = (next() % K as u64) as i64 + 1;
+            let dk = i64::try_from(next() % u64::try_from(K).unwrap()).unwrap() + 1;
             stmts.push(format!("DELETE FROM {tbl} WHERE id = {dk}"));
         }
         txns.push(stmts);
@@ -1131,7 +1172,11 @@ pub fn mongo_deduped_field(
         if let Some(v) = doc.get(field) {
             let vs = match v {
                 serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
+                other @ (serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_)) => other.to_string(),
             };
             state.insert(id, vs);
         }
@@ -1354,13 +1399,16 @@ pub fn run_cells(
                     if col.is_null(r) {
                         return "NULL".to_string();
                     }
-                    match col.data_type() {
-                        DataType::Utf8 => col.as_string::<i32>().value(r).to_string(),
-                        DataType::Timestamp(u, _) => {
+                    {
+                        let t = col.data_type();
+                        if let DataType::Utf8 = t {
+                            col.as_string::<i32>().value(r).to_string()
+                        } else if let DataType::Timestamp(u, _) = t {
                             let v = arrow::compute::cast(col, &DataType::Int64).unwrap();
                             format!("{u:?}:{}", v.as_primitive::<Int64Type>().value(r))
+                        } else {
+                            format!("{t:?}")
                         }
-                        t => format!("{t:?}"),
                     }
                 })
                 .collect();

@@ -18,6 +18,7 @@ pub struct ShapeWarning {
 impl StateStore {
     /// Return the stored per-column max byte lengths for `export_name`.
     pub fn get_shape_stats(&self, export_name: &str) -> Result<HashMap<String, u64>> {
+        #[expect(clippy::as_conversions)]
         Ok(self
             .query(
                 "SELECT column_name, max_byte_len FROM export_shape WHERE export_name = ?1",
@@ -40,6 +41,7 @@ impl StateStore {
                          ELSE export_shape.max_byte_len END,
                      updated_at   = excluded.updated_at";
         for (col, &max_bytes) in stats {
+            #[expect(clippy::as_conversions)]
             self.execute(
                 sql,
                 &[
@@ -64,10 +66,12 @@ impl StateStore {
         let mut warnings = Vec::new();
 
         for (col, &current_max) in current {
+            #[expect(clippy::as_conversions)]
             if let Some(&stored_max) = stored.get(col)
                 && stored_max > 0
                 && (current_max as f64) > stored_max as f64 * warn_factor
             {
+                #[expect(clippy::as_conversions)]
                 warnings.push(ShapeWarning {
                     column: col.clone(),
                     stored_max_bytes: stored_max,

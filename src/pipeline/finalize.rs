@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::plan::ResolvedRunPlan;
 use crate::state::StateStore;
 
+use super::manifest_writer::{Commit, Delivery, write_manifest_as};
 use super::summary::RunSummary;
 
 /// ADR-0028: THE export tail — the one place the per-export post-write features are applied, called by the dispatcher (`job.rs`) on runner success, before `finalize_manifest`.
@@ -79,6 +80,7 @@ fn apply_quality_gate(
     let Some(qc) = &plan.quality else {
         return Ok(());
     };
+    #[expect(clippy::as_conversions)]
     let issues = measured.issues_for(qc, summary.total_rows as usize);
     let mut fails = Vec::new();
     for issue in &issues {
@@ -108,6 +110,18 @@ fn apply_quality_gate(
         ))
         .into(),
     )
+}
+
+/// The parts the manifest declares: every part the run committed.
+fn declared_parts(
+    parts: &[crate::manifest::ManifestPart],
+) -> impl Iterator<Item = &crate::manifest::ManifestPart> {
+    let kept = seeded!(
+        "last-part-left-out-of-the-manifest",
+        parts.len().saturating_sub(1),
+        parts.len()
+    );
+    parts.iter().take(kept)
 }
 
 /// ADR-0028, the FAILURE half of the seam (bughunt 2026-08-21, MED).
@@ -157,21 +171,18 @@ pub(super) fn run_put_nothing_at_the_destination(summary: &RunSummary, landed: u
     summary.status != "success" && landed == 0
 }
 
-/// What the end of a run did to its prefix: why it is not consumable (`gap`), and whether the run wrote nothing there at all.
+/// What the end of a run did to its prefix: its [`Delivery`], and whether the run wrote nothing there at all.
 pub(super) struct Finalized {
-    pub gap: Option<String>,
+    pub delivery: Delivery,
     pub left_alone: bool,
-    /// The `_SUCCESS` body a `--validate` run publishes only after its verdict.
-    pub held_marker: Option<String>,
 }
 
 impl Finalized {
     /// The end of a run that wrote no manifest and left its prefix alone.
     pub(super) fn nothing_written() -> Self {
         Self {
-            gap: None,
+            delivery: Delivery::nothing_owed(),
             left_alone: true,
-            held_marker: None,
         }
     }
 }
@@ -189,11 +200,10 @@ pub(super) fn finalize_manifest(
     kind: &str,
 ) -> Finalized {
     let mut end = Finalized {
-        gap: None,
+        delivery: Delivery::nothing_owed(),
         left_alone: false,
-        held_marker: None,
     };
-    end.gap = write_run_manifest(plan, export_family, state, summary, kind, &mut end);
+    end.delivery = write_run_manifest(plan, export_family, state, summary, kind, &mut end);
     end
 }
 
@@ -218,9 +228,9 @@ fn write_run_manifest(
     summary: &RunSummary,
     kind: &str,
     end: &mut Finalized,
-) -> Option<String> {
+) -> Delivery {
     use crate::manifest::ManifestStatus;
-    use crate::pipeline::manifest_writer::{ManifestBuilder, WriteOutcome};
+    use crate::pipeline::manifest_writer::ManifestBuilder;
 
     if let Err(e) = summary.check_post_run_invariants(plan.resume) {
         if cfg!(debug_assertions) {
@@ -248,7 +258,7 @@ fn write_run_manifest(
                 kind,
                 summary.export_name
             );
-            return None;
+            return Delivery::nothing_owed();
         }
     };
 
@@ -256,7 +266,7 @@ fn write_run_manifest(
     let nothing = run_put_nothing_at_the_destination(summary, landed);
     if nothing && summary.status == "skipped" {
         end.left_alone = true;
-        return None;
+        return Delivery::nothing_owed();
     }
 
     let status = match summary.status.as_str() {
@@ -315,7 +325,7 @@ fn write_run_manifest(
         destination_uri_for_manifest(&plan.destination),
     );
     builder.set_split_window(plan.split_window.clone());
-    for part in &summary.manifest_parts {
+    for part in declared_parts(&summary.manifest_parts) {
         builder.record_part(
             part.part_id,
             part.path.clone(),
@@ -343,7 +353,7 @@ fn write_run_manifest(
         Err(e) => {
             let why = format!("could not create the destination for the manifest write: {e:#}");
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            return Some(why);
+            return Delivery::NotDelivered { why };
         }
     };
 
@@ -358,28 +368,16 @@ fn write_run_manifest(
             summary.export_name,
             summary.status
         );
-        return None;
+        return Delivery::nothing_owed();
     }
 
-    match write_manifest_as_planned(plan, &*dest, &manifest, &mut end.held_marker) {
-        Ok(WriteOutcome::Written { success_marker }) => {
+    match write_manifest_as_planned(plan, &*dest, &manifest) {
+        Ok(delivery) => {
             log::info!(
-                "{} '{}': manifest.json written ({} parts, {} rows){}",
-                kind,
-                summary.export_name,
-                manifest.part_count,
-                manifest.row_count,
-                if success_marker { " + _SUCCESS" } else { "" },
+                "{}",
+                manifest_landed_line(kind, &summary.export_name, &manifest, &delivery)
             );
-            None
-        }
-        Ok(WriteOutcome::SkippedStreaming) => {
-            log::info!(
-                "{} '{}': manifest skipped (streaming destination)",
-                kind,
-                summary.export_name,
-            );
-            None
+            delivery
         }
         Err(e) => {
             let why = format!(
@@ -388,82 +386,78 @@ fn write_run_manifest(
                 manifest.part_count
             );
             log::error!("{} '{}': {}", kind, summary.export_name, why);
-            Some(why)
+            Delivery::NotDelivered { why }
         }
     }
 }
 
-/// Write the run's manifest; a successful `--validate` run's `_SUCCESS` is returned in `held` instead of written.
+/// The line saying what the manifest write left at the prefix: written (with its `_SUCCESS`) or skipped for a streaming destination.
+fn manifest_landed_line(
+    kind: &str,
+    export_name: &str,
+    manifest: &crate::manifest::RunManifest,
+    delivery: &Delivery,
+) -> String {
+    if delivery.skipped_streaming() {
+        return format!("{kind} '{export_name}': manifest skipped (streaming destination)");
+    }
+    format!(
+        "{kind} '{export_name}': manifest.json written ({} parts, {} rows){}",
+        manifest.part_count,
+        manifest.row_count,
+        if delivery.marker_written() {
+            " + _SUCCESS"
+        } else {
+            ""
+        },
+    )
+}
+
+/// Write the run's manifest the way the plan says; a successful `--validate` run's `_SUCCESS` stays held in the delivery.
 fn write_manifest_as_planned(
     plan: &ResolvedRunPlan,
     dest: &dyn crate::destination::Destination,
     manifest: &crate::manifest::RunManifest,
-    held: &mut Option<String>,
-) -> crate::error::Result<crate::pipeline::manifest_writer::WriteOutcome> {
-    use crate::pipeline::manifest_writer::{
-        WriteOutcome, write_manifest, write_manifest_keep_canonical_no_success,
-        write_manifest_marker_held,
-    };
-    if plan.is_split_unit {
-        return write_manifest_keep_canonical_no_success(dest, manifest);
-    }
+) -> crate::error::Result<Delivery> {
     let holds = seeded!(
         "success-marker-precedes-validate-verdict",
         false,
         plan.validate
     );
-    if !holds || manifest.status != crate::manifest::ManifestStatus::Success {
-        return write_manifest(dest, manifest);
-    }
-    let (outcome, body) = write_manifest_marker_held(dest, manifest)?;
-    if matches!(outcome, WriteOutcome::Written { .. }) {
-        *held = Some(body);
-    }
-    Ok(outcome)
+    let how = if plan.is_split_unit {
+        Commit::SplitUnit
+    } else if holds {
+        Commit::HoldMarker
+    } else {
+        Commit::Plain
+    };
+    write_manifest_as(dest, manifest, how)
 }
 
-/// Write `_SUCCESS` with `body` and read it back.
-fn put_success_marker(
-    dest: &dyn crate::destination::Destination,
-    body: &str,
-) -> crate::error::Result<()> {
-    let tmp = tempfile::NamedTempFile::new()?;
-    std::fs::write(tmp.path(), body.as_bytes())?;
-    dest.write(tmp.path(), crate::manifest::SUCCESS_FILENAME)?;
-    Ok(())
-}
-
-/// Publish the `_SUCCESS` a passing `--validate` earned; `Some(why)` when the prefix is left without it.
-pub(super) fn publish_success_marker(
+/// Publish the `_SUCCESS` a `--validate` run held, or withhold it on a failed verdict, and record the marker read back.
+pub(super) fn release_held_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    body: &str,
+    delivery: Delivery,
+    pass: bool,
     kind: &str,
-) -> Option<String> {
-    let written = crate::destination::create_destination(&plan.destination).and_then(|dest| {
-        put_success_marker(&*dest, body)?;
-        Ok(dest.read(crate::manifest::SUCCESS_FILENAME)? == body.as_bytes())
+) -> Delivery {
+    let (released, read_back) = delivery.release_marker(pass, || {
+        crate::destination::create_destination(&plan.destination)
     });
-    match written {
-        Ok(read_back) => {
-            if let Some(v) = summary.manifest_verification.as_mut() {
-                v.success_marker_consistent = read_back;
-            }
-            log::info!(
-                "{kind} '{}': --validate passed, _SUCCESS written",
-                summary.export_name
-            );
-            None
+    if let Some(read_back) = read_back {
+        if let Some(v) = summary.manifest_verification.as_mut() {
+            v.success_marker_consistent = read_back;
         }
-        Err(e) => {
-            let why = format!(
-                "--validate passed but _SUCCESS could not be written, so the prefix is not marked \
-                 complete; run the export again: {e:#}"
-            );
-            log::error!("{kind} '{}': {why}", summary.export_name);
-            Some(why)
-        }
+        log::info!(
+            "{kind} '{}': --validate passed, _SUCCESS written",
+            summary.export_name
+        );
     }
+    if let Some(why) = released.not_delivered() {
+        log::error!("{kind} '{}': {why}", summary.export_name);
+    }
+    released
 }
 
 /// Run the manifest-aware `--validate` pass against the destination prefix (ADR-0012 M5/M6, ADR-0013).
@@ -540,56 +534,58 @@ pub(super) fn finalize_validate_manifest(
     }
 }
 
-/// ADR-0012 M8 — refuse to start a `--resume` run against a destination prefix whose `_SUCCESS` marker is already present, unless the operator passed `--force`.
+/// Seal the prefix at `dest_config` with the `_SUCCESS` its `manifest.json` names (ADR-0012 M8).
 pub(crate) fn write_split_success_marker(
     dest_config: &crate::config::DestinationConfig,
 ) -> Result<()> {
-    use crate::manifest::{MANIFEST_FILENAME, success_marker_body};
     let dest = crate::destination::create_destination(dest_config)?;
     if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
         return Ok(());
     }
-    let manifest_bytes = dest.read(MANIFEST_FILENAME)?;
-    put_success_marker(&*dest, &success_marker_body(&manifest_bytes))
+    let manifest_bytes = dest.read(crate::manifest::MANIFEST_FILENAME)?;
+    crate::pipeline::manifest_writer::seal_manifest_bytes(&*dest, &manifest_bytes)
 }
 
-/// Whether the export's newest journaled run failed.
-pub(crate) fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
-    let newest = state.get_metrics(Some(export_name), 1)?;
-    Ok(newest.first().is_some_and(|m| m.status == "failed"))
-}
-
+/// Refuse `--resume` where the prefix verdict and the export's mode class say so (ADR-0041 D2).
 pub(super) fn check_success_gate_for_resume(
+    config: &crate::config::Config,
     plan: &ResolvedRunPlan,
+    export: &crate::config::ExportConfig,
     state: &StateStore,
+    force: bool,
 ) -> Result<()> {
-    use crate::manifest::SUCCESS_FILENAME;
+    use super::prefix_gate::{refusal_error, resume_verdict};
+    use super::prefix_verdict::{Refusal, ResumeAction};
 
     if plan.is_split_unit {
         return Ok(());
     }
-
-    let dest = crate::destination::create_destination(&plan.destination)?;
-    if !dest.capabilities().commit_protocol.leaves_objects_at_rest() {
-        log::debug!(
-            "resume: streaming destination for export '{}' has no prefix; gate skipped",
-            plan.export_name
-        );
-        return Ok(());
+    let v = resume_verdict(config, &plan.destination, export, state, force);
+    if let Some(e) = v.state_error {
+        return Err(e.context(format!(
+            "export '{}': --resume cannot tell what the state records for this export",
+            export.name
+        )));
     }
-    match dest.head(SUCCESS_FILENAME)? {
-        Some(_) if last_run_failed(state, &plan.export_name)? => Ok(()),
-        Some(_) => crate::rivet_bail!(
-            crate::error::codes::DEST_ALREADY_COMPLETE,
-            "export '{}': --resume refused: the destination prefix already holds a complete \
-             export (_SUCCESS present). Pass --force to go on: the run continues an interrupted \
-             run of this export if there is one, else it runs as a plain run does. What it \
-             exports lands in new parts beside the old ones (nothing is overwritten) and \
-             manifest.json then describes only the new run. Or use a different destination \
-             prefix.",
-            plan.export_name
-        ),
-        None => Ok(()),
+    match v.action {
+        ResumeAction::Refuse(why) => Err(refusal_error(
+            export,
+            &v.inspection.verdict,
+            why,
+            v.read_cause,
+        )),
+        ResumeAction::Skip if !force => Err(refusal_error(
+            export,
+            &v.inspection.verdict,
+            Refusal::AlreadyComplete,
+            None,
+        )),
+        ResumeAction::Run
+        | ResumeAction::RunWarnUntracked
+        | ResumeAction::RunQuarantineUntracked
+        | ResumeAction::Continue
+        | ResumeAction::Delta
+        | ResumeAction::Skip => Ok(()),
     }
 }
 
@@ -686,27 +682,36 @@ pub(crate) fn repair_missing_split_marker(
     }
 }
 
-/// False when `resume` is set, the export's destination, expanded for today, already holds `_SUCCESS`, and the export's last journaled run did not fail (logged as a skip by `who`).
+/// False when `resume` is set and the export's prefix, expanded for today, is `Complete` for a snapshot or checkpointed export (logged as a skip by `who`).
 pub(crate) fn needs_run(
+    config: &crate::config::Config,
     export: &crate::config::ExportConfig,
     resume: bool,
     who: &str,
     state: &StateStore,
 ) -> bool {
+    use super::prefix_verdict::{ModeClass, VerdictKind};
+
     if !resume {
         return true;
     }
     let ctx = crate::destination::placeholder::PlaceholderContext::for_today(&export.name);
     let expanded =
         crate::destination::placeholder::expand_destination(export.destination.clone(), &ctx);
-    if destination_has_success(&expanded) && !last_run_failed(state, &export.name).unwrap_or(true) {
+    let v = super::prefix_gate::resume_verdict(config, &expanded, export, state, false);
+    let finished = v.state_error.is_none()
+        && v.inspection.verdict.kind() == VerdictKind::Complete
+        && matches!(
+            super::prefix_gate::mode_class(config, export),
+            ModeClass::Snapshot | ModeClass::CheckpointedPaging
+        );
+    if finished {
         log::info!(
-            "{who}: skipping '{}' — destination already complete (_SUCCESS)",
+            "{who}: skipping '{}' — destination already complete (_SUCCESS, every part in place)",
             export.name
         );
-        return false;
     }
-    true
+    !finished
 }
 
 /// Whether this destination already holds a completed export (`_SUCCESS`).
@@ -795,8 +800,6 @@ pub(super) fn write_running_manifest(
     use crate::manifest::{
         MANIFEST_VERSION, ManifestDestination, ManifestSource, ManifestStatus, RunManifest,
     };
-    use crate::pipeline::manifest_writer::write_manifest_without_success_marker;
-
     let kind = match plan.destination.destination_type {
         DestinationType::Gcs => "gcs",
         DestinationType::S3 => "s3",
@@ -846,7 +849,7 @@ pub(super) fn write_running_manifest(
             return;
         }
     };
-    if let Err(e) = write_manifest_without_success_marker(&*dest, &manifest) {
+    if let Err(e) = write_manifest_as(&*dest, &manifest, Commit::RunCopyOnly) {
         log::debug!(
             "export '{}': running-manifest write failed (not fatal; gc uses the ledger): {e:#}",
             plan.export_name
@@ -857,7 +860,7 @@ pub(super) fn write_running_manifest(
 pub(crate) use crate::manifest::destination_uri_for_manifest;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::plan::test_support::test_plan;
 
     /// A cloud run PUTs its `running` marker at start; checked against a stub S3 endpoint.
@@ -1341,14 +1344,14 @@ mod tests {
         };
 
         let skipped = finalize_manifest(&plan, "e", &state, &bare("skipped"), "export");
-        assert!(skipped.left_alone && skipped.gap.is_none());
+        assert!(skipped.left_alone && skipped.delivery.delivered());
         assert!(
             std::fs::read_dir(dir.path()).unwrap().next().is_none(),
             "a skipped run with no parts writes nothing, manifest or not"
         );
 
         let failed = finalize_manifest(&plan, "e", &state, &bare("failed"), "export");
-        assert!(!failed.left_alone && failed.gap.is_none());
+        assert!(!failed.left_alone && failed.delivery.delivered());
         assert_eq!(
             read_manifest(dir.path()).status,
             crate::manifest::ManifestStatus::Failed,
@@ -1367,6 +1370,79 @@ mod tests {
         );
     }
 
+    /// A streaming destination skips the manifest and says so; a prefix destination writes it.
+    #[test]
+    fn a_streaming_destination_is_skipped_and_a_prefix_destination_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let mut plan = fin_plan(dir.path());
+        let written =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        assert!(!written.delivery.skipped_streaming() && written.delivery.marker_written());
+
+        plan.destination = crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Stdout,
+            ..Default::default()
+        };
+        let skipped =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        assert!(skipped.delivery.skipped_streaming() && skipped.delivery.delivered());
+        assert_ne!(skipped.delivery, Delivery::nothing_owed());
+    }
+
+    /// The manifest log line names what the prefix holds: with its marker, without one, or nothing for a streaming destination.
+    #[test]
+    fn the_manifest_log_line_says_what_the_prefix_holds() {
+        use crate::pipeline::manifest_writer::Marker;
+        let dir = tempfile::tempdir().unwrap();
+        let plan = fin_plan(dir.path());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let written =
+            finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+        let manifest = read_manifest(dir.path());
+        let line =
+            |delivery: &Delivery| manifest_landed_line("export", "orders", &manifest, delivery);
+
+        assert_eq!(
+            line(&written.delivery),
+            "export 'orders': manifest.json written (1 parts, 5 rows) + _SUCCESS"
+        );
+        assert_eq!(
+            line(&Delivery::Delivered {
+                marker: Marker::NotOwed
+            }),
+            "export 'orders': manifest.json written (1 parts, 5 rows)"
+        );
+        assert_eq!(
+            line(&Delivery::Delivered {
+                marker: Marker::Streaming
+            }),
+            "export 'orders': manifest skipped (streaming destination)"
+        );
+    }
+
+    /// A manifest that cannot be written reaches the stop with the text that names the parts it leaves unnamed.
+    #[test]
+    fn a_manifest_write_that_fails_carries_its_text_to_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("manifest.json")).unwrap();
+        let plan = fin_plan(dir.path());
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+
+        let done = finalize_manifest(&plan, "e", &state, &fin_summary(&plan, "success"), "export");
+
+        let err = done.delivery.stop().unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("the manifest write FAILED, so the prefix has 1 durable part(s)"),
+            "{err}"
+        );
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some(crate::error::codes::DEST_MANIFEST_NOT_WRITTEN.id)
+        );
+    }
+
     #[test]
     fn a_run_that_failed_before_its_first_write_leaves_the_complete_export_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
@@ -1382,8 +1458,8 @@ mod tests {
         let done = finalize_manifest(&plan, "e", &state, &never_connected, "export");
 
         assert_eq!(
-            (done.gap, done.left_alone),
-            (None, true),
+            (done.delivery, done.left_alone),
+            (Delivery::nothing_owed(), true),
             "an untouched prefix is not a manifest gap"
         );
         assert_eq!(before("_SUCCESS"), marker);
@@ -1471,12 +1547,18 @@ mod tests {
         let done = finalize_manifest(&plan, "e", &state, &next, "export");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
         assert!(dir.path().join("manifest.json").exists());
-        let body = done.held_marker.expect("the held marker");
+        let body = done
+            .delivery
+            .held_marker()
+            .expect("the held marker")
+            .to_owned();
         assert_ne!(body.as_bytes(), earlier.as_slice());
 
         assert_eq!(
-            publish_success_marker(&plan, &mut next, &body, "export"),
-            None
+            release_held_marker(&plan, &mut next, done.delivery, true, "export"),
+            Delivery::Delivered {
+                marker: crate::pipeline::manifest_writer::Marker::Written
+            }
         );
         let manifest = std::fs::read(dir.path().join("manifest.json")).unwrap();
         assert_eq!(
@@ -1707,34 +1789,6 @@ mod tests {
     }
 
     #[test]
-    fn success_gate_refuses_resume_over_a_completed_prefix() {
-        let dir = tempfile::tempdir().unwrap();
-        let plan = fin_plan(dir.path());
-        check_success_gate_for_resume(&plan, &crate::state::StateStore::open_in_memory().unwrap())
-            .expect("no _SUCCESS -> gate passes");
-        std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
-        let err = check_success_gate_for_resume(
-            &plan,
-            &crate::state::StateStore::open_in_memory().unwrap(),
-        )
-        .expect_err("_SUCCESS present -> resume must be refused");
-        assert_eq!(
-            err.downcast_ref::<crate::error::CodedError>()
-                .map(|c| c.code()),
-            Some("RIVET_DEST_ALREADY_COMPLETE")
-        );
-        assert_eq!(
-            err.to_string(),
-            "export 'public.orders': --resume refused: the destination prefix already holds a complete \
-             export (_SUCCESS present). Pass --force to go on: the run continues an interrupted \
-             run of this export if there is one, else it runs as a plain run does. What it \
-             exports lands in new parts beside the old ones (nothing is overwritten) and \
-             manifest.json then describes only the new run. Or use a different destination \
-             prefix."
-        );
-    }
-
-    #[test]
     fn destination_has_success_probes_the_marker() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = cfg_local(Some(&dir.path().to_string_lossy()), None);
@@ -1743,28 +1797,6 @@ mod tests {
         assert!(destination_has_success(&cfg), "marker present -> true");
         let bad = cfg_local(Some("/nonexistent/definitely/missing"), None);
         assert!(!destination_has_success(&bad));
-    }
-
-    #[test]
-    fn needs_run_skips_only_a_resumed_export_whose_expanded_destination_is_complete() {
-        let dir = tempfile::tempdir().unwrap();
-        let yaml = format!(
-            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: {}/{{export}}\n",
-            dir.path().display()
-        );
-        let export: crate::config::ExportConfig = serde_yaml_ng::from_str(&yaml).unwrap();
-        let state = crate::state::StateStore::open_in_memory().unwrap();
-        assert!(needs_run(&export, true, "t", &state), "no marker -> runs");
-        std::fs::create_dir_all(dir.path().join("orders")).unwrap();
-        std::fs::write(dir.path().join("orders/_SUCCESS"), b"xxh3:0\n").unwrap();
-        assert!(
-            !needs_run(&export, true, "t", &state),
-            "marker under the expanded path -> skipped"
-        );
-        assert!(
-            needs_run(&export, false, "t", &state),
-            "without --resume -> runs"
-        );
     }
 
     /// Journal one run of `orders` with `status`.
@@ -1779,40 +1811,138 @@ mod tests {
             .unwrap();
     }
 
+    /// A PostgreSQL config with no exports, for the mode class.
+    pub(crate) fn pg_config() -> crate::config::Config {
+        serde_yaml_ng::from_str("source:\n  type: postgres\n  url: postgres://u@h/d\nexports: []\n")
+            .unwrap()
+    }
+
+    /// An export `orders` writing to `dir` in `mode`, with `extra` YAML lines.
+    fn orders_export(dir: &std::path::Path, extra: &str) -> crate::config::ExportConfig {
+        serde_yaml_ng::from_str(&format!(
+            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\n{extra}destination:\n  type: local\n  path: {}\n",
+            dir.display()
+        ))
+        .unwrap()
+    }
+
+    /// The code `--resume` is refused with, or `None` when it goes on.
+    fn gate_code(
+        plan: &crate::plan::ResolvedRunPlan,
+        export: &crate::config::ExportConfig,
+        state: &crate::state::StateStore,
+        force: bool,
+    ) -> Option<&'static str> {
+        check_success_gate_for_resume(&pg_config(), plan, export, state, force)
+            .err()
+            .map(|e| crate::error::error_code(&e).expect("a coded refusal"))
+    }
+
+    /// `needs_run` and the resume gate read one verdict, per mode class (ADR-0041 D2).
     #[test]
-    fn a_resume_over_a_marker_an_earlier_run_left_redoes_the_run_that_failed() {
+    fn the_resume_gate_and_needs_run_follow_the_prefix_verdict() {
         let dir = tempfile::tempdir().unwrap();
-        let yaml = format!(
-            "name: orders\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: {}\n",
-            dir.path().display()
-        );
-        let export: crate::config::ExportConfig = serde_yaml_ng::from_str(&yaml).unwrap();
         let mut plan = fin_plan(dir.path());
         plan.export_name = "orders".into();
         let state = crate::state::StateStore::open_in_memory().unwrap();
-        std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
-        let settled = |state: &crate::state::StateStore| {
-            (
-                !needs_run(&export, true, "t", state),
-                check_success_gate_for_resume(&plan, state).is_err(),
-                last_run_failed(state, "orders").unwrap(),
-            )
-        };
-
-        assert_eq!(settled(&state), (true, true, false), "no run journaled");
-        journal_a_run(&state, "r1", "success");
-        assert_eq!(settled(&state), (true, true, false), "the run succeeded");
-        journal_a_run(&state, "r2", "failed");
-        assert_eq!(
-            settled(&state),
-            (false, false, true),
-            "the marker is r1's; r2 failed before it wrote and is to be done again"
+        let full = orders_export(dir.path(), "");
+        let cursor = orders_export(dir.path(), "mode: incremental\ncursor_column: id\n");
+        let paged = orders_export(
+            dir.path(),
+            "mode: chunked\nchunk_column: id\nchunk_checkpoint: true\n",
         );
-        journal_a_run(&state, "other", "skipped");
+        let unpaged = orders_export(dir.path(), "mode: chunked\nchunk_column: id\n");
+        let cfg = pg_config();
+        let skipped = |e: &crate::config::ExportConfig| !needs_run(&cfg, e, true, "t", &state);
+
+        assert!(
+            !skipped(&full) && gate_code(&plan, &full, &state, false).is_none(),
+            "absent"
+        );
         assert_eq!(
-            settled(&state),
-            (true, true, false),
-            "a later run settled it"
+            gate_code(&plan, &unpaged, &state, false),
+            Some("RIVET_CLI_OPTION_UNSUPPORTED")
+        );
+
+        finalize_manifest(
+            &plan,
+            "orders",
+            &state,
+            &fin_summary(&plan, "success"),
+            "export",
+        );
+        let part = dir.path().join("part-000001.parquet");
+        std::fs::write(&part, vec![0u8; 7]).unwrap();
+        assert!(
+            skipped(&full) && skipped(&paged),
+            "complete snapshot and paged exports are skipped"
+        );
+        assert!(
+            !skipped(&cursor),
+            "a complete cursor export still has a delta"
+        );
+        assert_eq!(
+            gate_code(&plan, &full, &state, false),
+            Some("RIVET_DEST_ALREADY_COMPLETE")
+        );
+        assert_eq!(
+            gate_code(&plan, &paged, &state, false),
+            Some("RIVET_DEST_ALREADY_COMPLETE")
+        );
+        assert_eq!(
+            gate_code(&plan, &full, &state, true),
+            None,
+            "--force goes on over Complete"
+        );
+        assert_eq!(gate_code(&plan, &cursor, &state, false), None, "Delta");
+
+        std::fs::remove_file(&part).unwrap();
+        for e in [&full, &paged, &cursor] {
+            assert!(!skipped(e), "a gone part is never skipped");
+            for force in [false, true] {
+                assert_eq!(
+                    gate_code(&plan, e, &state, force),
+                    Some("RIVET_DEST_COMMITTED_PART_GONE")
+                );
+            }
+        }
+        let other = serde_yaml_ng::from_str::<crate::config::ExportConfig>(
+            &format!("name: other\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: {}\n", dir.path().display()),
+        )
+        .unwrap();
+        assert_eq!(
+            gate_code(&plan, &other, &state, false),
+            Some("RIVET_DEST_PREFIX_FOREIGN_EXPORT")
+        );
+
+        std::fs::write(&part, vec![0u8; 7]).unwrap();
+        journal_a_run(&state, "r2", "failed");
+        assert!(!skipped(&full), "the last run failed: Partial");
+        assert_eq!(
+            gate_code(&plan, &paged, &state, false),
+            None,
+            "Partial continues"
+        );
+    }
+
+    /// A bare `_SUCCESS` with no manifest is not a finished export (ADR-0041 R3).
+    #[test]
+    fn a_marker_alone_is_not_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plan = fin_plan(dir.path());
+        plan.export_name = "orders".into();
+        let state = crate::state::StateStore::open_in_memory().unwrap();
+        let full = orders_export(dir.path(), "");
+        let cfg = pg_config();
+        std::fs::write(dir.path().join("_SUCCESS"), b"xxh3:0\n").unwrap();
+        assert!(
+            needs_run(&cfg, &full, true, "t", &state),
+            "untracked -> runs"
+        );
+        assert_eq!(gate_code(&plan, &full, &state, false), None);
+        assert!(
+            needs_run(&cfg, &full, false, "t", &state),
+            "without --resume -> runs"
         );
     }
 

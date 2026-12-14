@@ -150,7 +150,7 @@ fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
 mod tests {
     use super::*;
     use crate::types::target::CLICKHOUSE_TEMPORAL_RANGES;
-    use arrow::array::{ArrayRef, Date32Array, TimestampMicrosecondArray};
+    use arrow::array::{Date32Array, TimestampMicrosecondArray};
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::ArrowWriter;
     use parquet::file::metadata::ParquetMetaDataReader;
@@ -174,14 +174,15 @@ mod tests {
     }
 
     fn date_part(days: i32) -> ParquetMetaData {
-        let col = Arc::new(Date32Array::from(vec![days])) as ArrayRef;
+        let col = crate::test_arrow::array_ref(Date32Array::from(vec![days]));
         let batch = RecordBatch::try_from_iter([("d", col)]).unwrap();
         footer(batch, WriterProperties::builder().build())
     }
 
     fn timestamp_part(micros: i64, stats: bool) -> ParquetMetaData {
-        let col = Arc::new(TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"))
-            as ArrayRef;
+        let col = crate::test_arrow::array_ref(
+            TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"),
+        );
         let batch = RecordBatch::try_from_iter([("ts", col)]).unwrap();
         let level = if stats {
             EnabledStatistics::Chunk
@@ -270,9 +271,10 @@ mod tests {
     /// A column without statistics that BigQuery lets through does not hide a later column outside the range.
     #[test]
     fn a_blind_column_does_not_hide_a_later_one_outside_bigquery_range() {
-        let d = Arc::new(Date32Array::from(vec![BQ_MAX_DAY + 1])) as ArrayRef;
-        let ts =
-            Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")) as ArrayRef;
+        let d = crate::test_arrow::array_ref(Date32Array::from(vec![BQ_MAX_DAY + 1]));
+        let ts = crate::test_arrow::array_ref(
+            TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC"),
+        );
         let batch = RecordBatch::try_from_iter([("ts", ts), ("d", d)]).unwrap();
         let props = WriterProperties::builder()
             .set_column_statistics_enabled(ColumnPath::from("ts"), EnabledStatistics::None)
@@ -356,7 +358,7 @@ mod tests {
                 None => b.append(false),
             }
         }
-        let mut cols = vec![("tags", Arc::new(b.finish()) as ArrayRef)];
+        let mut cols = vec![("tags", crate::test_arrow::array_ref(b.finish()))];
         if let Some(ops) = ops {
             cols.push(("__op", Arc::new(StringArray::from(ops.to_vec()))));
         }

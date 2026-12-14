@@ -13,8 +13,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// The env a raw run sets to the comma-separated [`Leftover`] kinds its failure may leave.
-pub const FAILED_RUN_LEAVES_ENV: &str = "RIVET_TEST_FAILED_RUN_LEAVES";
+use super::state_db::StateAt;
+pub use rivet_scenarios::leftover::{FAILED_RUN_LEAVES_ENV, Leftover};
+use rivet_scenarios::leftover::{Role, STATE_TABLES, role_of};
 
 /// The fault hooks (src/test_hook.rs) that make an invocation fail where the test said to.
 const FAULT_ENVS: &[&str] = &["RIVET_TEST_PANIC_AT", "RIVET_TEST_ERROR_AT"];
@@ -32,53 +33,6 @@ const OWN_RECORD: &[Leftover] = &[
     Leftover::FirstFailedManifest,
 ];
 
-/// How the default oracle reads the rows of one state table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    /// Measurements or bookkeeping, never a resume point: not compared.
-    Telemetry,
-    /// Rows that record an outcome in a `status` column.
-    Journal,
-    /// Rows whose change is a leftover of this kind.
-    Rows(Leftover),
-}
-
-/// Every table the state schema creates and how its rows are read; a table not named here is a resume point (pinned complete by `every_state_table_is_named_here`).
-const STATE_TABLES: &[(&str, Role)] = &[
-    ("export_metrics", Role::Journal),
-    ("run_status", Role::Journal),
-    ("load_run", Role::Journal),
-    ("run_journal", Role::Telemetry),
-    ("run_aggregate", Role::Telemetry),
-    ("export_harm", Role::Telemetry),
-    ("export_shape", Role::Telemetry),
-    ("strategy_snapshot", Role::Telemetry),
-    ("state_lease", Role::Telemetry),
-    ("schema_version", Role::Telemetry),
-    ("rivet_schema_version", Role::Telemetry),
-    ("file_log", Role::Rows(Leftover::FileLog)),
-    ("export_schema", Role::Rows(Leftover::ObservedSchema)),
-    ("chunk_run", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("chunk_task", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("keyset_range", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("run_shape", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("export_state", Role::Rows(Leftover::ResumePoint)),
-    ("export_progression", Role::Rows(Leftover::ResumePoint)),
-    ("loaded_source_run", Role::Rows(Leftover::ResumePoint)),
-    ("cdc_snapshot", Role::Rows(Leftover::ResumePoint)),
-    ("export_load_spec", Role::Rows(Leftover::ResumePoint)),
-    ("export_load_spec_run", Role::Rows(Leftover::ResumePoint)),
-    ("load_spec_version", Role::Rows(Leftover::ResumePoint)),
-];
-
-/// How the oracle reads `table`; a table `STATE_TABLES` does not name is a resume point.
-fn role_of(table: &str) -> Role {
-    STATE_TABLES
-        .iter()
-        .find(|(name, _)| *name == table)
-        .map_or(Role::Rows(Leftover::ResumePoint), |(_, role)| *role)
-}
-
 /// The statuses a journal row may record for a run that did not succeed.
 const NOT_SUCCESS: &[&str] = &["failed", "refused", "interrupted", "skipped"];
 
@@ -87,131 +41,6 @@ const MAX_FILES: usize = 20_000;
 
 /// A file larger than this is fingerprinted by its length and mtime, not its bytes.
 const MAX_HASHED_BYTES: u64 = 64 << 20;
-
-/// One kind of thing a run that did not exit 0 can leave behind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Leftover {
-    /// A journal row recording the stop with a non-success status (allowed by default).
-    FailureRecord,
-    /// The destination's record of the stop: a manifest with a non-success status, and the `_SUCCESS` it withdraws (allowed by default).
-    FailedManifest,
-    /// A [`Leftover::FailedManifest`] of a run that left no part, flush or `file_log` row: it had not begun writing, so the prefix was not its to re-mark.
-    ManifestBeforeAWrite,
-    /// A non-success manifest added to a directory that held no canonical manifest: the only record there, re-marking nothing (allowed by default).
-    FirstFailedManifest,
-    /// A file added to the destination that is neither a marker nor a manifest.
-    OrphanPart,
-    /// A CDC checkpoint file added or rewritten.
-    CdcCheckpoint,
-    /// A per-run manifest with status success that a `mode: cdc` export added: a flush the stream committed before it stopped.
-    CdcFlush,
-    /// Not a leftover but a declaration: the exit is a verdict on a run that recorded success for the export, whose delivery is then logged ungraded.
-    DeliveredRun,
-    /// A `file_log` row: the record of a part the run wrote.
-    FileLog,
-    /// An `export_schema` row for an export that had none: the schema the run observed.
-    ObservedSchema,
-    /// A chunk or range checkpoint row (`chunk_run`, `chunk_task`, `keyset_range`) or the shape its run was opened with (`run_shape`).
-    ChunkCheckpoint,
-    /// Any other state row added, and any existing one changed or removed: the cursor, the committed boundary, a stored schema or load spec, a table the oracle does not know.
-    ResumePoint,
-    /// A `load_run` row with status `failed`: the load reached the warehouse write.
-    LoadAttempt,
-    /// A file that existed before the run and was rewritten or removed.
-    ChangedFile,
-    /// A `_SUCCESS` marker added or rewritten.
-    SuccessMarker,
-    /// A manifest added or rewritten with status success.
-    SuccessManifest,
-    /// A journal row with status success.
-    SuccessRecord,
-    /// A journal row still `running`: a run that could not record its own stop (its state store took no write); the next run under the export's lease closes it.
-    UnfinishedRecord,
-    /// A journal row whose status the oracle does not know.
-    UnknownStatus,
-}
-
-impl Leftover {
-    /// Every kind, in report order.
-    pub const ALL: [Leftover; 19] = [
-        Leftover::FailureRecord,
-        Leftover::FailedManifest,
-        Leftover::ManifestBeforeAWrite,
-        Leftover::FirstFailedManifest,
-        Leftover::OrphanPart,
-        Leftover::CdcCheckpoint,
-        Leftover::CdcFlush,
-        Leftover::DeliveredRun,
-        Leftover::FileLog,
-        Leftover::ObservedSchema,
-        Leftover::ChunkCheckpoint,
-        Leftover::ResumePoint,
-        Leftover::LoadAttempt,
-        Leftover::ChangedFile,
-        Leftover::SuccessMarker,
-        Leftover::SuccessManifest,
-        Leftover::SuccessRecord,
-        Leftover::UnfinishedRecord,
-        Leftover::UnknownStatus,
-    ];
-
-    /// The kind's name in verdict lines, the env and known-defect classes.
-    pub fn slug(self) -> &'static str {
-        match self {
-            Leftover::FailureRecord => "failure-record",
-            Leftover::OrphanPart => "orphan-part",
-            Leftover::FailedManifest => "failed-manifest",
-            Leftover::ManifestBeforeAWrite => "failed-manifest-before-a-write",
-            Leftover::FirstFailedManifest => "first-failed-manifest",
-            Leftover::CdcCheckpoint => "cdc-checkpoint",
-            Leftover::CdcFlush => "cdc-committed-flush",
-            Leftover::DeliveredRun => "delivered-run",
-            Leftover::FileLog => "file-log",
-            Leftover::ObservedSchema => "observed-schema",
-            Leftover::ChunkCheckpoint => "chunk-checkpoint",
-            Leftover::ResumePoint => "resume-point",
-            Leftover::LoadAttempt => "load-attempt",
-            Leftover::ChangedFile => "changed-file",
-            Leftover::SuccessMarker => "success-marker",
-            Leftover::SuccessManifest => "success-manifest",
-            Leftover::SuccessRecord => "success-record",
-            Leftover::UnfinishedRecord => "unfinished-record",
-            Leftover::UnknownStatus => "unknown-status",
-        }
-    }
-
-    /// The kind a slug names; an unknown slug is a harness error.
-    pub fn from_slug(slug: &str) -> Leftover {
-        Leftover::ALL
-            .into_iter()
-            .find(|k| k.slug() == slug)
-            .unwrap_or_else(|| {
-                panic!(
-                    "unknown leftover kind `{slug}`; one of {:?}",
-                    Leftover::ALL.map(Leftover::slug)
-                )
-            })
-    }
-
-    /// Whether a test may declare this kind: a failed run never legitimately declares success, and an unread status is never legitimate.
-    pub fn declarable(self) -> bool {
-        !matches!(
-            self,
-            Leftover::ManifestBeforeAWrite
-                | Leftover::SuccessMarker
-                | Leftover::SuccessManifest
-                | Leftover::SuccessRecord
-                | Leftover::UnknownStatus
-        )
-    }
-
-    /// The kind a known-defect class `a failed run left: <slug>` names, else `None` (a class of the success grade).
-    pub fn of_known_defect_class(class: &str) -> Option<Leftover> {
-        class
-            .strip_prefix("a failed run left: ")
-            .map(Leftover::from_slug)
-    }
-}
 
 /// The kinds `RIVET_TEST_FAILED_RUN_LEAVES=<slug>[,<slug>]` declares; an undeclarable or unknown one is a harness error.
 pub(crate) fn declared_in_env(raw: &str) -> Vec<Leftover> {
@@ -259,13 +88,6 @@ enum Tag {
 
 /// One file's fingerprint: length, content hash (length and mtime past [`MAX_HASHED_BYTES`]), and what it is.
 type Print = (u64, u64, Tag);
-
-/// Where a run keeps its state.
-#[derive(Clone, Debug)]
-pub(crate) enum StateAt {
-    Sqlite(PathBuf),
-    Postgres(String),
-}
 
 /// What the oracle fingerprints around one invocation.
 pub(crate) struct Scope {
@@ -671,11 +493,17 @@ fn state_changes(
             Role::Rows(kind) => kind,
             Role::Telemetry | Role::Journal => Leftover::ResumePoint,
         };
-        let table_kind = |row: &str| match row_kind {
-            Leftover::ChunkCheckpoint => Leftover::ChunkCheckpoint,
-            _ if gone.contains(&field(row, "export_name")) => Leftover::ResumePoint,
-            _ if owner_pointer(t, row) => Leftover::ChunkCheckpoint,
-            kind => kind,
+        let table_kind = |row: &str| {
+            let kind = row_kind;
+            if let Leftover::ChunkCheckpoint = kind {
+                Leftover::ChunkCheckpoint
+            } else if gone.contains(&field(row, "export_name")) {
+                Leftover::ResumePoint
+            } else if owner_pointer(t, row) {
+                Leftover::ChunkCheckpoint
+            } else {
+                kind
+            }
         };
         for row in a.difference(b) {
             let status = field(row, "status");

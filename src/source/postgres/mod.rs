@@ -24,8 +24,11 @@ use crate::config::TlsConfig;
 pub(crate) use crate::connect::postgres::connect_client;
 use crate::connect::postgres::{PgTxnGuard, detect_pg_transaction_pooler, read_pinned_within};
 use crate::error::Result;
-use crate::source::batch_controller::AdaptiveBatchController;
+use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
+use crate::source::catalog::Catalog;
+use crate::source::cdc::ReadableColumns;
 use crate::source::query::build_export_query;
+use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
 
@@ -246,6 +249,7 @@ fn parse_work_mem(raw: &str) -> Option<i64> {
         "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
         _ => return None,
     };
+    #[expect(clippy::as_conversions)]
     let bytes = (num * multiplier) as i64;
     (bytes > 0).then_some(bytes)
 }
@@ -491,6 +495,7 @@ fn pg_run_export(
     let configured_batch_size = tuning.batch_size;
     let mut ctl = AdaptiveBatchController::new(tuning, configured_batch_size);
     ctl.seed_pressure(if tuning.adaptive {
+        #[expect(clippy::as_conversions)]
         pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64)
     } else {
         None
@@ -498,7 +503,6 @@ fn pg_run_export(
     let mut schema: Option<SchemaRef> = None;
     let mut columns_cache: Option<Vec<(String, Type)>> = None;
     let mut total_rows: usize = 0;
-    let mut cap_applied = false;
     let max_value_bytes = tuning.max_value_bytes();
 
     let mut first_fetch_done = false;
@@ -538,9 +542,7 @@ fn pg_run_export(
             )?);
             sink.on_schema(s.clone())?;
             if work_mem_bytes.is_none() {
-                let effective = tuning.effective_batch_size(Some(&s));
-                ctl.apply_memory_cap(effective.max(requested));
-                cap_applied = true;
+                ctl.cap_to_estimate(tuning.effective_batch_size(Some(&s)));
             }
             schema = Some(s);
             columns_cache = Some(stmt_cols);
@@ -549,37 +551,29 @@ fn pg_run_export(
         let row_count = rows.len();
         total_rows += row_count;
 
+        #[expect(clippy::expect_used)]
         let s = schema.as_ref().expect("schema set on first iteration");
+        #[expect(clippy::expect_used)]
         let cols = columns_cache
             .as_ref()
             .expect("columns set on first iteration");
         let batch = rows_to_record_batch_typed(s, cols, &rows, max_value_bytes)?;
         drop(rows);
 
-        if wants_fetch_cap(cap_applied, row_count)
-            && let Some(wm) = work_mem_bytes
-        {
-            let (target, arrow_per_row, pg_per_row) = work_mem_fetch_cap(
-                crate::tuning::SourceTuning::batch_memory_bytes(&batch),
-                row_count,
-                wm,
-                tuning.batch_size_memory_mb,
+        if let Some(wm) = work_mem_bytes {
+            ctl.cap_from_first_batch(
+                FirstBatch::of(&batch),
+                &CapRule::for_engine(
+                    SqlEngine::Postgres,
+                    tuning.batch_size_memory_mb,
+                    Some(pg_server_limit(wm)),
+                ),
             );
-            if let Some(new) = ctl.apply_memory_cap(target) {
-                log::info!(
-                    "PG work_mem={} B, observed row={} B (arrow), pg≈{} B → FETCH N → {} (configured={})",
-                    wm,
-                    arrow_per_row,
-                    pg_per_row,
-                    new,
-                    configured_batch_size,
-                );
-            }
-            cap_applied = true;
         }
 
         sink.on_batch(&batch)?;
 
+        #[expect(clippy::as_conversions)]
         if let Some((new, under_pressure)) =
             ctl.after_batch(|| pg_sample_checkpoints_req(guard.client_mut()).map(|v| v as u64))
         {
@@ -608,9 +602,50 @@ fn pg_run_export(
     Ok((total_rows, schema.is_some()))
 }
 
+impl Catalog for PostgresSource {
+    fn type_mappings(
+        &mut self,
+        query: &str,
+        column_overrides: &ColumnOverrides,
+    ) -> Result<Vec<TypeMapping>> {
+        type_mappings_on(&mut self.client, query, column_overrides)
+    }
+
+    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
+        let joined = super::Source::query_scalar(self, &primary_key_sql(table))?;
+        Ok(crate::source::split_key_list(joined))
+    }
+
+    fn readable_columns(&mut self, table: &str) -> Result<Option<ReadableColumns>> {
+        column_grants::readable_columns(&mut self.client, table)
+            .map(|(_, _, r)| r)
+            .map(Some)
+    }
+
+    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
+        column_nullable_on(&mut self.client, query, column)
+    }
+
+    fn finer_than_microsecond_columns(&mut self, _table: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn finer_than_microsecond_in_query(&mut self, _query: &str) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn native_column_types(&mut self, _table: &str) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+}
+
 impl super::Source for PostgresSource {
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Postgres)
+    }
+
+    fn catalog(&mut self) -> &mut dyn Catalog {
+        self
     }
 
     fn introspect_for_chunking(
@@ -660,19 +695,6 @@ impl super::Source for PostgresSource {
         Ok(())
     }
 
-    fn primary_key(&mut self, table: &str) -> Result<Option<Vec<String>>> {
-        Ok(crate::source::split_key_list(
-            self.query_scalar(&primary_key_sql(table))?,
-        ))
-    }
-
-    fn readable_columns(
-        &mut self,
-        table: &str,
-    ) -> Result<Option<crate::source::cdc::ReadableColumns>> {
-        column_grants::readable_columns(&mut self.client, table).map(|(_, _, r)| Some(r))
-    }
-
     fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
         cdc::slot_exists_on(&mut self.client, slot)
     }
@@ -687,18 +709,6 @@ impl super::Source for PostgresSource {
         statement_timeout_s: u64,
     ) -> Result<Option<String>> {
         self.scalar_within(sql, statement_timeout_s)
-    }
-
-    fn type_mappings(
-        &mut self,
-        query: &str,
-        column_overrides: &ColumnOverrides,
-    ) -> Result<Vec<TypeMapping>> {
-        type_mappings_on(&mut self.client, query, column_overrides)
-    }
-
-    fn column_nullable(&mut self, query: &str, column: &str) -> Result<Option<bool>> {
-        column_nullable_on(&mut self.client, query, column)
     }
 
     /// Snapshot the source-harm counters from `pg_stat_database` for the current database.
@@ -750,6 +760,7 @@ impl super::Source for PostgresSource {
 
     /// Governor pressure proxy: `checkpoints_req` — WAL volume forcing checkpoints.
     fn sample_governor_pressure(&mut self) -> Option<u64> {
+        #[expect(clippy::as_conversions)]
         pg_sample_checkpoints_req(&mut self.client).map(|v| v.max(0) as u64)
     }
 
@@ -874,37 +885,28 @@ fn catalog_numeric_to_decimal_params(precision: i32, scale: i32) -> Option<(u8, 
     if precision <= 0 || precision > 76 {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let precision_u = precision as u8;
     if scale < i32::from(i8::MIN) || scale > i32::from(i8::MAX) {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let scale_i = scale as i8;
+    #[expect(clippy::as_conversions)]
     if scale_i > precision as i8 {
         return None;
     }
     Some((precision_u, scale_i))
 }
 
-/// Cap the FETCH size once, on the first batch that has rows to measure.
-fn wants_fetch_cap(cap_applied: bool, row_count: usize) -> bool {
-    !cap_applied && row_count > 0
-}
-
-/// FETCH size that keeps the cursor under `work_mem × 0.7`, from the first batch's observed width (pg row ≈ arrow row × 1.2, floored at 64 B), clamped to the arrow memory budget when set.
-fn work_mem_fetch_cap(
-    arrow_bytes: usize,
-    row_count: usize,
-    work_mem: i64,
-    batch_size_memory_mb: Option<usize>,
-) -> (usize, usize, usize) {
-    let arrow_per_row = (arrow_bytes / row_count).max(1);
-    let pg_per_row = ((arrow_per_row * 12) / 10).max(64);
-    let safe = (((work_mem as f64) * 0.7) as usize / pg_per_row).max(100);
-    let target = match batch_size_memory_mb {
-        Some(mb) => safe.min(((mb * 1024 * 1024) / arrow_per_row).max(100)),
-        None => safe,
-    };
-    (target, arrow_per_row, pg_per_row)
+/// The server ceiling of Postgres: the cursor held under `work_mem × 0.7`, a PG row read as 1.2 × its Arrow row (floored at 64 B).
+#[expect(clippy::as_conversions)]
+fn pg_server_limit(work_mem: i64) -> ServerLimit {
+    ServerLimit {
+        bytes: ((work_mem as f64) * 0.7) as usize,
+        width_percent: 120,
+        min_row_bytes: 64,
+    }
 }
 
 /// A FETCH that returned fewer rows than asked for drained the cursor.
@@ -1057,28 +1059,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_fetch_cap_applies_once_to_a_measurable_batch() {
-        use super::wants_fetch_cap;
-        assert!(wants_fetch_cap(false, 10));
-        assert!(!wants_fetch_cap(true, 10), "already applied");
-        assert!(!wants_fetch_cap(false, 0), "nothing to measure");
+    fn pg_cap(
+        arrow_bytes: usize,
+        rows: usize,
+        work_mem: i64,
+        budget_mb: Option<usize>,
+    ) -> Option<usize> {
+        use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch};
+        use crate::sql::dialect::SqlEngine;
+        let tuning = crate::tuning::SourceTuning::from_config(None);
+        let mut ctl = AdaptiveBatchController::new(&tuning, usize::MAX);
+        ctl.cap_from_first_batch(
+            FirstBatch::measured(arrow_bytes, rows),
+            &CapRule::for_engine(
+                SqlEngine::Postgres,
+                budget_mb,
+                Some(super::pg_server_limit(work_mem)),
+            ),
+        )
     }
 
     #[test]
     fn the_fetch_cap_keeps_the_cursor_under_work_mem() {
-        use super::work_mem_fetch_cap;
-        assert_eq!(
-            work_mem_fetch_cap(1_000_000, 1_000, 4 << 20, None),
-            (2446, 1000, 1200)
-        );
-        assert_eq!(
-            work_mem_fetch_cap(1_000_000, 1_000, 4 << 20, Some(2)).0,
-            2097
-        );
-        assert_eq!(work_mem_fetch_cap(10, 10, 4 << 20, None).1, 1);
-        assert_eq!(work_mem_fetch_cap(10, 10, 4 << 20, None).2, 64);
-        assert_eq!(work_mem_fetch_cap(1_000_000, 1_000, 1024, None).0, 100);
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, None), Some(2446));
+        assert_eq!(pg_cap(1_000_000, 1_000, 4 << 20, Some(2)), Some(2097));
+        assert_eq!(pg_cap(10, 10, 4 << 20, None), Some(45_875));
+        assert_eq!(pg_cap(1_000_000, 1_000, 1024, None), Some(100));
+        assert_eq!(pg_cap(1_000_000_000, 10, 4 << 20, Some(1)), Some(100));
     }
 
     #[test]

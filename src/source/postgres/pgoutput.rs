@@ -101,15 +101,19 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> Result<u16> {
+        #[expect(clippy::expect_used)]
         Ok(u16::from_be_bytes(self.take(2)?.try_into().expect("2")))
     }
     fn u32(&mut self) -> Result<u32> {
+        #[expect(clippy::expect_used)]
         Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
     }
     fn i32(&mut self) -> Result<i32> {
+        #[expect(clippy::expect_used)]
         Ok(i32::from_be_bytes(self.take(4)?.try_into().expect("4")))
     }
     fn u64(&mut self) -> Result<u64> {
+        #[expect(clippy::expect_used)]
         Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
     }
     /// A NUL-terminated string.
@@ -129,6 +133,7 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
     fn tuple(&mut self) -> Result<Vec<Cell>> {
+        #[expect(clippy::as_conversions)]
         let n = self.u16()? as usize;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
@@ -143,6 +148,7 @@ impl<'a> Reader<'a> {
                             "pgoutput: negative value length {len}"
                         );
                     }
+                    #[expect(clippy::as_conversions)]
                     let raw = self.take(len as usize)?.to_vec();
                     if tag == b'b' {
                         Cell::Binary(raw)
@@ -150,6 +156,7 @@ impl<'a> Reader<'a> {
                         Cell::Text(raw)
                     }
                 }
+                #[expect(clippy::as_conversions)]
                 other => crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
                     "pgoutput: unknown tuple cell tag {:?} — the protocol version \
@@ -188,6 +195,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let namespace = r.cstr()?;
             let name = r.cstr()?;
             let _replica_identity = r.u8()?;
+            #[expect(clippy::as_conversions)]
             let n = r.u16()? as usize;
             let mut columns = Vec::with_capacity(n);
             for _ in 0..n {
@@ -222,6 +230,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 before = Some(r.tuple()?);
                 tag = r.u8()?;
             }
+            #[expect(clippy::as_conversions)]
             if tag != b'N' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -238,6 +247,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
         b'D' => {
             let relation_id = r.u32()?;
             let tag = r.u8()?;
+            #[expect(clippy::as_conversions)]
             if tag != b'K' && tag != b'O' {
                 crate::rivet_bail!(
                     crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -251,6 +261,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             }
         }
         b'T' => {
+            #[expect(clippy::as_conversions)]
             let n = r.u32()? as usize;
             let _flags = r.u8()?;
             let mut relation_ids = Vec::with_capacity(n);
@@ -263,6 +274,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
             let transactional = r.u8()? != 0;
             let _lsn = r.u64()?;
             let prefix = r.cstr()?;
+            #[expect(clippy::as_conversions)]
             let len = r.u32()? as usize;
             Message::Logical {
                 transactional,
@@ -270,12 +282,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Message> {
                 content: r.take(len)?.to_vec(),
             }
         }
+        #[expect(clippy::as_conversions)]
         other => Message::Other(other as char),
     })
 }
 
 fn expect_tag(r: &mut Reader<'_>, want: u8) -> Result<()> {
     let got = r.u8()?;
+    #[expect(clippy::as_conversions)]
     if got != want {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_SOURCE_INVARIANT,
@@ -312,14 +326,18 @@ pub(crate) fn value_from_binary(
     Ok(match oid {
         16 => V::Bool(de::<bool>(&ty, raw, "bool")?),
         20 => V::Int(de::<i64>(&ty, raw, "int8")?),
+        #[expect(clippy::as_conversions)]
         21 => V::Int(de::<i16>(&ty, raw, "int2")? as i64),
+        #[expect(clippy::as_conversions)]
         23 => V::Int(de::<i32>(&ty, raw, "int4")? as i64),
+        #[expect(clippy::as_conversions)]
         700 => V::Float(de::<f32>(&ty, raw, "float4")? as f64),
         701 => V::Float(de::<f64>(&ty, raw, "float8")?),
         1184 => {
             V::DateTime(de::<chrono::DateTime<chrono::Utc>>(&ty, raw, "timestamptz")?.naive_utc())
         }
         1114 => V::DateTime(de::<chrono::NaiveDateTime>(&ty, raw, "timestamp")?),
+        #[expect(clippy::expect_used)]
         1082 => V::DateTime(
             de::<chrono::NaiveDate>(&ty, raw, "date")?
                 .and_hms_opt(0, 0, 0)
@@ -334,6 +352,7 @@ pub(crate) fn value_from_binary(
                 .to_vec(),
         ),
         19 | 25 | 1042 | 1043 => V::Bytes(de::<String>(&ty, raw, "text")?.into_bytes()),
+        #[expect(clippy::as_conversions)]
         26 => V::Int(de::<u32>(&ty, raw, "oid")? as i64),
         1700 => V::Bytes(numeric_text(raw)?.into_bytes()),
         1083 => V::TimeMicros(time_micros(de::<i64>(&Type::INT8, raw, "time")?)?),
@@ -345,14 +364,17 @@ pub(crate) fn value_from_binary(
             )
         }
         1005 => array_of(de::<Vec<Option<i16>>>(&ty, raw, "int2[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Int(v as i64)
         }),
         1007 => array_of(de::<Vec<Option<i32>>>(&ty, raw, "int4[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Int(v as i64)
         }),
         1016 => array_of(de::<Vec<Option<i64>>>(&ty, raw, "int8[]")?, V::Int),
         1000 => array_of(de::<Vec<Option<bool>>>(&ty, raw, "bool[]")?, V::Bool),
         1021 => array_of(de::<Vec<Option<f32>>>(&ty, raw, "float4[]")?, |v| {
+            #[expect(clippy::as_conversions)]
             V::Float(v as f64)
         }),
         1022 => array_of(de::<Vec<Option<f64>>>(&ty, raw, "float8[]")?, V::Float),
@@ -491,7 +513,7 @@ impl Assembler {
     pub(crate) fn new(spill_dir: Option<std::path::PathBuf>) -> Self {
         Self {
             relations: std::collections::HashMap::new(),
-            tx: TxBuffer::new(crate::source::cdc::CdcEngine::Postgres, spill_dir),
+            tx: TxBuffer::new(crate::config::SourceType::Postgres, spill_dir),
             poisoned: None,
             at: String::new(),
         }
@@ -774,7 +796,14 @@ mod tests {
                     columns,
                     ..
                 } => Some((namespace, name, columns)),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a Relation");
         assert_eq!(
@@ -816,7 +845,14 @@ mod tests {
             Message::Insert { after, .. } => {
                 after.iter().filter(|c| **c == Cell::Null).count() >= 7
             }
-            _ => false,
+            Message::Begin { .. }
+            | Message::Commit { .. }
+            | Message::Relation { .. }
+            | Message::Update { .. }
+            | Message::Delete { .. }
+            | Message::Truncate { .. }
+            | Message::Logical { .. }
+            | Message::Other(_) => false,
         });
         assert!(
             nulls,
@@ -827,7 +863,14 @@ mod tests {
 
         let toast = msgs.iter().any(|m| match m {
             Message::Update { after, .. } => after.contains(&Cell::ToastUnchanged),
-            _ => false,
+            Message::Begin { .. }
+            | Message::Commit { .. }
+            | Message::Relation { .. }
+            | Message::Insert { .. }
+            | Message::Delete { .. }
+            | Message::Truncate { .. }
+            | Message::Logical { .. }
+            | Message::Other(_) => false,
         });
         assert!(
             toast,
@@ -844,7 +887,12 @@ mod tests {
                     before.iter().flatten().chain(after.iter()).collect()
                 }
                 Message::Delete { before, .. } => before.iter().collect(),
-                _ => vec![],
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => vec![],
             };
             for c in cells {
                 if let Cell::Text(v) | Cell::Binary(v) = c {
@@ -865,7 +913,14 @@ mod tests {
             .filter_map(|b| decode(b).ok())
             .filter_map(|m| match m {
                 Message::Update { before, .. } => Some(before),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .collect();
         assert_eq!(updates.len(), 2, "the capture has one UPDATE per identity");
@@ -894,7 +949,14 @@ mod tests {
             .filter_map(|b| decode(b).ok())
             .find_map(|m| match m {
                 Message::Delete { before, .. } => Some(before),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a DELETE");
         assert_eq!(del.len(), 12, "a tuple is always as wide as its relation");
@@ -913,7 +975,14 @@ mod tests {
             .filter_map(|b| decode(b).ok())
             .find_map(|m| match m {
                 Message::Truncate { relation_ids } => Some(relation_ids),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("the capture contains a TRUNCATE");
         assert_eq!(ids.len(), 1, "one table was truncated");
@@ -943,14 +1012,28 @@ mod tests {
             .iter()
             .find_map(|m| match m {
                 Message::Relation { columns, .. } => Some(columns.clone()),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Insert { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .expect("a Relation");
         let inserts: Vec<&Vec<Cell>> = msgs
             .iter()
             .filter_map(|m| match m {
                 Message::Insert { after, .. } => Some(after),
-                _ => None,
+                Message::Begin { .. }
+                | Message::Commit { .. }
+                | Message::Relation { .. }
+                | Message::Update { .. }
+                | Message::Delete { .. }
+                | Message::Truncate { .. }
+                | Message::Logical { .. }
+                | Message::Other(_) => None,
             })
             .collect();
         assert_eq!(
@@ -966,7 +1049,9 @@ mod tests {
                 Cell::Null => V::Null,
                 Cell::Binary(raw) => value_from_binary(col.type_oid, raw)
                     .unwrap_or_else(|e| panic!("{}: {e}", col.name)),
-                other => panic!("{}: expected a BINARY cell, got {other:?}", col.name),
+                other @ (Cell::ToastUnchanged | Cell::Text(_)) => {
+                    panic!("{}: expected a BINARY cell, got {other:?}", col.name)
+                }
             })
             .collect();
 
@@ -1049,7 +1134,15 @@ mod tests {
         use crate::source::cdc::value::RivetValue as V;
         let bytes = |oid: u32, raw: &[u8]| match value_from_binary(oid, raw).unwrap() {
             V::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("oid {oid}: expected Bytes, got {other:?}"),
+            other @ (V::Null
+            | V::Bool(_)
+            | V::Int(_)
+            | V::UInt(_)
+            | V::Float(_)
+            | V::DateTime(_)
+            | V::TimeMicros(_)
+            | V::TimeNanos(_)
+            | V::Array(_)) => panic!("oid {oid}: expected Bytes, got {other:?}"),
         };
 
         assert_eq!(
@@ -1227,7 +1320,7 @@ mod tests {
         caps: (usize, usize),
     ) -> Assembler {
         Assembler {
-            tx: TxBuffer::with_caps(crate::source::cdc::CdcEngine::Postgres, spill_dir, caps),
+            tx: TxBuffer::with_caps(crate::config::SourceType::Postgres, spill_dir, caps),
             ..Assembler::new(None)
         }
     }

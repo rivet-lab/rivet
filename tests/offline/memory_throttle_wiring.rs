@@ -23,10 +23,10 @@ const CALL: &str = "check_memory(plan.tuning.memory_threshold_mb)";
 #[test]
 fn the_memory_throttle_is_wired_into_every_chunked_variant() {
     // exec.rs holds BOTH plain runners: sequential (pause-once) and parallel
-    // (block-until-below, two call sites of its poll loop).
+    // (block-until-below); each hands its check to a closure seam.
     let exec = src("src/pipeline/chunked/exec.rs");
     assert!(
-        exec.matches(CALL).count() >= 3,
+        exec.matches(CALL).count() >= 2,
         "chunked exec.rs must throttle in both plain runners (sequential pause + \
          parallel poll loop) — wire check_memory back or update \
          docs/runner-coverage-matrix.yaml's memory_throttle row"

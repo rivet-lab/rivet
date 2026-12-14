@@ -13,6 +13,8 @@
 //!   binary, Utf8 UUID + JSON/`attrs`.
 //!
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
@@ -154,21 +156,19 @@ exports:
     let (schema, batches) = read_parquet_batches(&files[0]);
     let fields: Vec<_> = schema.fields().iter().collect();
     assert_eq!(fields.len(), 3);
-    match fields[1].data_type() {
-        DataType::Decimal128(p, s) => {
-            assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
-        }
-        other => panic!(
+    let other = fields[1].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!(
             "amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
             other
-        ),
-    }
-    match fields[2].data_type() {
-        DataType::Decimal128(p, s) => {
-            assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)")
-        }
-        other => panic!("fee column golden type mismatch: {other:?}"),
-    }
+        );
+    };
+    assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
+    let other = fields[2].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!("fee column golden type mismatch: {other:?}");
+    };
+    assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)");
 
     let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     assert_eq!(total_rows, 4);
@@ -269,14 +269,15 @@ exports:
     let files = files_with_extension(out_dir.path(), "parquet");
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
-    match schema.field_with_name("created_at").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, None) => {}
-        dt => panic!("TIMESTAMP WITHOUT TIME ZONE must become tz=None Arrow timestamp, got {dt:?}"),
-    }
-    match schema.field_with_name("created_at_tz").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
-        dt => panic!("TIMESTAMPTZ must normalize to Timestamp(..., UTC), got {dt:?}"),
-    }
+    let dt = schema.field_with_name("created_at").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
+        panic!("TIMESTAMP WITHOUT TIME ZONE must become tz=None Arrow timestamp, got {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
+        panic!("TIMESTAMPTZ must normalize to Timestamp(..., UTC), got {dt:?}");
+    };
+    assert_eq!(tz.as_ref(), "UTC");
 
     let b = batches.first().unwrap();
     let naive_phys = b
@@ -504,21 +505,19 @@ exports:
     let (schema, batches) = read_parquet_batches(&files[0]);
     let fields: Vec<_> = schema.fields().iter().collect();
     assert_eq!(fields.len(), 3);
-    match fields[1].data_type() {
-        DataType::Decimal128(p, s) => {
-            assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
-        }
-        other => panic!(
+    let other = fields[1].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!(
             "mysql amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
             other
-        ),
-    }
-    match fields[2].data_type() {
-        DataType::Decimal128(p, s) => {
-            assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)")
-        }
-        other => panic!("mysql fee column golden type mismatch: {other:?}"),
-    }
+        );
+    };
+    assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
+    let other = fields[2].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!("mysql fee column golden type mismatch: {other:?}");
+    };
+    assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)");
 
     assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
 
@@ -609,14 +608,15 @@ exports:
     let files = files_with_extension(out_dir.path(), "parquet");
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
-    match schema.field_with_name("created_at").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, None) => {}
-        dt => panic!("MySQL DATETIME must become tz=None Arrow timestamp, got {dt:?}"),
-    }
-    match schema.field_with_name("created_at_tz").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
-        dt => panic!("MySQL TIMESTAMP must normalize to Timestamp(..., UTC), got {dt:?}"),
-    }
+    let dt = schema.field_with_name("created_at").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
+        panic!("MySQL DATETIME must become tz=None Arrow timestamp, got {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
+        panic!("MySQL TIMESTAMP must normalize to Timestamp(..., UTC), got {dt:?}");
+    };
+    assert_eq!(tz.as_ref(), "UTC");
 
     let b = batches.first().unwrap();
     let naive_phys = b
@@ -930,30 +930,31 @@ exports:
     assert_eq!(files.len(), 1, "single parquet part");
     let (schema, batches) = read_parquet_batches(&files[0]);
 
-    match schema.field_with_name("amount").unwrap().data_type() {
-        DataType::Decimal128(18, 2) => {}
-        dt => panic!("amount Decimal128 mismatch: {dt:?}"),
-    }
-    match schema.field_with_name("fee").unwrap().data_type() {
-        DataType::Decimal128(18, 6) => {}
-        dt => panic!("fee Decimal128 mismatch: {dt:?}"),
-    }
-    match schema.field_with_name("created_at").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, None) => {}
-        dt => panic!("created_at TIMESTAMP Arrow type: {dt:?}"),
-    }
-    match schema.field_with_name("created_at_tz").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
-        dt => panic!("created_at_tz: {dt:?}"),
-    }
-    match schema.field_with_name("raw_bytes").unwrap().data_type() {
-        DataType::Binary => {}
-        dt => panic!("raw_bytes BYTEA maps to Arrow Binary; got {dt:?}"),
-    }
-    match schema.field_with_name("attrs").unwrap().data_type() {
-        DataType::Utf8 => {}
-        dt => panic!("attrs: {dt:?}"),
-    }
+    let dt = schema.field_with_name("amount").unwrap().data_type();
+    let DataType::Decimal128(18, 2) = dt else {
+        panic!("amount Decimal128 mismatch: {dt:?}");
+    };
+    let dt = schema.field_with_name("fee").unwrap().data_type();
+    let DataType::Decimal128(18, 6) = dt else {
+        panic!("fee Decimal128 mismatch: {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
+        panic!("created_at TIMESTAMP Arrow type: {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
+        panic!("created_at_tz: {dt:?}");
+    };
+    assert_eq!(tz.as_ref(), "UTC");
+    let dt = schema.field_with_name("raw_bytes").unwrap().data_type();
+    let DataType::Binary = dt else {
+        panic!("raw_bytes BYTEA maps to Arrow Binary; got {dt:?}");
+    };
+    let dt = schema.field_with_name("attrs").unwrap().data_type();
+    let DataType::Utf8 = dt else {
+        panic!("attrs: {dt:?}");
+    };
 
     assert_eq!(
         sum_decimal128_scaled(&batches, "amount"),
@@ -1132,22 +1133,23 @@ exports:
     assert_eq!(files.len(), 1);
     let (schema, batches) = read_parquet_batches(&files[0]);
 
-    match schema.field_with_name("amount").unwrap().data_type() {
-        DataType::Decimal128(18, 2) => {}
-        dt => panic!("amount Decimal128 mismatch: {dt:?}"),
-    }
-    match schema.field_with_name("fee").unwrap().data_type() {
-        DataType::Decimal128(18, 6) => {}
-        dt => panic!("fee Decimal128 mismatch: {dt:?}"),
-    }
-    match schema.field_with_name("created_at").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, None) => {}
-        dt => panic!("created_at: {dt:?}"),
-    }
-    match schema.field_with_name("created_at_tz").unwrap().data_type() {
-        DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) => assert_eq!(tz.as_ref(), "UTC"),
-        dt => panic!("created_at_tz: {dt:?}"),
-    }
+    let dt = schema.field_with_name("amount").unwrap().data_type();
+    let DataType::Decimal128(18, 2) = dt else {
+        panic!("amount Decimal128 mismatch: {dt:?}");
+    };
+    let dt = schema.field_with_name("fee").unwrap().data_type();
+    let DataType::Decimal128(18, 6) = dt else {
+        panic!("fee Decimal128 mismatch: {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
+        panic!("created_at: {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
+        panic!("created_at_tz: {dt:?}");
+    };
+    assert_eq!(tz.as_ref(), "UTC");
 
     assert_eq!(
         sum_decimal128_scaled(&batches, "amount"),
@@ -1324,14 +1326,16 @@ exports:
         *schema.field_with_name("enum_col").unwrap().data_type(),
         DataType::Utf8
     );
-    match schema.field_with_name("tags").unwrap().data_type() {
-        DataType::List(f) => assert_eq!(f.data_type(), &DataType::Utf8, "tags inner type"),
-        dt => panic!("tags: expected List<Utf8>, got {dt:?}"),
-    }
-    match schema.field_with_name("nums").unwrap().data_type() {
-        DataType::List(f) => assert_eq!(f.data_type(), &DataType::Int32, "nums inner type"),
-        dt => panic!("nums: expected List<Int32>, got {dt:?}"),
-    }
+    let dt = schema.field_with_name("tags").unwrap().data_type();
+    let DataType::List(f) = dt else {
+        panic!("tags: expected List<Utf8>, got {dt:?}");
+    };
+    assert_eq!(f.data_type(), &DataType::Utf8, "tags inner type");
+    let dt = schema.field_with_name("nums").unwrap().data_type();
+    let DataType::List(f) = dt else {
+        panic!("nums: expected List<Int32>, got {dt:?}");
+    };
+    assert_eq!(f.data_type(), &DataType::Int32, "nums inner type");
 
     let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
     assert_eq!(total_rows, 3, "expected 3 rows");

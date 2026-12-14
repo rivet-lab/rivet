@@ -39,6 +39,7 @@ pub(crate) mod kind;
 mod kind_doc;
 mod mapping;
 pub(crate) mod narrowing;
+mod outcome;
 pub(crate) mod override_table;
 mod override_type;
 pub mod policy;
@@ -59,6 +60,7 @@ pub use fidelity::TypeFidelity;
 pub use mapping::{
     META_TEXT_FORM, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
 };
+pub use outcome::{TargetDelivery, TargetOutcome};
 pub(crate) use override_table::resolve_column;
 #[allow(unused_imports)]
 pub use override_table::text_remedy;
@@ -71,11 +73,7 @@ pub use source_column::SourceColumn;
 #[allow(unused_imports)]
 pub use source_column::ColumnOverride;
 
-/// Per-export column type overrides: column name → declared [`RivetType`].
-///
-/// Built at plan time from the `columns:` map in `rivet.yaml` (roadmap §8).
-/// Passed to [`crate::source::Source::export`] so drivers can use the
-/// declared precision/scale instead of autodetected (often unavailable) metadata.
+/// Per-export column type overrides from the `columns:` map of `rivet.yaml` (column name to declared [`RivetType`]), passed to the `export` method of the source trait.
 pub type ColumnOverrides = std::collections::HashMap<String, RivetType>;
 
 /// Microseconds in one day: an Arrow/Parquet `Time64` holds `[0, MICROS_PER_DAY)`.

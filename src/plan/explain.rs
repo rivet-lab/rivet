@@ -99,13 +99,16 @@ fn explain_geometry(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> O
     let size = cp.chunk_size;
     match diag.row_estimate {
         Some(r) if size > 0 => {
+            #[expect(clippy::as_conversions)]
             let parts = (r as usize).div_ceil(size).max(1);
+            #[expect(clippy::as_conversions)]
             Some(format!(
                 "Geometry: chunk_size {chunk} over {rows} rows yields ~{parts} part file(s).",
                 chunk = fmt_rows(Some(size as i64)),
                 rows = fmt_rows(Some(r)),
             ))
         }
+        #[expect(clippy::as_conversions)]
         _ => Some(format!(
             "Geometry: chunk_size {chunk}; part count unknown (row estimate unavailable).",
             chunk = fmt_rows(Some(size as i64)),
@@ -133,6 +136,7 @@ fn explain_parallelism(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -
         }
     };
 
+    #[expect(clippy::as_conversions)]
     if parallel == 1 {
         format!("Parallelism: single worker — {rec_reason}; {mem_note}.")
     } else if rec_level as usize == parallel {
@@ -179,6 +183,7 @@ fn explain_risk(diag: &ExportDiagnostic, strategy: &ExtractionStrategy) -> Strin
 
 /// Worker count the plan will run: its chunked or keyset `parallel`, else 1.
 fn parallel_workers(strategy: &ExtractionStrategy) -> usize {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Chunked(cp) => cp.parallel.max(1),
         ExtractionStrategy::Keyset(kp) => kp.parallel.max(1),
@@ -192,10 +197,12 @@ fn fmt_rows(rows: Option<i64>) -> String {
         None => "row estimate unavailable".to_string(),
         Some(r) if r < 0 => "row estimate unavailable".to_string(),
         Some(r) if r >= 1_000_000 => {
+            #[expect(clippy::as_conversions)]
             let m = r as f64 / 1_000_000.0;
             format!("~{m:.1}M")
         }
         Some(r) if r >= 10_000 => {
+            #[expect(clippy::as_conversions)]
             let k = r as f64 / 1_000.0;
             format!("~{k:.0}K")
         }

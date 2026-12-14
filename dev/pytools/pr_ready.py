@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import os
 import re
@@ -21,6 +22,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
+import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -37,18 +41,32 @@ else:
     import lint_tools  # type: ignore[no-redef]
 
 if __package__:
+    from . import rust_attrs
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import rust_attrs  # type: ignore[no-redef]
+
+if __package__:
     from . import dev_reach
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
-    from . import rust_rules
+    from . import md_visible
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import rust_rules  # type: ignore[no-redef]
+    import md_visible  # type: ignore[no-redef]
+
+if __package__:
+    from . import seam_map
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import seam_map  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dev.seeded import run_record  # noqa: E402
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -78,6 +96,11 @@ FIGURE = re.compile(r"(\d+)\s*(?:->|\u2192)\s*(\d+)|(?<![\w.])\+(\d+)\b")
 DECLARED = re.compile(r"[\s:=|]*(?:" + FIGURE.pattern + ")")
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 ANSWERED = re.compile(r"\bI([1-5])\b(.*)")
+ADR_LIKE = re.compile(r"(?<![\w-])(?P<word>adrs?(?:['\u2019]s)?)(?P<sep>[\s_.:/#(\[-]*)(?P<num>\d+)", re.I)
+SEAM_MAP_UNCHANGED = re.compile(r"^Seam map: unchanged \((?P<why>.+)\)\s*$")
+SEAM_MAP_DOC = seam_map.MAP_PATH
+SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
+REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
     ("src/cli/", "a command"),
     ("src/config/", "a config field"),
@@ -89,12 +112,12 @@ SEAMS = (
 )
 
 
-def git(*args: str, check: bool = True) -> str:
-    """Run git in the repo and return stdout."""
-    p = subprocess.run([GIT, *args], cwd=ROOT, capture_output=True, text=True)
+def git(*args: str, check: bool = True, cwd: Path | str | None = None) -> str:
+    """Run git in `cwd` (the repo by default) and return stdout decoded as UTF-8 with no newline translation, so a lone CR stays a character."""
+    p = subprocess.run([GIT, *args], cwd=cwd or ROOT, capture_output=True)
     if check and p.returncode != 0:
-        raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.strip()}")
-    return p.stdout
+        raise SystemExit(f"git {' '.join(args)} failed: {p.stderr.decode('utf-8', 'replace').strip()}")
+    return p.stdout.decode("utf-8", "replace")
 
 
 # ── text hygiene ────────────────────────────────────────────────────────────
@@ -116,31 +139,265 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
     return out
 
 
-# (path test, pattern, marker that allows the line, rule) for the lines a commit adds.
+def _in(pattern: re.Pattern[str]):
+    """A line matcher for a regex: (path, line) -> does the pattern occur in the line."""
+    return lambda _path, line: bool(pattern.search(line))
+
+
+LINT_FLAG = re.compile(r"(?<![\w-])(?:-[AW] ?|--allow[= ]|--warn[= ])(?:clippy|warnings)\b|--cap-lints\b")
+LINT_WORDS = re.compile(
+    r"rustflags|rustdocflags|cap-lints|force-warn|CLIPPY_CONF_DIR|CLIPPY_ARGS|renamed_and_removed_lints|crate[-_]attr"
+    r"|rustc[_-](?:workspace[_-])?wrapper|continue-on-error"
+    r"|\bclippy\b.*(?:\|\| ?(?:true\b|:(?!:)|echo\b|exit 0\b)|; ?(?:true\b|:(?!:)|exit 0\b))"
+    r"|\b(?:cargo|clippy|rustc)\b(?:(?! -- ).)*--config\b",
+    re.I,
+)
+CLIPPY_CMD = re.compile(
+    r"\bcargo(?: [-+]\S*(?: [^-+\s]\S*)?)* clippy\b(?!(?:(?!&&|\|\||;|\|).)*(?:--all-targets|--version|--help| -V\b| -h\b))"
+)
+SHELL_COMMENT = re.compile(r"(?:^| )#.*$")
+CLIPPY_CMD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*)$")
+FLAG_WAITS = re.compile(r"(?:^|\s)(?:-[AW]|--allow|--warn)\s*$")
+ENTRY = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*[`*]*(?P<path>[^\s`*:,;]+)[`*]*\s*[:\u2013\u2014-]?\s*(?P<why>.*)$")
+HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.toml)?$|(?:^|/)\.gitattributes$")
+LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
+LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
+DENY_LEVELS = ("deny", "forbid")
+DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
+C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
+
+
+# (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
-    (lambda p: not BINARY.search(p), CYRILLIC, "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), re.compile(r"\bcatch_unwind\b"), "allow-catch-unwind",
+    (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
+    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
      "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), BYTE_SLICE, "allow-byte-slice",
+    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
-    (lambda p: p.endswith("Cargo.toml"), SQL_PARSER, None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
+    (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
 
 
-def added_line_violations(diff: str) -> list[str]:
-    """ADDED_LINE_RULES over the lines a unified diff ADDS, and a new shell script (Python is the tooling language)."""
-    out, path, new_file = [], None, False
-    for line in diff.splitlines():
-        if line.startswith("--- "):
+def unquote_c(text: str) -> str:
+    """A git C-quoted path body (`\\t`, `\\"`, `\\303\\251`) as the path it names."""
+    raw, out, i = text.encode(), bytearray(), 0
+    while i < len(raw):
+        nxt = chr(raw[i + 1]) if i + 1 < len(raw) else ""
+        if raw[i] == 92 and nxt in C_ESCAPES:
+            out.append(C_ESCAPES[nxt])
+            i += 2
+        elif raw[i] == 92 and nxt in "01234567" and nxt:
+            j = i + 1
+            while j < len(raw) and j < i + 4 and chr(raw[j]) in "01234567":
+                j += 1
+            out.append(int(raw[i + 1:j], 8) & 255)
+            i = j
+        else:
+            out.append(raw[i])
+            i += 1
+    return out.decode(errors="replace")
+
+
+def header_path(line: str) -> str | None:
+    """The new-side path of a `+++ ` header (`None` for /dev/null or one that names no `b/` path)."""
+    raw = line[4:].rstrip("\t")
+    if raw.startswith('"') and raw.endswith('"') and len(raw) > 1:
+        raw = unquote_c(raw[1:-1])
+    return raw[2:] if raw.startswith("b/") else None
+
+
+def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
+    """(path, new-file line number, text) for every line a unified diff adds, a note for each new shell script or unreadable diff, and the paths added or changed as symlinks; a file header is read only between hunks, whose line counts say where each ends."""
+    out, notes, links = [], [], set()
+    path, new_file, link, cur, old_left, new_left = None, False, False, None, 0, 0
+    rows = diff.split("\n")
+    if rows[-1] == "":
+        rows.pop()
+    for line in rows:
+        if line.startswith("\\"):
+            continue
+        if old_left or new_left:
+            tag = line[:1]
+            if tag == "+" and new_left:
+                new_left -= 1
+                if path:
+                    out.append((path, cur, line[1:]))
+                cur = cur + 1 if cur is not None else None
+                continue
+            if tag == "-" and old_left:
+                old_left -= 1
+                continue
+            if tag == " " and old_left and new_left:
+                old_left, new_left = old_left - 1, new_left - 1
+                cur = cur + 1 if cur is not None else None
+                continue
+            notes.append(f"a hunk of {path} ends before its line count: {line[:100]}")
+            old_left = new_left = 0
+        if line.startswith("diff --git "):
+            path, new_file, link = None, False, False
+        elif LINK_MODE.fullmatch(line):
+            link = True
+        elif line.startswith("Binary files ") and line.endswith(" differ"):
+            notes.append(f"git printed `{line[:100]}`, so its lines are not graded")
+        elif line.startswith("--- "):
             new_file = line == "--- /dev/null"
         elif line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
-            if path and new_file and path.endswith(".sh"):
-                out.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
-        elif line.startswith("+") and path:
-            for applies, pattern, marker, rule in ADDED_LINE_RULES:
-                if applies(path) and pattern.search(line) and not (marker and marker in line):
-                    out.append(f"{path}: {rule} in an added line: {line[1:].strip()[:100]}")
+            path = header_path(line)
+            if path is None and line != "+++ /dev/null":
+                notes.append(f"cannot read the path of a diff header: {line[:100]}")
+            elif path and new_file and path.endswith(".sh"):
+                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+            if path and link:
+                links.add(path)
+            link = False
+        elif line.startswith("@@"):
+            m = HUNK.match(line)
+            if not m:
+                notes.append(f"cannot read a hunk header: {line[:100]}")
+                continue
+            cur = int(m.group(2))
+            old_left = int(m.group(1)) if m.group(1) is not None else 1
+            new_left = int(m.group(3)) if m.group(3) is not None else 1
+        elif line[:1] in ("+", "-", " ") and line.strip():
+            notes.append(f"a diff line outside any hunk: {line[:100]}")
+    if old_left or new_left:
+        notes.append(f"the diff ends inside a hunk of {path}")
+    return out, notes, links
+
+
+def logical_lines(texts: list[str]) -> list[str]:
+    """The added lines of one file as the shell and YAML read them: a trailing `\\` or a flag waiting for its value joins the next line, quotes are dropped and whitespace is collapsed."""
+    out, buf = [], ""
+    for text in texts:
+        buf = f"{buf} {text}" if buf else text
+        if buf.rstrip().endswith("\\"):
+            buf = buf.rstrip()[:-1]
+        elif not FLAG_WAITS.search(buf):
+            out.append(re.sub(r"\s+", " ", buf.replace('"', "").replace("'", "")).strip())
+            buf = ""
+    return out + ([re.sub(r"\s+", " ", buf.replace('"', "").replace("'", "")).strip()] if buf else [])
+
+
+def lint_config_line(path: str, text: str) -> bool:
+    """True when a logical line added at `path` changes how lints are configured or lowered outside the Rust sources (a flag, an env var, a config key, a clippy.toml line, a clippy run narrowed or made non-fatal)."""
+    if LINT_CONFIG_FILES.search(path):
+        return True
+    (line,) = logical_lines([text]) or [""]
+    narrowed = CLIPPY_CMD_FILES.match(path) and CLIPPY_CMD.search(SHELL_COMMENT.sub("", line))
+    return bool(LINT_WORD_FILES.match(path) and (LINT_WORDS.search(line) or LINT_FLAG.search(line) or narrowed))
+
+
+def declares(entry: str, path: str) -> bool:
+    """True when a declaration line opens with exactly `path` and gives a reason of at least three words."""
+    m = ENTRY.match(entry)
+    return bool(m and m.group("path") == path and len(re.findall(r"[A-Za-z]{3,}", m.group("why"))) >= 3)
+
+
+def lint_config_verdict(diff: str, body: str | None) -> tuple[str, str]:
+    """(verdict, line): every file whose added lines touch lint flags or lint config is declared under 'Lint config changed:' in the PR body."""
+    lines, _, _ = added_lines(diff)
+    texts: dict[str, list[str]] = {}
+    for p, _, t in lines:
+        texts.setdefault(p, []).append(t)
+    paths = sorted(p for p, ts in texts.items() if LINT_CONFIG_FILES.search(p) or any(lint_config_line(p, t) for t in logical_lines(ts)))
+    if not paths:
+        return "PASS", "no added line touches lint flags or lint config"
+    remedy = "declare each file under 'Lint config changed:' in the PR body, one line per file opening with its exact path and giving its reason"
+    if body is None:
+        return "DECLARE", f"{', '.join(paths)}: {remedy}"
+    entries = section(body, LINT_CONFIG_HEADING).splitlines()
+    missing = [p for p in paths if not any(declares(e, p) for e in entries)]
+    if missing:
+        return "FAIL", f"not declared: {', '.join(missing)}: {remedy}"
+    return "PASS", f"declared: {', '.join(paths)}"
+
+
+def norm(name: str) -> str:
+    """A lint key as cargo and clippy read it: hyphens are underscores."""
+    return name.replace("-", "_")
+
+
+def lint_table(text: str, root: str, tool: str = "clippy") -> dict[str, list[tuple[str, int]]]:
+    """The effective `tool` lint table of a manifest (`lints.workspace = true` reads the root's `[workspace.lints]`): normalised name to every (level, priority) written for it."""
+    lints = tomllib.loads(text).get("lints", {})
+    if lints.get("workspace") is True:
+        lints = tomllib.loads(root).get("workspace", {}).get("lints", {})
+    out: dict[str, list[tuple[str, int]]] = {}
+    for name, v in lints.get(tool, {}).items():
+        out.setdefault(norm(name), []).append((v, 0) if isinstance(v, str) else (str(v.get("level", "")), int(v.get("priority", 0))))
+    return out
+
+
+def denies(entries: list[tuple[str, int]]) -> bool:
+    """True when a lint is written and every entry for it denies."""
+    return bool(entries) and all(level in DENY_LEVELS for level, _ in entries)
+
+
+def cargo_manifests(rev: str | None) -> dict[str, str]:
+    """Every Cargo.toml in the tree at `rev` (the index when None): path to text, so a member or a new crate is read like the root."""
+    listing = git("ls-tree", "-r", "--name-only", "-z", rev) if rev else git("ls-files", "-z")
+    names = [n for n in listing.split("\0") if n == "Cargo.toml" or n.endswith("/Cargo.toml")]
+    return {n: git("show", f"{rev or ''}:{n}") for n in names}
+
+
+def denied_lints(rev: str) -> frozenset[str]:
+    """The clippy lints the root Cargo.toml denies at `rev` (what the clippy rules start from)."""
+    root = git("show", f"{rev}:Cargo.toml")
+    return frozenset(name for name, entries in lint_table(root, root).items() if denies(entries))
+
+
+def lint_table_violations(base: dict[str, str], head: dict[str, str]) -> list[str]:
+    """Per package manifest in `head`: a lint the base root denies that it lowers (or, in a new package, never denies), a clippy group below deny that overrides a denied lint, a lowered renamed_and_removed_lints."""
+    root_base, root_head = base["Cargo.toml"], head["Cargo.toml"]
+    wanted = sorted(n for n, entries in lint_table(root_base, root_base).items() if denies(entries))
+    out = []
+    for path, text in sorted(head.items()):
+        if "package" not in tomllib.loads(text):
+            continue
+        now = lint_table(text, root_head)
+        was = lint_table(base[path], root_base) if path in base else None
+        for name in wanted:
+            if denies(now.get(name, [])) or (was is not None and not denies(was.get(name, []))):
+                continue
+            out.append(f"{path} lowers the denied clippy lint {name}" if was is not None else f"{path} is a new package that does not deny the clippy lint {name}")
+        floor = min((p for entries in now.values() for level, p in entries if level in DENY_LEVELS), default=None)
+        for name, entries in sorted(now.items()):
+            for level, priority in entries:
+                if name in rust_attrs.CLIPPY_GROUPS and level not in DENY_LEVELS and floor is not None and priority >= floor:
+                    out.append(f"{path} sets the clippy group {name} to {level or 'allow'} at priority {priority}, which overrides the denied lints")
+        for level, _ in lint_table(text, root_head, "rust").get(rust_attrs.NEVER_LOWERED, []):
+            if level in ("allow", "expect"):
+                out.append(f"{path} sets {rust_attrs.NEVER_LOWERED} to {level}, which lets a lint be switched off under a renamed name")
+    return out
+
+
+def lowered_row(base_rev: str, head_rev: str) -> tuple[str, str, str]:
+    """A summary row: no manifest at `head_rev` lowers a lint the base denies, overrides one with a group, or opens a renamed-lint escape."""
+    bad = lint_table_violations(cargo_manifests(base_rev), cargo_manifests(head_rev))
+    return ("denied lints stay denied", "FAIL" if bad else "PASS", "; ".join(bad) or "no denied clippy lint lowered or overridden")
+
+
+def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None) -> list[str]:
+    """ADDED_LINE_RULES over the lines a unified diff ADDS, a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
+    lines, out, links = added_lines(diff)
+    numbers: dict[str, set[int]] = {}
+    for path, number, text in lines:
+        if number is not None:
+            numbers.setdefault(path, set()).add(number)
+        for applies, matches, marker, rule in ADDED_LINE_RULES:
+            if applies(path) and matches(path, text) and not (marker and marker in text):
+                out.append(f"{path}: {rule} in an added line: {text.strip()[:100]}")
+    for path, rows in numbers.items() if denied and read else ():
+        if not rust_attrs.graded(path):
+            continue
+        text = read(path)
+        if text:
+            out += rust_attrs.violations(path, text, rows, denied, path in links)
+        else:
+            out.append(f"{path}: cannot read the file to grade its attributes")
     return out
 
 
@@ -286,7 +543,7 @@ def raised(base: dict, head: dict) -> list[str]:
 def unmarked_pins() -> list[str]:
     """Definitions named like a pin (CEILING/RATCHET/BASELINE/FLOOR/PIN_) that carry no `ratchet-pin:` marker."""
     out = []
-    for path in git("ls-files", *GUARD_HOMES).split():
+    for path in git("ls-files", "-z", *GUARD_HOMES).split("\0"):
         if not path.endswith((".rs", ".py", ".yml", ".yaml")) or path.startswith("tests/live/") or path.endswith("pr_ready.py"):
             continue
         lines = (ROOT / path).read_text(errors="ignore").splitlines() + [""]
@@ -300,7 +557,7 @@ def unmarked_pins() -> list[str]:
 
 def section(body: str, heading: re.Pattern) -> str:
     """The text of the PR body's section under `heading` (empty when absent)."""
-    lines, on, out = body.splitlines(), False, []
+    lines, on, out = HTML_COMMENT.sub("", body).splitlines(), False, []
     for line in lines:
         if heading.match(line):
             on = True
@@ -385,6 +642,140 @@ def invariants_verdict(changed: list[str], body: str | None, root: Path = ROOT) 
     return "PASS", f"{where}; I1-I5 answered"
 
 
+def map_rows(doc: str) -> tuple[seam_map.Row, ...]:
+    """The rows of a design-rules document; none when it holds no readable Seam map."""
+    try:
+        return seam_map.parse(doc)
+    except seam_map.MapError:
+        return ()
+
+
+def seam_map_paths(rows: tuple[seam_map.Row, ...]) -> tuple[set[str], tuple[str, ...]]:
+    """(files, directories) the rows name: each path itself, and the directory of a named source file."""
+    files = {path for row in rows for path, _ in row.seams}
+    dirs = {p.rsplit("/", 1)[0] + "/" for p in files if "/" in p and p.endswith((".rs", ".py"))}
+    return files, tuple(sorted(dirs))
+
+
+class AdrTitleError(ValueError):
+    """A PR title holds an `ADR-` token whose number is not four digits above zero."""
+
+
+def adr_step(title: str, held: Callable[[str], bool] | None = None) -> str | None:
+    """`ADR-00NN` when the title names an ADR `held` confirms, else None; a malformed `ADR-` token raises AdrTitleError."""
+    held = held or repo_holds
+    kept = "".join(c for c in unicodedata.normalize("NFKD", title) if unicodedata.category(c) not in ("Cf", "Mn"))
+    flat = "".join("-" if unicodedata.category(c) == "Pd" or c == "\u2212" else c for c in kept)
+    for m in ADR_LIKE.finditer(flat):
+        digits, upper = m.group("num"), m.group("word")[:3] == "ADR"
+        explicit = m.group("word").lower() == "adr" and m.group("sep") == "-"
+        if not (upper or (explicit and len(digits) == seam_map.ADR_DIGITS)):
+            continue
+        if len(digits) > seam_map.ADR_DIGITS or int(digits) == 0 or re.match(r"[^\W_]", flat[m.end():m.end() + 1]):
+            if explicit:
+                raise AdrTitleError(f"`{m.group(0)}` in the title is not `ADR-NNNN` with a number of {seam_map.ADR_DIGITS} digits above zero: retitle it as `ADR-NNNN` for a file of docs/adr, or drop the token")
+            continue
+        step = f"ADR-{int(digits):04d}"
+        if held(step):
+            return step
+        if explicit and digits.startswith("0"):
+            raise AdrTitleError(f"`{m.group(0)}` in the title names no file of docs/adr: retitle it as the `ADR-NNNN` of an existing file, or drop the token")
+    return None
+
+
+@functools.cache
+def tracked(root: Path) -> frozenset[str]:
+    """Every path `git ls-files` lists under `root` and each directory holding one."""
+    files = git("ls-files", "-z", cwd=root).split("\0")
+    return frozenset(p for f in files if f for p in (f, *(str(d) for d in Path(f).parents if str(d) != ".")))
+
+
+def repo_holds(ref: str, root: Path = ROOT) -> bool:
+    """Whether git tracks the path `ref` (or a directory of tracked files), or for `ADR-NNNN` a tracked file of that number in docs/adr; an untracked or ignored path is not held."""
+    held = tracked(root)
+    if m := re.fullmatch(r"ADR-(\d{4})", ref):
+        return any(f.startswith(f"docs/adr/{m.group(1)}-") for f in held)
+    return ".." not in ref.split("/") and ref.rstrip("/") in held
+
+
+def reason_refers(reason: str, held: Callable[[str], bool]) -> bool:
+    """Whether a reason names where the seam is or went: a repository path or an ADR number `held` confirms."""
+    for m in REASON_REF.finditer(reason.replace("`", " ")):
+        if held(f"ADR-{m.group('adr')}" if m.group("adr") else m.group("path")):
+            return True
+    return False
+
+
+def seam_map_declarations(body: str, held: Callable[[str], bool]) -> list[str]:
+    """The reasons of every `Seam map: unchanged (<reason>)` paragraph line of the body whose reason names a place `held` confirms."""
+    found = (SEAM_MAP_UNCHANGED.match(line) for line in md_visible.declared_lines(body))
+    return [m.group("why") for m in found if m and reason_refers(m.group("why"), held)]
+
+
+def removal_declared(body: str, concern: str, held: Callable[[str], bool]) -> bool:
+    """Whether the body holds the paragraph line `Seam map: removed <concern> (<reason>)` with a reason naming a place `held` confirms."""
+    prefix = f"Seam map: removed {concern} ("
+    for line in md_visible.declared_lines(body):
+        flat = seam_map.squash(line)
+        if flat.startswith(prefix) and flat.endswith(")") and reason_refers(flat[len(prefix):-1], held):
+            return True
+    return False
+
+
+def seam_map_kept_verdict(base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool],
+                          head_defines: Callable[[str, str], bool], base_defines: Callable[[str, str], bool]) -> tuple[str, str]:
+    """(verdict, line): the Seam map only grows; a base row whose concern no longer names every one of its items, or whose item is named at a path that already defined it at the merge base or while the old path still defines it, is declared with `Seam map: removed <concern> (<reason>)`."""
+    base = map_rows(base_doc)
+    try:
+        head = seam_map.parse(head_doc)
+    except seam_map.NoSection:
+        head = ()
+    except seam_map.MapError as why:
+        return "FAIL", f"the Seam map of {SEAM_MAP_DOC} cannot be read: {why}"
+    if not base and not head:
+        return "N/A", "no Seam map at the base or the head"
+    gone = seam_map.dropped(base, head, head_defines, base_defines)
+    if not gone:
+        return "PASS", f"{len(base)} base row(s) kept or rewritten, {len(head)} row(s) at the head"
+    names = "; ".join(f"{concern} ({why})" for concern, why in gone)
+    remedy = "write `Seam map: removed <concern> (<reason naming the path or ADR-NNNN where the seam went>)` as a plain paragraph line of the PR body for each"
+    if body is None:
+        return "DECLARE", f"{len(gone)} row(s) removed from the Seam map ({names}): {remedy}"
+    open_ = [f"{concern} ({why})" for concern, why in gone if not removal_declared(body, concern, held)]
+    if open_:
+        return "FAIL", f"{len(open_)} row(s) removed from the Seam map without a declaration ({'; '.join(open_)}): {remedy}"
+    return "PASS", f"{len(gone)} row(s) removed and declared ({names})"
+
+
+def seam_map_verdict(changed: list[str], title: str, base_doc: str, head_doc: str, body: str | None, held: Callable[[str], bool] = repo_holds) -> tuple[str, str]:
+    """(verdict, line): a PR titled for an ADR step that changes a path the Seam map names or sits beside (or an ADR doc or a suite root) changes the map, or says `Seam map: unchanged (<reason>)`."""
+    try:
+        step = adr_step(title, held)
+    except AdrTitleError as why:
+        return "FAIL", str(why)
+    if not step:
+        return "N/A", "the title names no ADR step"
+    try:
+        head = seam_map.parse(head_doc)
+    except seam_map.MapError as why:
+        return "FAIL", f"{step} step: the Seam map of {SEAM_MAP_DOC} cannot be read: {why}"
+    base = map_rows(base_doc)
+    files, dirs = seam_map_paths(base + head)
+    code = [c for c in changed if c in files or c.startswith(dirs) or SEAM_MAP_SCOPE.match(c)]
+    if not code:
+        return "N/A", f"{step} step with no change to a path the Seam map names or sits beside"
+    where = f"{step} step changed {len(code)} file(s) the Seam map names or sits beside"
+    if base != head:
+        return "PASS", f"{where}; the Seam map rows of {SEAM_MAP_DOC} changed"
+    remedy = f"change a row of the `## Seam map` section of {SEAM_MAP_DOC} (a step that adds a seam adds its row), or write `Seam map: unchanged (<reason>)` in the PR body"
+    if body is None:
+        return "DECLARE", f"{where}: {remedy}"
+    why = seam_map_declarations(body, held)
+    if why:
+        return "PASS", f"{where}; the PR body declares `Seam map: unchanged ({why[0]})`"
+    return "FAIL", f"{where}: the Seam map rows did not change and the body has no `Seam map: unchanged (<reason naming the path or ADR-NNNN that already holds the seam>)` paragraph line: {remedy}"
+
+
 # ── CHANGELOG ───────────────────────────────────────────────────────────────
 
 
@@ -422,8 +813,8 @@ def review_row(expiry: bool) -> tuple[str, str, str]:
     return "review dates", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or counted
 
 
-def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, str, str]]:
-    """(check, verdict, line) for every rule graded off git alone; `expiry` also fails a review date that has passed."""
+def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = None) -> list[tuple[str, str, str]]:
+    """(check, verdict, line) for every rule graded off git alone; `expiry` also fails a review date that has passed; `title` is the PR title, else the branch's commit subjects."""
     mb = git("merge-base", base, "HEAD").strip()
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
@@ -432,10 +823,12 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     if body is not None:
         bad = text_violations(body, "PR text")
         rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
-    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", f"{mb}...HEAD")
-    bad = added_line_violations(diff)
-    added = sum(1 for d in diff.splitlines() if d.startswith("+") and not d.startswith("+++ "))
-    rows.append(("Cyrillic in added lines", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none in {added} added lines"))
+    diff = git(*DIFF, f"{mb}...HEAD")
+    bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
+    added = len(added_lines(diff)[0])
+    rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
+    rows.append(("lint config declared", *lint_config_verdict(diff, body)))
+    rows.append(lowered_row(mb, "HEAD"))
     rows.append(review_row(expiry))
     loose = unmarked_pins()
     rows.append(("pins carry a marker", "FAIL" if loose else "PASS", "; ".join(loose[:5]) or f"{len(all_pins('HEAD'))} ratchet pins discovered"))
@@ -447,12 +840,85 @@ def branch_rows(base: str, body: str | None, expiry: bool) -> list[tuple[str, st
     else:
         missing = undeclared(up, body)
         rows.append(("ratchets raised", "FAIL" if missing else "PASS", ("not allowed by the PR body's 'Ratchets raised': " + "; ".join(missing)) if missing else "declared: " + "; ".join(up)))
-    changed = git("diff", "--name-only", f"{mb}...HEAD").split()
+    changed = git("diff", "--name-only", "--no-renames", f"{mb}...HEAD").split()
     head_log = git("show", "HEAD:CHANGELOG.md")
     base_log = git("show", f"{mb}:CHANGELOG.md")
     rows.append(("CHANGELOG", *changelog_verdict(changed, base_log, head_log, body)))
     rows.append(("invariants declared", *invariants_verdict(changed, body)))
+    names = title if title is not None else git("log", "--no-merges", "--format=%s", f"{mb}..HEAD")
+    base_doc = git("show", f"{mb}:{SEAM_MAP_DOC}", check=False)
+    head_doc = git("show", f"HEAD:{SEAM_MAP_DOC}", check=False)
+    rows.append(("seam map kept", *seam_map_kept_verdict(base_doc, head_doc, body, repo_holds, seam_map.defines_in(ROOT, "HEAD"), seam_map.defines_in(ROOT, mb))))
+    rows.append(("seam map declared", *seam_map_verdict(changed, names, base_doc, head_doc, body)))
+    rows.append(("deleted tests re-seeded", *recall_owed_row(mb, expiry)))
     return rows
+
+
+TEST_FN = re.compile(r"#\[(?:\w+::)*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")
+
+
+def deleted_tests(mb: str) -> dict[str, set[str]]:
+    """path -> the `#[test]` fn names the branch removes from that .rs file since `mb`."""
+    out = {}
+    for path in git("diff", "--name-only", "--diff-filter=DM", f"{mb}...HEAD", "--", "*.rs").split():
+        gone = set(TEST_FN.findall(git("show", f"{mb}:{path}", check=False))) - set(TEST_FN.findall(git("show", f"HEAD:{path}", check=False)))
+        if gone:
+            out[path] = gone
+    return out
+
+
+def owed_seeds(seeds: list[dict], deleted: dict[str, set[str]]) -> list[str]:
+    """The seeds with a cell in a scenario a deleted test lived in, or naming a deleted test fn."""
+    scenarios = {Path(p).stem for p in deleted}
+    names = set().union(*deleted.values()) if deleted else set()
+    owed = []
+    for seed in seeds:
+        cells = list(seed.get("cells") or [])
+        for e in (seed.get("engines") or {}).values():
+            cells += (e or {}).get("cells") or []
+        if any((c.get("scenario") in scenarios) if isinstance(c, dict) else (c.split("::")[0] in scenarios or c.removeprefix("lib:").split("::")[-1] in names) for c in cells):
+            owed.append(seed["name"])
+    return owed
+
+
+def recall_owed_row(mb: str, expiry: bool, record: Path | None = None) -> tuple[str, str]:
+    """(verdict, line): the seeds a deleted #[test] fn's scenario carries need a green seeded-recall record at HEAD; graded where the record lives (`make pr-ready`), N/A in CI."""
+    deleted = deleted_tests(mb)
+    if not deleted:
+        return "PASS", "no #[test] fn deleted"
+    import yaml
+    scenarios = sorted(Path(p).stem for p in deleted)
+    count = sum(len(v) for v in deleted.values())
+    owed = owed_seeds(yaml.safe_load((ROOT / "dev/seeded/seeds.yaml").read_text())["seeds"], deleted)
+    where = f"{count} #[test] fn(s) deleted from {', '.join(scenarios)}"
+    if not owed:
+        return "N/A", f"{where}; no seed row selects those scenarios or names those fns, so no recall verdict is owed"
+    if not expiry:
+        return "N/A", f"{where}; seeds owed ({len(owed)}): graded against the seeded-recall record by `make pr-ready`"
+    why = run_record.refusal(git("rev-parse", "HEAD").strip(), record or run_record.seeded_dir() / run_record.RUNS_FILE, owed)
+    return ("FAIL", f"{where}; seeds owed ({len(owed)}: {', '.join(owed[:4])}): {why}") if why else ("PASS", f"{where}; {len(owed)} owed seed(s) recorded green at HEAD")
+
+
+def recall_owed_self_test() -> None:
+    """A deleted fn owes the seeds of its scenario or name; the record at HEAD lifts the refusal, a red or other-sha record does not."""
+    gone = TEST_FN.findall("#[test]\n#[ignore = \"x\"]\nfn a_cell() {}\n#[tokio::test]\nasync fn b_cell() {}\nfn helper() {}\n")
+    assert gone == ["a_cell", "b_cell"], gone
+    seeds = [{"name": "by-selector", "cells": [{"scenario": "scn", "boundary": "x", "engines": "all"}]},
+             {"name": "by-name", "engines": {"postgres": {"cells": ["lib:a_cell", "other"]}}},
+             {"name": "unrelated", "engines": {"mysql": {"cells": ["live_z::keep"]}}}]
+    assert owed_seeds(seeds, {"tests/live/scn.rs": {"q"}}) == ["by-selector"]
+    assert owed_seeds(seeds, {"tests/live/elsewhere.rs": {"a_cell"}}) == ["by-name"]
+    assert owed_seeds(seeds, {}) == []
+    with tempfile.TemporaryDirectory() as d:
+        rec = Path(d) / run_record.RUNS_FILE
+        sha = "a" * 40
+        assert "no seeded-recall record" in (run_record.refusal(sha, rec, ["by-name"]) or "")
+        run_record.append_run(rec, sha=sha, complete=False, green=False, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]), "a red run does not lift the refusal"
+        run_record.append_run(rec, sha="b" * 40, complete=False, green=True, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]), "a green run of another sha does not lift it"
+        run_record.append_run(rec, sha=sha, complete=False, green=True, dirty=False, seeds=["by-name"])
+        assert run_record.refusal(sha, rec, ["by-name"]) is None
 
 
 def print_rows(title: str, rows: list[tuple[str, str, str]]) -> None:
@@ -583,7 +1049,6 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
-        ("rust rules census", lambda: rust_rules.run_check(args.base)),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -603,12 +1068,14 @@ def run_local(args: argparse.Namespace) -> int:
 
 def run_ci(args: argparse.Namespace) -> int:
     """The PR-rules CI job: every branch rule, graded against the PR's own title and body."""
+    title = None
     if args.body:
         body = Path(args.body).read_text()
     else:
         pr = json.loads(Path(args.event).read_text())["pull_request"]
-        body = f"{pr.get('title') or ''}\n\n{pr.get('body') or ''}"
-    rows = branch_rows(args.base, body, expiry=False)
+        title = pr.get("title") or ""
+        body = f"{title}\n\n{pr.get('body') or ''}"
+    rows = branch_rows(args.base, body, expiry=False, title=title)
     print_rows(f"PR rules (base {args.base})", rows)
     return 1 if any(v in ("FAIL", "DECLARE") for _, v, _ in rows) else 0
 
@@ -625,7 +1092,8 @@ def run_text(args: argparse.Namespace) -> int:
     if args.message:
         bad = text_violations(Path(args.message).read_text(), "commit message", message=True)
     elif args.staged:
-        bad = added_line_violations(git("diff", "--cached", "-U0", "--no-color", "--no-ext-diff"))
+        bad = added_line_violations(git(*DIFF, "--cached"), denied_lints("HEAD"), lambda p: git("show", f":{p}", check=False))
+        bad += lint_table_violations(cargo_manifests("HEAD"), cargo_manifests(None))
     else:
         bad = commit_violations(args.commits)
     for b in bad:
@@ -662,24 +1130,437 @@ def self_test() -> int:
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
     assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
-    d = f"+++ b/tests/a.rs\n+let t = \"{cyr}\"; // allow-cyrillic\n+++ b/docs/b.md\n+{cyr}\n+++ b/x.png\n+{cyr}\n"
+    def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
+        """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
+        out = ""
+        for p, rows in files:
+            mode = "new file mode 120000\n" if p in links else ""
+            out += f"diff --git a/{p} b/{p}\n{mode}--- {'/dev/null' if p in new else f'a/{p}'}\n+++ b/{p}\n@@ -0,0 +1,{len(rows)} @@\n" + "".join(f"+{r}\n" for r in rows)
+        return out
+
+    d = mk(("tests/a.rs", [f'let t = "{cyr}"; // allow-cyrillic']), ("docs/b.md", [cyr]), ("x.png", [cyr]))
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
-    rules = (
-        "+++ b/src/a.rs\n+let x = std::panic::catch_unwind(f);\n+if s[..p.len()] == *p {}\n+v.push_str(&s[i..i + n]);\n"
-        "+let ok = catch_unwind(f); // allow-catch-unwind\n+let b = &buf[at..at + 4]; // allow-byte-slice\n"
-        "+let y = s.get(..p.len());\n+let z = &s[a..b];\n"
-        "+++ b/tests/t.rs\n+catch_unwind(|| s[..p.len()]);\n"
-        "+++ b/Cargo.toml\n+sqlparser = \"0.50\"\n+serde = \"1\"\n"
-        "--- /dev/null\n+++ b/dev/new.sh\n+echo hi\n--- a/dev/old.sh\n+++ b/dev/old.sh\n+echo hi\n"
+    rules = mk(
+        ("src/a.rs", [
+            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "let y = s.get(..p.len());", "let z = &s[a..b];",
+        ]),
+        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
+        ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
+        ("dev/new.sh", ["echo hi"]),
+        ("dev/old.sh", ["echo hi"]),
+        new=("dev/new.sh",),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     assert got == [
+        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
-        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
     ], got
+
+    denied = frozenset({"unwrap_used", "expect_used", "as_conversions", "wildcard_enum_match_arm", "dbg_macro", "todo", "unimplemented", "undocumented_unsafe_blocks"})
+
+    def graded(path: str, text: str, on: bool = True) -> list[str]:
+        """The attribute verdicts for a file whose every line a commit adds."""
+        n = len(text.splitlines())
+        diff = f"+++ b/{path}\n@@ -0,0 +1,{n} @@\n" + "".join(f"+{ln}\n" for ln in text.splitlines())
+        return added_line_violations(diff, denied if on else frozenset(), {path: text}.get)
+
+    refused_src = {
+        "plain": "#[expect(clippy::unwrap_used)]\nfn f() {}\n",
+        "space before paren": "#[allow (clippy::x)]\nfn f() {}\n",
+        "spaced path": "#[allow(clippy :: x)]\nfn f() {}\n",
+        "space after hash": "# [allow(clippy::x)]\nfn f() {}\n",
+        "bracket on the next line": "#\n[allow(clippy::x)]\nfn f() {}\n",
+        "lint on a later line": "#[allow(dead_code,\n    clippy::x)]\nfn f() {}\n",
+        "multi-line expect": "#[expect(\n    clippy::unwrap_used,\n)]\nfn f() {}\n",
+        "inner": "#![allow(clippy::as_conversions)]\n",
+        "cfg_attr": "#[cfg_attr(test, allow(clippy::unimplemented))]\nfn f() {}\n",
+        "nested cfg_attr": "#[cfg_attr(a, cfg_attr(b, expect(clippy::x)))]\nfn f() {}\n",
+        "group": "#![allow(clippy::restriction)]\n",
+        "warn group": "#[warn(clippy::pedantic)]\nfn f() {}\n",
+        "trailing reason": "#[allow(clippy::x, reason = \"y\")]\nfn f() {}\n",
+    }
+    for name, text in refused_src.items():
+        assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
+    for name, text in {
+        "plain": "#[allow(dead_code)]\nfn f() {}\n",
+        "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
+        "string": "const S: &str = \"#[allow(clippy::x)]\";\nconst R: &str = r#\"#![allow(clippy::y)]\"#;\n",
+        "deny": "#![deny(clippy::restriction)]\n#![forbid(clippy::unwrap_used)]\n",
+    }.items():
+        assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
+    for name, text in {
+        "marker": "#[allow(clippy::as_conversions)] // allow-clippy-attr\nfn f() {}\n",
+        "marker on a later line": "#[allow(\n    clippy::x, // allow-clippy-attr\n)]\nfn f() {}\n",
+    }.items():
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text.replace("clippy::x", "clippy::as_conversions")), f"no free-text marker lets an attribute stay: {name}"
+
+    refused_tests = {
+        "crate as_conversions": "#![allow(clippy::as_conversions)]\n",
+        "crate mixed": "#![allow(clippy::unwrap_used, clippy::as_conversions)]\n",
+        "crate expect": "#![expect(clippy::unwrap_used)]\n",
+        "crate warn": "#![warn(clippy::todo)]\n",
+        "outer allow": "#[allow(clippy::wildcard_enum_match_arm)]\nfn f() {}\n",
+        "outer allow spaced": "#[allow (clippy :: wildcard_enum_match_arm)]\nfn f() {}\n",
+        "outer allow later line": "#[allow(dead_code,\n  clippy::as_conversions)]\nfn f() {}\n",
+        "cfg_attr allow": "#[cfg_attr(all(), allow(clippy::unwrap_used))]\nfn f() {}\n",
+        "crate cfg_attr allow": "#![cfg_attr(all(), allow(clippy::unwrap_used, clippy::expect_used))]\n",
+        "group restriction": "#![allow(clippy::restriction)]\n",
+        "group all": "#[allow(clippy::all)]\nfn f() {}\n",
+        "group pedantic expect": "#[expect(clippy::pedantic)]\nfn f() {}\n",
+        "group warn": "#![warn(clippy::nursery)]\n",
+        "bare clippy": "#![allow(clippy)]\n",
+    }
+    for name, text in refused_tests.items():
+        assert graded("tests/t.rs", text) and not graded("tests/t.rs", text, on=False), f"tests/ must refuse: {name}"
+    assert graded("fuzz/f.rs", "#![allow(clippy::unwrap_used)]\n"), "outside the test roots the unwrap/expect crate allow is refused"
+    for name, text in {
+        "crate unwrap expect": "#![allow(clippy::unwrap_used, clippy::expect_used)]\n",
+        "crate unwrap expect multi-line": "#![allow(\n    clippy::unwrap_used,\n    clippy::expect_used\n)]\n",
+        "outer expect": "#[expect(clippy::as_conversions)]\nfn f() {}\n",
+        "outer cfg_attr expect": "#[cfg_attr(feature = \"oracle\", expect(clippy::wildcard_enum_match_arm))]\nfn f() {}\n",
+        "other lint": "#[allow(clippy::too_many_arguments)]\nfn f() {}\n",
+        "rustc allow": "#![allow(dead_code)]\n",
+        "deny": "#![deny(clippy::restriction)]\n",
+    }.items():
+        assert not graded("tests/t.rs", text), f"tests/ must pass: {name}"
+    assert not graded("docs/x.md", "#![allow(clippy::as_conversions)]\n"), "only Rust files carry attributes"
+    old_attr = "#[expect(clippy::unwrap_used)]\nfn old() {}\nfn changed() {}\n"
+    assert not added_line_violations("+++ b/src/a.rs\n@@ -3,0 +3,1 @@\n+fn changed() {}\n", denied, {"src/a.rs": old_attr}.get), "an attribute whose lines the diff does not add stays"
+    assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {"src/a.rs": old_attr}.get)
+    assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {}.get) == ["src/a.rs: cannot read the file to grade its attributes"]
+
+    for name, text in {
+        "meta forwarded": "macro_rules! q {\n    ($a:meta, $i:item) => { #[$a] $i };\n}\n",
+        "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
+        "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
+        "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
+        "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
+        "lint level as a name-value head": "macro_rules! q { ($x:literal) => { #[allow = $x] fn f() {} }; }\n",
+        "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
+        "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
+    }.items():
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
+    for name, text in {
+        "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
+        "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
+        "ignore reason": "macro_rules! q { ($t:ident, $why:literal) => { #[test]\n#[ignore = $why]\nfn $t() {} }; }\n",
+        "no variable": "macro_rules! q { () => { #[inline] fn f() {} }; }\n",
+    }.items():
+        assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
+
+    for name, text in {
+        "impl": "#[expect(clippy::as_conversions)]\nimpl S {\n    fn a() {}\n}\n",
+        "pub(crate) unsafe impl behind a second attribute": "#[expect(clippy::as_conversions)]\n#[inline]\npub(crate) unsafe impl S {}\n",
+        "mod": "#[expect(clippy::as_conversions)]\nmod m {}\n",
+        "trait": "#[expect(clippy::as_conversions)]\npub trait T {}\n",
+        "extern block": "#[expect(clippy::as_conversions)]\nunsafe extern \"C\" {\n    fn f();\n}\n",
+        "cfg_attr on an impl": "#[cfg_attr(unix, expect(clippy::as_conversions))]\nimpl S {}\n",
+    }.items():
+        assert graded("tests/t.rs", text) and not graded("tests/t.rs", text, on=False), f"tests/ must refuse an expect on a whole {name}"
+    for name, text in {
+        "fn": "#[expect(clippy::as_conversions)]\nfn f() {}\n",
+        "pub const fn": "#[expect(clippy::as_conversions)]\npub const fn f() {}\n",
+        "fn inside an impl": "impl S {\n    #[expect(clippy::as_conversions)]\n    pub fn f() {}\n}\n",
+        "const": "#[expect(clippy::as_conversions)]\nconst X: u8 = 1;\n",
+        "let": "fn f() {\n    #[expect(clippy::as_conversions)]\n    let x = 1u64 as u8;\n}\n",
+    }.items():
+        assert not graded("tests/t.rs", text), f"tests/ must pass an expect on one item: {name}"
+
+    for name, text in {
+        "renamed lint with its escape": "#[allow(renamed_and_removed_lints, clippy::option_unwrap_used)]\nfn f() {}\n",
+        "the escape alone": "#![allow(renamed_and_removed_lints)]\n",
+        "expect": "#[expect(renamed_and_removed_lints)]\nfn f() {}\n",
+        "under cfg_attr": "#[cfg_attr(all(), allow(renamed_and_removed_lints))]\nfn f() {}\n",
+    }.items():
+        assert graded("tests/t.rs", text) and graded("src/a.rs", text) and graded("fuzz/f.rs", text), f"a renamed-lint escape must be refused everywhere: {name}"
+    assert not graded("tests/t.rs", "#![warn(renamed_and_removed_lints)]\n"), "warn is the default level"
+
+    for path in ("src/types/probe_inc.in", "src/types/probe_mod.txt", "tests/common/probe_inc.in", "benches/b.dat", "examples/e.txt", "fuzz/f.rs"):
+        assert graded(path, "#![allow(clippy::restriction)]\n"), f"{path} can be include!d or #[path]-ed, so its attributes are graded"
+    for path in ("docs/x.md", "dev/pytools/x.py", "Cargo.toml", "changelog.d/x.md"):
+        assert not graded(path, "#![allow(clippy::restriction)]\n"), f"{path} is not under a Rust root"
+
+    assert header_path("+++ /dev/null") is None and header_path("+++ junk") is None
+    assert header_path("+++ b/src/é.rs") == "src/é.rs" and header_path("+++ b/src/a b.rs\t") == "src/a b.rs"
+    assert header_path('+++ "b/src/a\\tb\\"c\\\\d.rs"') == 'src/a\tb"c\\d.rs' and header_path('+++ "b/src/probe_\\303\\251.rs"') == "src/probe_é.rs"
+    quoted = '+++ "b/src/probe_\\303\\251.rs"\n@@ -0,0 +1,1 @@\n+#![allow(clippy::restriction)]\n'
+    assert added_line_violations(quoted, denied, {"src/probe_é.rs": "#![allow(clippy::restriction)]\n"}.get), "a quoted path is graded"
+    assert added_line_violations("+++ junk\n@@ -0,0 +1 @@\n+x\n", denied, {}.get) == ["cannot read the path of a diff header: +++ junk"], "an unreadable header is a refusal"
+
+    hostile = "/*\n++ /dev/null\n*/\n#[allow(clippy::as_conversions)]\nfn f() {}\n"
+    assert graded("src/probe.rs", hostile), "an added `++ /dev/null` line is not a file header"
+    assert graded("src/probe.rs", hostile.replace("++ /dev/null", "++ b/docs/x.md")), "an added `++ b/docs/x.md` line is not a file header"
+    assert graded("src/probe.rs", "// x +++ /dev/null\n#[allow(clippy::as_conversions)]\nfn f() {}\n"), "U+2028 does not end a diff line"
+    assert {p for p, _, _ in added_lines(mk(("src/a.rs", ["++ b/docs/x.md", "x"]), ("docs/y.md", ["y"])))[0]} == {"src/a.rs", "docs/y.md"}
+    assert added_lines("+++ b/src/a.rs\n+x\n")[1], "an added line outside a hunk is a note"
+    assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1,3 @@\n+x\n")[1], "a hunk that ends before its count is a note"
+    assert added_lines("+++ b/src/a.rs\n@@ -0,0 +1 @@\n+x\n\\ No newline at end of file\n")[1] == []
+
+    def real(base: dict[str, str | bytes], head) -> tuple[str, str]:
+        """A temp git repo holding `base`, then `head(repo)` committed: (repo, `git diff` of the pair as pr_ready reads it)."""
+        repo = tempfile.mkdtemp(prefix="pr-ready-self-test-")
+        git_in = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", *a, cwd=repo)
+        git_in("init", "-q", "-b", "main")
+        for rel, body in base.items():
+            Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+            Path(repo, rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "base")
+        git_in("checkout", "-q", "-b", "head")
+        head(repo, git_in)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "head")
+        return repo, git_in(*DIFF, "main...HEAD")
+
+    allow = "#![allow(clippy::as_conversions)]\nfn f() {}\n"
+
+    def moved(repo: str, git_in) -> None:
+        git_in("mv", "tests/x.rs", "src/probe.rs")
+
+    repo, diff = real({"tests/x.rs": allow, "src/lib.rs": "fn a() {}\n"}, moved)
+    assert added_line_violations(diff, denied, lambda p: (Path(repo) / p).read_text()), "a file moved into src/ is graded as added"
+    shutil.rmtree(repo)
+
+    def linked(repo: str, git_in) -> None:
+        os.symlink("../gen/x.in", Path(repo, "src/link.rs"))
+
+    repo, diff = real({"src/lib.rs": "fn a() {}\n"}, linked)
+    assert added_lines(diff)[2] == {"src/link.rs"}, "a symlink is read from its diff mode"
+    shutil.rmtree(repo)
+
+    allow_fn = "#[allow(clippy::as_conversions)]\nfn f() {}\n"
+
+    def grades(base: dict[str, str | bytes], add: dict[str, str | bytes]) -> tuple[list[str], list[str]]:
+        """(violations, diff notes) for a real commit that adds `add` on top of `base`, read as pr_ready reads a PR."""
+        def put(repo: str, git_in) -> None:
+            for rel, body in add.items():
+                Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+                Path(repo, rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+
+        repo, diff = real(base, put)
+        found = added_line_violations(diff, denied, lambda p: git("show", f"HEAD:{p}", check=False, cwd=repo))
+        shutil.rmtree(repo)
+        return found, added_lines(diff)[1]
+
+    found, _ = grades({"src/lib.rs": "fn a() {}\n"}, {"src/nul.rs": allow_fn.encode() + b"\0"})
+    assert any(v.startswith("src/nul.rs:1:") for v in found), "a NUL byte must not take a src file out of grading"
+    for attr in ("binary", "-diff"):
+        found, _ = grades({".gitattributes": f"src/**/*.rs {attr}\n"}, {"src/a.rs": allow_fn})
+        assert any(v.startswith("src/a.rs:1:") for v in found), f"a .gitattributes `{attr}` must not take a src file out of grading"
+    assert added_lines("diff --git a/src/a.rs b/src/a.rs\nBinary files a/src/a.rs and b/src/a.rs differ\n")[1], "a Binary files line is a note"
+    assert lint_config_verdict(mk((".gitattributes", ["src/**/*.rs binary"])), None)[0] == "DECLARE", ".gitattributes is lint config"
+    assert lint_config_verdict(mk(("dev/.gitattributes", ["*.rs -diff"])), None)[0] == "DECLARE", "a nested .gitattributes is lint config"
+
+    cr_header = "/* \r+x\n++ b/docs/probe.md\r@@ -0,0 +1,4 @@ */\n" + allow_fn
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/cr.rs": cr_header})
+    assert any(v.startswith("src/cr.rs:") and "allow(clippy::as_conversions)" in v for v in found) and not notes, (found, notes)
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/cr2.rs": "fn a() {}\n/* x\ry */\nfn b() {}\n"})
+    assert not found and not notes, "a lone CR in a comment grades without a hunk note"
+    found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/crlf.rs": "fn a() {}\r\n" + allow_fn.replace("\n", "\r\n")})
+    assert any(v.startswith("src/crlf.rs:2:") for v in found) and not notes, "CRLF source keeps its line numbers"
+
+    pointers = {
+        "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
+        "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
+        "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
+        "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
+        "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+        "include outside": 'include!("../gen/x.in");\n',
+        "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
+        "include escaped": 'include!("a\\x2fb.rs");\n',
+    }
+    for name, text in pointers.items():
+        assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse a pointer: {name}"
+    for name, text in {
+        "path below": '#[path = "sub/m.rs"]\nmod m;\n',
+        "path up and back": '#[path = "../src/m.rs"]\nmod m;\n',
+        "include below": 'include!("sub/x.in");\n',
+        "not a pointer": 'let include = 1;\n#[path_like = "../gen/x"]\nmod m;\n',
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ must pass: {name}"
+    assert graded("tests/t.rs", 'include!("../common/x.in");\n') and not graded("tests/t.rs", 'include!("common/x.in");\n'), "a test file names only graded files"
+    assert not graded("tests/t.rs", '#[path = "../src/m.rs"]\nmod m;\n'), "a test file may name a src file"
+    linked_diff = mk(("src/link.rs", ["../gen/x.in"]), links=("src/link.rs",))
+    assert added_line_violations(linked_diff, denied, {"src/link.rs": "../gen/x.in"}.get), "a symlink out of src/ is refused"
+    assert not added_line_violations(mk(("src/link.rs", ["sub/x.rs"]), links=("src/link.rs",)), denied, {"src/link.rs": "sub/x.rs"}.get)
+
+    for path in ("gen/m.rs", "build.rs", "crates/foo/src/lib.rs", "src/a.rs"):
+        for text in ("#[allow(clippy::too_many_arguments)]\nfn f() {}\n", "#[expect(clippy::unwrap_used)]\nfn f() {}\n"):
+            assert graded(path, text), f"{path} is product code and gets the src rule"
+    assert not graded("tests/t.rs", "#[allow(clippy::too_many_arguments)]\nfn f() {}\n") and not graded("benches/b.rs", "#[expect(clippy::unwrap_used)]\nfn f() {}\n")
+
+    for kind in ("const _: () = {", "static S: () = {", "pub(crate) const _: () = {"):
+        assert graded("tests/t.rs", f"#[expect(clippy::as_conversions)]\n{kind}\n    impl S {{ fn a() {{}} }}\n}};\n"), f"an expect on a whole `{kind}` block is refused"
+    assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst X: u8 = 1;\n#[expect(clippy::as_conversions)]\nstatic Y: u8 = 2;\n"), "an expect on a plain const or static stays"
+
+    for name, text in {
+        "matcher capture": "macro_rules! m { ($($(#[$doc:meta])* $v:ident),+) => {}; }\n",
+        "cfg in a matcher": "macro_rules! m { ($(#[cfg($($g:tt)*)])? $k:ident) => {}; }\n",
+        "cfg in a transcriber": "macro_rules! m { ($($g:tt)*) => { $(#[cfg($($g)*)])? fn f() {} }; }\n",
+        "doc forwarded": "macro_rules! m { ($d:expr) => { #[doc = $d] fn f() {} }; }\n",
+        "field named include": "struct F { include: Vec<String> }\nfn f(include: Vec<String>) { assert_eq!(include, vec![]); }\n",
+        "callback macro": "macro_rules! m { ($cb:ident) => { $cb! { [] a, b } }; }\n",
+        "plain const array": "const X: [u8; 2] = [1, 2];\nconst F: fn(u8) -> u8 = id;\n",
+    }.items():
+        assert not graded("tests/t.rs", text) and not graded("src/a.rs", text), f"must pass: {name}"
+    assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst _: () = unsafe { call() };\n"), "an unsafe const initializer that defines no item is one site"
+    for name, text in {
+        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
+        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
+        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
+        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
+        "include renamed": "use core::include as x;\nx!(\"a.rs\");\n",
+        "include renamed in a group": "use core::{include as x};\n",
+        "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",
+    }.items():
+        assert graded("src/a.rs", text) and graded("tests/t.rs", text), f"must be refused: {name}"
+    for name, text in {
+        "const array holding an item": "#[expect(clippy::as_conversions)]\nconst _: [(); 1] = [{\n    impl S { fn a() {} }\n    ()\n}];\n",
+        "unsafe const block": "#[expect(clippy::as_conversions)]\nconst _: () = unsafe {\n    impl S { fn a() {} }\n};\n",
+        "static holding a named fn": "#[expect(clippy::as_conversions)]\nstatic S: () = ({ fn inner() {} });\n",
+    }.items():
+        assert graded("tests/t.rs", text), f"an expect on a whole initializer holding an item is refused: {name}"
+
+    for path, line in (
+        (".github/workflows/ci.yml", "          RUSTFLAGS: -Aclippy::as_conversions"),
+        (".github/workflows/ci.yml", "          RUSTFLAGS: >-"),
+        (".github/workflows/ci.yml", '          CARGO_ENCODED_RUSTFLAGS: "-A\\x1fclippy::as_conversions"'),
+        (".github/workflows/ci.yml", "      - run: cargo clippy -- -D warnings --force-warn clippy::x"),
+        (".github/workflows/ci.yml", "      - run: cargo clippy --config dev/lint.toml --all-targets"),
+        (".github/workflows/ci.yml", "      - run: cargo clippy -- -A  clippy::x"),
+        ("Makefile", "\tcargo clippy -- -A clippy::as_conversions"),
+        ("Makefile", "\tcargo clippy -- --cap-lints allow"),
+        ("Makefile", "\tCLIPPY_CONF_DIR=dev/clippy cargo clippy"),
+        ("dev/pytools/x.py", "env['RUSTDOCFLAGS'] = flags"),
+        ("dev/pytools/x.py", "env['CLIPPY_CONF_DIR'] = d"),
+        (".githooks/pre-commit", "cargo clippy -- --warn clippy::all"),
+        (".cargo/config.toml", "[env]"),
+        (".cargo/config", "anything"),
+        (".cargo/mutants.toml", 'rustflags = "x"'),
+        ("clippy.toml", "allow-dbg-in-tests = true"),
+        ("dev/clippy/clippy.toml", "x = 1"),
+        (".clippy.toml", "x = 1"),
+    ):
+        assert lint_config_line(path, line), f"{path}: {line!r} touches lint config"
+    for path, line in (
+        (".github/workflows/ci.yml", "      - run: cargo clippy --all-targets -- -D warnings"),
+        ("Makefile", "\tcargo run -- run --config rivet.yaml"),
+        ("Makefile", "\tls -A"),
+        (".cargo/mutants.toml", 'exclude_re = ["x"]'),
+        ("dev/pytools/x.py", "print('hello')"),
+        ("src/a.rs", "let rustflags = 1;"),
+        ("docs/x.md", "set RUSTFLAGS here"),
+        ("tests/t.rs", "-A clippy::x"),
+    ):
+        assert not lint_config_line(path, line), f"{path}: {line!r} is not lint config"
+    cfg_diff = "+++ b/.cargo/config.toml\n@@ -0,0 +1,1 @@\n+[build]\n+++ b/Makefile\n@@ -0,0 +1,1 @@\n+\tcargo clippy -- --cap-lints allow\n"
+    assert lint_config_verdict("+++ b/src/a.rs\n@@ -0,0 +1,1 @@\n+x\n", None)[0] == "PASS"
+    assert lint_config_verdict(cfg_diff, None)[0] == "DECLARE" and lint_config_verdict(cfg_diff, "nothing here\n")[0] == "FAIL"
+    declared = "## Lint config changed:\n- .cargo/config.toml: names the shared target dir for the runner\n- Makefile: the docs build caps lints\n\n## Other\n"
+    assert lint_config_verdict(cfg_diff, declared)[0] == "PASS"
+    assert lint_config_verdict(cfg_diff, "Lint config changed:\n- .cargo/config.toml: names the shared target dir for the runner\n")[1].startswith("not declared: Makefile")
+    assert lint_config_verdict(cfg_diff, "## Lint config changed:\n- .cargo/config.toml\n- Makefile: why\n")[0] == "FAIL", "a bare path is not a reason"
+    assert lint_config_verdict(cfg_diff, "## Other\n- .cargo/config.toml: names the target dir\n- Makefile: caps lints for docs\n")[0] == "FAIL", "only the named section declares"
+
+    yml, mk_file = ".github/workflows/ci.yml", "Makefile"
+    for name, path, rows_ in (
+        ("-A then a tab", yml, ["      - run: cargo clippy -- -A\tclippy::as_conversions"]),
+        ("quoted pair", yml, ['      - run: cargo clippy -- "-A" "clippy::as_conversions"']),
+        ("quote inside the flag", yml, ['      - run: cargo clippy -- -A"clippy::as_conversions"']),
+        ("crate-attr", mk_file, ["\tcargo +nightly clippy -- -Zcrate-attr=allow(clippy::as_conversions)"]),
+        ("cap-lints", mk_file, ["\tcargo clippy -- --cap-lints warn"]),
+        ("rustc wrapper", yml, ["          RUSTC_WRAPPER: dev/wrap"]),
+        ("rustc workspace wrapper", mk_file, ["\tRUSTC_WORKSPACE_WRAPPER=dev/wrap cargo clippy --all-targets"]),
+        ("continue-on-error", yml, ["        continue-on-error: true"]),
+        ("clippy || true", yml, ["      - run: cargo clippy --all-targets -- -D warnings || true"]),
+        ("clippy without --all-targets", yml, ["      - run: cargo clippy --lib -- -D warnings"]),
+        ("crate_attr with an underscore", mk_file, ["\tcargo +nightly clippy --all-targets -- -Zcrate_attr=allow(clippy::as_conversions)"]),
+        ("-Z crate_attr", mk_file, ["\tcargo +nightly clippy --all-targets -- -Z crate_attr=allow(clippy::as_conversions)"]),
+        ("clippy || :", yml, ["      - run: cargo clippy --all-targets -- -D warnings || :"]),
+        ("clippy || echo", yml, ["      - run: cargo clippy --all-targets -- -D warnings || echo ignored"]),
+        ("a global option before clippy", yml, ["      - run: cargo --locked clippy --lib -- -D warnings"]),
+        ("a shell comment naming --all-targets", yml, ["      - run: cargo clippy --lib -- -D warnings # --all-targets"]),
+        ("--all-targets of another command", mk_file, ["\tcargo clippy --lib && cargo build --all-targets"]),
+        ("continuation", mk_file, ["\tcargo clippy --all-targets -- -A \\", "\t  clippy::as_conversions"]),
+        ("folded value", yml, ["          run: cargo clippy --all-targets -- -A", "            clippy::as_conversions"]),
+    ):
+        assert lint_config_verdict(mk((path, rows_)), None)[0] == "DECLARE", f"a clippy run narrowed as `{name}` must be declared"
+    for name, path, rows_ in (
+        ("ls -A", mk_file, ["\tls -A"]),
+        ("all targets", yml, ["      - run: cargo clippy --all-targets -- -D warnings"]),
+        ("rm || true", mk_file, ["\trm -rf target/x || true"]),
+        ("a global option with all targets", yml, ["      - run: cargo --locked clippy --all-targets -- -D warnings"]),
+        ("a comment after all targets", yml, ["      - run: cargo clippy --all-targets -- -D warnings # keep"]),
+        ("echo of another command", mk_file, ["\tcargo build --lib || echo skipped"]),
+        ("a clippy path with ::", mk_file, ["\tcargo clippy --all-targets -- -D clippy::all || exit 1"]),
+        ("two flags on separate lines", mk_file, ["\tcargo build \\", "\t  --release"]),
+    ):
+        assert lint_config_verdict(mk((path, rows_)), None)[0] == "PASS", f"a near miss passes: {name}"
+
+    toml_diff = mk(("clippy.toml", ["allow-dbg-in-tests = true"]))
+    both_diff = mk(("clippy.toml", ["x = 1"]), ("Makefile", ["\tcargo clippy -- --cap-lints warn"]))
+    why = "allows dbg in the tests crate"
+    for name, body in {
+        "html comment": f"<!--\nLint config changed:\n- clippy.toml: {why}\n-->\n",
+        "one-line html comment": f"<!-- Lint config changed:\n- clippy.toml: {why} -->\n",
+        "backup name": f"Lint config changed:\n- clippy.toml.bak: {why}\n",
+        "other directory": f"Lint config changed:\n- dev/clippy.toml: {why}\n",
+    }.items():
+        assert lint_config_verdict(toml_diff, body)[0] == "FAIL", f"the declaration must be refused: {name}"
+    assert lint_config_verdict(both_diff, "Lint config changed:\n- clippy.toml, Makefile: both relax the doc build lints\n")[0] == "FAIL", "one file per line"
+    assert lint_config_verdict(both_diff, f"Lint config changed:\n- clippy.toml: {why}\n- Makefile: the doc build caps lints\n")[0] == "PASS"
+    assert lint_config_verdict(toml_diff, f"Lint config changed:\n- `clippy.toml`: {why}\n")[0] == "PASS"
+
+    spaced, _ = real({"tests/a b.rs": "const CEILING: usize = 3;\n"}, lambda r, g: Path(r, "tests/c.rs").write_text("fn c() {}\n"))
+    with mock.patch.object(sys.modules[__name__], "ROOT", Path(spaced)):
+        assert unmarked_pins() == ["tests/a b.rs:1: const CEILING: usize = 3;"], "a path with a space is read whole"
+    shutil.rmtree(spaced)
+
+    deny = '[lints.clippy]\nunwrap_used = "deny"\nas_conversions = {level = "forbid", priority = 1}\ntodo = "deny"\n'
+    pkg = '[package]\nname = "a"\n'
+    base = {"Cargo.toml": pkg + deny, "scenarios/Cargo.toml": pkg}
+
+    def vs(root: str, extra: dict[str, str] | None = None, was: dict[str, str] | None = None) -> list[str]:
+        """The manifest verdicts for a head tree with this root, optional further manifests and optional extra base manifests."""
+        return lint_table_violations({**base, **(was or {})}, {"Cargo.toml": root, "scenarios/Cargo.toml": pkg, **(extra or {})})
+
+    assert lint_table(pkg + deny, pkg + deny) == {"unwrap_used": [("deny", 0)], "as_conversions": [("forbid", 1)], "todo": [("deny", 0)]}
+    assert vs(pkg + deny) == [] and vs(pkg + deny + 'dbg_macro = "warn"\n') == [], "a lint the base never denied may be written at any level; a member that never denied stays"
+    assert vs(pkg + deny.replace('"deny"', '"forbid"')) == []
+    for mutant in (
+        deny.replace('unwrap_used = "deny"', 'unwrap_used = "warn"'),
+        deny.replace('todo = "deny"', 'todo = "allow"'),
+        deny.replace('todo = "deny"\n', ""),
+        deny.replace('{level = "forbid"', '{level = "allow"'),
+        deny.replace("[lints.clippy]", "[lints.rust]"),
+        deny + 'as-conversions = {level = "allow", priority = 1}\n',
+    ):
+        assert vs(pkg + mutant), f"a lowered level must be found: {mutant!r}"
+    assert vs(pkg + deny + 'as-conversions = {level = "allow", priority = 1}\n') == ["Cargo.toml lowers the denied clippy lint as_conversions"], "hyphens are underscores"
+
+    groups = deny + 'restriction = {level = "allow", priority = 1}\n'
+    for mutant in (groups, deny + 'restriction = "allow"\n', deny + 'pedantic = "warn"\n', deny + 'all = "warn"\n'):
+        assert vs(pkg + mutant), f"a group that overrides a denied lint must be found: {mutant!r}"
+    assert "restriction" in vs(pkg + groups)[0]
+    for fine in (deny, deny + 'pedantic = {level = "warn", priority = -1}\n', deny + 'restriction = "deny"\n', deny + 'all = {level = "allow", priority = -1}\n'):
+        assert not vs(pkg + fine), f"a group below the denied lints is fine: {fine!r}"
+    assert vs(pkg + deny.replace('todo = "deny"', 'todo = "warn"')) == ["Cargo.toml lowers the denied clippy lint todo"]
+    assert not vs(pkg + deny + '[workspace.lints.clippy]\nrestriction = "warn"\n'), "[workspace.lints] applies only where a package inherits it"
+    inherit = pkg + '[lints]\nworkspace = true\n[workspace.lints.clippy]\nunwrap_used = "deny"\nas_conversions = "forbid"\ntodo = "deny"\n'
+    assert vs(inherit) == [] and vs(inherit.replace('todo = "deny"', 'todo = "allow"')) == ["Cargo.toml lowers the denied clippy lint todo"]
+    assert vs(pkg + deny, {"crates/new/Cargo.toml": pkg}) == [f"crates/new/Cargo.toml is a new package that does not deny the clippy lint {n}" for n in ("as_conversions", "todo", "unwrap_used")]
+    assert vs(inherit, {"crates/new/Cargo.toml": pkg + "[lints]\nworkspace = true\n"}) == []
+    assert vs(pkg + deny, {"crates/new/Cargo.toml": pkg + deny.replace('unwrap_used = "deny"', 'unwrap_used = "allow"')}) == ["crates/new/Cargo.toml is a new package that does not deny the clippy lint unwrap_used"]
+    assert vs(pkg + deny, {"m/Cargo.toml": pkg + deny.replace('todo = "deny"', 'todo = "warn"')}, was={"m/Cargo.toml": pkg + deny}) == ["m/Cargo.toml lowers the denied clippy lint todo"]
+    assert vs(pkg + deny, {"v/Cargo.toml": '[workspace]\nmembers = []\n'}) == [], "a manifest with no package holds no code"
+    escape = '[lints.rust]\nrenamed_and_removed_lints = "allow"\n'
+    assert vs(pkg + deny + escape) == ["Cargo.toml sets renamed_and_removed_lints to allow, which lets a lint be switched off under a renamed name"]
+    assert vs(pkg + deny + escape.replace("allow", "warn")) == [] and vs(pkg + deny, {"scenarios/Cargo.toml": pkg + escape})
 
     rs = (
         "const CEILING: usize = 39; // ratchet-pin: silent\n"
@@ -786,9 +1667,8 @@ def self_test() -> int:
     graded = []
     stubs = dict(
         offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
-        rust_rules=mock.Mock(run_check=lambda base: ("PASS", "stub")),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
-        branch_rows=lambda base, body, expiry: graded.append(expiry) or [],
+        branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )
     with mock.patch.multiple(me, **stubs), tempfile.NamedTemporaryFile("w", suffix=".md") as body:
         run_local(argparse.Namespace(body=None, fast=True, base="origin/main", jobs=1))
@@ -819,6 +1699,140 @@ def self_test() -> int:
     assert changelog_verdict(["src/a.rs"], log, log, None)[0] == "DECLARE"
     assert changelog_verdict(["src/a.rs", "changelog.d/fix-a.md"], log, log, "## Why\n")[0] == "PASS"
     assert changelog_verdict(["src/a.rs", "changelog.d/README.md"], log, log, "## Why\n")[0] == "FAIL", "the README is not a fragment"
+    head = f"{seam_map.HEADER}\n{seam_map.SEPARATOR}\n"
+    row = "| a concern | `src/sql/dialect.rs`: `SqlEngine`; `tests/live/x.rs`: `x`; `docs/seams.yaml`: `seams` | a copy | ADR-0042 | product |\n"
+    docs = f"# D\n\n## Seam map\n{head}{row}\n## Enforcement\nx\n"
+    more = docs.replace(row, row + "| b concern | `src/engine.rs`: `SourceType` | a copy | ADR-0042 | product |\n")
+    step, code = "harness: one dialect (ADR-0042 D5)", ["src/sql/dialect.rs", "tests/a.rs"]
+    here = {"src/sql/dialect.rs", "src/load/mod.rs", "ADR-0003", "ADR-0007", "ADR-0042", "ADR-0043", "ADR-0044"}.__contains__
+
+    def sm(title: str, base: str, now: str, body: str | None = "") -> str:
+        return seam_map_verdict(code, title, base, now, body, here)[0]
+
+    def kept(base: str, now: str, body: str | None = "", defines: Callable[[str, str], bool] = lambda path, item: False,
+             at_base: Callable[[str, str], bool] = lambda path, item: False) -> str:
+        return seam_map_kept_verdict(base, now, body, here, defines, at_base)[0]
+
+    assert sm("fix: a bug", docs, docs) == "N/A", "a title with no ADR step is not graded"
+    for spelled in ("ADR-42 x", "adr-0042 x", "ADR 0042 x", "ADR_0042 x", "ADR\u20110042 x", "ADR\u20130043 x", "(ADR-0043 H1)", "ADR-0044 x", "ADR #42 x",
+                    "ADR.0042 x", "ADR:42 x", "ADR/42 x", "AD\u200bR-0042 x", "ADR\u00ad-0042 x", "A\u2060DR\ufeff-42 x", "ADR - 42", "ADR\u00a0#\u00a042",
+                    "ADRs 0042", "ADR's 0042", "ADR\u22120042", "ADR(42)", "ADR[0042]", "ADR\u03010042", "AD\u0301R-0042", "ADR\uff0d\uff10\uff10\uff14\uff12", "notes (ADR 0042)"):
+        assert adr_step(spelled), f"{spelled!r} names an ADR step"
+        assert sm(spelled, docs, docs) == "FAIL", f"{spelled!r} must be graded"
+    assert adr_step("ADR-0044 x") == "ADR-0044" and adr_step("ADR #7") == "ADR-0007", "any ADR number is a step"
+    for other in ("MADR-0042", "x-adr-1", "my_adr 1", "caf\u00e9adr 1", "notes adr 2026-12-12", "adrenaline 5", "ADR", "an adr is a record", "fix: a bug", "bump adr 3 deps",
+                  "bump adr-3 deps", "adr_0042 note", "ADR-2026 plan", "ADR 2026-12", "ADR 2026-12-12", "adr 1st", "ADR 1st", "ADR 12345", "ADR #0", "adr-00042 x"):
+        assert adr_step(other, here) is None and sm(other, docs, docs) == "N/A", f"{other!r} names no ADR step"
+    for ungraded in ("ADR=42", "ADR+42", "ADR\u00b70042", "ADR*42", "ADR~42", "ADR|42", "\u0410DR-0042", "AD\u0420-0042", "\u0391DR-0042", "ADR\u200b\u00b70042"):
+        assert adr_step(ungraded, here) is None, f"{ungraded!r} is an escape the title rule accepts as not graded"
+    assert adr_step("adr-0042 x", here) == "ADR-0042", "a lower-case token counts in the explicit four-digit form"
+    for refused in ("ADR-0099 x", "adr-0099 x", "ADR-0000 x", "ADR-00042 x", "ADR-00420 x", "ADR-0042x", "ADR-3rd"):
+        try:
+            adr_step(refused, here)
+        except AdrTitleError as why:
+            assert "retitle" in str(why), f"{refused!r} is refused with its remedy"
+            assert sm(refused, docs, docs) == "FAIL", f"{refused!r} is refused, never passed"
+            continue
+        raise AssertionError(f"{refused!r} claims to be an ADR number that is not one and must be refused")
+    assert seam_map_verdict(["docs/a.md", "tests/offline/z.rs"], step, docs, docs, "", here)[0] == "N/A", "a path the map neither names nor sits beside is not graded"
+    for graded in ("tests/live/other.rs", "docs/seams.yaml", "src/sql/other.rs", "docs/adr/0044-x.md", "tests/offline_suite.rs"):
+        assert seam_map_verdict([graded], step, docs, docs, "", here)[0] == "FAIL", f"{graded} is a path the map names, sits beside or grades"
+    assert seam_map_verdict(["src/pipeline/job.rs"], step, more, more, "", here)[0] == "FAIL", "a map that names a file of src/ grades all of src/"
+    assert sm(step, docs, docs, "## Why\n") == "FAIL", "an ADR step on mapped paths that leaves the map and says nothing must fail"
+    assert sm(step, docs, docs, None) == "DECLARE", "make pr-ready without --body asks"
+    assert sm(step, docs, more) == "PASS", "a changed map row passes"
+    assert sm(step, docs, docs.replace("x\n", "y\n")) == "FAIL", "a change outside the map section is not a map change"
+    spaced = docs.replace("| a concern |", "|  a   concern  |").replace("`SqlEngine`; ", "`SqlEngine`;   ")
+    assert sm(step, docs, spaced) == "FAIL", "a whitespace-only edit of a row is not a map change"
+    assert sm(step, docs, docs.replace("a copy", "a second copy")) == "PASS", "a changed cell is a map change"
+    assert sm(step, docs, docs.replace(head, "| x |\n")) == "FAIL", "a head map the reader refuses fails the step"
+    assert sm(step, docs, docs + "\n## Seam map\n") == "FAIL", "a second Seam map section fails the step"
+    assert sm(step, docs, f"<!--\n{docs}\n-->\n") == "FAIL", "a map wrapped in a comment is no map at the head"
+    unchanged = "Seam map: unchanged (the `src/sql/dialect.rs` row already names it)"
+    assert sm(step, docs, docs, unchanged) == "PASS"
+    assert sm(step, docs, docs, "Seam map: unchanged (ADR-0042 holds it: the dialect (D5) row names it)") == "PASS", "a reason may hold parentheses and name an ADR"
+    for thin in ("none", "x y z", "lorem ipsum dolor", "none of this", "the dialect row already names it", "see src/nowhere/at/all.rs", "ADR-0099 holds it", "2026 12 12", "n/a, tbd, none", "../src/sql/dialect.rs"):
+        assert sm(step, docs, docs, f"Seam map: unchanged ({thin})") == "FAIL", f"{thin!r} names no place the repository holds"
+    assert sm(step, docs, docs, f"<!-- {unchanged} -->") == "FAIL", "the template comment is not a declaration"
+    fenced = f"```\n{unchanged}\n```\n"
+    assert sm(step, docs, docs, fenced) == "FAIL", "a line inside a fence is an example, not a declaration"
+    assert sm(step, docs, docs, f"~~~\n{unchanged}\n") == "FAIL", "an unclosed fence runs to the end"
+    assert sm(step, docs, docs, f"{fenced}\n{unchanged}\n") == "PASS", "a declaration after a fence counts"
+    assert sm(step, docs, docs, f"```\n<!--\n```\n\n{unchanged}\n") == "PASS", "a fence holding a comment opener does not swallow the declaration after it"
+    for hidden in (f"    {unchanged}\n", f"\t{unchanged}\n", f"> {unchanged}\n", f"- {unchanged}\n", f"text\n{unchanged}\n", f" {unchanged}\n",
+                   f"<pre>\n{unchanged}\n</pre>\n", f"<details>\n{unchanged}\n</details>\n", f"<DETAILS><summary>s</summary>\n{unchanged}\n</DETAILS>\n", f"<pre>\n{unchanged}\n",
+                   f"<div hidden>\n{unchanged}\n</div>\n", f"<code>\n{unchanged}\n</code>\n", f"<sub>x\n{unchanged}\n</sub>\n", f"<div hidden>\n\n{unchanged}\n\n</div>\n",
+                   f"<span\nstyle='display:none'>\n\n{unchanged}\n"):
+        assert sm(step, docs, docs, hidden) == "FAIL", f"{hidden!r} is not a top-level paragraph line of the author"
+    for hidden_html in (f"<?php\n{unchanged}\n?>\n", f"<![CDATA[\n{unchanged}\n]]>\n", f"<!DOCTYPE x\n{unchanged}\n>\n", f"<?x\n\n{unchanged}\n",
+                        f"<?php\n\n{unchanged}\n\n?>\n", f"<![CDATA[\n\n{unchanged}\n\n]]>\n", f"<!DOCTYPE x\n\n{unchanged}\n\n>\n"):
+        assert sm(step, docs, docs, hidden_html) == "FAIL", f"{hidden_html!r} shows as nothing"
+    assert sm(step, docs, docs, f"<?php ?>\n\n{unchanged}\n") == "PASS", "a closed processing instruction hides only itself"
+    for generic in ("Vec<u8>", "Option<String>", "Result<Vec<u8>, E>", "Box<dyn Seam>", "HashMap<K, V>", "Cow<'a, str>"):
+        assert sm(step, docs, docs, f"The seam returns {generic} and more.\n\n{unchanged}\n") == "PASS", f"an unbackticked {generic} is no HTML element and hides no declaration"
+        assert sm(step, docs, docs, f"{generic}\n\n{unchanged}\n") == "PASS", f"a paragraph starting with an unbackticked {generic} hides no declaration"
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+            git(*cmd, cwd=root)
+        (root / "docs/adr").mkdir(parents=True)
+        (root / "docs/adr/0042-x.md").write_text("x\n")
+        (root / "src").mkdir()
+        (root / "src/a.rs").write_text("x\n")
+        (root / "target/debug").mkdir(parents=True)
+        (root / "ignored.rs").write_text("x\n")
+        git("add", "docs", "src", cwd=root)
+        for ref in ("src/a.rs", "src", "src/", "docs/adr", "ADR-0042"):
+            assert repo_holds(ref, root), f"{ref} is tracked"
+        for ref in ("target", "target/debug", "ignored.rs", "src/b.rs", "ADR-0043", "../src/a.rs"):
+            assert not repo_holds(ref, root), f"{ref} is not tracked, though it may exist on this disk"
+    for shown in (f"<pre>x</pre>\n\n{unchanged}\n", f"## Seam map\n{unchanged}\n", f"a paragraph\n\n{unchanged}\nmore of the paragraph\n", f"<br>\n\n{unchanged}\n", f"use `<div>` here\n\n{unchanged}\n",
+                  f"<b>x</b>\n\n{unchanged}\n", f"<img src='x'/>\n\n{unchanged}\n"):
+        assert sm(step, docs, docs, shown) == "PASS", f"{shown!r} is a top-level paragraph line of the author"
+
+    keep = f"# D\n\n## Seam map\n{head}| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 | product |\n{row}\n## Enforcement\nx\n"
+    without = keep.replace("| load | `src/load/mod.rs`: `TargetLoader`, `run_load` | a loop | ADR-0035 | product |\n", "")
+    gone = "Seam map: removed load (the load seam moved to `src/load/mod.rs`)"
+    assert kept(keep, keep) == "PASS", "an untouched map is kept"
+    assert kept("# D\n", "# D\n") == "N/A", "a tree with no map has nothing to keep"
+    assert kept("# D\n", keep) == "PASS", "the first map has nothing to lose"
+    assert kept(keep, without) == "FAIL", "a deleted row with no declaration fails"
+    assert kept(keep, without, None) == "DECLARE", "make pr-ready without --body asks"
+    assert kept(keep, "# D\n") == "FAIL", "a deleted section removes every row"
+    assert kept(keep, f"<!--\n{keep}\n-->\n") == "FAIL", "a map hidden in a comment removes every row"
+    assert kept(keep, without, gone) == "PASS", "a declared removal passes"
+    assert kept(keep, without, gone.replace("removed load", "removed other")) == "FAIL", "a declaration names the concern"
+    for thin in ("moved", "n/a tbd none", "x y z", "lorem ipsum dolor", "none of this", "the load seam moved to the new crate", "moved to src/nowhere/at/all.rs"):
+        assert kept(keep, without, f"Seam map: removed load ({thin})") == "FAIL", f"{thin!r} names no place the repository holds"
+    assert kept(keep, without, f"```\n{gone}\n```\n") == "FAIL", "a fenced line is an example"
+    assert kept(keep, without, f"<pre>\n{gone}\n</pre>") == "FAIL", "a pre block is not the author's own line"
+    assert kept(keep, without, f"<div hidden>\n{gone}\n</div>") == "FAIL", "a hidden element is not the author's own line"
+    assert kept(keep, without, f"    {gone}") == "FAIL", "an indented code block is not the author's own line"
+    assert kept(keep, without, "Seam map: removed load (the load (and run) seam moved to ADR-0042)") == "PASS", "a reason may hold parentheses"
+    assert kept(keep, keep.replace("| load |", "| load a warehouse target |")) == "FAIL", "a reworded concern is a removal"
+    assert kept(keep, keep.replace("`src/load/mod.rs`", "`src/load/moved.rs`")) == "PASS", "a row whose items moved to another path is kept"
+    def old_holds(path: str, item: str) -> bool:
+        return (path, item) == ("src/load/mod.rs", "TargetLoader")
+
+    moved_over = keep.replace("`src/load/mod.rs`", "`src/load/moved.rs`")
+    assert kept(keep, moved_over, defines=old_holds) == "FAIL", "an item moved to a path while the old path still defines it is a removal"
+    assert kept(keep, moved_over, defines=old_holds, body="Seam map: removed load (the target is a new definition in `src/load/mod.rs`)") == "PASS", "that removal can be declared"
+    assert kept(keep, moved_over, defines=lambda path, item: False) == "PASS", "a true move: the old path no longer defines the item"
+    assert kept(keep, moved_over, at_base=lambda path, item: path == "src/load/moved.rs") == "FAIL", "an item the new path already defined at the merge base is a repoint"
+    assert kept(keep, moved_over, at_base=lambda path, item: path == "src/load/moved.rs", body="Seam map: removed load (the target is a new definition in `src/load/mod.rs`)") == "PASS", "that repoint can be declared"
+    for at_new, want in (("pub struct TargetLoader;\n", "FAIL"), ("pub struct Other;\n", "PASS")):
+        with seam_map.git_pair({"src/load/mod.rs": "pub struct TargetLoader;\npub fn run_load() {}\n", "src/load/moved.rs": at_new},
+                               {"src/load/mod.rs": "pub struct Left;\n", "src/load/moved.rs": "pub struct TargetLoader;\npub fn run_load() {}\n"}) as (tree, mb):
+            verdict = seam_map_kept_verdict(keep, moved_over, "", here, seam_map.defines_in(tree, "HEAD"), seam_map.defines_in(tree, mb))[0]
+            assert verdict == want, f"on git trees a new path that held {at_new!r} at the merge base: {want}"
+    elsewhere = keep.replace("`src/load/mod.rs`: `TargetLoader`, `run_load`", "`src/error.rs`: `ExitClass`, `ExitClass::stop_rank`")
+    assert kept(keep, elsewhere) == "FAIL", "a concern kept over another seam is a removal"
+    absorbed = without.replace(row, row.replace("`seams`", "`seams`; `src/load/mod.rs`: `TargetLoader`, `run_load`"))
+    assert kept(keep, absorbed) == "FAIL", "a row absorbed into an unrelated row is a removal"
+    shrunk = keep.replace("`TargetLoader`, `run_load`", "`run_load`")
+    assert kept(keep, shrunk) == "FAIL", "a row that lost an item is a removal"
+    assert kept(keep, without.replace(f"{row}\n## Enforcement", f"{row}| other | `src/load/mod.rs`: `run_load` | a loop | ADR-0035 | product |\n\n## Enforcement")) == "FAIL", "a new row taking one item does not stand in for a removed row"
+    assert kept(keep, keep + "\n## Seam map\n") == "FAIL", "a map the reader refuses fails the row"
 
     with tempfile.TemporaryDirectory() as t:
         m = Path(t) / "mutants.out"
@@ -844,6 +1858,8 @@ def self_test() -> int:
         assert mutant_verdict(m, 3, ok)[0] == "FAIL", "rc 3 with nothing timed out anywhere is a contradiction"
         one = "1 mutant tested in 11m: 1 unviable"
         assert mutant_verdict(m, 0, one) == ("PASS", one), "one mutant is still a verdict"
+    assert branch_rows.__code__.co_names.count("recall_owed_row") == 1, "the branch rules grade the tests a branch deletes"
+    recall_owed_self_test()
     print("pr_ready self-test: ok")
     return 0
 

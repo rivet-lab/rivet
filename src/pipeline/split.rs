@@ -4,6 +4,7 @@ use std::path::Path;
 
 use std::collections::HashMap;
 
+use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
@@ -20,11 +21,6 @@ fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
     }
     out.push((prev, None));
     out
-}
-
-/// Whether a source can be RANGE-SPLIT into `WHERE key > lo AND key <= hi` sub-exports.
-pub(crate) fn source_type_supports_split(st: SourceType) -> bool {
-    !matches!(st, SourceType::Mongo)
 }
 
 /// Whether an export may be split into range sub-exports, and on which key.
@@ -86,7 +82,7 @@ pub(crate) fn synthesize(
 
 /// True when a split is not attempted: the engine cannot range-split, or fewer than two units are asked for.
 fn split_declined(source_type: SourceType, n: usize) -> bool {
-    !source_type_supports_split(source_type) || n < 2
+    source_type.refusal(Capability::RangeSplit).is_some() || n < 2
 }
 
 /// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
@@ -116,7 +112,7 @@ pub(crate) fn probe_and_synthesize(
     let Some(key) = splittable_key(giant) else {
         return Ok(None);
     };
-    let plan = crate::plan::build_plan(config, giant, config_dir, false, false, false, None)?;
+    let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
     let mut src = crate::source::create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
@@ -237,6 +233,7 @@ pub(crate) fn completed_units_tile(
     if !latest.keys().copied().eq(0..n) {
         return false;
     }
+    #[expect(clippy::expect_used)]
     let windows: Vec<_> = latest
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
@@ -425,6 +422,7 @@ pub(crate) fn realize(
     config_dir: &Path,
     state: &StateStore,
 ) -> Result<Option<Realized>> {
+    #[expect(clippy::expect_used)]
     let base = effective
         .iter()
         .find(|e| e.name == giant)
@@ -473,6 +471,7 @@ pub(crate) fn realize(
                 .find(|(i, _)| i.name == giant)
                 .map(|(i, f)| (i.predicted_secs, Some(f.clone())))
                 .unwrap_or((0.0, None));
+            #[expect(clippy::as_conversions)]
             let share = giant_secs / realized.max(1) as f64;
             let unit_from = match &giant_from {
                 Some(f) => crate::pipeline::pool::split_unit_from(f, share),
@@ -510,6 +509,7 @@ pub(crate) fn realize(
 
 /// Drop the split units whose Success manifest copy is already in the shared prefix.
 pub(crate) fn skip_completed(
+    config: &crate::config::Config,
     realized: Option<&Realized>,
     effective: &mut Vec<ExportConfig>,
     state: &crate::state::StateStore,
@@ -529,7 +529,7 @@ pub(crate) fn skip_completed(
             }
             !done
         }
-        None => crate::pipeline::finalize::needs_run(e, true, "apply --pool", state),
+        None => crate::pipeline::finalize::needs_run(config, e, true, "apply --pool", state),
     });
 }
 
@@ -629,6 +629,26 @@ mod tests {
             row_hash: None,
             split_window: None,
         }
+    }
+
+    /// A split over a relation the source does not hold is refused as SOURCE_TABLE_NOT_FOUND rather than realizing no split.
+    #[test]
+    fn a_split_over_a_missing_relation_is_not_found() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42P01"));
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::from_yaml(&format!(
+            "source:\n  type: postgres\n  url: {url}\nexports:\n\
+             \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+             \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
+        ))
+        .unwrap();
+        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&err).map(|c| c.id),
+            Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
+            "{err:#}"
+        );
     }
 
     #[test]
@@ -780,6 +800,7 @@ mod tests {
             seeds: HashMap::new(),
         };
         skip_completed(
+            &crate::pipeline::finalize::tests::pg_config(),
             Some(&realized),
             &mut effective,
             &crate::state::StateStore::open_in_memory().unwrap(),
@@ -1597,12 +1618,12 @@ mod tests {
     #[test]
     fn mongo_source_is_not_range_split_capable() {
         assert!(
-            !source_type_supports_split(SourceType::Mongo),
+            split_declined(SourceType::Mongo, 8),
             "Mongo has no inline SQL range literal — range-splitting it would panic"
         );
-        assert!(source_type_supports_split(SourceType::Postgres));
-        assert!(source_type_supports_split(SourceType::Mysql));
-        assert!(source_type_supports_split(SourceType::Mssql));
+        for engine in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
+            assert!(!split_declined(engine, 8), "{engine:?}");
+        }
     }
 
     #[test]

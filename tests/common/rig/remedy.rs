@@ -350,6 +350,7 @@ impl Rig {
             census_key: self.census_key.clone(),
             bin: self.bin.clone(),
             open_files: self.open_files,
+            peak_memory: self.peak_memory.clone(),
             state: self.state.clone(),
             oracle_off: self.oracle_off.clone(),
             oracle_xfail: self.oracle_xfail.clone(),

@@ -136,6 +136,7 @@ fn parse_decimal_params(original: &str, inner: &str) -> Result<RivetType> {
             original
         );
     }
+    #[expect(clippy::as_conversions)]
     if scale > precision as i8 {
         crate::rivet_bail!(
             crate::error::codes::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID,

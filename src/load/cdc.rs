@@ -42,15 +42,25 @@ pub enum SourceEngine {
     Mongo,
 }
 
-impl SourceEngine {
-    /// The source type this change log came from.
-    pub fn source_type(self) -> crate::config::SourceType {
+impl TryFrom<crate::config::SourceType> for SourceEngine {
+    type Error = anyhow::Error;
+
+    /// The change log an engine's stream loads from; the engine's own `CdcLoad` answer refuses the one with none, coded.
+    fn try_from(t: crate::config::SourceType) -> anyhow::Result<Self> {
         use crate::config::SourceType;
-        match self {
-            Self::MySql => SourceType::Mysql,
-            Self::Postgres => SourceType::Postgres,
-            Self::SqlServer => SourceType::Mssql,
-            Self::Mongo => SourceType::Mongo,
+        use crate::config::capability::Capability;
+        if let Some(refusal) = t.refusal(Capability::CdcLoad) {
+            return Err(refusal.raise());
+        }
+        match t {
+            SourceType::Postgres => Ok(Self::Postgres),
+            SourceType::Mysql => Ok(Self::MySql),
+            SourceType::Mssql => Ok(Self::SqlServer),
+            SourceType::Mongo => Ok(Self::Mongo),
+            SourceType::Oracle => Err(crate::error::coded(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "Oracle answers a CDC load as supported but has no change-log layout",
+            )),
         }
     }
 }
@@ -450,6 +460,7 @@ pub fn day_windows(
 /// A `date` as a literal of the partition column's BigQuery type.
 pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String {
     let d = date.format("%Y-%m-%d");
+    #[expect(clippy::wildcard_enum_match_arm)]
     match target_type {
         TargetType::BigQuery(BqType::Date) => format!("DATE '{d}'"),
         TargetType::BigQuery(BqType::DateTime) => format!("DATETIME '{d}T00:00:00'"),
@@ -641,6 +652,7 @@ pub fn compact_merge_filtered_sql(
     let wh = Warehouse::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
+    #[expect(clippy::wildcard_enum_match_arm)]
     let on_bound = match filter {
         MergeFilter::NullKeys(_) => String::new(),
         other => other.predicate("__rivet_t"),
@@ -791,6 +803,37 @@ fn unreadable_range(base: &str, col: &str, lo: &str, hi: &str) -> anyhow::Error 
 }
 #[cfg(test)]
 mod tests {
+    /// Every engine loads from its own change log, and Oracle's preview stream is refused with its coded message.
+    #[test]
+    fn a_source_type_derives_its_change_log_and_oracle_is_refused_coded() {
+        use crate::config::SourceType as S;
+        for (t, want) in [
+            (S::Postgres, super::SourceEngine::Postgres),
+            (S::Mysql, super::SourceEngine::MySql),
+            (S::Mssql, super::SourceEngine::SqlServer),
+            (S::Mongo, super::SourceEngine::Mongo),
+        ] {
+            assert_eq!(super::SourceEngine::try_from(t).unwrap(), want, "{t:?}");
+        }
+        for t in S::ALL {
+            assert_eq!(
+                super::SourceEngine::try_from(t).is_ok(),
+                t.refusal(crate::config::capability::Capability::CdcLoad)
+                    .is_none(),
+                "{t:?}: the change-log layout and the CdcLoad answer name the same engines"
+            );
+        }
+        let err = super::SourceEngine::try_from(S::Oracle).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1);
+        assert_eq!(
+            err.to_string(),
+            S::Oracle
+                .refusal(crate::config::capability::Capability::CdcLoad)
+                .expect("Oracle refuses a CDC load")
+                .why
+        );
+    }
+
     /// The re-baseline's tombstones: each live base row with no buffer row for its key, under its last values.
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {

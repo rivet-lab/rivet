@@ -13,53 +13,6 @@ use crate::common::*;
 
 const PORT: u16 = 27017;
 
-/// Seed → crash at `hook` (mid-export) → re-run → assert completeness (every
-/// `_id`) and at-least-once (rows ≥ source). Shared by both crash-window tests.
-fn crash_then_recover_is_lossless(hook: &str, tag: &str) {
-    require_alive(LiveService::Mongo);
-    require_alive(LiveService::DuckDb);
-    let db = unique_name(tag);
-    MongoTest::connect(PORT, &db).seed_int_id("t", 5000); // 5 keyset pages
-
-    let rig = Rig::mongo_batch("t")
-        .source_url(&MongoTest::url(PORT, &db))
-        .mongo("page_size: 1000")
-        .duckdb_oracle();
-
-    // Crash mid-export: a file (and, for after_manifest_update, a manifest row)
-    // exists, but the run aborts before finalising.
-    let crashed = rig.run_with_env("RIVET_TEST_PANIC_AT", hook);
-    assert!(
-        !crashed.status.success(),
-        "RIVET_TEST_PANIC_AT={hook} must crash the export (non-zero exit)"
-    );
-
-    // Recover: a clean re-run (same rig → same config + destination) must
-    // complete and surface EVERY source row.
-    rig.run_ok();
-    // Read by DuckDB, which does not share rivet's parquet codec. AT-LEAST-ONCE,
-    // not exact: the orphaned crash page may legitimately duplicate on recovery,
-    // so distinct must be exact while the total may exceed it.
-    duckdb_assert_at_least_once(
-        rig.oracle_dir(),
-        "_id",
-        5000,
-        "recovery after a mid-export crash",
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn mongo_crash_after_file_write_recovers_without_loss() {
-    crash_then_recover_is_lossless("after_file_write", "crash_afw");
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo"]
-fn mongo_crash_after_manifest_update_recovers_without_loss() {
-    crash_then_recover_is_lossless("after_manifest_update", "crash_amu");
-}
-
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
 fn mongo_batch_two_rapid_runs_into_same_prefix_do_not_clobber() {

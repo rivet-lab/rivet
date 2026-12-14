@@ -7,7 +7,7 @@ pub fn resolve_vars(
         let value = if let Some(v) = params.and_then(|p| p.get(var_name)) {
             v.clone()
         } else {
-            match std::env::var(var_name) {
+            match crate::host_env::var(var_name) {
                 Ok(v) => v,
                 Err(_) => crate::config_bail!(
                     crate::error::codes::CONFIG_SECRET_UNSET,
@@ -149,6 +149,7 @@ pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
             ),
         )
     })?;
+    #[expect(clippy::as_conversions)]
     let bytes = (value * multiplier as f64) as u64;
     if bytes == 0 {
         crate::config_bail!(
@@ -162,12 +163,14 @@ pub fn parse_file_size(s: &str) -> crate::error::Result<u64> {
 }
 
 pub(crate) fn format_bytes(b: u64) -> String {
+    #[expect(clippy::as_conversions)]
+    let bytes = b as f64;
     if b >= 1_073_741_824 {
-        format!("{:.1} GB", b as f64 / 1_073_741_824.0)
+        format!("{:.1} GB", bytes / 1_073_741_824.0)
     } else if b >= 1_048_576 {
-        format!("{:.1} MB", b as f64 / 1_048_576.0)
+        format!("{:.1} MB", bytes / 1_048_576.0)
     } else if b >= 1024 {
-        format!("{:.1} KB", b as f64 / 1024.0)
+        format!("{:.1} KB", bytes / 1024.0)
     } else {
         format!("{} B", b)
     }
@@ -198,11 +201,11 @@ mod tests {
 
     #[test]
     fn param_takes_precedence_over_env() {
-        unsafe { std::env::set_var("RIVET_TEST_OVERRIDE_VAR", "from_env") };
+        crate::host_env::set("RIVET_TEST_OVERRIDE_VAR", "from_env");
         let mut p = HashMap::new();
         p.insert("RIVET_TEST_OVERRIDE_VAR".into(), "from_param".into());
         let result = resolve_vars("${RIVET_TEST_OVERRIDE_VAR}", Some(&p)).unwrap();
-        unsafe { std::env::remove_var("RIVET_TEST_OVERRIDE_VAR") };
+        crate::host_env::remove("RIVET_TEST_OVERRIDE_VAR");
         assert_eq!(result, "from_param");
     }
 
@@ -253,15 +256,15 @@ mod tests {
 
     #[test]
     fn env_var_substituted_when_set() {
-        unsafe { std::env::set_var("RIVET_TEST_RESOLVE_VAR", "secret123") };
+        crate::host_env::set("RIVET_TEST_RESOLVE_VAR", "secret123");
         let result = resolve_vars("pass=${RIVET_TEST_RESOLVE_VAR}", None).unwrap();
-        unsafe { std::env::remove_var("RIVET_TEST_RESOLVE_VAR") };
+        crate::host_env::remove("RIVET_TEST_RESOLVE_VAR");
         assert_eq!(result, "pass=secret123");
     }
 
     #[test]
     fn missing_env_var_returns_error() {
-        unsafe { std::env::remove_var("RIVET_DEFINITELY_NOT_SET_VAR_XYZ") };
+        crate::host_env::remove("RIVET_DEFINITELY_NOT_SET_VAR_XYZ");
         let err = resolve_vars("${RIVET_DEFINITELY_NOT_SET_VAR_XYZ}", None).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -349,9 +352,9 @@ mod tests {
 
     #[test]
     fn resolve_env_vars_reads_env() {
-        unsafe { std::env::set_var("RIVET_TEST_ENV_WRAPPER", "wrapped") };
+        crate::host_env::set("RIVET_TEST_ENV_WRAPPER", "wrapped");
         let result = resolve_env_vars("v=${RIVET_TEST_ENV_WRAPPER}").unwrap();
-        unsafe { std::env::remove_var("RIVET_TEST_ENV_WRAPPER") };
+        crate::host_env::remove("RIVET_TEST_ENV_WRAPPER");
         assert_eq!(result, "v=wrapped");
     }
 

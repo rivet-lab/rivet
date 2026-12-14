@@ -72,6 +72,7 @@ fn read_key_span(
 /// Refuse to range/date-chunk on a column that has NULL values.
 fn holds_fractions(t: &crate::types::RivetType) -> bool {
     use crate::types::RivetType as T;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         T::Float32 | T::Float64 => true,
         T::Decimal { scale, .. } => *scale > 0,
@@ -86,7 +87,10 @@ fn bail_if_fractional(
     chunk_column: &str,
     export_name: &str,
 ) -> Result<()> {
-    let Ok(columns) = src.type_mappings(base_query, &crate::types::ColumnOverrides::new()) else {
+    let Ok(columns) = src
+        .catalog()
+        .type_mappings(base_query, &crate::types::ColumnOverrides::new())
+    else {
         return Ok(());
     };
     let Some(col) = columns
@@ -226,10 +230,12 @@ fn sparse_chunk_action(
     let cs = chunk_size.max(1);
     match row_estimate.filter(|&r| r > 0) {
         Some(rows) => {
+            #[expect(clippy::as_conversions)]
             let row_windows = (rows as usize).div_ceil(cs).max(1);
             if chunk_count < row_windows.saturating_mul(4) {
                 return None;
             }
+            #[expect(clippy::as_conversions)]
             let avg = (rows as usize) / chunk_count.max(1);
             Some(SparseAction::Bail(format!(
                 "refusing to run a sparse range plan — {chunk_count} chunk windows for \
@@ -302,10 +308,12 @@ pub(crate) fn detect_and_generate_chunks(
             ))
         })?;
 
+        #[expect(clippy::expect_used)]
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
         let min_days = (min_date - epoch).num_days();
         let max_days = (max_date - epoch).num_days();
         let total_days = (max_days - min_days).max(0);
+        #[expect(clippy::as_conversions)]
         let chunks = generate_chunks(min_days, max_days, days_per_chunk as i64);
         log::info!(
             "export '{}': date chunk_column `{}` range {} .. {} ({} days, {} days/chunk → {} chunk(s))",
@@ -432,30 +440,28 @@ pub(crate) fn detect_and_generate_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::catalog::scripted::ScriptedSource;
     use crate::sql::dialect::SqlEngine;
     use std::collections::VecDeque;
 
-    /// Sniffs every SQL string that gets queried.
-    struct ScriptedSource {
-        replies: VecDeque<Result<Option<String>>>,
-        seen_sql: Vec<String>,
-        /// Drives the NULL-key guard's presence probe (`… WHERE col IS NULL`): `> 0` ⇒ a NULL exists (one row).
+    /// Answers the min, the max and the row-count probes from `items`, and the NULL-key probe from `null_keys`.
+    fn scripted_with_nulls(
+        items: impl IntoIterator<Item = Result<Option<String>>>,
         null_keys: i64,
+    ) -> ScriptedSource {
+        let mut replies: VecDeque<Result<Option<String>>> = items.into_iter().collect();
+        ScriptedSource::default().scalar_with(move |sql| {
+            if sql.contains("IS NULL") {
+                return Ok((null_keys > 0).then(|| "1".to_string()));
+            }
+            replies
+                .pop_front()
+                .expect("ScriptedSource: queue exhausted")
+        })
     }
 
-    impl ScriptedSource {
-        fn new(items: impl IntoIterator<Item = Result<Option<String>>>) -> Self {
-            Self {
-                replies: items.into_iter().collect(),
-                seen_sql: Vec::new(),
-                null_keys: 0,
-            }
-        }
-
-        fn with_null_keys(mut self, n: i64) -> Self {
-            self.null_keys = n;
-            self
-        }
+    fn scripted(items: impl IntoIterator<Item = Result<Option<String>>>) -> ScriptedSource {
+        scripted_with_nulls(items, 0)
     }
 
     fn ok(s: &str) -> Result<Option<String>> {
@@ -465,75 +471,29 @@ mod tests {
         Ok(None)
     }
 
-    impl crate::source::Source for ScriptedSource {
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
-            self.seen_sql.push(sql.to_string());
-            if sql.contains("IS NULL") {
-                return Ok((self.null_keys > 0).then(|| "1".to_string()));
-            }
-            self.replies
-                .pop_front()
-                .expect("ScriptedSource: queue exhausted")
-        }
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unimplemented!()
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(Vec::new())
-        }
-    }
-
     /// A source that describes one column, `k`, as `t`; every other call is unreachable here.
-    struct DescribedSource(crate::types::RivetType);
-
-    impl crate::source::Source for DescribedSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!()
-        }
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unreachable!()
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![crate::types::TypeMapping {
+    fn described(t: crate::types::RivetType) -> ScriptedSource {
+        use crate::source::catalog::scripted::ScriptedCatalog;
+        ScriptedSource::over(
+            ScriptedCatalog::default().mapping(vec![crate::types::TypeMapping {
                 column_name: "K".into(),
                 source_native_type: "double precision".into(),
-                rivet_type: self.0.clone(),
+                rivet_type: t,
                 arrow_type: None,
                 fidelity: crate::types::TypeFidelity::Exact,
                 nullable: false,
                 warnings: vec![],
                 delivery: crate::types::Delivery::Native,
                 refusal: None,
-            }])
-        }
+            }]),
+        )
     }
 
     #[test]
     fn a_fractional_chunk_column_is_refused_by_code_naming_its_type() {
         use crate::types::RivetType as T;
-        let err = bail_if_fractional(
-            &mut DescribedSource(T::Float64),
-            "SELECT k FROM t",
-            "k",
-            "e",
-        )
-        .expect_err("a float key is refused");
+        let err = bail_if_fractional(&mut described(T::Float64), "SELECT k FROM t", "k", "e")
+            .expect_err("a float key is refused");
         assert_eq!(
             crate::error::error_code(&err),
             Some("RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER")
@@ -543,17 +503,9 @@ mod tests {
                 .contains("chunk_column 'k' (the query returns it as double precision)"),
             "{err:#}"
         );
+        assert!(bail_if_fractional(&mut described(T::Int64), "SELECT k FROM t", "k", "e").is_ok());
         assert!(
-            bail_if_fractional(&mut DescribedSource(T::Int64), "SELECT k FROM t", "k", "e").is_ok()
-        );
-        assert!(
-            bail_if_fractional(
-                &mut DescribedSource(T::Float64),
-                "SELECT k FROM t",
-                "other",
-                "e"
-            )
-            .is_ok(),
+            bail_if_fractional(&mut described(T::Float64), "SELECT k FROM t", "other", "e").is_ok(),
             "a column the query does not describe is left to the bound read"
         );
     }
@@ -608,7 +560,7 @@ mod tests {
 
     #[test]
     fn integer_range_basic_chunks_computed_correctly() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
+        let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
         let chunks = detect(&mut src, 100, None).unwrap();
         assert_eq!(chunks.len(), 10);
         assert_eq!(chunks[0], (1, 100));
@@ -635,7 +587,7 @@ mod tests {
     #[test]
     fn a_key_range_as_wide_as_i64_is_split_by_count_and_by_size_without_overflow() {
         let wide = || {
-            ScriptedSource::new([
+            scripted([
                 ok("-9223372036854775808"),
                 ok("9223372036854775807"),
                 ok("2"),
@@ -645,7 +597,7 @@ mod tests {
         assert_eq!(one, vec![(i64::MIN, i64::MAX)]);
         let two = detect_counted(&mut wide(), 100_000, Some(2)).unwrap();
         assert_eq!(two, vec![(i64::MIN, -1), (0, i64::MAX)]);
-        let size = detect_counted(&mut wide(), i64::MAX as usize, None).unwrap();
+        let size = detect_counted(&mut wide(), usize::try_from(i64::MAX).unwrap(), None).unwrap();
         assert_eq!(
             size,
             vec![(i64::MIN, -2), (-1, i64::MAX - 2), (i64::MAX - 1, i64::MAX)]
@@ -654,9 +606,9 @@ mod tests {
 
     #[test]
     fn a_sealed_plan_with_a_count_past_i64_is_refused_at_run_by_code() {
-        let past = i64::MAX as usize + 1;
+        let past = usize::try_from(i64::MAX).unwrap() + 1;
         for (size, count) in [(past, None), (0, None), (100, Some(past)), (100, Some(0))] {
-            let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
+            let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
             let err = detect_counted(&mut src, size, count).expect_err("refused before any read");
             assert!(
                 matches!(
@@ -675,7 +627,7 @@ mod tests {
     /// An EMPTY table plans one empty window — the single legitimate zero, reached by a row count of 0.
     #[test]
     fn integer_range_empty_table_plans_one_empty_window() {
-        let mut src = ScriptedSource::new([null(), null(), ok("0"), ok("0")]);
+        let mut src = scripted([null(), null(), ok("0"), ok("0")]);
         let chunks = detect(&mut src, 100, None).unwrap();
         assert_eq!(chunks, vec![(0, 0)]);
     }
@@ -684,7 +636,7 @@ mod tests {
     #[test]
     fn unrenderable_bound_on_a_non_empty_table_is_an_error() {
         for by_days in [None, Some(7)] {
-            let mut src = ScriptedSource::new([null(), null(), ok("100")]);
+            let mut src = scripted([null(), null(), ok("100")]);
             let err = detect(&mut src, 10, by_days)
                 .expect_err("a None bound over a NON-empty table must abort, not plan (0,0)");
             let msg = format!("{err:#}");
@@ -700,7 +652,7 @@ mod tests {
     /// A NON-EMPTY table whose bounds cannot be read as i64 must ERROR, not silently become the single window `BETWEEN 0 AND 0`.
     #[test]
     fn unparseable_integer_range_bounds_are_an_error_not_a_zero_window() {
-        let mut src = ScriptedSource::new([ok("1.50"), ok("998.75"), ok("100")]);
+        let mut src = scripted([ok("1.50"), ok("998.75"), ok("100")]);
         let err = detect(&mut src, 10, None).expect_err(
             "an unreadable bound must abort the plan, not collapse to (0,0) and export nothing",
         );
@@ -714,21 +666,21 @@ mod tests {
 
     #[test]
     fn integer_range_count_failure_still_returns_chunks() {
-        let mut src = ScriptedSource::new([ok("1"), ok("100"), ok("not-a-number")]);
+        let mut src = scripted([ok("1"), ok("100"), ok("not-a-number")]);
         let chunks = detect(&mut src, 50, None).unwrap();
         assert_eq!(chunks, vec![(1, 50), (51, 100)]);
     }
 
     #[test]
     fn integer_range_single_chunk_when_range_smaller_than_size() {
-        let mut src = ScriptedSource::new([ok("5"), ok("20"), ok("15")]);
+        let mut src = scripted([ok("5"), ok("20"), ok("15")]);
         let chunks = detect(&mut src, 100, None).unwrap();
         assert_eq!(chunks, vec![(5, 20)]);
     }
 
     #[test]
     fn null_keyed_rows_in_integer_range_bail_not_silently_dropped() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]).with_null_keys(3);
+        let mut src = scripted_with_nulls([ok("1"), ok("1000"), ok("500")], 3);
         let err = detect(&mut src, 100, None).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("NULL in chunk_column"), "got: {msg}");
@@ -737,7 +689,7 @@ mod tests {
 
     #[test]
     fn null_keyed_rows_in_date_range_bail() {
-        let mut src = ScriptedSource::new([ok("2023-01-01"), ok("2023-01-31")]).with_null_keys(7);
+        let mut src = scripted_with_nulls([ok("2023-01-01"), ok("2023-01-31")], 7);
         let err = detect(&mut src, 10_000, Some(7)).unwrap_err();
         assert!(format!("{err:#}").contains("NULL in chunk_column"));
         crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_NULL", 5);
@@ -747,7 +699,7 @@ mod tests {
     #[test]
     fn an_all_null_key_is_refused_as_null_keyed_not_planned_empty() {
         for by_days in [None, Some(7)] {
-            let mut src = ScriptedSource::new([null(), null(), ok("40")]).with_null_keys(40);
+            let mut src = scripted_with_nulls([null(), null(), ok("40")], 40);
             let err = detect(&mut src, 10_000, by_days).unwrap_err();
             crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_NULL", 5);
             assert!(
@@ -760,7 +712,7 @@ mod tests {
 
     #[test]
     fn chunk_by_days_basic_range_produces_windows() {
-        let mut src = ScriptedSource::new([ok("2023-01-01"), ok("2023-01-31")]);
+        let mut src = scripted([ok("2023-01-01"), ok("2023-01-31")]);
         let chunks = detect(&mut src, 10_000, Some(7)).unwrap();
         assert_eq!(
             chunks.len(),
@@ -771,16 +723,16 @@ mod tests {
 
     #[test]
     fn chunk_by_days_single_day_returns_one_chunk() {
-        let mut src = ScriptedSource::new([ok("2024-03-15"), ok("2024-03-15")]);
+        let mut src = scripted([ok("2024-03-15"), ok("2024-03-15")]);
         let chunks = detect(&mut src, 10_000, Some(7)).unwrap();
         assert_eq!(chunks.len(), 1);
     }
 
     #[test]
     fn chunk_by_days_empty_table_plans_the_empty_window_a_range_key_plans() {
-        let mut src = ScriptedSource::new([null(), null(), ok("0")]);
+        let mut src = scripted([null(), null(), ok("0")]);
         assert_eq!(detect(&mut src, 10_000, Some(7)).unwrap(), vec![(0, 0)]);
-        let mut range = ScriptedSource::new([null(), null(), ok("0"), ok("0")]);
+        let mut range = scripted([null(), null(), ok("0"), ok("0")]);
         assert_eq!(detect(&mut range, 100, None).unwrap(), vec![(0, 0)]);
     }
 
@@ -788,7 +740,7 @@ mod tests {
     #[test]
     fn read_key_span_reads_bounds_and_counts_only_when_one_is_absent() {
         let span = |replies: Vec<Result<Option<String>>>| {
-            let mut src = ScriptedSource::new(replies);
+            let mut src = scripted(replies);
             let got = read_key_span(&mut src, "SELECT * FROM t", "k", "e", SqlEngine::Postgres);
             (got, src.seen_sql)
         };
@@ -816,7 +768,7 @@ mod tests {
 
     #[test]
     fn chunk_by_days_invalid_date_string_returns_error() {
-        let mut src = ScriptedSource::new([ok("not-a-date"), ok("2023-12-31")]);
+        let mut src = scripted([ok("not-a-date"), ok("2023-12-31")]);
         let result = detect(&mut src, 10_000, Some(7));
         assert!(result.is_err());
         let msg = format!("{:#}", result.unwrap_err());
@@ -825,7 +777,7 @@ mod tests {
 
     #[test]
     fn chunk_by_days_datetime_format_parsed_correctly() {
-        let mut src = ScriptedSource::new([ok("2023-06-01 00:00:00"), ok("2023-06-30 23:59:59")]);
+        let mut src = scripted([ok("2023-06-01 00:00:00"), ok("2023-06-30 23:59:59")]);
         let chunks = detect(&mut src, 10_000, Some(7)).unwrap();
         assert_eq!(chunks.len(), 5, "expected 5 windows, got: {chunks:?}");
     }
@@ -848,7 +800,7 @@ mod tests {
 
     #[test]
     fn chunk_count_divides_range_into_exact_n_chunks() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
+        let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
         let chunks = detect_with_count(&mut src, 10).unwrap();
         assert_eq!(chunks.len(), 10, "expected 10 chunks: {chunks:?}");
         assert_eq!(chunks[0].0, 1);
@@ -857,7 +809,7 @@ mod tests {
 
     #[test]
     fn chunk_count_ceiling_division_produces_at_most_n_chunks() {
-        let mut src = ScriptedSource::new([ok("1"), ok("100"), ok("70")]);
+        let mut src = scripted([ok("1"), ok("100"), ok("70")]);
         let chunks = detect_with_count(&mut src, 7).unwrap();
         assert!(
             chunks.len() <= 7,
@@ -870,7 +822,7 @@ mod tests {
 
     #[test]
     fn chunk_count_1_produces_single_full_range_chunk() {
-        let mut src = ScriptedSource::new([ok("1"), ok("999"), ok("500")]);
+        let mut src = scripted([ok("1"), ok("999"), ok("500")]);
         let chunks = detect_with_count(&mut src, 1).unwrap();
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0], (1, 999));
@@ -895,7 +847,7 @@ mod tests {
 
     #[test]
     fn fast_path_select_star_emits_min_max_estimate_without_subquery_wrap() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
+        let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
         let _ = detect_with_base(&mut src, "SELECT * FROM public.users", None).unwrap();
         for sql in &src.seen_sql {
             assert!(
@@ -923,7 +875,7 @@ mod tests {
 
     #[test]
     fn range_path_uses_scanfree_estimate_never_full_count() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000000"), ok("950000")]);
+        let mut src = scripted([ok("1"), ok("1000000"), ok("950000")]);
         let _ = detect_with_base(&mut src, "SELECT * FROM warranty", None).unwrap();
         assert!(
             src.seen_sql.iter().any(|s| s.contains("reltuples")
@@ -943,7 +895,7 @@ mod tests {
 
     #[test]
     fn mysql_range_path_skips_estimate_no_count_scan() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000000")]);
+        let mut src = scripted([ok("1"), ok("1000000")]);
         let chunks = detect_and_generate_chunks(
             &mut src,
             "SELECT * FROM warranty",
@@ -972,7 +924,7 @@ mod tests {
 
     #[test]
     fn fallback_curated_query_wraps_minmax_and_skips_count_scan() {
-        let mut src = ScriptedSource::new([ok("1"), ok("1000"), ok("500")]);
+        let mut src = scripted([ok("1"), ok("1000"), ok("500")]);
         let _ =
             detect_with_base(&mut src, "SELECT id FROM public.users WHERE active", None).unwrap();
         assert!(
@@ -991,7 +943,7 @@ mod tests {
 
     #[test]
     fn fast_path_chunk_by_days_also_unwraps() {
-        let mut src = ScriptedSource::new([ok("2024-01-01"), ok("2024-12-31")]);
+        let mut src = scripted([ok("2024-01-01"), ok("2024-12-31")]);
         let _ = detect_with_base(&mut src, "SELECT * FROM public.events", Some(7)).unwrap();
         for sql in &src.seen_sql {
             assert!(
@@ -1085,7 +1037,7 @@ mod tests {
 
     #[test]
     fn chunk_count_larger_than_range_caps_at_range_size() {
-        let mut src = ScriptedSource::new([ok("1"), ok("5"), ok("5")]);
+        let mut src = scripted([ok("1"), ok("5"), ok("5")]);
         let chunks = detect_with_count(&mut src, 100).unwrap();
         assert_eq!(chunks.len(), 5, "got: {chunks:?}");
         assert_eq!(chunks[0], (1, 1));
@@ -1095,12 +1047,12 @@ mod tests {
     /// A span past the window ceiling keeps the sparse-key code through the export-name rewrap.
     #[test]
     fn a_sparse_key_and_an_unanswered_count_carry_their_codes() {
-        let mut src = ScriptedSource::new([ok("0"), ok(&i64::MAX.to_string())]);
+        let mut src = scripted([ok("0"), ok(&i64::MAX.to_string())]);
         let err = detect(&mut src, 100_000, None).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_PLAN_CHUNK_KEY_SPARSE", 1);
         assert!(format!("{err}").starts_with("export '"), "{err}");
 
-        let mut src = ScriptedSource::new([null()]);
+        let mut src = scripted([null()]);
         let err = query_wrapped_row_count(
             &mut src,
             "SELECT * FROM t",
@@ -1109,7 +1061,7 @@ mod tests {
         .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
 
-        let mut src = ScriptedSource::new([ok("2023-01-01"), ok("not a date")]);
+        let mut src = scripted([ok("2023-01-01"), ok("not a date")]);
         let err = detect(&mut src, 10_000, Some(7)).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_PROBE_UNREADABLE", 5);
     }

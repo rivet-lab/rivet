@@ -270,7 +270,8 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     // the self-oracle the audit flagged; a backend silently writing a short
     // parquet passed. Every leg now downloads and counts rows.
     assert_eq!(
-        local_rows, ROWS as usize,
+        local_rows,
+        usize::try_from(ROWS).unwrap(),
         "local backend row count mismatch"
     );
     assert!(
@@ -279,12 +280,12 @@ fn destination_parity_row_counts_match_across_local_s3_gcs() {
     );
     assert_eq!(
         minio_parquet_total_rows(s3_bucket, &s3_prefix),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "s3 (MinIO) downloaded row count must equal the seed"
     );
     assert_eq!(
         fake_gcs_parquet_total_rows(gcs_bucket, &gcs_prefix),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "gcs (fake-gcs) downloaded row count must equal the seed"
     );
 }

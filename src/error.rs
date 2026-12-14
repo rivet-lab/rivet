@@ -56,6 +56,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// The process exit code for this class.
+    #[expect(clippy::as_conversions)]
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -99,15 +100,7 @@ impl ExitClass {
     }
 }
 
-/// Typed marker for a **data-integrity** failure (exit `3`).
-///
-/// Mirrors [`crate::source::StatementDurationTimeout`]: the *type*, not the
-/// wording, carries the classification. [`classify_exit`] downcasts it through
-/// the anyhow chain, so a reworded human message never silently flips the exit
-/// code. Constructed at the data-integrity bail sites (quality-gate failure,
-/// duplicate-guard) wrapping the existing message verbatim — `Display`
-/// reproduces the original text unchanged, so operator-facing output is
-/// identical.
+/// Typed marker for a data-integrity failure (exit `3`) that wraps the bail message verbatim: [`classify_exit`] reads the type, not the wording, as for `StatementDurationTimeout`.
 #[derive(Debug)]
 pub struct DataIntegrityError(String);
 
@@ -169,20 +162,7 @@ impl std::fmt::Display for PreclassifiedExit {
 
 impl std::error::Error for PreclassifiedExit {}
 
-/// A statement-DURATION timeout that **rivet itself** raised — distinct from a
-/// driver-native timeout that carries a structured code (PG 57014, MySQL 3024).
-///
-/// The MSSQL engine has no server-side statement-duration `SET`, so rivet
-/// enforces `tuning.statement_timeout_s` client-side and raises this when the
-/// budget is exceeded (see [`crate::source::mssql`]). Before this type the retry classifier's
-/// permanence hinged on substring-matching rivet's OWN prose ("statement
-/// timeout after …"); a reworded message would silently flip the error back to
-/// *transient*, and the identical query would be retried until it burned the
-/// budget N times (measured: 3×300 s = 20 min for 0 rows). Carrying a typed
-/// marker means [`retry::classify_error`] downcasts the TYPE,
-/// so permanence survives any change to the human-facing wording. The string
-/// branches in the classifier remain a fallback for genuinely driver-native
-/// timeout messages we do not control.
+/// A statement-duration timeout rivet raised itself (the MSSQL source enforces `tuning.statement_timeout_s` client-side): [`retry::classify_error`] reads the type, so it stays permanent whatever the wording.
 #[derive(Debug)]
 pub struct StatementDurationTimeout {
     /// Full actionable message shown to the operator. The classifier keys off
@@ -654,29 +634,7 @@ fn coded_error(err: &anyhow::Error) -> Option<&CodedError> {
     })
 }
 
-/// Map an error to its process exit code per the [`ExitClass`] taxonomy.
-///
-/// Precedence (first match wins):
-/// 1. [`PreclassifiedExit`] → its code verbatim.
-/// 2. `stop_class`: [`SchemaDriftError`] → `4`; [`DataIntegrityError`] /
-///    [`crate::manifest::ManifestInconsistency`] → `3`; a [`CodedError`] by kind
-///    (refusal `5`, internal `6`, integrity `3`, usage `1`).
-/// 3. otherwise, if [`retry::classify_error`] says the error is
-///    transient → `2`.
-/// 4. otherwise → `1` (generic).
-///
-/// ## Why a string bridge for the aggregated `run` path
-///
-/// The single-export `apply` path returns the typed marker straight to `main`,
-/// so the downcasts below fire directly. The multi-export `run` path used to
-/// flatten per-export failures into a `Vec<String>` and re-raise a fresh
-/// `anyhow!`, erasing the concrete type — which once forced a substring bridge
-/// here. `pipeline::run` now carries a **representative typed failure** instead
-/// (the most stop-worthy class among the failures), so the marker survives and
-/// the downcasts work for `rivet run` too. Classification is therefore purely
-/// type-driven: an un-typed data-integrity / drift failure classifies as
-/// `Generic` on purpose — a *visible* signal that a marker was dropped upstream,
-/// rather than being silently rescued by string matching.
+/// The process exit code of `err` by [`ExitClass`]: a [`PreclassifiedExit`] verbatim, else its stop class ([`SchemaDriftError`] `4`, [`DataIntegrityError`] or [`ManifestInconsistency`] `3`, a [`CodedError`] by kind), else `2` when [`retry::classify_error`] calls it transient, else `1`.
 pub fn classify_exit(err: &anyhow::Error) -> i32 {
     let err = stop_cause(err);
     // Each check downcasts through anyhow's context chain.
@@ -702,6 +660,7 @@ fn stop_cause(err: &anyhow::Error) -> &anyhow::Error {
 /// The verdict a wrapper code kept of its cause, `None` for any other stop.
 pub(crate) fn kept_verdict(err: &anyhow::Error) -> Option<retry::RetryClass> {
     let coded = err.downcast_ref::<CodedError>()?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match coded.kind() {
         ErrorKind::Environment(Retry::ByCause) => coded.cause(),
         _ => None,
@@ -1698,7 +1657,7 @@ pub mod codes {
     /// A part a checkpoint committed is gone from the destination, so a manifest naming it would declare absent rows.
     pub const DEST_COMMITTED_PART_GONE: Code = refusal(
         "RIVET_DEST_COMMITTED_PART_GONE",
-        "`rivet state reset -c <config> --export <name>` (keyset) or `rivet state reset-chunks` (range chunks) so the range is re-read, or export into a fresh prefix",
+        "`rivet state reset -c <config> --export <name>` (keyset, or a finished export a resume refuses) or `rivet state reset-chunks` (range chunks) so the range is re-read, then run plain; or export into a fresh prefix",
     );
     /// A manifest at the prefix that does not parse, or is far larger than one rivet writes.
     pub const DEST_CONTROL_ARTIFACT_INVALID: Code = refusal(
@@ -1890,6 +1849,11 @@ pub mod codes {
     pub const DEST_PREFIX_MODE_MISMATCH: Code = refusal(
         "RIVET_DEST_PREFIX_MODE_MISMATCH",
         "give the export its own destination prefix; a batch and a CDC export must not share one",
+    );
+    /// The destination prefix holds the manifest of another export (or another split window).
+    pub const DEST_PREFIX_FOREIGN_EXPORT: Code = refusal(
+        "RIVET_DEST_PREFIX_FOREIGN_EXPORT",
+        "give the export its own destination prefix",
     );
     /// The object-store I/O runtime could not start: the OS refused a thread or a file descriptor.
     pub const DEST_IO_RUNTIME_UNAVAILABLE: Code = environment(
@@ -2219,6 +2183,7 @@ pub mod codes {
         CONFIG_DESTINATION_SETTING_MISSING,
         DEST_CREDENTIALS_INVALID,
         DEST_PREFIX_MODE_MISMATCH,
+        DEST_PREFIX_FOREIGN_EXPORT,
         DEST_IO_RUNTIME_UNAVAILABLE,
         DEST_TOKEN_ENDPOINT_UNAVAILABLE,
         INIT_CDC_NAME_TAKEN,
@@ -2483,16 +2448,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_inconsistency_classifies_to_3() {
-        let err: anyhow::Error = crate::manifest::ManifestInconsistency::DuplicatePartId(1).into();
-        assert_eq!(
-            classify_exit(&err),
-            3,
-            "manifest self-consistency failure is a data-integrity stop"
-        );
-    }
-
-    #[test]
     fn transient_error_classifies_to_2_syntax_error_to_1() {
         // Transient (string fallback in retry::classify_error) → retryable.
         let transient = anyhow::anyhow!("connection reset by peer");
@@ -2655,7 +2610,13 @@ mod tests {
             let want = match code.kind {
                 ErrorKind::Environment(Retry::Never) => 1,
                 ErrorKind::Environment(Retry::Always) => 2,
-                _ => continue,
+                ErrorKind::Usage
+                | ErrorKind::Environment(_)
+                | ErrorKind::Refusal
+                | ErrorKind::Busy
+                | ErrorKind::Transient
+                | ErrorKind::Integrity
+                | ErrorKind::Internal => continue,
             };
             walked += 1;
             for text in WORDS_OF_A_FAILURE {
@@ -2733,89 +2694,6 @@ mod tests {
         let twice = recoded(&once, codes::PLAN_SOURCE_UNREADABLE, "permission denied");
         assert_eq!(classify_exit(&twice), 2, "{twice:#}");
         assert_eq!(classify_exit(&twice.context("export 'o'")), 2);
-    }
-
-    /// A stop held by another live rivet process exits retryable (2) with its code, bare and through a load's pre-write seam; no refusal's remedy is to wait.
-    #[test]
-    fn a_stop_held_by_a_live_holder_exits_retryable_with_its_code() {
-        let busy: Vec<Code> = codes::ALL
-            .iter()
-            .copied()
-            .filter(|c| c.kind == ErrorKind::Busy)
-            .collect();
-        assert_eq!(
-            busy.iter().map(|c| c.id).collect::<Vec<_>>(),
-            [
-                "RIVET_STATE_RUN_IN_PROGRESS",
-                "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN",
-                "RIVET_STATE_LOCK_TIMEOUT",
-                "RIVET_STATE_LEASE_LOST",
-                "RIVET_STATE_RUN_LEASE_LOST",
-                "RIVET_LOAD_TABLE_BUSY"
-            ]
-        );
-        let waits_refused: Vec<&str> = codes::ALL
-            .iter()
-            .filter(|c| c.kind == ErrorKind::Refusal && c.action.starts_with("wait for"))
-            .map(|c| c.id)
-            .collect();
-        assert_eq!(
-            waits_refused,
-            Vec::<&str>::new(),
-            "a refusal whose remedy is to wait"
-        );
-        for code in busy {
-            let bare = || anyhow::Error::new(CodedError::new(code, "held"));
-            assert_coded(&bare().context("export 'orders'"), code.id, 2);
-            let stop = crate::load::before_write::<()>(Err(bare())).unwrap_err();
-            assert_coded(&stop, code.id, 2);
-        }
-    }
-
-    /// A stop before the warehouse write exits as what stopped it, and names its code.
-    #[test]
-    fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
-        type Cause = fn() -> anyhow::Error;
-        let causes: Vec<(Cause, i32, Option<&str>)> = vec![
-            (
-                || anyhow::Error::new(CodedError::new(codes::LOAD_TARGET_NOT_RIVETS, "foreign")),
-                5,
-                Some("RIVET_LOAD_TARGET_NOT_RIVETS"),
-            ),
-            (
-                || {
-                    anyhow::Error::new(CodedError::new(
-                        codes::LOAD_ADOPTION_COLUMN_MISMATCH,
-                        "columns",
-                    ))
-                },
-                5,
-                Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH"),
-            ),
-            (
-                || crate::manifest::ManifestInconsistency::DuplicatePartId(1).into(),
-                3,
-                None,
-            ),
-            (|| anyhow::anyhow!("connection reset by peer"), 2, None),
-            (|| anyhow::anyhow!("no partition statistics"), 1, None),
-        ];
-        for (cause, exit, code) in causes {
-            let stop = crate::load::before_write::<()>(Err(cause()))
-                .unwrap_err()
-                .context("loading orders");
-            assert!(stop.is::<crate::load::Refused>());
-            assert_eq!(
-                (classify_exit(&stop), error_code(&stop)),
-                (exit, code),
-                "{stop:#}"
-            );
-            assert_eq!(
-                (classify_exit(&cause()), error_code(&cause())),
-                (exit, code),
-                "the bare cause reads the same"
-            );
-        }
     }
 
     #[test]

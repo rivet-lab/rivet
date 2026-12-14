@@ -273,7 +273,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/config/source.rs", "SourceType")
+    enum_idents("src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())
@@ -513,7 +513,7 @@ fn grade(
                 Outcome::NotGraded,
                 format!("{ev} shape not provoked: both passed"),
             ),
-            _ => (Outcome::Pass, ev),
+            Expect::Pass | Expect::Either => (Outcome::Pass, ev),
         },
         (true, false) => match exec.code.as_deref() {
             Some(c) if expect != Expect::Pass && value_codes().contains(c) => (
@@ -562,7 +562,7 @@ fn grade(
                     Outcome::NotGraded,
                     format!("{ev} {CONTROL_REFUSED} {}", pre.first),
                 ),
-                _ => (Outcome::Pass, ev),
+                Expect::Refuse | Expect::Either => (Outcome::Pass, ev),
             }
         }
     }
@@ -1407,7 +1407,10 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
             eng.alive();
             let (table, guard) = match mode {
                 ExportMode::Chunked => eng.range_table("pm_check_equals_run_t"),
-                _ => eng.table("pm_check_equals_run_t"),
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => eng.table("pm_check_equals_run_t"),
             };
             eng.insert(&table, 1..=5, 10, Some(3));
             Fixture {
@@ -1461,7 +1464,10 @@ fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec
             "cursor_column: {}",
             cursor.map(str::to_string).unwrap_or_else(|| match engine {
                 SourceType::Mongo => "_id".into(),
-                _ => col("server_time"),
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle => col("server_time"),
             })
         )],
         ExportMode::Chunked => vec![
@@ -1505,7 +1511,9 @@ fn cell_rig(
 ) -> Rig {
     let missing = match engine {
         SourceType::Oracle => "PM_CHECK_EQUALS_RUN_MISSING",
-        _ => "pm_check_equals_run_missing",
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            "pm_check_equals_run_missing"
+        }
     };
     let table = match (&fx, shape) {
         (_, Shape::UnknownTable) => missing.to_string(),
@@ -1515,7 +1523,10 @@ fn cell_rig(
     let mongo = fx.and_then(|f| f.mongo_url.as_deref());
     let mut rig = match mode {
         ExportMode::Cdc => cdc_rig(engine, &table, slot),
-        _ => base_rig(engine, &table, mongo).mode(mode.as_str()),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => base_rig(engine, &table, mongo).mode(mode.as_str()),
     };
     if let (Some(url), true) = (mongo, matches!(mode, ExportMode::Cdc)) {
         rig = rig.source_url(url);
@@ -1601,7 +1612,10 @@ fn run_rig_cell(
     let key = cell_key(e, m, s, t);
     let fx = match m {
         ExportMode::Cdc => None,
-        _ => match fixture(e, m) {
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => match fixture(e, m) {
             Ok(f) => Some(f),
             Err(why) => {
                 skip_live(&format!("{MATRIX} {key}: {NO_FIXTURE} {why}"));
@@ -1626,7 +1640,10 @@ fn run_rig_cell(
         .no_oracle(NO_ORACLE);
     let h = match m {
         ExportMode::Cdc => cdc_harness(&rig),
-        _ => rig_harness(&rig, &[], false),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => rig_harness(&rig, &[], false),
     };
     let expect = if t.is_some() {
         Expect::Either
@@ -1761,7 +1778,7 @@ fn slot_of(rig: &Rig) -> String {
 fn lose_checkpoint(e: SourceType, rig: &Rig) {
     match e {
         SourceType::Postgres => {
-            let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                 .expect("connect postgres-cdc");
             c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
                 .expect("drop the slot");
@@ -2234,7 +2251,9 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         }
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
-            _ => run_prior_batch_cell(rows, codes, e, r),
+            Recipe::CursorSwitched | Recipe::DestinationMoved => {
+                run_prior_batch_cell(rows, codes, e, r)
+            }
         }
     }
 }

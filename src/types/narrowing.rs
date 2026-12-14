@@ -62,6 +62,7 @@ pub(crate) fn downgrade_narrowing_overrides(
 /// The fraction digits of a second a time type keeps; `None` for any other type.
 fn kept_fraction_digits(t: &RivetType) -> Option<u8> {
     use crate::types::{RivetType, TimeUnit};
+    #[expect(clippy::wildcard_enum_match_arm)]
     let unit = match t {
         RivetType::Timestamp { unit, .. } | RivetType::Time { unit } => unit,
         RivetType::Date => return Some(0),
@@ -106,13 +107,16 @@ pub(crate) fn override_narrows(
     ) = (source, overridden)
     {
         if os < ss {
+            #[expect(clippy::as_conversions)]
             return Some(format!(
                 "override decimal({op},{os}) reduces scale from source numeric({sp},{ss}) — \
                  {} fractional digit(s) are truncated at run; this is lossy, not exact",
                 (*ss as i16) - (*os as i16)
             ));
         }
+        #[expect(clippy::as_conversions)]
         let src_int_digits = *sp as i16 - *ss as i16;
+        #[expect(clippy::as_conversions)]
         let ov_int_digits = *op as i16 - *os as i16;
         if ov_int_digits < src_int_digits {
             return Some(format!(

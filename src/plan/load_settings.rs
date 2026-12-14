@@ -5,12 +5,14 @@ use crate::config::load::{BaseSupport, LoadSection, PartitionSpec};
 /// Source primary keys `rivet run` recorded, by `(export, unit)`.
 pub type RecordedKeys = std::collections::HashMap<(String, Option<String>), Vec<String>>;
 
-/// Which load strategy an export's `mode` maps to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadMode {
-    Full,
-    Incremental,
-    Cdc,
+crate::engine::enum_with_all! {
+    /// Which load strategy an export's `mode` maps to.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LoadMode {
+        Full,
+        Incremental,
+        Cdc,
+    }
 }
 
 /// How a CDC export's tables are laid out in the warehouse.

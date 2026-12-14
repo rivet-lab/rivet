@@ -17,6 +17,7 @@ pub enum KeyLanding {
 impl KeyLanding {
     /// The landing of one resolved mapping; `finer` is the catalog fact that the source declares the column finer than a microsecond.
     pub fn of(m: &TypeMapping, finer: bool) -> Self {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match &m.rivet_type {
             RivetType::String | RivetType::Text
                 if seeded!(

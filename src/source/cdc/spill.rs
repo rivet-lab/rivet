@@ -21,6 +21,7 @@ pub(crate) struct SpillFile {
 fn process_token() -> &'static str {
     static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOKEN.get_or_init(|| {
+        #[expect(clippy::as_conversions)]
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() << 20))
@@ -77,6 +78,11 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
         use std::os::fd::AsRawFd as _;
         match std::fs::OpenOptions::new().read(true).open(path) {
             Ok(f) => {
+                #[expect(
+                    unsafe_code,
+                    reason = "the spill's liveness signal is a non-blocking flock probe"
+                )]
+                // SAFETY: `f` owns the open descriptor for the whole call.
                 let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
                 rc != 0
             }
@@ -96,7 +102,12 @@ fn spill_is_held(path: &std::path::Path, is_alive: &impl Fn(u32) -> bool, pid: u
 fn pid_is_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        #[expect(unsafe_code, reason = "kill with signal 0 is the pid liveness probe")]
+        // SAFETY: signal 0 only probes the pid and takes no pointer.
+        let rc = unsafe {
+            #[expect(clippy::as_conversions)]
+            libc::kill(pid as libc::pid_t, 0)
+        };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
@@ -156,6 +167,11 @@ impl SpillFile {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd as _;
+            #[expect(
+                unsafe_code,
+                reason = "the spill's liveness signal is a non-blocking flock"
+            )]
+            // SAFETY: `file` owns the open descriptor for the whole call.
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc != 0 {
                 return Err(flock_refusal(&path, std::io::Error::last_os_error()));
@@ -279,8 +295,10 @@ impl SpillReader {
                 ),
             ))
         })?;
+        #[expect(clippy::as_conversions)]
         let len = u32::from_be_bytes(len) as usize;
         let mut buf = Vec::with_capacity(len.min(1 << 20));
+        #[expect(clippy::as_conversions)]
         let got = std::io::Read::take(&mut self.reader, len as u64)
             .read_to_end(&mut buf)
             .map_err(|e| {
@@ -376,7 +394,9 @@ mod tests {
     fn a_record_larger_than_the_write_buffer_round_trips() {
         let d = dir();
         let mut s = SpillFile::create(d.path(), "big").expect("create");
-        let big: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let big: Vec<u8> = (0..200_000u32)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         s.push(b"before").expect("push");
         s.push(&big).expect("push");
         s.push(b"after").expect("push");
@@ -532,7 +552,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_sweep_collects_unlocked_spills_and_spares_locked_ones() {
-        use std::os::fd::AsRawFd as _;
         let d = dir();
         let token = "9999-cafef00d";
         let live = d.path().join(format!("rivet-spill-pg-tx-0-{token}.bin"));
@@ -548,8 +567,8 @@ mod tests {
             .open(&live)
             .expect("open the live file");
         assert_eq!(
-            unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0,
+            holder.try_lock().ok(),
+            Some(()),
             "the fixture must actually HOLD the lock, or the spare arm is vacuous"
         );
 
@@ -924,6 +943,7 @@ mod tag {
 }
 
 fn put_len(out: &mut Vec<u8>, n: usize) {
+    #[expect(clippy::as_conversions)]
     out.extend_from_slice(&(n as u64).to_be_bytes());
 }
 
@@ -968,6 +988,7 @@ impl<'a> Cur<'a> {
     }
 
     fn len(&mut self) -> Result<usize> {
+        #[expect(clippy::expect_used)]
         let raw = u64::from_be_bytes(self.take(8)?.try_into().expect("8 bytes"));
         usize::try_from(raw).map_err(|_| {
             anyhow::Error::new(crate::error::CodedError::new(
@@ -1057,11 +1078,16 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
     Ok(match t {
         tag::NULL => RivetValue::Null,
         tag::BOOL => RivetValue::Bool(c.u8()? != 0),
+        #[expect(clippy::expect_used)]
         tag::INT => RivetValue::Int(i64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        #[expect(clippy::expect_used)]
         tag::UINT => RivetValue::UInt(u64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
+        #[expect(clippy::expect_used)]
         tag::FLOAT => RivetValue::Float(f64::from_be_bytes(c.take(8)?.try_into().expect("8"))),
         tag::DATETIME => {
+            #[expect(clippy::expect_used)]
             let secs = i64::from_be_bytes(c.take(8)?.try_into().expect("8"));
+            #[expect(clippy::expect_used)]
             let nanos = u32::from_be_bytes(c.take(4)?.try_into().expect("4"));
             RivetValue::DateTime(
                 chrono::DateTime::from_timestamp(secs, nanos)
@@ -1074,10 +1100,14 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
                     .naive_utc(),
             )
         }
-        tag::TIME_MICROS => {
+        tag::TIME_MICROS =>
+        {
+            #[expect(clippy::expect_used)]
             RivetValue::TimeMicros(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
         }
-        tag::TIME_NANOS => {
+        tag::TIME_NANOS =>
+        {
+            #[expect(clippy::expect_used)]
             RivetValue::TimeNanos(i64::from_be_bytes(c.take(8)?.try_into().expect("8")))
         }
         tag::BYTES => RivetValue::Bytes(c.bytes()?),
@@ -1237,6 +1267,7 @@ pub(crate) fn decode_event(rec: &[u8]) -> Result<ChangeEvent> {
         ))
     })?);
     let committed = c.u8()? != 0;
+    #[expect(clippy::expect_used)]
     let seq = u64::from_be_bytes(c.take(8)?.try_into().expect("8"));
     let poison = if c.u8()? == 0 {
         None
@@ -1559,7 +1590,7 @@ mod frame_tests {
         let mut f = SpillFile::create(d.path(), "tail").expect("create");
         for i in 0..N {
             let mut e = ev();
-            e.after = Some(vec![RivetValue::Int(i as i64)]);
+            e.after = Some(vec![RivetValue::Int(i64::try_from(i).unwrap())]);
             e.committed = true;
             f.push(&encode_event(&e)).expect("push");
         }
@@ -1606,7 +1637,7 @@ mod frame_tests {
         for (i, l) in lsns.iter().enumerate() {
             let mut e = ev();
             e.position = Position::new(json!({ "lsn": l }));
-            e.after = Some(vec![RivetValue::Int(i as i64)]);
+            e.after = Some(vec![RivetValue::Int(i64::try_from(i).unwrap())]);
             e.committed = true;
             f.push(&encode_event(&e)).expect("push");
         }
@@ -1694,10 +1725,10 @@ mod spill_cost {
             table: "orders".into(),
             before: None,
             after: Some(vec![
-                RivetValue::Int(i as i64),
+                RivetValue::Int(i64::try_from(i).unwrap()),
                 RivetValue::Bytes(format!("customer-{i}-acme-industries").into_bytes()),
                 RivetValue::DateTime(
-                    chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
+                    chrono::DateTime::from_timestamp(1_700_000_000 + i64::try_from(i).unwrap(), 0)
                         .expect("ts")
                         .naive_utc(),
                 ),
@@ -1742,10 +1773,10 @@ mod spill_cost {
             "spill cost: {N} rows | on disk {} B total, {:.1} B/row | in memory {} B \
              total, {:.1} B/row | ratio {:.2}x",
             on_disk,
-            on_disk as f64 / N as f64,
+            crate::test_num::f64_of(on_disk) / crate::test_num::f64_of(N),
             in_memory,
-            in_memory as f64 / N as f64,
-            on_disk as f64 / in_memory as f64,
+            crate::test_num::f64_of(in_memory) / crate::test_num::f64_of(N),
+            crate::test_num::f64_of(on_disk) / crate::test_num::f64_of(in_memory),
         );
     }
 
@@ -1779,16 +1810,16 @@ mod spill_cost {
         }
         let read = t1.elapsed();
         assert_eq!(n, N);
-        assert_eq!(cells, N as usize * 6);
+        assert_eq!(cells, usize::try_from(N).unwrap() * 6);
         println!(
             "spill speed: {N} rows, {} B | write {:?} ({:.0} rows/s) | \
              read+decode {:?} ({:.0} rows/s, {:.0} MB/s)",
             bytes,
             wrote,
-            N as f64 / wrote.as_secs_f64(),
+            crate::test_num::f64_of(N) / wrote.as_secs_f64(),
             read,
-            N as f64 / read.as_secs_f64(),
-            bytes as f64 / read.as_secs_f64() / 1e6,
+            crate::test_num::f64_of(N) / read.as_secs_f64(),
+            crate::test_num::f64_of(bytes) / read.as_secs_f64() / 1e6,
         );
     }
 
@@ -1815,7 +1846,7 @@ mod spill_cost {
         for i in 0..N {
             let (lsn, data) = ("0/16B2E00", line(i));
             let mut rec = Vec::with_capacity(4 + lsn.len() + data.len());
-            rec.extend_from_slice(&(lsn.len() as u32).to_be_bytes());
+            rec.extend_from_slice(&u32::try_from(lsn.len()).unwrap().to_be_bytes());
             rec.extend_from_slice(lsn.as_bytes());
             rec.extend_from_slice(data.as_bytes());
             f.push(&rec).expect("push");
@@ -1835,10 +1866,10 @@ mod spill_cost {
             "raw-row cost: {N} rows | on disk {} B, {:.1} B/row | write {:?} | \
              read {:?} ({:.0} rows/s)",
             bytes,
-            bytes as f64 / N as f64,
+            crate::test_num::f64_of(bytes) / crate::test_num::f64_of(N),
             wrote,
             read,
-            N as f64 / read.as_secs_f64(),
+            crate::test_num::f64_of(N) / read.as_secs_f64(),
         );
     }
 }
@@ -1861,22 +1892,7 @@ mod event_cost {
         false
     }
 
-    #[cfg(target_os = "macos")]
-    fn rss_bytes() -> u64 {
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-            return 0;
-        }
-        ru.ru_maxrss.max(0) as u64
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    fn rss_bytes() -> u64 {
-        let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
-        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) } != 0 {
-            return 0;
-        }
-        (ru.ru_maxrss.max(0) as u64) * 1024
-    }
+    use crate::test_budget::rss_bytes;
 
     fn narrow(i: u64, names: &std::sync::Arc<[String]>, pos: &Position) -> ChangeEvent {
         ChangeEvent {
@@ -1885,8 +1901,8 @@ mod event_cost {
             table: "orders".into(),
             before: None,
             after: Some(vec![
-                RivetValue::Int(i as i64),
-                RivetValue::Int(i as i64),
+                RivetValue::Int(i64::try_from(i).unwrap()),
+                RivetValue::Int(i64::try_from(i).unwrap()),
                 RivetValue::Bytes(b"x".to_vec()),
             ]),
             position: pos.clone(),
@@ -1920,19 +1936,20 @@ mod event_cost {
         );
 
         let before = rss_bytes();
-        let mut v: Vec<ChangeEvent> = Vec::with_capacity(N as usize);
+        let mut v: Vec<ChangeEvent> = Vec::with_capacity(usize::try_from(N).unwrap());
         for i in 0..N {
             v.push(narrow(i, &names, &pos));
         }
         let after = rss_bytes();
-        let per = (after - before) as f64 / N as f64;
+        let per =
+            crate::test_num::f64_of(after.saturating_sub(before)) / crate::test_num::f64_of(N);
         let estimated: usize = v.iter().map(ChangeEvent::estimated_bytes).sum();
         println!(
             "{N} narrow events: RSS +{:.0} MB -> {per:.0} B/event | \
              estimated_bytes says {:.0} B/event | the cap under-counts {:.1}x",
-            (after - before) as f64 / 1e6,
-            estimated as f64 / N as f64,
-            per / (estimated as f64 / N as f64),
+            crate::test_num::f64_of(after.saturating_sub(before)) / 1e6,
+            crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N),
+            per / (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)),
         );
 
         let mid = rss_bytes();
@@ -1940,16 +1957,16 @@ mod event_cost {
         let end = rss_bytes();
         println!(
             "{N} cloned positions alone: RSS +{:.0} MB -> {:.0} B/clone",
-            (end - mid) as f64 / 1e6,
-            (end - mid) as f64 / N as f64,
+            crate::test_num::f64_of(end.saturating_sub(mid)) / 1e6,
+            crate::test_num::f64_of(end.saturating_sub(mid)) / crate::test_num::f64_of(N),
         );
-        assert_eq!(v.len(), N as usize);
-        assert_eq!(shared.len(), N as usize);
+        assert_eq!(v.len(), usize::try_from(N).unwrap());
+        assert_eq!(shared.len(), usize::try_from(N).unwrap());
 
-        let ratio = (estimated as f64 / N as f64) / per;
+        let ratio = (crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)) / per;
         println!(
             "budget check: charged {:.0} B/event vs real {per:.0} B/event — {ratio:.2}x",
-            estimated as f64 / N as f64
+            crate::test_num::f64_of(estimated) / crate::test_num::f64_of(N)
         );
         assert!(
             (0.75..=1.25).contains(&ratio),

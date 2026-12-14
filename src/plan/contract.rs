@@ -71,6 +71,11 @@ pub struct KeysetPlan {
 }
 
 impl KeysetPlan {
+    /// Whether this export runs the range-worker runner instead of the single seek loop.
+    pub fn fans_out(&self) -> bool {
+        crate::config::parallel_fans_out(self.parallel)
+    }
+
     /// Every key column in seek order.
     pub fn columns(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.key_column.as_str()).chain(self.key_rest.iter().map(String::as_str))
@@ -325,7 +330,7 @@ impl ExtractionStrategy {
 
     /// True for strategies that spawn parallel worker threads during execution.
     pub fn requires_parallel_execution(&self) -> bool {
-        matches!(self, ExtractionStrategy::Chunked(cp) if cp.parallel > 1)
+        matches!(self, ExtractionStrategy::Chunked(cp) if crate::config::parallel_fans_out(cp.parallel))
     }
 
     /// True for strategies that support crash-resume via a persisted checkpoint.
@@ -336,6 +341,7 @@ impl ExtractionStrategy {
 
     /// The key column that drives chunking: the range/dense `chunk_column`, or the keyset `chunk_by_key`.
     pub fn chunk_key(&self) -> Option<&str> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Chunked(cp) => Some(cp.column.as_str()),
             ExtractionStrategy::Keyset(kp) => Some(kp.key_column.as_str()),
@@ -345,6 +351,7 @@ impl ExtractionStrategy {
 
     /// What a cursor persisted by this strategy refers to: the incremental cursor or keyset key.
     pub fn cursor_identity(&self) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.cursor_identity()),
             ExtractionStrategy::Keyset(k) => Some(k.cursor_identity()),
@@ -360,6 +367,7 @@ impl ExtractionStrategy {
 
     /// Primary cursor column name for incremental exports (`None` for other strategies).
     pub fn cursor_column(&self) -> Option<&str> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.primary_column.as_str()),
             _ => None,
@@ -368,6 +376,7 @@ impl ExtractionStrategy {
 
     /// Why `--reconcile` must SKIP the full-source `COUNT(*)` check for this strategy, or `None` when the strategy is a complete snapshot the count should match.
     pub fn reconcile_subset_skip(&self) -> Option<&'static str> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(_) => {
                 Some("incremental cursor — pulls only rows past the cursor")
@@ -384,6 +393,7 @@ impl ExtractionStrategy {
 
     /// Resolved incremental cursor plan when strategy is incremental.
     pub fn incremental_plan(&self) -> Option<&IncrementalCursorPlan> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p),
             _ => None,
@@ -392,6 +402,7 @@ impl ExtractionStrategy {
 
     /// Column name used to read the last cursor value from the final Arrow batch (may be synthetic).
     pub fn cursor_extract_column(&self) -> Option<&str> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             ExtractionStrategy::Incremental(p) => Some(p.column_for_storage_extract()),
             ExtractionStrategy::Keyset(k) => Some(k.key_column.as_str()),
@@ -454,9 +465,11 @@ fn time_window_query(
     let quoted_col = crate::sql::quote_ident(source_type, time_column);
 
     let now = chrono::Utc::now();
+    #[expect(clippy::as_conversions)]
     let window_start = chrono::Duration::try_days(days_window as i64)
         .and_then(|d| now.checked_sub_signed(d))
         .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC);
+    #[expect(clippy::expect_used)]
     let truncated = window_start
         .date_naive()
         .and_hms_opt(0, 0, 0)

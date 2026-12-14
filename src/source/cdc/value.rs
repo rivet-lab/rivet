@@ -16,6 +16,8 @@ use serde_json::Value as Json;
 use crate::source::value_checksum::ListElem;
 
 /// Days from the Unix epoch (1970-01-01) for `Date32`.
+#[expect(clippy::as_conversions)]
+#[expect(clippy::expect_used)]
 fn epoch_days(d: NaiveDate) -> i32 {
     (d - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days() as i32
 }
@@ -51,9 +53,12 @@ impl RivetValue {
             Value::NULL => RivetValue::Null,
             Value::Int(i) => RivetValue::Int(*i),
             Value::UInt(u) => RivetValue::UInt(*u),
+            #[expect(clippy::as_conversions)]
             Value::Float(f) => RivetValue::Float(*f as f64),
             Value::Double(d) => RivetValue::Float(*d),
-            Value::Date(y, mo, d, h, mi, s, us) => {
+            Value::Date(y, mo, d, h, mi, s, us) =>
+            {
+                #[expect(clippy::as_conversions)]
                 NaiveDate::from_ymd_opt(*y as i32, *mo as u32, *d as u32)
                     .and_then(|date| date.and_hms_micro_opt(*h as u32, *mi as u32, *s as u32, *us))
                     .map_or_else(
@@ -62,6 +67,7 @@ impl RivetValue {
                     )
             }
             Value::Time(neg, days, h, mi, s, us) => {
+                #[expect(clippy::as_conversions)]
                 let micros =
                     ((*days as i64 * 86_400 + *h as i64 * 3_600 + *mi as i64 * 60 + *s as i64)
                         * 1_000_000)
@@ -330,6 +336,7 @@ fn flag_value(v: i128) -> Result<bool, FixRefusal> {
 
 /// The value a Boolean column stores for `v`: a boolean, or an integer that is a flag.
 fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bool(b) => Ok(*b),
         RivetValue::Int(i) => flag_value(i128::from(*i)),
@@ -340,6 +347,7 @@ fn bool_value(v: &RivetValue) -> Result<bool, FixRefusal> {
 
 /// The value an integer column of width `T` stores for `v`: exact integer text parses; text that is no integer and overflow refuse by value, as the batch converters do.
 fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let wide: i128 = match v {
         RivetValue::Bool(b) => i128::from(*b),
         RivetValue::Int(i) => i128::from(*i),
@@ -359,9 +367,12 @@ fn int_value<T: TryFrom<i128>>(v: &RivetValue) -> Result<T, FixRefusal> {
 /// The value a Float64 column stores for `v`; decimal text is read by the shared parser and refused when a float8 would round it.
 fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
     use crate::types::decimal::{DecimalAsF64, decimal_text_to_f64_exact};
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Float(f) => Ok(*f),
+        #[expect(clippy::as_conversions)]
         RivetValue::Int(i) => Ok(*i as f64),
+        #[expect(clippy::as_conversions)]
         RivetValue::UInt(u) => Ok(*u as f64),
         RivetValue::Bytes(b) => match std::str::from_utf8(b).map(decimal_text_to_f64_exact) {
             Ok(DecimalAsF64::Exact(f)) => Ok(f),
@@ -385,9 +396,13 @@ fn f64_value(v: &RivetValue) -> Result<f64, FixRefusal> {
 
 /// The value a Float32 column stores for `v`, cast directly (never through f64) so rounding matches batch.
 fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
+        #[expect(clippy::as_conversions)]
         RivetValue::Float(f) => Ok(*f as f32),
+        #[expect(clippy::as_conversions)]
         RivetValue::Int(i) => Ok(*i as f32),
+        #[expect(clippy::as_conversions)]
         RivetValue::UInt(u) => Ok(*u as f32),
         RivetValue::Bytes(b) => std::str::from_utf8(b)
             .ok()
@@ -399,6 +414,7 @@ fn f32_value(v: &RivetValue) -> Result<f32, FixRefusal> {
 
 /// The Date32 a DateTime at midnight stores; a time of day is refused, never dropped.
 fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) if d.time() == chrono::NaiveTime::MIN => Ok(epoch_days(d.date())),
         RivetValue::DateTime(_) => Err(FixRefusal::by_value(
@@ -410,6 +426,7 @@ fn date_value(v: &RivetValue) -> Result<i32, FixRefusal> {
 
 /// The UTC instant a timestamp cell stores, as microseconds since the epoch.
 fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => Ok(d.and_utc().timestamp_micros()),
         _ => Err(NO_READING.into()),
@@ -418,6 +435,7 @@ fn timestamp_micros_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// The UTC instant a timestamp cell stores, as nanoseconds since the epoch; a value outside 1677-09-21..2262-04-11 is refused by code.
 fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => d.and_utc().timestamp_nanos_opt().ok_or_else(|| FixRefusal {
             reason: format!(
@@ -442,6 +460,7 @@ fn timestamp_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// The Time64 microseconds a time of day stores; a duration outside one day is refused.
 fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeMicros(us) if crate::types::is_time_of_day(*us) => Ok(*us),
         RivetValue::TimeMicros(_) => Err(FixRefusal::by_value(
@@ -460,6 +479,7 @@ fn time_value(v: &RivetValue) -> Result<i64, FixRefusal> {
 
 /// Nanoseconds since midnight of a `TIME` cell, for a `Time64(ns)` column.
 fn time_nanos_value(v: &RivetValue) -> Result<i64, FixRefusal> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) if (0..crate::types::MICROS_PER_DAY * 1_000).contains(ns) => {
             Ok(*ns)
@@ -492,6 +512,7 @@ const NOT_A_DECIMAL: &str = "is not representable in this decimal column (NaN/In
 
 /// The refusal of a decimal cell: a number the column's digits cannot hold is decided by the value; any other variant has no reading.
 fn decimal_refusal(v: &RivetValue) -> FixRefusal {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Bytes(_) | RivetValue::Int(_) | RivetValue::UInt(_) | RivetValue::Float(_) => {
             FixRefusal::by_value(NOT_A_DECIMAL)
@@ -534,6 +555,7 @@ pub(crate) fn build_column(
     }
 
     let n = cells.len();
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match dt {
         DataType::Boolean => Arc::new(typed_col!(BooleanBuilder::with_capacity(n), bool_value)),
         DataType::Int8 => Arc::new(typed_col!(Int8Builder::with_capacity(n), int_value::<i8>)),
@@ -594,6 +616,7 @@ pub(crate) fn build_column(
             |v: &RivetValue| decimal_to_i256(v, *s).ok_or_else(|| decimal_refusal(v))
         )),
         DataType::List(field) => build_list_column(field, cells)?,
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => Arc::new(typed_col!(
             BinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -601,6 +624,7 @@ pub(crate) fn build_column(
                 _ => Err(NO_READING.to_string()),
             }
         )),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::LargeBinary => Arc::new(typed_col!(
             LargeBinaryBuilder::with_capacity(n, 0),
             |v: &RivetValue| match v {
@@ -616,7 +640,9 @@ pub(crate) fn build_column(
                         b.append_null();
                         continue;
                     }
-                    Some(v @ V::Bytes(by)) => {
+                    Some(v @ V::Bytes(by)) =>
+                    {
+                        #[expect(clippy::as_conversions)]
                         fixed_binary_bytes(by, *w as usize).ok_or_else(|| {
                             CellRefusal::refused(
                                 row,
@@ -631,6 +657,7 @@ pub(crate) fn build_column(
                     }
                     Some(v) => return Err(CellRefusal::new(row, v, NO_READING)),
                 };
+                #[expect(clippy::expect_used)]
                 b.append_value(&bytes)
                     .expect("fixed_binary_bytes returns exactly the column width");
             }
@@ -647,6 +674,7 @@ pub(crate) fn build_column(
 
 /// The text a Utf8 column stores for `v`; an array has no text reading here.
 fn text_value(v: &RivetValue) -> Result<String, String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::Array(_) => Err("is an array, which a text column cannot hold".into()),
         other => Ok(render_str(other)),
@@ -676,8 +704,11 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
                 }
             };
         }
+        #[expect(clippy::wildcard_enum_match_arm)]
         match dt {
-            DataType::Boolean => {
+            DataType::Boolean =>
+            {
+                #[expect(clippy::as_conversions)]
                 if let Ok(b) = bool_value(c) {
                     acc = acc.wrapping_add(xxh3_64(&[b as u8]));
                 }
@@ -708,6 +739,7 @@ pub(crate) fn cells_checksum(dt: &DataType, cells: &[Option<&RivetValue>]) -> u6
                 }
             }
             DataType::FixedSizeBinary(n) => {
+                #[expect(clippy::as_conversions)]
                 if let V::Bytes(by) = c
                     && let Some(bytes) = fixed_binary_bytes(by, *n as usize)
                 {
@@ -740,8 +772,10 @@ fn list_elem(elem: &DataType, e: &RivetValue) -> Result<ListElem, String> {
         (DataType::Int16, V::Int(_)) => ListElem::I16(int_value(e)?),
         (DataType::Int32, V::Int(_)) => ListElem::I32(int_value(e)?),
         (DataType::Int64, V::Int(i)) => ListElem::I64(*i),
+        #[expect(clippy::as_conversions)]
         (DataType::Float32, V::Float(x)) => ListElem::F32(*x as f32),
         (DataType::Float64, V::Float(x)) => ListElem::F64(*x),
+        #[expect(clippy::as_conversions)]
         (DataType::Float64, V::Int(i)) => ListElem::F64(*i as f64),
         (DataType::Utf8, other) => ListElem::Str(text_value(other)?.into_bytes()),
         _ => return Err(NO_READING.into()),
@@ -790,7 +824,8 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
@@ -825,10 +860,12 @@ fn build_list_column(
                     Some(other) => return Err(CellRefusal::new(row, other, NOT_ONE_DIMENSIONAL)),
                 }
             }
-            Arc::new(lb.finish()) as ArrayRef
+            let built: ArrayRef = Arc::new(lb.finish());
+            built
         }};
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     Ok(match field.data_type() {
         DataType::Date32 => {
             list_mapped!(Date32Builder::new(), date_value, b, x => b.append_value(x))
@@ -845,6 +882,8 @@ fn build_list_column(
             b,
             x => b.append_value(x)
         ),
+        #[expect(clippy::expect_used)]
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::FixedSizeBinary(16) => list_mapped!(
             FixedSizeBinaryBuilder::new(16),
             |e: &RivetValue| match e {
@@ -854,6 +893,7 @@ fn build_list_column(
             b,
             x => b.append_value(&x).expect("fixed_binary_bytes returns exactly 16 bytes")
         ),
+        #[expect(clippy::wildcard_enum_match_arm)]
         DataType::Binary => list_mapped!(
             BinaryBuilder::new(),
             |e: &RivetValue| match e {
@@ -869,6 +909,7 @@ fn build_list_column(
         DataType::Int64 => list_col!(Int64Builder::new(), ListElem::I64(x) => x),
         DataType::Float32 => list_col!(Float32Builder::new(), ListElem::F32(x) => x),
         DataType::Float64 => list_col!(Float64Builder::new(), ListElem::F64(x) => x),
+        #[expect(clippy::expect_used)]
         DataType::Utf8 => list_col!(
             StringBuilder::new(),
             ListElem::Str(x) => String::from_utf8(x).expect("text_value is UTF-8")
@@ -882,7 +923,9 @@ const F64_EXACT_SCALED_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A finite fixed-point f64 rendered at `scale` decimal places, or `None` when its scaled magnitude is past the f64-exact range (already rounded → refuse, so `build_column` fails loud instead of storing a falsely-exact decimal).
 fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
+    #[expect(clippy::as_conversions)]
     let prec = scale.max(0) as usize;
+    #[expect(clippy::as_conversions)]
     if f.abs() * 10f64.powi(prec as i32) >= F64_EXACT_SCALED_LIMIT {
         return None;
     }
@@ -891,6 +934,7 @@ fn f64_fixed_point_str(f: f64, scale: i8) -> Option<String> {
 
 /// As [`decimal_to_i128`] but into `i256` for `Decimal256` columns.
 fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
@@ -903,6 +947,7 @@ fn decimal_to_i256(v: &RivetValue, scale: i8) -> Option<arrow::datatypes::i256> 
 
 /// Parse a decimal carried as source bytes (e.g.
 fn decimal_to_i128(v: &RivetValue, scale: i8) -> Option<i128> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let s = match v {
         RivetValue::Bytes(b) => std::str::from_utf8(b).ok()?.trim().to_string(),
         RivetValue::Int(i) => i.to_string(),
@@ -950,10 +995,10 @@ fn stream_srid_remedy() -> String {
 
 /// The fix (if any) for a column, from the engine + native type.
 pub(crate) fn mysql_cell_fix(
-    engine: crate::source::cdc::CdcEngine,
+    engine: crate::config::SourceType,
     native: &str,
 ) -> Option<MysqlCellFix> {
-    if engine != crate::source::cdc::CdcEngine::Mysql {
+    if engine != crate::config::SourceType::Mysql {
         return None;
     }
     let n = native.to_ascii_lowercase();
@@ -1070,6 +1115,7 @@ fn hex_refusal(n: usize, digits: &str) -> String {
 impl MysqlCellFix {
     /// The value the typed column needs for wire value `v`, or why the wire value has no reading.
     pub(crate) fn applies_to(&self, dt: &DataType, delivery: &crate::types::Delivery) -> bool {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             MysqlCellFix::TimeOfDay => matches!(dt, DataType::Time64(TimeUnit::Microsecond)),
             MysqlCellFix::HexWkb => {
@@ -1109,7 +1155,9 @@ impl MysqlCellFix {
                 word.iter_mut().zip(b).for_each(|(d, s)| *d = *s);
                 set_labels(labels.map_err(label_refusal)?, u64::from_le_bytes(word))
             }
-            (MysqlCellFix::SetLabels(_), V::Int(i)) => {
+            (MysqlCellFix::SetLabels(_), V::Int(i)) =>
+            {
+                #[expect(clippy::as_conversions)]
                 set_labels(labels.map_err(label_refusal)?, *i as u64)
             }
             (MysqlCellFix::SetLabels(_), V::UInt(u)) => {
@@ -1135,6 +1183,7 @@ impl MysqlCellFix {
         }
         let Some(listed) = &wire.labels else {
             let out = self.apply(v)?;
+            #[expect(clippy::wildcard_enum_match_arm)]
             return match &out {
                 RivetValue::Bytes(b)
                     if b.contains(&b'?')
@@ -1163,7 +1212,9 @@ impl MysqlCellFix {
             (MysqlCellFix::BitBool, V::Bytes(b)) => V::Bool(b.iter().any(|x| *x != 0)),
             (MysqlCellFix::BitBool, V::Int(i)) => V::Bool(*i != 0),
             (MysqlCellFix::BitBool, V::UInt(u)) => V::Bool(*u != 0),
-            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 => {
+            (MysqlCellFix::BitUint, V::Bytes(b)) if b.len() <= 8 =>
+            {
+                #[expect(clippy::as_conversions)]
                 V::UInt(b.iter().fold(0u64, |acc, x| (acc << 8) | *x as u64))
             }
             (MysqlCellFix::YearText, V::Bytes(b)) => {
@@ -1175,6 +1226,7 @@ impl MysqlCellFix {
             }
             (MysqlCellFix::MediumIntSign, V::Int(i)) if *i >= (1 << 23) => V::Int(*i - (1 << 24)),
             (MysqlCellFix::MediumIntSign, V::UInt(u)) => {
+                #[expect(clippy::as_conversions)]
                 let i = *u as i64;
                 V::Int(if i >= (1 << 23) { i - (1 << 24) } else { i })
             }
@@ -1278,6 +1330,7 @@ fn enum_label(labels: &[String], idx: i64) -> Result<RivetValue, FixRefusal> {
     if idx <= 0 {
         return Ok(RivetValue::Bytes(Vec::new()));
     }
+    #[expect(clippy::as_conversions)]
     labels
         .get(idx as usize - 1)
         .map(|l| RivetValue::Bytes(l.clone().into_bytes()))
@@ -1302,21 +1355,21 @@ fn bytes_to_recoverable_string(b: &[u8]) -> String {
 
 /// The cell a text column stores for a date, timestamp or uuid: Oracle and MySQL print the date as their batch export prints it, PostgreSQL prints the uuid as the server does, every other engine and target are untouched.
 pub(crate) fn stamp_text(
-    engine: crate::source::cdc::CdcEngine,
+    engine: crate::config::SourceType,
     dt: &DataType,
     v: RivetValue,
 ) -> RivetValue {
-    use crate::source::cdc::CdcEngine;
+    use crate::config::SourceType;
     use chrono::{Datelike, Timelike};
     match (engine, dt, v) {
-        (CdcEngine::Oracle, DataType::Utf8 | DataType::LargeUtf8, RivetValue::DateTime(d)) => {
+        (SourceType::Oracle, DataType::Utf8 | DataType::LargeUtf8, RivetValue::DateTime(d)) => {
             seeded!(
                 "cdc-timestamp-text-is-the-batch-text",
                 RivetValue::DateTime(d),
                 RivetValue::Bytes(crate::types::oracle_timestamp_text(d).into_bytes())
             )
         }
-        (CdcEngine::Mysql, DataType::Utf8 | DataType::LargeUtf8, RivetValue::DateTime(d)) => {
+        (SourceType::Mysql, DataType::Utf8 | DataType::LargeUtf8, RivetValue::DateTime(d)) => {
             seeded!(
                 "cdc-timestamp-text-is-the-batch-text",
                 RivetValue::DateTime(d),
@@ -1330,7 +1383,7 @@ pub(crate) fn stamp_text(
                 )
             )
         }
-        (CdcEngine::Postgres, DataType::Utf8 | DataType::LargeUtf8, RivetValue::Bytes(b)) => {
+        (SourceType::Postgres, DataType::Utf8 | DataType::LargeUtf8, RivetValue::Bytes(b)) => {
             match <[u8; 16]>::try_from(b.as_slice()) {
                 Ok(u) => seeded!(
                     "cdc-uuid-text-one-spelling",
@@ -1352,6 +1405,7 @@ pub(crate) fn iso_nanos_zone(m: &crate::types::TypeMapping) -> Option<bool> {
 
 /// The cell an `iso_timestamp_nanos` text column stores: the batch export's text of the same value, every other cell untouched.
 pub(crate) fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::DateTime(d) => {
             RivetValue::Bytes(crate::types::iso_timestamp_nanos(d, zoned).into_bytes())
@@ -1362,17 +1416,17 @@ pub(crate) fn stamp_iso_nanos(zoned: bool, v: RivetValue) -> RivetValue {
 
 /// Whether a column of this native type, written into `dt`, needs `stamp_text`: an Oracle date or timestamp, a PostgreSQL uuid (a MySQL date column always carries its fix).
 pub(crate) fn prints_stamp_text(
-    engine: crate::source::cdc::CdcEngine,
+    engine: crate::config::SourceType,
     native: &str,
     dt: &DataType,
 ) -> bool {
-    use crate::source::cdc::CdcEngine;
+    use crate::config::SourceType;
     let n = native.to_ascii_uppercase();
     matches!(dt, DataType::Utf8 | DataType::LargeUtf8)
         && match engine {
-            CdcEngine::Oracle => n == "DATE" || n.starts_with("TIMESTAMP"),
-            CdcEngine::Postgres => n == "UUID",
-            _ => false,
+            SourceType::Oracle => n == "DATE" || n.starts_with("TIMESTAMP"),
+            SourceType::Postgres => n == "UUID",
+            SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => false,
         }
 }
 
@@ -1544,19 +1598,35 @@ mod tests {
 
     /// The text `native`'s ENUM label `idx` (1-based) is written as, or the refusal.
     fn enum_text(native: &str, idx: i64) -> Result<String, FixRefusal> {
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         match fix.apply(&RivetValue::Int(idx))? {
             RivetValue::Bytes(b) => Ok(String::from_utf8(b).unwrap()),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
     /// The text `native`'s SET members in `mask` are written as.
     fn set_text(native: &str, mask: u64) -> String {
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         match fix.apply(&RivetValue::UInt(mask)).unwrap() {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1568,7 +1638,7 @@ mod tests {
         ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
-                enum_text(native, i as i64 + 1).unwrap(),
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
                 *w,
                 "label {}",
                 i + 1
@@ -1599,7 +1669,7 @@ mod tests {
         ];
         for (i, w) in want.iter().enumerate() {
             assert_eq!(
-                enum_text(native, i as i64 + 1).unwrap(),
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
                 *w,
                 "label {}",
                 i + 1
@@ -1610,27 +1680,43 @@ mod tests {
         assert_eq!(enum_text(r"enum('a\qb','c\')", 1).unwrap(), r"a\qb");
         assert_eq!(enum_text(r"enum('a\qb','c\')", 2).unwrap(), "c\\");
         assert_eq!(enum_text("enum('a','b')", 0).unwrap(), "");
-        assert!(mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, "garbage").is_none());
+        assert!(mysql_cell_fix(crate::config::SourceType::Mysql, "garbage").is_none());
     }
 
     #[test]
     fn a_set_of_more_than_eight_members_reads_its_second_byte() {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         match fix.apply(&RivetValue::Bytes(vec![0x01, 0x02])).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(String::from_utf8(b).unwrap(), "m1,m10"),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
     #[test]
     fn a_set_value_of_more_than_eight_bytes_is_not_truncated_into_a_mask() {
         let native = "set('m1','m2','m3','m4','m5','m6','m7','m8','m9','m10')";
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         let nine = vec![0x01, 0, 0, 0, 0, 0, 0, 0, 0xff];
         match fix.apply(&RivetValue::Bytes(nine.clone())).unwrap() {
             RivetValue::Bytes(b) => assert_eq!(b, nine),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1644,7 +1730,7 @@ mod tests {
             ("enum('a','b',x'ff')", 1, 3, "ff"),
             ("set(x'1f0','b')", 1, 1, "1f0"),
         ] {
-            let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+            let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
             let err = fix.apply(&RivetValue::Int(idx)).unwrap_err();
             let want = format!(
                 "cannot be read: the column declares label {n} as the hex literal x'{digits}', which MySQL writes without zero padding, so the label's bytes cannot be recovered from the catalog"
@@ -1701,13 +1787,21 @@ mod tests {
     }
 
     fn fix_of(native: &str) -> MysqlCellFix {
-        mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native)
+        mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native)
     }
 
     fn text(v: RivetValue) -> String {
         match v {
             RivetValue::Bytes(b) => String::from_utf8(b).unwrap(),
-            other => panic!("{other:?}"),
+            other @ (RivetValue::Null
+            | RivetValue::Bool(_)
+            | RivetValue::Int(_)
+            | RivetValue::UInt(_)
+            | RivetValue::Float(_)
+            | RivetValue::DateTime(_)
+            | RivetValue::TimeMicros(_)
+            | RivetValue::TimeNanos(_)
+            | RivetValue::Array(_)) => panic!("{other:?}"),
         }
     }
 
@@ -1842,7 +1936,11 @@ mod tests {
     fn labels_that_start_or_end_with_x_are_not_hex_literals() {
         let native = "enum('x','x''','xx','ax')";
         for (i, want) in ["x", "x'", "xx", "ax"].iter().enumerate() {
-            assert_eq!(enum_text(native, i as i64 + 1).unwrap(), *want, "{i}");
+            assert_eq!(
+                enum_text(native, i64::try_from(i).unwrap() + 1).unwrap(),
+                *want,
+                "{i}"
+            );
         }
     }
 
@@ -1858,8 +1956,8 @@ mod tests {
             ival in proptest::prelude::any::<i64>(),
             uval in proptest::prelude::any::<u64>(),
         ) {
-            use crate::source::cdc::CdcEngine;
-            if let Some(fix) = mysql_cell_fix(CdcEngine::Mysql, &native) {
+            use crate::config::SourceType;
+            if let Some(fix) = mysql_cell_fix(SourceType::Mysql, &native) {
                 for v in [
                     RivetValue::Bytes(bytes.clone()),
                     RivetValue::Int(ival),
@@ -2116,9 +2214,8 @@ mod tests {
     #[test]
     fn mysql_cell_fixes_convert_the_wire_shapes_the_binlog_delivers() {
         use RivetValue as V;
-        let fix = |native: &str| {
-            mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native)
-        };
+        let fix =
+            |native: &str| mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
 
         let ts = fix("timestamp(6)")
             .apply(&V::Bytes(b"1893553445.678901".to_vec()))
@@ -2217,9 +2314,7 @@ mod tests {
         let mi = fix("mediumint");
         assert_eq!(mi.apply(&V::Int(8_388_608)).unwrap(), V::Int(-8_388_608));
         assert_eq!(mi.apply(&V::Int(8_388_607)).unwrap(), V::Int(8_388_607));
-        assert!(
-            mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, "mediumint unsigned").is_none()
-        );
+        assert!(mysql_cell_fix(crate::config::SourceType::Mysql, "mediumint unsigned").is_none());
 
         let st = fix("set('x','y','z')");
         assert_eq!(
@@ -2229,8 +2324,8 @@ mod tests {
         assert_eq!(st.apply(&V::UInt(0)).unwrap(), V::Bytes(Vec::new()));
 
         assert_eq!(fix("year").apply(&V::Null).unwrap(), V::Null);
-        assert!(mysql_cell_fix(crate::source::cdc::CdcEngine::Postgres, "bit(1)").is_none());
-        assert!(mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, "varbinary(4)").is_none());
+        assert!(mysql_cell_fix(crate::config::SourceType::Postgres, "bit(1)").is_none());
+        assert!(mysql_cell_fix(crate::config::SourceType::Mysql, "varbinary(4)").is_none());
     }
 
     #[test]
@@ -2303,8 +2398,7 @@ mod tests {
             let marker = RivetValue::from_mysql(&zero);
             assert_eq!(marker, RivetValue::Bytes(ZERO_DATE.to_vec()));
             for native in ["date", "datetime", "datetime(6)"] {
-                let fix =
-                    mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+                let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
                 assert_eq!(fix.apply(&marker).unwrap(), RivetValue::Null, "{native}");
                 assert_eq!(fix.apply(&RivetValue::Null).unwrap(), RivetValue::Null);
             }
@@ -2314,7 +2408,7 @@ mod tests {
     #[test]
     fn a_bit64_value_with_the_top_bit_builds_in_an_unsigned_column() {
         use arrow::array::UInt64Array;
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, "bit(64)").expect("bit(64)");
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, "bit(64)").expect("bit(64)");
         let top = fix
             .apply(&RivetValue::Bytes(vec![0x80, 0, 0, 0, 0, 0, 0, 0]))
             .unwrap();
@@ -2449,34 +2543,34 @@ mod tests {
     /// A PostgreSQL uuid in a text column prints as the server prints it; a binary column, a cell that is not 16 bytes and every other engine are untouched.
     #[test]
     fn a_postgres_uuid_in_a_text_column_prints_as_the_server_prints_it() {
-        use crate::source::cdc::CdcEngine;
+        use crate::config::SourceType;
         let canonical = "00112233-4455-6677-8899-aabbccddeeff";
         let bytes: Vec<u8> = (0..16u8).map(|i| i * 0x11).collect();
         let cell = |b: &[u8]| RivetValue::Bytes(b.to_vec());
         for dt in [DataType::Utf8, DataType::LargeUtf8] {
             assert_eq!(
-                stamp_text(CdcEngine::Postgres, &dt, cell(&bytes)),
+                stamp_text(SourceType::Postgres, &dt, cell(&bytes)),
                 cell(canonical.as_bytes())
             );
-            assert!(prints_stamp_text(CdcEngine::Postgres, "uuid", &dt));
-            assert!(!prints_stamp_text(CdcEngine::Postgres, "bytea", &dt));
+            assert!(prints_stamp_text(SourceType::Postgres, "uuid", &dt));
+            assert!(!prints_stamp_text(SourceType::Postgres, "bytea", &dt));
             assert!(!prints_stamp_text(
-                CdcEngine::Mssql,
+                SourceType::Mssql,
                 "uniqueidentifier",
                 &dt
             ));
-            for other in [CdcEngine::Mysql, CdcEngine::Mssql, CdcEngine::Oracle] {
+            for other in [SourceType::Mysql, SourceType::Mssql, SourceType::Oracle] {
                 assert_eq!(stamp_text(other, &dt, cell(&bytes)), cell(&bytes));
             }
             assert_eq!(
-                stamp_text(CdcEngine::Postgres, &dt, cell(&bytes[..15])),
+                stamp_text(SourceType::Postgres, &dt, cell(&bytes[..15])),
                 cell(&bytes[..15])
             );
         }
         let binary = DataType::FixedSizeBinary(16);
-        assert!(!prints_stamp_text(CdcEngine::Postgres, "uuid", &binary));
+        assert!(!prints_stamp_text(SourceType::Postgres, "uuid", &binary));
         assert_eq!(
-            stamp_text(CdcEngine::Postgres, &binary, cell(&bytes)),
+            stamp_text(SourceType::Postgres, &binary, cell(&bytes)),
             cell(&bytes)
         );
     }
@@ -2484,7 +2578,7 @@ mod tests {
     /// A MySQL or Oracle date or timestamp in a text column prints as the batch export prints it, and every other engine and target is untouched.
     #[test]
     fn an_oracle_or_mysql_stamp_in_a_text_column_prints_as_the_batch_prints_it() {
-        use crate::source::cdc::CdcEngine;
+        use crate::config::SourceType;
         let at = |s: &str| RivetValue::DateTime(s.parse::<NaiveDateTime>().unwrap());
         let text = |s: &str| RivetValue::Bytes(s.as_bytes().to_vec());
         for (cell, mysql, oracle) in [
@@ -2516,12 +2610,12 @@ mod tests {
         ] {
             for dt in [DataType::Utf8, DataType::LargeUtf8] {
                 assert_eq!(
-                    stamp_text(CdcEngine::Mysql, &dt, at(cell)),
+                    stamp_text(SourceType::Mysql, &dt, at(cell)),
                     text(mysql),
                     "{cell}"
                 );
                 assert_eq!(
-                    stamp_text(CdcEngine::Oracle, &dt, at(cell)),
+                    stamp_text(SourceType::Oracle, &dt, at(cell)),
                     text(oracle),
                     "{cell}"
                 );
@@ -2532,21 +2626,21 @@ mod tests {
                     "timestamp(9) with local time zone",
                 ] {
                     assert!(
-                        prints_stamp_text(CdcEngine::Oracle, native, &dt),
+                        prints_stamp_text(SourceType::Oracle, native, &dt),
                         "{native}"
                     );
-                    assert!(!prints_stamp_text(CdcEngine::Mysql, native, &dt));
+                    assert!(!prints_stamp_text(SourceType::Mysql, native, &dt));
                 }
                 for native in ["VARCHAR2(30)", "NUMBER(9)", "CLOB"] {
                     assert!(
-                        !prints_stamp_text(CdcEngine::Oracle, native, &dt),
+                        !prints_stamp_text(SourceType::Oracle, native, &dt),
                         "{native}"
                     );
                 }
             }
         }
         let typed = DataType::Timestamp(TimeUnit::Microsecond, None);
-        for engine in [CdcEngine::Mysql, CdcEngine::Oracle] {
+        for engine in [SourceType::Mysql, SourceType::Oracle] {
             assert_eq!(
                 stamp_text(engine, &typed, at("2024-02-29T13:14:15.5")),
                 at("2024-02-29T13:14:15.5")
@@ -2557,7 +2651,7 @@ mod tests {
                 RivetValue::Null
             );
         }
-        for engine in [CdcEngine::Postgres, CdcEngine::Mssql, CdcEngine::Mongo] {
+        for engine in [SourceType::Postgres, SourceType::Mssql, SourceType::Mongo] {
             assert_eq!(
                 stamp_text(engine, &DataType::Utf8, at("2024-02-29T13:14:15.5")),
                 at("2024-02-29T13:14:15.5")
@@ -3109,7 +3203,7 @@ mod tests {
     /// A MySQL BIT(1) keeps its own reading (any set bit), and a built Boolean column refuses the cell that is no flag with the row.
     #[test]
     fn a_bit_one_keeps_its_reading_and_a_built_boolean_names_the_row_of_a_cell_that_is_no_flag() {
-        use crate::source::cdc::CdcEngine::Mysql;
+        use crate::config::SourceType::Mysql;
         use RivetValue as V;
         let bit1 = mysql_cell_fix(Mysql, "bit(1)").expect("BitBool");
         assert_eq!(bit1.apply(&V::Bytes(vec![1])).unwrap(), V::Bool(true));
@@ -3190,7 +3284,7 @@ mod tests {
             "multipoint",
             "geomcollection",
         ] {
-            let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native);
+            let fix = mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
             assert_eq!(
                 fix.apply(&V::Bytes(internal(0))).unwrap(),
                 V::Bytes(POINT.as_bytes().to_vec()),
@@ -3198,7 +3292,7 @@ mod tests {
             );
             assert_eq!(fix.apply(&V::Null).unwrap(), V::Null);
         }
-        let fix = mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, "point").unwrap();
+        let fix = mysql_cell_fix(crate::config::SourceType::Mysql, "point").unwrap();
         let err = fix.apply(&V::Bytes(internal(4326))).unwrap_err();
         assert_eq!(
             err.code,
@@ -3222,9 +3316,8 @@ mod tests {
     #[test]
     fn mysql_cell_fixes_refuse_an_unreadable_wire_value() {
         use RivetValue as V;
-        let fix = |native: &str| {
-            mysql_cell_fix(crate::source::cdc::CdcEngine::Mysql, native).expect(native)
-        };
+        let fix =
+            |native: &str| mysql_cell_fix(crate::config::SourceType::Mysql, native).expect(native);
         assert!(fix("timestamp").apply(&V::Bytes(b"soon".to_vec())).is_err());
         assert!(
             fix("timestamp")

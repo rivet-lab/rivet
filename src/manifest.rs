@@ -505,12 +505,12 @@ impl RunManifest {
             compression: "zstd".into(),
             schema_fingerprint: String::new(),
             row_count: parts.iter().map(|(_, r)| *r).sum(),
-            part_count: parts.len() as u32,
+            part_count: u32::try_from(parts.len()).unwrap(),
             parts: parts
                 .iter()
                 .enumerate()
                 .map(|(i, (path, rows))| ManifestPart {
-                    part_id: (i + 1) as u32,
+                    part_id: u32::try_from(i + 1).unwrap(),
                     path: (*path).into(),
                     rows: *rows,
                     size_bytes: 1,
@@ -559,6 +559,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
+        #[expect(clippy::as_conversions)]
         if actual_parts != self.part_count as usize {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
@@ -637,7 +638,7 @@ mod tests {
             path: format!("part-{id:06}.parquet"),
             rows,
             size_bytes: size,
-            content_fingerprint: format!("xxh3:{:016x}", id as u64),
+            content_fingerprint: format!("xxh3:{:016x}", u64::from(id)),
             content_md5: String::new(),
             status: PartStatus::Committed,
         }
@@ -649,10 +650,13 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
-        let part_count = parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+        let part_count = u32::try_from(
+            parts
+                .iter()
+                .filter(|p| p.status == PartStatus::Committed)
+                .count(),
+        )
+        .unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -949,6 +953,17 @@ mod tests {
         let parsed: RunManifest = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.run_id, "r1");
         assert_eq!(parsed.validate_self_consistency(), Ok(()));
+    }
+
+    #[test]
+    fn manifest_inconsistency_classifies_to_3() {
+        use crate::error::classify_exit;
+        let err: anyhow::Error = super::ManifestInconsistency::DuplicatePartId(1).into();
+        assert_eq!(
+            classify_exit(&err),
+            3,
+            "manifest self-consistency failure is a data-integrity stop"
+        );
     }
 }
 

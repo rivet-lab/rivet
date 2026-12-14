@@ -1,4 +1,5 @@
 mod anchor;
+pub(crate) mod capability;
 mod cdc;
 pub(crate) mod credential_file;
 pub mod cursor;
@@ -30,6 +31,7 @@ pub use resolve::{parse_file_size, resolve_vars};
 pub use schema::generate_config_schema_pretty;
 pub use source::*;
 
+use capability::Capability;
 use quantity::Knob;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -147,6 +149,7 @@ impl Config {
                 tls.ca_file = Some(anchor.file("source: tls.ca_file", &written)?);
             }
             if let Some(load) = &mut self.load {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 match &mut load.target {
                     load::LoadTarget::Snowflake {
                         private_key_path, ..
@@ -482,7 +485,7 @@ impl Config {
     fn validate(&self) -> crate::error::Result<()> {
         self.validate_exports_list()?;
         self.validate_source_connection()?;
-        self.validate_non_sql_source_modes()?;
+        self.validate_source_modes()?;
         for export in &self.exports {
             self.validate_export(export)?;
         }
@@ -528,17 +531,12 @@ impl Config {
         let refusal = self
             .load
             .as_ref()
-            .and_then(|l| l.target.cdc_refusal(self.source.source_type));
+            .and_then(|_| self.source.source_type.refusal(Capability::CdcLoad));
         let cdc = self.exports.iter().find(|e| e.mode == ExportMode::Cdc);
-        if let (Some(why), Some(e)) = (refusal, cdc) {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                "export '{}': {}",
-                e.name,
-                why
-            );
+        match (refusal, cdc) {
+            (Some(r), Some(e)) => Err(r.raise_in_export(&e.name)),
+            (Some(_), None) | (None, Some(_) | None) => Ok(()),
         }
-        Ok(())
     }
 
     /// `layout: base_buffer` promises a `rivet compact`, which ClickHouse has none of.
@@ -668,19 +666,14 @@ impl Config {
         Ok(())
     }
 
-    /// Non-SQL sources (MongoDB) support only `mode: full` and `mode: cdc`.
-    fn validate_non_sql_source_modes(&self) -> crate::error::Result<()> {
-        if self.source.source_type.is_sql() {
-            return Ok(());
-        }
+    /// Every export's mode must be one its engine supports; a non-SQL source carries further source rules.
+    fn validate_source_modes(&self) -> crate::error::Result<()> {
         for e in &self.exports {
-            if !matches!(e.mode, ExportMode::Full | ExportMode::Cdc) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-                    "export '{}': {}",
-                    e.name,
-                    non_sql_mode_refusal(self.source.source_type, e.mode.as_str())
-                );
+            if let Some(r) = self.source.source_type.refusal(Capability::Mode(e.mode)) {
+                return Err(r.raise_in_export(&e.name));
+            }
+            if self.source.source_type.is_sql() {
+                continue;
             }
             if e.partition_by.is_some() {
                 crate::config_bail!(
@@ -692,7 +685,8 @@ impl Config {
                     self.source.source_type
                 );
             }
-            if e.parallel > 1 && self.source.mongo.as_ref().is_some_and(|m| m.resume) {
+            if parallel_fans_out(e.parallel) && self.source.mongo.as_ref().is_some_and(|m| m.resume)
+            {
                 crate::config_bail!(
                     crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
                     "export '{}': `source.mongo.resume: true` cannot be combined with \
@@ -703,6 +697,9 @@ impl Config {
                     e.parallel
                 );
             }
+        }
+        if self.source.source_type.is_sql() {
+            return Ok(());
         }
         if let Some(page) = self.source.mongo.as_ref().and_then(|m| m.page_size) {
             Knob::PAGE_SIZE.validate_source(page)?;
@@ -1149,6 +1146,7 @@ impl Config {
         }
 
         if let Some(level) = export.compression_level {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match export.compression {
                 CompressionType::Zstd => {
                     if !(1..=22).contains(&level) {
@@ -1494,15 +1492,6 @@ fn is_filename_safe_name(name: &str) -> bool {
         && !name.contains('\0')
 }
 
-/// Why a non-SQL source refuses a mode other than `full` / `cdc` — shared by the loader and `rivet init`.
-pub(crate) fn non_sql_mode_refusal(source: SourceType, mode: &str) -> String {
-    format!(
-        "source type '{source:?}' supports `mode: full` (batch) and `mode: cdc` (change streams) \
-         (got `mode: {mode}`). MongoDB has no SQL, so chunked / incremental / keyset / \
-         time-window are not available; every document exports as `_id` + a `document` JSON \
-         column."
-    )
-}
 #[cfg(test)]
 mod tests;
 
@@ -1555,7 +1544,12 @@ mod audit_csv_compression {
         let err =
             Config::from_yaml(&cfg("cdc", "    cdc: { checkpoint: ./c.ckpt }\n")).unwrap_err();
         assert!(
-            format!("{err:#}").contains(crate::config::load::ORACLE_CDC_NOT_LOADABLE),
+            format!("{err:#}").contains(
+                &SourceType::Oracle
+                    .refusal(Capability::CdcLoad)
+                    .expect("Oracle refuses a CDC load")
+                    .why
+            ),
             "{err:#}"
         );
         assert!(

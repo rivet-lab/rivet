@@ -21,38 +21,40 @@ impl Delivery {
     }
 }
 
-/// The closed set of canonical text renderings (ADR-0038 CP5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TextForm {
-    /// Rendered by [`decimal_plain`].
-    DecimalPlain,
-    /// Rendered by [`iso8601_duration`].
-    Iso8601Duration,
-    /// Rendered by [`iso_timestamp_nanos`].
-    IsoTimestampNanos,
-    /// Rendered by [`time_of_day_offset`].
-    TimeOfDayOffset,
-    /// Rendered by [`time_beyond_day`].
-    TimeBeyondDay,
-    /// Rendered by [`uuid36`].
-    Uuid36,
-    /// Engine-produced: the source's RFC 8259 text, passed through.
-    Json,
-    /// Standard WKB in lowercase hex; a value with an SRID other than 0 is refused, not delivered without it.
-    HexWkb,
-    /// Rendered by [`hex_bytes`].
-    HexBytes,
-    /// Rendered by [`bit_string`].
-    BitString,
-    /// Engine-produced: the server's canonical address text (`/n` for a network).
-    InetText,
-    /// Engine-produced: the server's range literal, e.g. `[lo,hi)`.
-    RangeText,
-    /// Engine-produced: the server's XML serialization.
-    XmlText,
-    /// Engine-produced: the server's own exact output for a type with no portable form.
-    ServerText,
+crate::engine::enum_with_all! {
+    /// The closed set of canonical text renderings (ADR-0038 CP5).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TextForm {
+        /// Rendered by [`decimal_plain`].
+        DecimalPlain,
+        /// Rendered by [`iso8601_duration`].
+        Iso8601Duration,
+        /// Rendered by [`iso_timestamp_nanos`].
+        IsoTimestampNanos,
+        /// Rendered by [`time_of_day_offset`].
+        TimeOfDayOffset,
+        /// Rendered by [`time_beyond_day`].
+        TimeBeyondDay,
+        /// Rendered by [`uuid36`].
+        Uuid36,
+        /// Engine-produced: the source's RFC 8259 text, passed through.
+        Json,
+        /// Standard WKB in lowercase hex; a value with an SRID other than 0 is refused, not delivered without it.
+        HexWkb,
+        /// Rendered by [`hex_bytes`].
+        HexBytes,
+        /// Rendered by [`bit_string`].
+        BitString,
+        /// Engine-produced: the server's canonical address text (`/n` for a network).
+        InetText,
+        /// Engine-produced: the server's range literal, e.g. `[lo,hi)`.
+        RangeText,
+        /// Engine-produced: the server's XML serialization.
+        XmlText,
+        /// Engine-produced: the server's own exact output for a type with no portable form.
+        ServerText,
+    }
 }
 
 impl TextForm {
@@ -82,9 +84,11 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
     let sign = if unscaled < 0 { "-" } else { "" };
     let digits = unscaled.unsigned_abs().to_string();
     if scale <= 0 {
+        #[expect(clippy::as_conversions)]
         let zeros = if unscaled == 0 { 0 } else { -scale as usize };
         return format!("{sign}{digits}{}", "0".repeat(zeros));
     }
+    #[expect(clippy::as_conversions)]
     let scale = scale as usize;
     let padded = format!("{digits:0>width$}", width = scale + 1);
     let (int, frac) = padded.split_at(padded.len() - scale);
@@ -95,6 +99,7 @@ pub fn decimal_plain(unscaled: i128, scale: i8) -> String {
 pub fn iso8601_duration(months: i32, days: i32, micros: i64) -> String {
     let mut out = String::from("P");
     let (years, months) = (months / 12, months % 12);
+    #[expect(clippy::as_conversions)]
     for (v, unit) in [
         (years as i64, 'Y'),
         (months as i64, 'M'),
@@ -457,8 +462,8 @@ mod tests {
             .iter()
             .flat_map(|b| {
                 [
-                    DIGITS[(b >> 4) as usize] as char,
-                    DIGITS[(b & 15) as usize] as char,
+                    char::from(DIGITS[usize::from(b >> 4)]),
+                    char::from(DIGITS[usize::from(b & 15)]),
                 ]
             })
             .collect();

@@ -66,6 +66,7 @@ impl OraKind {
 
     /// The server-side expression a column of this kind is fetched through, or `None` to fetch it as is.
     pub(super) fn projection(self, quoted: &str) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         Some(match self {
             Self::TimestampTz | Self::TimestampLtz => format!("SYS_EXTRACT_UTC({quoted})"),
             Self::Rowid => format!("ROWIDTOCHAR({quoted})"),

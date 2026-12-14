@@ -361,7 +361,7 @@ impl SourceConfig {
                     });
                     resolve_env_vars(p.expose())?
                 }
-                (None, Some(env), None) => std::env::var(env).map_err(|_| {
+                (None, Some(env), None) => crate::host_env::var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
@@ -427,7 +427,9 @@ impl SourceConfig {
                 .resolve_url()
                 .map(|u| url_search_path(u.expose()))
                 .unwrap_or_default(),
-            _ => String::new(),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                String::new()
+            }
         }
     }
 
@@ -462,7 +464,7 @@ impl SourceConfig {
         }
         let raw = match (&self.url, &self.url_env, &self.url_file) {
             (Some(_), None, None) => Some(self.inline_url_text()),
-            (None, Some(env), None) => std::env::var(env).ok(),
+            (None, Some(env), None) => crate::host_env::var(env).ok(),
             (None, None, Some(file)) => std::fs::read_to_string(file).ok(),
             _ => None,
         };
@@ -491,7 +493,7 @@ impl SourceConfig {
         let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
             (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
             (None, Some(env), None, None) => (
-                std::env::var(env).map_err(|_| {
+                crate::host_env::var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
@@ -553,59 +555,7 @@ impl SourceConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum SourceType {
-    Postgres,
-    Mysql,
-    Mssql,
-    /// Oracle Database 19c+, read through Oracle's pure-Rust thin driver.
-    Oracle,
-    /// Document store. Unlike the three SQL engines, MongoDB has no SQL, no
-    /// fixed per-collection schema, and no `information_schema` — so the
-    /// SQL-shaped read seam (chunked/keyset planning, incremental predicate
-    /// building, catalog introspection) does not apply. The OSS source is the
-    /// JSON-blob model: each document exports as `_id` + a `document` JSON
-    /// column, typing punted downstream. Change streams (CDC) map onto the
-    /// canonical `ChangeStream` seam separately.
-    Mongo,
-}
-
-impl SourceType {
-    /// Whether this engine speaks SQL (the relational read seam.
-    pub fn is_sql(self) -> bool {
-        !matches!(self, SourceType::Mongo)
-    }
-
-    /// The engine as `export_metrics.source_type` records it (`postgres`, `mysql`, `mssql`, `mongo`).
-    pub fn ledger_label(self) -> String {
-        self.label().to_string()
-    }
-
-    /// Stable lowercase engine label for metrics, run records and hints.
-    pub fn label(self) -> &'static str {
-        match self {
-            SourceType::Postgres => "postgres",
-            SourceType::Mysql => "mysql",
-            SourceType::Mssql => "mssql",
-            SourceType::Oracle => "oracle",
-            SourceType::Mongo => "mongo",
-        }
-    }
-
-    /// The engine a URL's scheme names (case-insensitive), or `None` for a scheme rivet does not read.
-    pub fn from_url_scheme(url: &str) -> Option<SourceType> {
-        let (scheme, _) = url.split_once("://")?;
-        match scheme.to_ascii_lowercase().as_str() {
-            "postgres" | "postgresql" => Some(SourceType::Postgres),
-            "mysql" => Some(SourceType::Mysql),
-            "sqlserver" | "mssql" => Some(SourceType::Mssql),
-            "mongodb" | "mongodb+srv" => Some(SourceType::Mongo),
-            "oracle" => Some(SourceType::Oracle),
-            _ => None,
-        }
-    }
-}
+pub use crate::engine::SourceType;
 
 /// `engine://host:port/database` of `url`, credentials, query and fragment dropped.
 pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
@@ -616,7 +566,12 @@ pub(crate) fn source_state_key(source_type: SourceType, url: &str) -> String {
     );
     let rest = crate::url_text::server_and_path(url);
     let at_host = rest.split(['?', '#']).next().unwrap_or(rest);
-    let key = format!("{source_type:?}://{}", at_host.trim_end_matches('/')).to_lowercase();
+    let key = format!(
+        "{}://{}",
+        source_type.key_name(),
+        at_host.trim_end_matches('/')
+    )
+    .to_lowercase();
     canonical_source_key(&key)
 }
 
@@ -633,16 +588,11 @@ fn default_port(source_type: SourceType) -> u16 {
 
 /// A source key in the one spelling it is stored under.
 pub(crate) fn canonical_source_key(key: &str) -> String {
-    use SourceType::*;
     let key = crate::redact::redact_keyword_passwords(key);
     let Some((engine, rest)) = key.split_once("://") else {
         return key;
     };
-    let Some(port) = [Postgres, Mysql, Mssql, Oracle, Mongo]
-        .into_iter()
-        .find(|t| format!("{t:?}").to_lowercase() == engine)
-        .map(default_port)
-    else {
+    let Some(port) = SourceType::from_key_name(engine).map(default_port) else {
         return key;
     };
     let (hosts, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -754,7 +704,7 @@ mod tests {
                     let path = tail.split(['?', '#']).next().unwrap();
                     assert_eq!(
                         h1,
-                        format!("{engine:?}://h1:1234{path}").to_lowercase(),
+                        format!("{}://h1:1234{path}", engine.key_name()).to_lowercase(),
                         "{scheme} {userinfo} {tail}"
                     );
                 }
@@ -1211,10 +1161,9 @@ mod tests {
         let wrong = "postgresql://carol@pg.example.com:5432/db";
         let mut env_src = make_source(SourceType::Mysql);
         env_src.url_env = Some("RIVET_TEST_I4_SCHEME_ENV".into());
-        // SAFETY: a name unique to this test, set before the read and removed after.
-        unsafe { std::env::set_var("RIVET_TEST_I4_SCHEME_ENV", wrong) };
+        crate::host_env::set("RIVET_TEST_I4_SCHEME_ENV", wrong);
         let env_err = env_src.check_url_scheme_offline();
-        unsafe { std::env::remove_var("RIVET_TEST_I4_SCHEME_ENV") };
+        crate::host_env::remove("RIVET_TEST_I4_SCHEME_ENV");
         assert_eq!(
             crate::error::error_code(&env_err.expect_err("url_env scheme")),
             Some("RIVET_CONFIG_SOURCE_URL_SCHEME_MISMATCH")

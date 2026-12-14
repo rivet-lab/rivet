@@ -1,8 +1,8 @@
-//! Engine-interface debt: each engine branch in shared code and each default-bodied method of `Source` and `BatchSink` is a ledger line that only shrinks.
+//! Engine-interface debt: each engine branch in shared code and each default-bodied method of `Source`, `BatchSink` and every trait object their members hand out (`Catalog`) is a ledger line that only shrinks.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::OnceLock;
 
+use syn::parse::discouraged::Speculative;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::visit_mut::{self, VisitMut};
@@ -22,17 +22,15 @@ use crate::site_ledger::{hold, number};
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
-    ("SourceType", "src/config/source.rs"),
-    ("CdcEngine", "src/source/cdc/mod.rs"),
+    ("SourceType", "src/engine.rs"),
     ("CdcEngineOpts", "src/source/cdc/mod.rs"),
-    ("Engine", "src/types/override_table.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
     ("NanosSource", "src/types/mod.rs"),
     ("SqlEngine", "src/sql/dialect.rs"),
 ];
 
-/// The dialect module: the one shared file whose engine matches are the engine interface itself, not a decision in shared code.
-const DIALECT_HOME: &str = "src/sql/dialect.rs";
+/// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+const ENGINE_INTERFACE_HOMES: &[&str] = &["src/sql/dialect.rs", "src/config/capability.rs"];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
@@ -54,6 +52,7 @@ struct EngineEnum {
 
 /// The attributes of an item, for the item kinds that can hold code.
 fn item_attrs(i: &Item) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         Item::Fn(x) => &x.attrs,
         Item::Mod(x) => &x.attrs,
@@ -72,6 +71,7 @@ fn item_attrs(i: &Item) -> &[Attribute] {
 
 /// The attributes of an impl item.
 fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         ImplItem::Fn(x) => &x.attrs,
         ImplItem::Const(x) => &x.attrs,
@@ -83,6 +83,7 @@ fn impl_item_attrs(i: &ImplItem) -> &[Attribute] {
 
 /// The attributes of a trait item.
 fn trait_item_attrs(i: &TraitItem) -> &[Attribute] {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match i {
         TraitItem::Fn(x) => &x.attrs,
         TraitItem::Const(x) => &x.attrs,
@@ -168,24 +169,94 @@ impl VisitMut for StripTests {
     }
 }
 
+/// The items of a file as `syn::File` parses them, a top-level test-only inline `mod` skipped unparsed.
+fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result<syn::File> {
+    let attrs = input.call(Attribute::parse_inner)?;
+    let mut items = Vec::new();
+    while !input.is_empty() {
+        let fork = input.fork();
+        if fork
+            .call(Attribute::parse_outer)
+            .is_ok_and(|a| test_only(&a))
+            && fork.parse::<syn::Visibility>().is_ok()
+            && fork.peek(Token![mod])
+            && fork.peek2(syn::Ident)
+            && fork.peek3(syn::token::Brace)
+            && fork.parse::<Token![mod]>().is_ok()
+            && fork.parse::<syn::Ident>().is_ok()
+            && fork.parse::<proc_macro2::TokenTree>().is_ok()
+        {
+            input.advance_to(&fork);
+            continue;
+        }
+        items.push(input.parse()?);
+    }
+    Ok(syn::File {
+        shebang: None,
+        attrs,
+        items,
+    })
+}
+
 /// `text` parsed as a file with its test-only code removed.
 fn parse_product(file: &str, text: &str) -> syn::File {
-    let mut ast =
-        syn::parse_file(text).unwrap_or_else(|e| panic!("{file}: syn cannot parse it: {e}"));
+    let parsed = if text.starts_with('\u{feff}') || text.starts_with("#!") {
+        syn::parse_file(text)
+    } else {
+        syn::parse::Parser::parse_str(parse_items_skipping_test_mods, text)
+    };
+    let mut ast = parsed.unwrap_or_else(|e| panic!("{file}: syn cannot parse it: {e}"));
     StripTests.visit_file_mut(&mut ast);
     ast
 }
 
-/// Every product file of `src/` parsed from the one read `product_texts` made, test-only code removed, with its crate-relative path.
-fn product_asts() -> Vec<(String, syn::File)> {
+/// Every product file of `src/` with its crate-relative path and text, from the one read `product_texts` makes.
+fn product_sources() -> Vec<(String, String)> {
     product_texts("src")
         .into_iter()
-        .map(|(path, text)| {
-            let r = rel(&path);
-            let ast = parse_product(&r, &text);
-            (r, ast)
-        })
+        .map(|(path, text)| (rel(&path), text))
         .collect()
+}
+
+/// The files of `sources` that `keep` selects, in order, parsed with test-only code removed.
+fn parse_where(
+    sources: &[(String, String)],
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(String, syn::File)> {
+    sources
+        .iter()
+        .filter(|(r, _)| keep(r))
+        .map(|(r, text)| (r.clone(), expand_enum_declarations(parse_product(r, text))))
+        .collect()
+}
+
+/// Every file of `sources` parsed with test-only code removed.
+fn parse_all(sources: &[(String, String)]) -> Vec<(String, syn::File)> {
+    parse_where(sources, |_| true)
+}
+
+/// The engine enums, read from the parse of their defining files only.
+fn engine_enums_of(sources: &[(String, String)]) -> Vec<EngineEnum> {
+    engine_enums(&parse_where(sources, |r| {
+        ENGINE_ENUMS.iter().any(|(_, home)| *home == r)
+    }))
+}
+
+/// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
+fn expand_enum_declarations(mut ast: syn::File) -> syn::File {
+    for item in &mut ast.items {
+        if let Item::Macro(m) = item
+            && m.mac
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "enum_with_all")
+            && let Ok(declared) = syn::parse2::<ItemEnum>(m.mac.tokens.clone())
+        {
+            *item = Item::Enum(declared);
+        }
+    }
+    ast
 }
 
 /// The engine enums, their variants read from the files that define them.
@@ -199,9 +270,15 @@ fn engine_enums(files: &[(String, syn::File)]) -> Vec<EngineEnum> {
             let def = ast
                 .items
                 .iter()
-                .find_map(|i| match i {
-                    Item::Enum(e) if e.ident == name => Some(e),
-                    _ => None,
+                .find_map(|i| {
+                    let matched = i;
+                    if let Item::Enum(e) = matched
+                        && e.ident == name
+                    {
+                        Some(e)
+                    } else {
+                        None
+                    }
                 })
                 .unwrap_or_else(|| panic!("{home} no longer defines `enum {name}`"));
             EngineEnum {
@@ -328,29 +405,39 @@ fn segments(p: &syn::Path) -> Vec<String> {
 fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> Vec<String> {
     bounds
         .into_iter()
-        .filter_map(|b| match b {
-            TypeParamBound::Trait(t) => t.path.segments.last().map(|s| s.ident.to_string()),
-            _ => None,
+        .filter_map(|b| {
+            if let TypeParamBound::Trait(t) = b {
+                t.path.segments.last().map(|s| s.ident.to_string())
+            } else {
+                None
+            }
         })
         .collect()
 }
 
 /// The name a type goes by in an id: its last path segment, `dyn Trait` for a trait object, `-` for anything else.
 fn type_name(t: &Type) -> String {
-    match t {
-        Type::Path(p) => p
-            .path
-            .segments
-            .last()
-            .map_or_else(|| "-".to_string(), |s| s.ident.to_string()),
-        Type::Reference(r) => type_name(&r.elem),
-        Type::Paren(p) => type_name(&p.elem),
-        Type::Group(g) => type_name(&g.elem),
-        Type::TraitObject(o) => format!(
-            "dyn {}",
-            bound_names(&o.bounds).first().map_or("-", String::as_str)
-        ),
-        _ => "-".to_string(),
+    {
+        let matched = t;
+        if let Type::Path(p) = matched {
+            p.path
+                .segments
+                .last()
+                .map_or_else(|| "-".to_string(), |s| s.ident.to_string())
+        } else if let Type::Reference(r) = matched {
+            type_name(&r.elem)
+        } else if let Type::Paren(p) = matched {
+            type_name(&p.elem)
+        } else if let Type::Group(g) = matched {
+            type_name(&g.elem)
+        } else if let Type::TraitObject(o) = matched {
+            format!(
+                "dyn {}",
+                bound_names(&o.bounds).first().map_or("-", String::as_str)
+            )
+        } else {
+            "-".to_string()
+        }
     }
 }
 
@@ -363,13 +450,17 @@ fn trait_label(p: &syn::Path) -> String {
         PathArguments::AngleBracketed(a) => a
             .args
             .iter()
-            .filter_map(|g| match g {
-                GenericArgument::Type(t) => Some(type_name(t)),
-                GenericArgument::Lifetime(_) => None,
-                _ => Some("-".to_string()),
+            .filter_map(|g| {
+                if let GenericArgument::Type(t) = g {
+                    Some(type_name(t))
+                } else if let GenericArgument::Lifetime(_) = g {
+                    None
+                } else {
+                    Some("-".to_string())
+                }
             })
             .collect::<Vec<_>>(),
-        _ => Vec::new(),
+        PathArguments::None | PathArguments::Parenthesized(_) => Vec::new(),
     };
     if args.is_empty() {
         last.ident.to_string()
@@ -456,11 +547,17 @@ fn unique_join(labels: &[String]) -> String {
 
 /// The tuple patterns an arm pattern is or holds at its top.
 fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
-    match p {
-        Pat::Tuple(t) => vec![t],
-        Pat::Or(o) => o.cases.iter().flat_map(tuple_cases).collect(),
-        Pat::Paren(x) => tuple_cases(&x.pat),
-        _ => Vec::new(),
+    {
+        let matched = p;
+        if let Pat::Tuple(t) = matched {
+            vec![t]
+        } else if let Pat::Or(o) = matched {
+            o.cases.iter().flat_map(tuple_cases).collect()
+        } else if let Pat::Paren(x) = matched {
+            tuple_cases(&x.pat)
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -531,13 +628,25 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// The label when the operand is an engine variant, through references, parentheses and derefs.
     fn engine_operand(&self, e: &Expr) -> Option<String> {
-        match e {
-            Expr::Path(p) if p.qself.is_none() => self.engine_path(&p.path),
-            Expr::Reference(r) => self.engine_operand(&r.expr),
-            Expr::Paren(p) => self.engine_operand(&p.expr),
-            Expr::Group(g) => self.engine_operand(&g.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Deref(_)) => self.engine_operand(&u.expr),
-            _ => None,
+        {
+            let matched = e;
+            if let Expr::Path(p) = matched
+                && p.qself.is_none()
+            {
+                self.engine_path(&p.path)
+            } else if let Expr::Reference(r) = matched {
+                self.engine_operand(&r.expr)
+            } else if let Expr::Paren(p) = matched {
+                self.engine_operand(&p.expr)
+            } else if let Expr::Group(g) = matched {
+                self.engine_operand(&g.expr)
+            } else if let Expr::Unary(u) = matched
+                && matches!(u.op, UnOp::Deref(_))
+            {
+                self.engine_operand(&u.expr)
+            } else {
+                None
+            }
         }
     }
 
@@ -587,22 +696,31 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     /// Whether the pattern takes every engine value left: a bare `_` or binding, an or-case that does, or a tuple whose engine position does.
     fn engine_wild(&self, p: &Pat, positions: &[usize]) -> bool {
-        match p {
-            Pat::Wild(_) => true,
-            Pat::Ident(i) => match &i.subpat {
-                Some((_, sub)) => self.engine_wild(sub, positions),
-                None => !self.scope.bare.contains_key(&i.ident.to_string()),
-            },
-            Pat::Or(o) => o.cases.iter().any(|c| self.engine_wild(c, positions)),
-            Pat::Paren(x) => self.engine_wild(&x.pat, positions),
-            Pat::Reference(x) => self.engine_wild(&x.pat, positions),
-            Pat::Tuple(t) => positions.iter().any(|k| {
-                t.elems
-                    .iter()
-                    .nth(*k)
-                    .is_some_and(|e| self.engine_wild(e, &[]))
-            }),
-            _ => false,
+        {
+            let matched = p;
+            if let Pat::Wild(_) = matched {
+                true
+            } else if let Pat::Ident(i) = matched {
+                match &i.subpat {
+                    Some((_, sub)) => self.engine_wild(sub, positions),
+                    None => !self.scope.bare.contains_key(&i.ident.to_string()),
+                }
+            } else if let Pat::Or(o) = matched {
+                o.cases.iter().any(|c| self.engine_wild(c, positions))
+            } else if let Pat::Paren(x) = matched {
+                self.engine_wild(&x.pat, positions)
+            } else if let Pat::Reference(x) = matched {
+                self.engine_wild(&x.pat, positions)
+            } else if let Pat::Tuple(t) = matched {
+                positions.iter().any(|k| {
+                    t.elems
+                        .iter()
+                        .nth(*k)
+                        .is_some_and(|e| self.engine_wild(e, &[]))
+                })
+            } else {
+                false
+            }
         }
     }
 }
@@ -654,13 +772,16 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
     }
 
     fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
-        let owner = match &*i.self_ty {
-            Type::Path(p) => p
-                .path
-                .segments
-                .last()
-                .and_then(|s| self.scope.enum_of(&s.ident.to_string())),
-            _ => None,
+        let owner = {
+            let matched = &*i.self_ty;
+            if let Type::Path(p) = matched {
+                p.path
+                    .segments
+                    .last()
+                    .and_then(|s| self.scope.enum_of(&s.ident.to_string()))
+            } else {
+                None
+            }
         };
         let ty = type_name(&i.self_ty);
         let label = match &i.trait_ {
@@ -815,17 +936,21 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
     number(
         files
             .iter()
-            .filter(|(f, _)| f != DIALECT_HOME && !dirs.iter().any(|d| f.starts_with(d)))
+            .filter(|(f, _)| {
+                !ENGINE_INTERFACE_HOMES.contains(&f.as_str())
+                    && !dirs.iter().any(|d| f.starts_with(d))
+            })
             .flat_map(|(f, ast)| read_engine_sites(f, ast, enums))
             .collect(),
     )
 }
 
-/// A trait definition: its supertraits (also those a `where Self: X` clause names), its default-bodied methods and whether it holds a macro item.
+/// A trait definition: its supertraits (also those a `where Self: X` clause names), the trait objects its methods hand out, its default-bodied methods and whether it holds a macro item.
 struct TraitDef {
     file: String,
     name: String,
     supers: Vec<String>,
+    lends: Vec<String>,
     defaults: Vec<String>,
     macros: bool,
 }
@@ -895,39 +1020,59 @@ fn pointee(p: &syn::Path) -> Option<Vec<&Type>> {
         PathArguments::AngleBracketed(a) => Some(
             a.args
                 .iter()
-                .filter_map(|g| match g {
-                    GenericArgument::Type(t) => Some(t),
-                    _ => None,
+                .filter_map(|g| {
+                    if let GenericArgument::Type(t) = g {
+                        Some(t)
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
         ),
-        _ => None,
+        PathArguments::None | PathArguments::Parenthesized(_) => None,
     }
 }
 
 /// The bounds of the trait object a self type is, itself or behind `Box`, `Arc`, `Rc`, `Pin` or a reference.
 fn dyn_bounds(t: &Type) -> Option<Vec<String>> {
-    match t {
-        Type::TraitObject(o) => Some(bound_names(&o.bounds)),
-        Type::Reference(r) => dyn_bounds(&r.elem),
-        Type::Paren(p) => dyn_bounds(&p.elem),
-        Type::Group(g) => dyn_bounds(&g.elem),
-        Type::Path(p) if p.qself.is_none() => pointee(&p.path)?.iter().find_map(|t| dyn_bounds(t)),
-        _ => None,
+    {
+        let matched = t;
+        if let Type::TraitObject(o) = matched {
+            Some(bound_names(&o.bounds))
+        } else if let Type::Reference(r) = matched {
+            dyn_bounds(&r.elem)
+        } else if let Type::Paren(p) = matched {
+            dyn_bounds(&p.elem)
+        } else if let Type::Group(g) = matched {
+            dyn_bounds(&g.elem)
+        } else if let Type::Path(p) = matched
+            && p.qself.is_none()
+        {
+            pointee(&p.path)?.iter().find_map(|t| dyn_bounds(t))
+        } else {
+            None
+        }
     }
 }
 
 /// The names of the type parameters a self type is made of: `T`, `&T`, `Box<T>`.
 fn self_params(t: &Type, out: &mut Vec<String>) {
-    match t {
-        Type::Reference(r) => self_params(&r.elem, out),
-        Type::Paren(p) => self_params(&p.elem, out),
-        Type::Group(g) => self_params(&g.elem, out),
-        Type::Path(p) if p.qself.is_none() => match pointee(&p.path) {
-            Some(inner) => inner.into_iter().for_each(|t| self_params(t, out)),
-            None => out.push(type_name(t)),
-        },
-        _ => {}
+    {
+        let matched = t;
+        if let Type::Reference(r) = matched {
+            self_params(&r.elem, out)
+        } else if let Type::Paren(p) = matched {
+            self_params(&p.elem, out)
+        } else if let Type::Group(g) = matched {
+            self_params(&g.elem, out)
+        } else if let Type::Path(p) = matched
+            && p.qself.is_none()
+        {
+            match pointee(&p.path) {
+                Some(inner) => inner.into_iter().for_each(|t| self_params(t, out)),
+                None => out.push(type_name(t)),
+            }
+        }
     }
 }
 
@@ -936,11 +1081,14 @@ fn self_bounds(g: &syn::Generics) -> Vec<String> {
     g.where_clause
         .iter()
         .flat_map(|w| w.predicates.iter())
-        .filter_map(|p| match p {
-            WherePredicate::Type(t) if type_name(&t.bounded_ty) == "Self" => {
+        .filter_map(|p| {
+            if let WherePredicate::Type(t) = p
+                && type_name(&t.bounded_ty) == "Self"
+            {
                 Some(bound_names(&t.bounds))
+            } else {
+                None
             }
-            _ => None,
         })
         .flatten()
         .collect()
@@ -960,12 +1108,31 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 .into_iter()
                 .chain(self_bounds(&i.generics))
                 .collect(),
+            lends: i
+                .items
+                .iter()
+                .filter_map(|it| {
+                    if let TraitItem::Fn(f) = it
+                        && let syn::ReturnType::Type(_, t) = &f.sig.output
+                    {
+                        dyn_bounds(t)
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+                .collect(),
             defaults: i
                 .items
                 .iter()
-                .filter_map(|it| match it {
-                    TraitItem::Fn(f) if f.default.is_some() => Some(f.sig.ident.to_string()),
-                    _ => None,
+                .filter_map(|it| {
+                    if let TraitItem::Fn(f) = it
+                        && f.default.is_some()
+                    {
+                        Some(f.sig.ident.to_string())
+                    } else {
+                        None
+                    }
                 })
                 .collect(),
             macros: i.items.iter().any(|it| matches!(it, TraitItem::Macro(_))),
@@ -997,9 +1164,12 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 methods: i
                     .items
                     .iter()
-                    .filter_map(|it| match it {
-                        ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
-                        _ => None,
+                    .filter_map(|it| {
+                        if let ImplItem::Fn(f) = it {
+                            Some(f.sig.ident.to_string())
+                        } else {
+                            None
+                        }
                     })
                     .collect(),
                 macros: i.items.iter().any(|it| matches!(it, ImplItem::Macro(_))),
@@ -1040,13 +1210,21 @@ impl Shapes {
         }
     }
 
-    /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, transitively.
+    /// The ledgered traits and every product trait that is a supertrait or a subtrait of one, or a trait object a member hands out, transitively.
     fn family(&self) -> BTreeSet<String> {
         let mut family: BTreeSet<String> =
             LEDGERED_TRAITS.iter().map(|s| (*s).to_string()).collect();
         loop {
             let before = family.len();
             for t in &self.traits {
+                if family.contains(&t.name) {
+                    family.extend(
+                        t.lends
+                            .iter()
+                            .filter(|l| self.traits.iter().any(|o| &o.name == *l))
+                            .cloned(),
+                    );
+                }
                 if t.supers.iter().any(|s| family.contains(s)) {
                     family.insert(t.name.clone());
                 }
@@ -1161,6 +1339,7 @@ struct Evasions<'s> {
     enums: &'s [EngineEnum],
     traits: &'s TraitSets,
     in_fn: usize,
+    impl_self: Option<String>,
     found: Vec<String>,
 }
 
@@ -1220,6 +1399,17 @@ impl Evasions<'_> {
         };
         n.visit_type(t);
         n.found
+    }
+
+    /// Whether `i` is `ALL`, the array of every engine, in the inherent impl of the dispatch enum itself: the one const that names the engine axis.
+    fn is_engine_axis(&self, i: &syn::ImplItemConst) -> bool {
+        let Type::Array(a) = &i.ty else { return false };
+        let Type::Path(elem) = &*a.elem else {
+            return false;
+        };
+        i.ident == "ALL"
+            && self.impl_self.as_deref() == Some(ENGINE_ENUM_OF_DIRS)
+            && elem.path.is_ident(ENGINE_ENUM_OF_DIRS)
     }
 
     /// Records one refusal.
@@ -1344,8 +1534,18 @@ impl<'ast> Visit<'ast> for Evasions<'_> {
         visit::visit_item_static(self, i);
     }
 
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let outer = self.impl_self.take();
+        self.impl_self = match (&*i.self_ty, &i.trait_) {
+            (Type::Path(p), None) => p.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        visit::visit_item_impl(self, i);
+        self.impl_self = outer;
+    }
+
     fn visit_impl_item_const(&mut self, i: &'ast syn::ImplItemConst) {
-        if self.names_enum(&i.ty) {
+        if self.names_enum(&i.ty) && !self.is_engine_axis(i) {
             self.refuse(
                 "associated const of an engine enum type:",
                 &i.ident.to_string(),
@@ -1384,6 +1584,7 @@ fn read_evasions(
         enums,
         traits,
         in_fn: 0,
+        impl_self: None,
         found: Vec::new(),
     };
     e.visit_file(ast);
@@ -1439,98 +1640,97 @@ impl<'ast> Visit<'ast> for Definitions {
     }
 }
 
-/// What the product tree says, read once from one parse of `src/`.
-struct Analysis {
-    engine_sites: Vec<String>,
-    default_sites: Result<Vec<String>, String>,
-    evasions: Vec<String>,
-    drift: Vec<String>,
-    missing_dirs: Vec<String>,
-}
-
-/// The analysis of `src/`, parsed once for every test.
-fn analysis() -> &'static Analysis {
-    static A: OnceLock<Analysis> = OnceLock::new();
-    A.get_or_init(|| {
-        let files = product_asts();
-        let enums = engine_enums(&files);
-        let shapes = Shapes::read(&files);
-        let traits = shapes.sets();
-        let engines: Vec<String> = enums
-            .iter()
-            .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
-            .flat_map(|e| e.variants.clone())
-            .collect();
-        let mut d = Definitions {
-            names: HashMap::new(),
-            engines,
-            engine_like: Vec::new(),
-        };
-        files.iter().for_each(|(_, ast)| d.visit_file(ast));
-        let mut drift: Vec<String> = ENGINE_ENUMS
-            .iter()
-            .filter(|(n, _)| d.names.get(*n) != Some(&1))
-            .map(|(n, _)| format!("`{n}` must be defined once in src/: the reader resolves paths by this name"))
-            .collect();
-        let unlisted: Vec<&String> = d
-            .engine_like
-            .iter()
-            .filter(|n| !ENGINE_ENUMS.iter().any(|(l, _)| l == n))
-            .collect();
-        if !unlisted.is_empty() {
-            drift.push(format!(
-                "enum(s) {unlisted:?} have two or more variants named like a SourceType variant: add them to ENGINE_ENUMS"
-            ));
-        }
-        Analysis {
-            engine_sites: engine_branch_sites(&files, &enums),
-            default_sites: shapes.default_sites(),
-            evasions: files
-                .iter()
-                .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &traits))
-                .collect(),
-            drift,
-            missing_dirs: engine_dirs(&enums)
-                .into_iter()
-                .filter(|dir| !files.iter().any(|(f, _)| f.starts_with(dir)))
-                .collect(),
-        }
-    })
+/// The engine enum names not defined exactly once in `files`, and the engine-like enums not listed.
+fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String> {
+    let engines: Vec<String> = enums
+        .iter()
+        .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
+        .flat_map(|e| e.variants.clone())
+        .collect();
+    let mut d = Definitions {
+        names: HashMap::new(),
+        engines,
+        engine_like: Vec::new(),
+    };
+    files.iter().for_each(|(_, ast)| d.visit_file(ast));
+    let mut drift: Vec<String> = ENGINE_ENUMS
+        .iter()
+        .filter(|(n, _)| d.names.get(*n) != Some(&1))
+        .map(|(n, _)| {
+            format!("`{n}` must be defined once in src/: the reader resolves paths by this name")
+        })
+        .collect();
+    let unlisted: Vec<&String> = d
+        .engine_like
+        .iter()
+        .filter(|n| !ENGINE_ENUMS.iter().any(|(l, _)| l == n))
+        .collect();
+    if !unlisted.is_empty() {
+        drift.push(format!(
+            "enum(s) {unlisted:?} have two or more variants named like a SourceType variant: add them to ENGINE_ENUMS"
+        ));
+    }
+    drift
 }
 
 #[test]
 fn engine_branches_are_each_listed() {
-    hold("engine-branches", &analysis().engine_sites, REMEDY_ENGINE);
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let dirs = engine_dirs(&enums);
+    let shared = parse_where(&sources, |f| {
+        !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
+    });
+    hold(
+        "engine-branches",
+        &engine_branch_sites(&shared, &enums),
+        REMEDY_ENGINE,
+    );
 }
 
 #[test]
 fn source_trait_defaults_are_each_listed() {
-    match &analysis().default_sites {
-        Ok(sites) => hold("source-trait-defaults", sites, REMEDY_DEFAULTS),
+    let sources = product_sources();
+    engine_enums_of(&sources);
+    match Shapes::read(&parse_all(&sources)).default_sites() {
+        Ok(sites) => hold("source-trait-defaults", &sites, REMEDY_DEFAULTS),
         Err(e) => panic!("{e}"),
     }
 }
 
 #[test]
 fn the_engine_enums_are_the_listed_ones_and_their_names_are_unique() {
-    let drift = &analysis().drift;
-    assert_eq!(drift, &Vec::<String>::new(), "engine enums drift");
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let drift = enum_drift(&parse_all(&sources), &enums);
+    assert_eq!(drift, Vec::<String>::new(), "engine enums drift");
 }
 
 #[test]
 fn every_per_engine_directory_exists_and_holds_product_files() {
-    let missing = &analysis().missing_dirs;
+    let sources = product_sources();
+    let missing: Vec<String> = engine_dirs(&engine_enums_of(&sources))
+        .into_iter()
+        .filter(|dir| !sources.iter().any(|(f, _)| f.starts_with(dir)))
+        .collect();
     assert_eq!(
         missing,
-        &Vec::<String>::new(),
+        Vec::<String>::new(),
         "these hold no product file: the shared-code filter reads the wrong path"
     );
 }
 
 #[test]
 fn no_engine_enum_is_named_through_an_alias_rename_re_export_const_or_qualified_path() {
-    let found = &analysis().evasions;
-    assert_eq!(found, &Vec::<String>::new(), "{REMEDY_EVASION}");
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let files = parse_all(&sources);
+    let traits = Shapes::read(&files).sets();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &traits))
+        .collect();
+    assert_eq!(found, Vec::<String>::new(), "{REMEDY_EVASION}");
 }
 
 /// A source with every shape the reader must count and every near miss it must not.
@@ -1677,6 +1877,20 @@ fn the_default_reader_sees_default_bodies_through_supertraits_dyn_blanket_impls_
     );
     assert_eq!(with("impl dyn Source { pub fn z(&self) {} }"), Ok(3));
     assert_eq!(
+        with(
+            "pub trait Lent { fn l(&self) {} }\npub trait Holder: Source { fn h(&mut self) -> &mut dyn Lent; }"
+        ),
+        Ok(3),
+        "a trait object a member hands out"
+    );
+    assert_eq!(
+        with(
+            "pub trait Lent { fn l(&self) {} }\npub trait Other { fn o(&mut self) -> &mut dyn Lent; }"
+        ),
+        Ok(2),
+        "a trait object an unrelated trait hands out"
+    );
+    assert_eq!(
         with("pub trait E { fn z(&self); }\nimpl<T: Source + ?Sized> E for T { fn z(&self) {} }"),
         Ok(3)
     );
@@ -1758,6 +1972,12 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "const MY: SourceType = SourceType::Mysql;",
         "static ST: [SourceType; 1] = [SourceType::Mysql];",
         "impl A { const E: SourceType = SourceType::Mysql; }",
+        "impl SourceType { const E: SourceType = SourceType::Mysql; }",
+        "impl SourceType { const ALL: Vec<SourceType> = Vec::new(); }",
+        "impl SourceType { const ALL: [[SourceType; 1]; 1] = [[SourceType::Mysql]]; }",
+        "impl Other { const ALL: [SourceType; 1] = [SourceType::Mysql]; }",
+        "impl T for SourceType { const ALL: [SourceType; 1] = [SourceType::Mysql]; }",
+        "impl SourceType { const OTHER: [SourceType; 1] = [SourceType::Mysql]; }",
         "trait T { const E: SourceType; }",
         "impl T for A { type Kind = SourceType; }",
         "fn f(t: SourceType) -> bool { t == <SourceType>::Mysql }",
@@ -1797,6 +2017,7 @@ fn the_evasion_reader_refuses_each_shape_the_reader_cannot_resolve_and_passes_th
         "use crate::config::Other as O;",
         "type Q = Other;",
         "const N: u8 = 1;",
+        "impl SourceType { const ALL: [SourceType; 2] = [SourceType::Mysql, SourceType::Postgres]; }",
         "fn f(x: u8) -> u8 { <u8 as From<u8>>::from(x) }",
         "#[cfg(test)] type St = SourceType;",
     ] {

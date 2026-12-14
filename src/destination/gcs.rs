@@ -9,6 +9,7 @@ use crate::gcp_auth;
 
 /// Build the async GCS [`Operator`] for `config`, using the same auth chain (ADC refreshing loader / credentials_file / anonymous emulator) as the streaming export destination.
 pub(crate) fn operator_for(config: &DestinationConfig) -> Result<Operator> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match config.destination_type {
         crate::config::DestinationType::S3 => super::s3::S3Backend::build_operator(config),
         crate::config::DestinationType::Azure => super::azure::AzureBackend::build_operator(config),
@@ -28,6 +29,7 @@ fn dir_boundary(path: &str) -> String {
 /// Append one streamed chunk; `Some(len)` once the body has grown past `cap` (stop reading).
 fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     buf.extend_from_slice(chunk);
+    #[expect(clippy::as_conversions)]
     (buf.len() as u64 > cap).then_some(buf.len() as u64)
 }
 
@@ -38,6 +40,9 @@ pub(crate) struct GcsStore {
     /// The same operator unwrapped, for reads issued concurrently.
     async_op: Operator,
 }
+
+/// Retries the object-store retry layer gives one load-store request.
+pub(crate) const LOAD_STORE_RETRIES: usize = 3;
 
 /// Storage requests a load may have in flight at once, over every store of the process.
 pub(crate) const LOAD_REQUESTS_IN_FLIGHT: usize = 16;
@@ -63,7 +68,7 @@ impl GcsStore {
     fn wrap(async_op: Operator) -> Result<Self> {
         let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
-        let async_op = async_op.layer(super::cloud::retry_layer(3));
+        let async_op = async_op.layer(super::cloud::retry_layer(LOAD_STORE_RETRIES));
         let op = opendal::blocking::Operator::new(async_op.clone())?;
         Ok(Self {
             _runtime: runtime,
@@ -122,6 +127,7 @@ impl GcsStore {
                         return Ok(None);
                     };
                     let mut chunks = reader.into_bytes_stream(..).await?;
+                    #[expect(clippy::as_conversions)]
                     let mut buf = Vec::with_capacity(size as usize);
                     while let Some(chunk) = chunks.try_next().await? {
                         if let Some(over) = push_within(&mut buf, &chunk, cap) {
@@ -256,7 +262,7 @@ mod tests {
             bucket: Some("b".into()),
             ..extra
         };
-        unsafe { std::env::set_var("RIVET_OP_TEST_KEY", "a2V5") };
+        crate::host_env::set("RIVET_OP_TEST_KEY", "a2V5");
         let s3 = dest(
             DestinationType::S3,
             DestinationConfig {

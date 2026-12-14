@@ -10,6 +10,29 @@ seams:
     exceptions:
       - {at: src/load/reconcile.rs::is_run_unique_manifest, dated: 2026-10-31, reason: "name wrapper feeding is_manifest_key for the GCS lister", closes: "ManifestCensus owns the name test; call it from fetch_manifests_keyed"}
       - {at: src/pipeline/manifest_reconcile.rs::reconcile_manifest_against_listing, dated: 2026-10-31, reason: "name filter of the untracked-object scan, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
+      - {at: src/pipeline/prefix_verdict.rs::is_control_object, dated: 2026-12-04, reason: "name filter that keeps bookkeeping objects out of the verdict's untracked set, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
+  - id: prefix-verdict
+    owner: src/pipeline/prefix_verdict.rs::inspect
+    reads: "what a destination prefix holds for one export (_SUCCESS, manifest.json, the listing and the state's runs) and what --resume or a skip may do about it (ADR-0041)"
+    scope: [src/pipeline/]
+    also_in: [src/pipeline/prefix_gate.rs]
+    bypass:
+      - "head ( SUCCESS_FILENAME )"
+      - "head ( \"_SUCCESS\" )"
+      - "destination_has_success ("
+      - "last_run_failed ("
+      - "list_prefix ( \"\" )"
+    exceptions:
+      - {at: src/pipeline/cdc_job.rs::initial_snapshot_pending, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
+      - {at: src/pipeline/cdc_job.rs::pending_snapshot_legs, dated: 2026-12-04, reason: "CDC first-snapshot marker read, not a resume decision", closes: "the CDC baseline leg asks the verdict (#1341, #1352)"}
+      - {at: src/pipeline/chunked/resume_m8.rs::apply_m8_resume_decisions, dated: 2026-12-04, reason: "chunked resume preamble lists the prefix itself; its unreadable arm still falls back to state", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing and refuses Unreadable"}
+      - {at: src/pipeline/chunked/resume_m8.rs::present_basenames, dated: 2026-12-04, reason: "chunked part probe lists the prefix itself", closes: "ADR-0041 step 2: the chunked preamble takes the verdict's listing"}
+      - {at: src/pipeline/finalize.rs::destination_has_success, dated: 2026-12-04, reason: "marker probe of the split-marker repair", closes: "ADR-0041 step 2: split asks the verdict"}
+      - {at: src/pipeline/finalize.rs::repair_missing_split_marker, dated: 2026-12-04, reason: "split marker repair reads _SUCCESS", closes: "ADR-0041 step 2: split asks the verdict"}
+      - {at: src/pipeline/finalize.rs::warn_if_prefix_has_completed_run, dated: 2026-12-04, reason: "rerun warning of a plain run, not a --resume decision", closes: "the rerun warning reads the verdict's Untracked and Complete"}
+      - {at: src/pipeline/keyset.rs::rehydrate_keyset_pages_probed, dated: 2026-12-04, reason: "keyset resume preamble lists the prefix itself", closes: "ADR-0041 step 2: the keyset preamble takes the verdict's listing and refuses Unreadable"}
+      - {at: src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
+      - {at: src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
   - id: run-set
     owner: src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"

@@ -68,14 +68,16 @@ impl StateStore {
         prefix: &str,
         started_at: &str,
     ) -> Result<()> {
-        let (stamp, params) = match &self.state_ref {
+        let (stamp, status_slot, mut params) = match &self.state_ref {
             super::StateRef::Postgres(_) => (
                 "to_char(clock_timestamp() AT TIME ZONE 'UTC', \
                  'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')",
+                "?4",
                 vec![run_id.into(), export_name.into(), prefix.into()],
             ),
             super::StateRef::Sqlite(_) => (
                 "?4",
+                "?5",
                 vec![
                     run_id.into(),
                     export_name.into(),
@@ -84,11 +86,12 @@ impl StateStore {
                 ],
             ),
         };
+        params.push(seeded!("run-recorded-success-at-its-start", "success", "running").into());
         self.execute(
             &format!(
                 "INSERT INTO run_status
                    (run_id, export_name, prefix, status, started_at, finished_at, stops_on_lost_lease)
-                 VALUES (?1, ?2, ?3, 'running', {stamp}, NULL, {STOPS_ON_LOST_LEASE})
+                 VALUES (?1, ?2, ?3, {status_slot}, {stamp}, NULL, {STOPS_ON_LOST_LEASE})
                  ON CONFLICT(run_id) DO UPDATE SET
                      export_name = excluded.export_name,
                      prefix      = excluded.prefix,
@@ -127,6 +130,67 @@ impl StateStore {
             .query(sql, &[run_id.into()], |r| r.text(0))?
             .into_iter()
             .next())
+    }
+
+    /// The newest journaled run of `export_name` and its status, or `None` when the ledger holds none.
+    pub fn newest_run(&self, export_name: &str) -> Result<Option<(String, String)>> {
+        self.query_opt(
+            "SELECT run_id, status FROM run_status WHERE export_name = ?1 \
+             ORDER BY started_at DESC LIMIT 1",
+            &[export_name.into()],
+            |r| (r.text(0), r.text(1)),
+        )
+    }
+
+    /// The newest run of `export` that finished `success` at the destination `uri`.
+    pub fn newest_success_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(export, uri, "")
+    }
+
+    /// The newest run of `export` that finished `success` at `uri` and logged at least one part.
+    pub fn newest_delivering_run(&self, export: &str, uri: &str) -> Result<Option<String>> {
+        self.newest_success_run_where(
+            export,
+            uri,
+            "AND EXISTS (SELECT 1 FROM file_log f WHERE f.run_id = run_status.run_id)",
+        )
+    }
+
+    /// The newest `success` run of `export` at `uri` that also meets `extra`; `None` when `rivet load` has consumed it, since `cleanup_source` may have removed its delivery.
+    fn newest_success_run_where(
+        &self,
+        export: &str,
+        uri: &str,
+        extra: &str,
+    ) -> Result<Option<String>> {
+        let recorded = self.query(
+            &format!(
+                "SELECT run_id, prefix FROM run_status WHERE export_name = ?1 \
+                 AND status = 'success' {extra} ORDER BY started_at DESC"
+            ),
+            &[export.into()],
+            |r| (r.text(0), r.text(1)),
+        )?;
+        let want = uri.trim_end_matches('/');
+        let newest = recorded.into_iter().find_map(|(run, p)| {
+            let p = p.trim_end_matches('/');
+            (p == want || crate::config::destination::anchors(p, want)).then_some(run)
+        });
+        match newest {
+            Some(run) if self.was_loaded(&run)? => Ok(None),
+            other => Ok(other),
+        }
+    }
+
+    /// Whether `rivet load` recorded `run_id` as a source run it loaded.
+    fn was_loaded(&self, run_id: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT 1 FROM loaded_source_run WHERE source_run_id = ?1 LIMIT 1",
+                &[run_id.into()],
+                |_| (),
+            )?
+            .is_some())
     }
 
     /// Whether a run of `export` finished `success` at the destination `uri`.
@@ -174,6 +238,7 @@ impl StateStore {
         } else {
             format!("SELECT {COLS} FROM run_status ORDER BY started_at DESC LIMIT ?1")
         };
+        #[expect(clippy::as_conversions)]
         self.query(&sql, &[(last as i64).into()], |r| RunStatusRow {
             run_id: r.text(0),
             export_name: r.text(1),
@@ -397,11 +462,11 @@ impl StateStore {
     /// The Postgres state named by `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
     pub(crate) fn postgres_for_test() -> Option<Self> {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
             return None;
         };
         if !url.starts_with("postgres") {
-            crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
             return None;
         }
         Some(
@@ -747,10 +812,10 @@ mod tests {
     #[test]
     fn pg_shared_state_cross_connection_visibility_and_supersession() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let pg = crate::state::StateRef::Postgres(url.into());
         let a = StateStore::open_at_ref(&pg).expect("conn A");

@@ -5,8 +5,8 @@ use std::net::TcpStream;
 
 /// Frame a payload as a MySQL protocol packet: 3-byte LE length + seq id.
 pub(crate) fn write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) {
-    let len = payload.len();
-    let header = [len as u8, (len >> 8) as u8, (len >> 16) as u8, seq];
+    let [b0, b1, b2, _] = u32::try_from(payload.len()).unwrap().to_le_bytes();
+    let header = [b0, b1, b2, seq];
     stream
         .write_all(&header)
         .expect("fake MySQL server: write packet header");
@@ -15,13 +15,20 @@ pub(crate) fn write_packet(stream: &mut TcpStream, seq: u8, payload: &[u8]) {
         .expect("fake MySQL server: write packet payload");
 }
 
+/// The wire byte of a binlog event type, read back from the crate's own byte-to-type table.
+pub(crate) fn event_type_byte(t: mysql_common::binlog::consts::EventType) -> u8 {
+    (0..=u8::MAX)
+        .find(|b| mysql_common::binlog::consts::EventType::try_from(*b) == Ok(t))
+        .expect("every event type has a wire byte")
+}
+
 /// Read one client packet (header + payload); contents are ignored.
 pub(crate) fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
     let mut header = [0u8; 4];
     stream
         .read_exact(&mut header)
         .expect("fake MySQL server: read packet header");
-    let len = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+    let len = usize::try_from(u32::from_le_bytes([header[0], header[1], header[2], 0])).unwrap();
     let mut payload = vec![0u8; len];
     stream
         .read_exact(&mut payload)
@@ -32,7 +39,7 @@ pub(crate) fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
 /// Length-encoded string (all our strings are < 251 bytes).
 pub(crate) fn lenc_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     debug_assert!(bytes.len() < 251);
-    out.push(bytes.len() as u8);
+    out.push(u8::try_from(bytes.len()).unwrap());
     out.extend_from_slice(bytes);
 }
 
@@ -90,7 +97,8 @@ fn serve_counts(mut s: TcpStream, answer: &str) {
     write_packet(&mut s, 2, &OK);
     let mut head = [0u8; 4];
     while s.read_exact(&mut head).is_ok() {
-        let mut command = vec![0u8; u32::from_le_bytes([head[0], head[1], head[2], 0]) as usize];
+        let mut command =
+            vec![0u8; usize::try_from(u32::from_le_bytes([head[0], head[1], head[2], 0])).unwrap()];
         if s.read_exact(&mut command).is_err() || command.first() == Some(&0x01) {
             break;
         }

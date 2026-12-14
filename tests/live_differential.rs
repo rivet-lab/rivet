@@ -20,6 +20,8 @@
 //!
 //! Run: `docker compose up -d postgres rivet-duckdb && \
 //!       cargo test --test live_differential -- --ignored`
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 use common::*;

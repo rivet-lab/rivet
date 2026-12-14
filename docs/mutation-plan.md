@@ -25,7 +25,7 @@ verdicts**; an untriaged baseline is a landfill, not a ledger.
 | 4 | Destination commit protocol | `destination/local.rs` (+ cloud via minio/fake-gcs) | `--lib` + live | weekly rotation |
 
 Narrow live filters for Tier 3 (mutate X → run only its guards):
-`single.rs` → `live_resume live_crash_recovery`; `keyset.rs` → `live_keyset`;
+`single.rs` → `live_resume resilience_batch_crash`; `keyset.rs` → `live_keyset`;
 `cdc_job.rs`/`sink.rs` → the CDC suites; `chunked/exec.rs` → `live_chunked_recovery`.
 
 ## Three enforcement loops

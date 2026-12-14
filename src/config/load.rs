@@ -9,6 +9,7 @@ use serde::Deserialize;
 pub(crate) const MAX_TABLE_PARTITIONS: i64 = 10_000;
 
 /// Days before an hourly-partitioned table reaches [`MAX_TABLE_PARTITIONS`].
+#[expect(clippy::as_conversions)]
 pub(crate) const HOURLY_LIFETIME_DAYS: u32 = (MAX_TABLE_PARTITIONS / 24) as u32;
 
 /// The top-level `load:` block: one warehouse for every export, plus the per-table defaults an export's own `load:` overrides.
@@ -138,16 +139,19 @@ struct RawLoadSection {
     partition: Option<PartitionSpec>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-enum LoadTargetKind {
-    Bigquery,
-    Snowflake,
-    Clickhouse,
+crate::engine::enum_with_all! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    pub enum LoadTargetKind {
+        Bigquery,
+        Snowflake,
+        Clickhouse,
+    }
 }
 
 impl LoadTargetKind {
-    fn name(self) -> &'static str {
+    /// The warehouse name as spelled in `load: target:`.
+    pub fn label(self) -> &'static str {
         match self {
             LoadTargetKind::Bigquery => "bigquery",
             LoadTargetKind::Snowflake => "snowflake",
@@ -161,7 +165,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
 
     /// The target's own fields must be present and the other warehouse's absent.
     fn try_from(r: RawLoadSection) -> Result<Self, String> {
-        let name = r.target.name();
+        let name = r.target.label();
         let fields: [(&str, bool, &[LoadTargetKind]); 11] = [
             ("project", r.project.is_some(), &[LoadTargetKind::Bigquery]),
             ("dataset", r.dataset.is_some(), &[LoadTargetKind::Bigquery]),
@@ -216,7 +220,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             return Err(format!(
                 "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)",
-                r.target.name()
+                r.target.label()
             ));
         }
         let foreign = fields
@@ -224,7 +228,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             .chain(optional.iter())
             .find(|(_, set, of)| *set && !of.contains(&r.target));
         if let Some((field, _, of)) = foreign {
-            let other = of.iter().map(|k| k.name()).collect::<Vec<_>>().join("`/`");
+            let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
             return Err(format!(
                 "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)"
@@ -449,27 +453,7 @@ impl LoadTarget {
     pub(crate) fn budgets_partitions(&self) -> bool {
         matches!(self, LoadTarget::Bigquery { .. })
     }
-
-    /// Why a CDC stream from `source` cannot load into this warehouse, or `None`.
-    pub(crate) fn cdc_refusal(&self, source: crate::config::SourceType) -> Option<&'static str> {
-        cdc_refusal_into(self.name(), source)
-    }
 }
-
-/// Why a CDC stream from `source` cannot load into the warehouse named `target`, or `None`.
-pub(crate) fn cdc_refusal_into(
-    target: &str,
-    source: crate::config::SourceType,
-) -> Option<&'static str> {
-    match (target, source) {
-        (_, crate::config::SourceType::Oracle) => Some(ORACLE_CDC_NOT_LOADABLE),
-        _ => None,
-    }
-}
-
-/// Why an Oracle CDC stream cannot load into any warehouse — said by config validation and by the load.
-pub(crate) const ORACLE_CDC_NOT_LOADABLE: &str = "loading an Oracle CDC stream is not supported yet: the Oracle CDC preview \
-     captures to files only (ADR-0037); load its parts with your own tooling";
 
 /// Per-export overrides of the top-level [`LoadSection`]: every field optional, `None`
 /// inherits. The warehouse is shared, so `target` is not among them.
@@ -795,6 +779,7 @@ impl RawPartition {
                 interval: r.interval,
             }
         } else {
+            #[expect(clippy::expect_used)]
             PartitionForm::Ingestion(self.ingestion.expect("one form is present"))
         };
         Ok(PartitionSpec {
@@ -810,6 +795,7 @@ fn partition_setting<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<PartitionSpec>, D::Error> {
     use serde::de::Error;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match serde_json::Value::deserialize(d)? {
         serde_json::Value::String(w) if w == "none" => Ok(None),
         serde_json::Value::String(w) => Err(D::Error::custom(format!(
@@ -1188,7 +1174,7 @@ mod partition_form_tests {
     /// Each warehouse capability, per target, against values written here — not derived from the methods.
     #[test]
     fn warehouse_capabilities_are_what_each_target_can_do() {
-        use crate::config::{DestinationType, SourceType};
+        use crate::config::DestinationType;
         let bq = LoadTarget::Bigquery {
             project: "p".into(),
             dataset: "d".into(),
@@ -1243,16 +1229,6 @@ mod partition_form_tests {
         }
         assert!(ch.reads_from(DestinationType::Gcs) && ch.reads_from(DestinationType::S3));
         assert!(ch.reads_from(DestinationType::Azure) && !ch.reads_from(DestinationType::Local));
-        for t in [&bq, &sf, &ch] {
-            assert_eq!(t.cdc_refusal(SourceType::Mongo), None);
-            assert_eq!(t.cdc_refusal(SourceType::Mysql), None);
-        }
-        for t in [&bq, &sf, &ch] {
-            assert_eq!(
-                t.cdc_refusal(SourceType::Oracle),
-                Some(ORACLE_CDC_NOT_LOADABLE)
-            );
-        }
     }
 
     use super::*;

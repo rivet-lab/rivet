@@ -42,7 +42,7 @@ use reqsign::{GoogleToken, GoogleTokenLoad};
 use serde::{Deserialize, Serialize};
 
 use crate::error::retry::{
-    MAX_TRANSIENT_RETRIES, is_transient_status, poll_interval, should_back_off,
+    MAX_TRANSIENT_RETRIES, is_transient_status, should_back_off, wait_before, wait_before_async,
 };
 
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -439,6 +439,7 @@ const TRANSIENT_STOP_MEMORY: Duration = Duration::from_secs(5 * 60);
 impl SharedToken {
     /// The remembered stop to hand back instead of asking the endpoint again, if one is still in force at `now`.
     fn replay_stop(&self, now: Instant) -> Option<anyhow::Error> {
+        #[expect(clippy::expect_used)]
         let stopped = self.stopped.lock().expect("ADC stop memory poisoned");
         let stop = stopped.as_ref()?;
         let in_force = stop.code.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -452,6 +453,7 @@ impl SharedToken {
     }
 
     /// Remember `err` when it is a refused grant or an endpoint that kept failing; any other error is not a verdict on the credential.
+    #[expect(clippy::expect_used)]
     fn remember_stop(&self, err: &anyhow::Error, now: Instant) {
         let Some(code) = crate::error::code_of(err).filter(|c| {
             c.id == crate::error::codes::DEST_CREDENTIALS_INVALID.id
@@ -467,6 +469,7 @@ impl SharedToken {
     }
 
     /// Forget the remembered stop after a mint succeeded.
+    #[expect(clippy::expect_used)]
     fn forget_stop(&self) {
         *self.stopped.lock().expect("ADC stop memory poisoned") = None;
     }
@@ -504,6 +507,7 @@ impl AdcUserTokenLoader {
     }
 
     fn cached_token(&self, now: Instant) -> Option<GoogleToken> {
+        #[expect(clippy::expect_used)]
         let cache = self.minted.token.lock().expect("ADC token cache poisoned");
         cache
             .as_ref()
@@ -523,7 +527,7 @@ impl AdcUserTokenLoader {
         let mut attempt = 0;
         let (access_token, expires_in) = loop {
             if should_back_off(attempt) {
-                tokio::time::sleep(poll_interval(attempt)).await;
+                wait_before_async(attempt).await;
             }
             match request_grant(client, url, body.expose()).await {
                 Ok(minted) => break minted,
@@ -538,6 +542,7 @@ impl AdcUserTokenLoader {
             GCS_SCOPE,
         );
         {
+            #[expect(clippy::expect_used)]
             let mut cache = self.minted.token.lock().expect("ADC token cache poisoned");
             *cache = Some(MintedToken {
                 token: token.clone(),
@@ -716,10 +721,18 @@ pub fn try_authorized_user_loader() -> Result<Option<AdcUserTokenLoader>> {
 
 /// A loader for these credentials, on the token cache every loader for the same identity shares.
 fn loader_for(creds: AdcCredentials) -> AdcUserTokenLoader {
-    AdcUserTokenLoader {
-        minted: shared_token_cache(creds.cache_key()),
-        creds,
-    }
+    loader_on(shared_token_cache(creds.cache_key()), creds)
+}
+
+/// A loader for these credentials on the given token cache.
+fn loader_on(minted: Arc<SharedToken>, creds: AdcCredentials) -> AdcUserTokenLoader {
+    AdcUserTokenLoader { minted, creds }
+}
+
+/// A loader for these credentials on its own token cache, so no other test's minted token reaches it.
+#[cfg(test)]
+pub(crate) fn isolated_loader_for_test(creds: AdcCredentials) -> AdcUserTokenLoader {
+    loader_on(Arc::new(SharedToken::default()), creds)
 }
 
 /// Registry of one shared value per credential identity (`AdcCredentials::cache_key`) for the whole process.
@@ -731,6 +744,7 @@ fn per_identity<V>(
     key: String,
     make: impl FnOnce() -> V,
 ) -> Arc<V> {
+    #[expect(clippy::expect_used)]
     let mut map = registry
         .get_or_init(Default::default)
         .lock()
@@ -769,7 +783,7 @@ pub(crate) fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
     // file is an ERROR, not "no credentials": the old Ok(None) fell through to
     // a hint telling the operator to set the very variable they had just set,
     // never mentioning the missing file (round-6 hostile-input probe).
-    if let Ok(p) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS")
         && !std::path::Path::new(&p).exists()
     {
         crate::rivet_bail!(
@@ -795,6 +809,7 @@ pub(crate) fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
 fn urlenc(s: &str) -> String {
     s.bytes()
         .flat_map(|b| match b {
+            #[expect(clippy::as_conversions)]
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 vec![b as char]
             }
@@ -804,7 +819,7 @@ fn urlenc(s: &str) -> String {
 }
 
 pub(crate) fn adc_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS") {
+    if let Ok(p) = crate::host_env::var("GOOGLE_APPLICATION_CREDENTIALS") {
         return Some(PathBuf::from(p));
     }
 
@@ -975,6 +990,7 @@ impl BlockingAdcTokenSource {
     /// [`REFRESH_THRESHOLD`] of life left, otherwise a fresh refresh_token grant.
     /// A fresh token, minted at most once however many threads ask concurrently.
     pub(crate) fn access_token(&self) -> Result<Secret> {
+        #[expect(clippy::expect_used)]
         let mut cache = self.minted.lock().expect("ADC token cache poisoned");
         if let Some(fresh) = cache
             .as_ref()
@@ -1003,7 +1019,7 @@ impl BlockingAdcTokenSource {
         let mut attempt = 0;
         loop {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             match self.request_grant_once(url, body.expose()) {
                 Ok((access_token, expires_in)) => {
@@ -1896,23 +1912,11 @@ mod error_code_tests {
 #[cfg(test)]
 mod token_endpoint_tests {
     use super::*;
-    use crate::load::bq_rest::stand::{Stand, json};
-
-    const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
-    const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
-    const SECRET_ECHO: &str = r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
+    use crate::test_stub::http::{
+        SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
 
     type Mint = fn(AdcCredentials) -> Result<String>;
-
-    /// Runs `work` on a thread and fails the test when it has not ended in 120 s.
-    fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(work());
-        });
-        rx.recv_timeout(Duration::from_secs(120))
-            .expect("the grant never ended: its retry loop does not terminate")
-    }
 
     fn mint_blocking(creds: AdcCredentials) -> Result<String> {
         within(move || {
@@ -1923,10 +1927,7 @@ mod token_endpoint_tests {
 
     fn mint_async(creds: AdcCredentials) -> Result<String> {
         within(move || {
-            let loader = AdcUserTokenLoader {
-                creds,
-                minted: Arc::new(SharedToken::default()),
-            };
+            let loader = isolated_loader_for_test(creds);
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -1960,10 +1961,6 @@ mod token_endpoint_tests {
             ("authorized_user", user_at),
             ("service_account", service_account_at),
         ]
-    }
-
-    fn url_of(stand: &Stand) -> String {
-        format!("{}/token", stand.endpoint())
     }
 
     #[test]
@@ -2070,105 +2067,6 @@ mod token_endpoint_tests {
             crate::error::assert_coded(&err, UNAVAILABLE, 2);
             assert!(format!("{err:#}").contains(&url), "{err:#}");
         }
-    }
-
-    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
-    fn gcs_write_through_production_layers(
-        creds: AdcCredentials,
-        stand: &Stand,
-        max_times: usize,
-    ) -> Result<()> {
-        let endpoint = stand.endpoint().to_string();
-        within(move || {
-            let loader = AdcUserTokenLoader {
-                creds,
-                minted: Arc::new(SharedToken::default()),
-            };
-            let builder = opendal::services::Gcs::default()
-                .bucket("b")
-                .endpoint(&endpoint)
-                .disable_vm_metadata()
-                .customized_token_loader(Box::new(loader));
-            let op = opendal::Operator::new(builder)
-                .unwrap()
-                .finish()
-                .layer(crate::destination::retry_layer(max_times));
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .start_paused(true)
-                .build()
-                .unwrap();
-            rt.block_on(op.write("k", vec![1u8]))
-                .map(|_| ())
-                .map_err(anyhow::Error::from)
-        })
-    }
-
-    fn gcs_stand(token: impl Fn(usize) -> (u16, String) + Send + 'static) -> Stand {
-        Stand::start(move |seen, nth| {
-            if seen.path.ends_with("/token") {
-                token(nth)
-            } else {
-                json(
-                    200,
-                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
-                )
-            }
-        })
-    }
-
-    fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
-        let stand = gcs_stand(|_| json(401, SECRET_ECHO));
-        let err = gcs_write_through_production_layers(user_at(&url_of(&stand)), &stand, max_times)
-            .expect_err("a refused grant");
-        crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
-        assert!(!format!("{err:#}").contains("ECHOED-SECRET"), "{err:#}");
-        assert_eq!(stand.asked("/token"), 1, "RetryLayer max {max_times}");
-    }
-
-    fn an_endpoint_that_never_recovers_through_opendal_stops_unavailable(max_times: usize) {
-        let stand = gcs_stand(|_| json(500, SECRET_ECHO));
-        let url = url_of(&stand);
-        let err = gcs_write_through_production_layers(user_at(&url), &stand, max_times)
-            .expect_err("an endpoint that never recovers");
-        crate::error::assert_coded(&err, UNAVAILABLE, 2);
-        let text = format!("{err:#}");
-        assert!(text.contains(&url) && text.contains("500"), "{text}");
-        assert!(!text.contains("ECHOED-SECRET"), "{text}");
-        assert_eq!(stand.asked("/token"), 6, "RetryLayer max {max_times}");
-    }
-
-    #[test]
-    fn a_refused_grant_through_opendal_and_the_export_retry_layer_stops_invalid_and_asks_once() {
-        a_refused_grant_through_opendal_stops_invalid_and_asks_once(5);
-    }
-
-    #[test]
-    fn a_refused_grant_through_opendal_and_the_load_retry_layer_stops_invalid_and_asks_once() {
-        a_refused_grant_through_opendal_stops_invalid_and_asks_once(3);
-    }
-
-    #[test]
-    fn a_transient_token_reply_through_opendal_mints_and_the_write_lands() {
-        let stand = gcs_stand(|nth| match nth {
-            0 => json(500, SECRET_ECHO),
-            _ => json(200, TOKEN_BODY),
-        });
-        gcs_write_through_production_layers(user_at(&url_of(&stand)), &stand, 5)
-            .expect("the write lands after the token endpoint recovers");
-        assert_eq!(stand.asked("/token"), 2);
-    }
-
-    #[test]
-    fn an_endpoint_that_never_recovers_through_opendal_and_the_export_retry_layer_stops_unavailable()
-     {
-        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(5);
-    }
-
-    #[test]
-    fn an_endpoint_that_never_recovers_through_opendal_and_the_load_retry_layer_stops_unavailable()
-    {
-        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(3);
     }
 
     #[test]

@@ -957,7 +957,7 @@ struct CdcPgType(String);
 
 impl CdcPgType {
     fn create(name: &str) -> Self {
-        let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+        let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
             .expect("connect the cdc stand");
         pg.batch_execute(&format!("CREATE TYPE {name} AS (a INT, b TEXT)"))
             .expect("create the composite");
@@ -967,7 +967,7 @@ impl CdcPgType {
 
 impl Drop for CdcPgType {
     fn drop(&mut self) {
-        if let Ok(mut pg) = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls) {
+        if let Ok(mut pg) = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls) {
             let _ = pg.batch_execute(&format!("DROP TYPE IF EXISTS {} CASCADE", self.0));
         }
     }

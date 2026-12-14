@@ -54,14 +54,8 @@ fn resolve_vars_value_containing_dollar_does_not_recurse() {
 
 #[test]
 fn parse_file_size_fractional() {
-    assert_eq!(
-        parse_file_size("1.5GB").unwrap(),
-        (1.5 * 1024.0 * 1024.0 * 1024.0) as u64
-    );
-    assert_eq!(
-        parse_file_size("0.5MB").unwrap(),
-        (0.5 * 1024.0 * 1024.0) as u64
-    );
+    assert_eq!(parse_file_size("1.5GB").unwrap(), 1_610_612_736);
+    assert_eq!(parse_file_size("0.5MB").unwrap(), 524_288);
 }
 
 #[test]

@@ -101,6 +101,7 @@ pub(super) fn introspect(
         return Err(super::table_not_found(&format!("{schema}.{table}")));
     }
 
+    #[expect(clippy::as_conversions)]
     let mut columns: Vec<ColumnInfo> = col_rows
         .iter()
         .map(|row| {

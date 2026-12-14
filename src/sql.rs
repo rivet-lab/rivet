@@ -574,6 +574,7 @@ fn outer_relation(query: &str) -> Option<(String, std::ops::Range<usize>)> {
         let first = *rest.as_bytes().first()?;
         let (part, tail) = match closer(first).filter(|_| first != b'\'') {
             Some(end) => {
+                #[expect(clippy::as_conversions)]
                 let close = rest[1..].find(end as char)? + 1;
                 (&rest[1..close], &rest[close + 1..])
             }
@@ -1450,7 +1451,7 @@ mod tests {
         let _ = single_relation(query, false);
         let _ = first_relation(query);
         let _ = bare_column_source(query, "c");
-        for engine in SqlEngine::all() {
+        for engine in SqlEngine::ALL {
             let _ = aggregate_sql(engine, "min", "id", query);
             let _ = null_key_probe_sql(engine, "id", query);
             assert!(select_over(engine, &count_expr(engine, None), query, "r").contains(query));

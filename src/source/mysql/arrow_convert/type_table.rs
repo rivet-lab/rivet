@@ -4,8 +4,8 @@ use mysql::consts::ColumnFlags;
 use mysql::consts::ColumnType::{self, *};
 
 use super::{mysql_mapping, mysql_native_type_name, mysql_type_to_rivet};
+use crate::config::SourceType;
 use crate::types::characterization::{Case, case, table_message, wrong_rows};
-use crate::types::override_table::Engine;
 use crate::types::{SourceColumn, TypeMapping};
 
 const UNSIGNED: ColumnFlags = ColumnFlags::UNSIGNED_FLAG;
@@ -292,11 +292,11 @@ fn table() -> Vec<Case> {
 #[test]
 fn the_mysql_type_table_is_pinned() {
     let cases = table();
-    let wrong = wrong_rows(Engine::Mysql, &cases);
+    let wrong = wrong_rows(SourceType::Mysql, &cases);
     assert_eq!(
         wrong,
         Vec::<String>::new(),
         "{}",
-        table_message(Engine::Mysql, cases.len(), &wrong)
+        table_message(SourceType::Mysql, cases.len(), &wrong)
     );
 }

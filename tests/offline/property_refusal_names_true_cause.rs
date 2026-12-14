@@ -377,6 +377,7 @@ const INJECTORS: &[(&str, Inj)] = &[
     ("RIVET_CONFIG_DESTINATION_SETTING_MISSING", Inj::Stand),
     ("RIVET_DEST_CREDENTIALS_INVALID", Inj::Stand),
     ("RIVET_DEST_PREFIX_MODE_MISMATCH", Inj::Stand),
+    ("RIVET_DEST_PREFIX_FOREIGN_EXPORT", Inj::Stand),
     ("RIVET_DEST_IO_RUNTIME_UNAVAILABLE", Inj::Stand),
     ("RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE", Inj::Stand),
     ("RIVET_INIT_CDC_NAME_TAKEN", Inj::Stand),
@@ -1802,29 +1803,16 @@ fn stand_on() -> bool {
     std::env::var("RIVET_PM_P4_STAND").is_ok_and(|v| v == "1")
 }
 
-/// The stand URL of an engine's batch source: dev/stand/registry.yaml, and tests/common/env.rs for Oracle.
+/// The stand URL of an engine's batch source: the dsn of the entry the stand marks `primary` for it.
 fn stand_url(e: SourceType) -> String {
-    let text = std::fs::read_to_string(root().join("dev/stand/registry.yaml")).expect("registry");
-    let reg: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("registry yaml");
-    let from = |k: &str| {
-        reg["sources"][k]["url"]
-            .as_str()
-            .expect("stand url")
-            .to_string()
+    let entry = match super::stand::stand().primary_source(e) {
+        Ok(entry) => entry,
+        Err(err) => panic!("{err}"),
     };
+    let url = entry.url().expect("a batch entry carries a dsn");
     match e {
-        SourceType::Postgres => from("postgres"),
-        SourceType::Mysql => from("mysql"),
-        SourceType::Mssql => from("mssql"),
-        SourceType::Mongo => format!("{}/rivet", from("mongo")),
-        SourceType::Oracle => {
-            let env = std::fs::read_to_string(root().join("tests/common/env.rs")).expect("env.rs");
-            let line = env
-                .lines()
-                .find(|l| l.starts_with("pub const ORACLE_URL: &str = \""))
-                .expect("ORACLE_URL in tests/common/env.rs");
-            line.split('"').nth(1).expect("quoted url").to_string()
-        }
+        SourceType::Mongo => format!("{url}/rivet"),
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => url,
     }
 }
 
@@ -2088,7 +2076,7 @@ fn standing_cell(id: &str, inj: Inj, doc: &Doc, rows: &BTreeSet<String>) -> (Str
                 )
             }
         }
-        _ => format!(
+        Inj::Offline(_) | Inj::OfflineSql(_) | Inj::Internal => format!(
             "kind {}: an invariant with no operator cause; no test hook raises it (RIVET_TEST_PANIC_AT simulates a crash, not this stop), grading needs a product hook",
             doc.kind
         ),
@@ -2144,7 +2132,7 @@ fn cells() -> Vec<(String, Verdict)> {
                         "connect runs before this check; the offline stand refuses first, graded live"
                             .to_string(),
                     ),
-                    v => v,
+                    v @ (Verdict::Pass(_) | Verdict::Red(_) | Verdict::NotGraded(_)) => v,
                 };
                 c.push((format!("field/{id}/{label}/{}", engine_name(e)), v));
             }));

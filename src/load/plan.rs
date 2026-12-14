@@ -669,6 +669,7 @@ fn build_plans_keyed(
                 .err()
                 .map(|e| format!("{e:#}"))
         });
+        #[expect(clippy::wildcard_enum_match_arm)]
         let clustering = match eff_load.cluster_by {
             KeyColumns::Auto => Clustering::Auto(cluster_by),
             _ => Clustering::Written(cluster_by),
@@ -1006,6 +1007,7 @@ fn resolve_keys(
     if fit == SpecFit::Strict
         && let Some(missing) = pk.iter().find(|c| type_of(c).is_none())
     {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let fix = match &load.pk {
             KeyColumns::Auto => {
                 "`rivet run` recorded it as the source table's key; name the export's own key \
@@ -1236,23 +1238,10 @@ fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
 
 /// Resolve the config's source engine into the CDC [`SourceEngine`] the dedup view's `__pos` parse is keyed on.
 pub fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
-    use crate::config::SourceType;
-    use crate::load::cdc::SourceEngine;
-
     let yaml = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
-    match cfg.source.source_type {
-        SourceType::Postgres => Ok(SourceEngine::Postgres),
-        SourceType::Mysql => Ok(SourceEngine::MySql),
-        SourceType::Mssql => Ok(SourceEngine::SqlServer),
-        SourceType::Mongo => Ok(SourceEngine::Mongo),
-        SourceType::Oracle => crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "{}",
-            crate::config::load::ORACLE_CDC_NOT_LOADABLE
-        ),
-    }
+    cfg.source.source_type.try_into()
 }
 
 #[cfg(test)]

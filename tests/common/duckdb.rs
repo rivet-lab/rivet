@@ -154,7 +154,7 @@ fn python_repr(s: &str) -> String {
             '\n' => "\\n".chars().collect(),
             '\r' => "\\r".chars().collect(),
             '\t' => "\\t".chars().collect(),
-            c if (c as u32) < 0x20 => format!("\\x{:02x}", c as u32).chars().collect(),
+            c if u32::from(c) < 0x20 => format!("\\x{:02x}", u32::from(c)).chars().collect(),
             c => vec![c],
         })
         .collect();
@@ -556,7 +556,7 @@ impl OracleEngine {
             Self::MysqlCdc | Self::MysqlMain => {
                 "SET mysql_tinyint1_as_boolean = false; SET mysql_session_time_zone = '+00:00';"
             }
-            _ => "",
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => "",
         }
     }
 
@@ -566,7 +566,12 @@ impl OracleEngine {
             Self::Postgres | Self::PostgresCdc => {
                 Some("CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END")
             }
-            _ => None,
+            Self::MysqlMain
+            | Self::MssqlMain
+            | Self::MongoMain
+            | Self::MysqlCdc
+            | Self::MssqlCdc
+            | Self::MongoRs => None,
         }
     }
 
@@ -575,7 +580,9 @@ impl OracleEngine {
         match self {
             Self::Postgres | Self::PostgresCdc => "{c}::text",
             Self::MysqlCdc | Self::MysqlMain => "CAST({c} AS CHAR)",
-            _ => panic!("{self:?} has no text cast"),
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => {
+                panic!("{self:?} has no text cast")
+            }
         }
     }
 

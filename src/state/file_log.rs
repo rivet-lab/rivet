@@ -114,6 +114,7 @@ impl StateStore {
         let cols =
             "run_id, export_name, file_name, row_count, bytes, format, compression, created_at";
         match export_name {
+            #[expect(clippy::as_conversions)]
             Some(name) => self.query(
                 &format!(
                     "SELECT {cols} FROM file_log WHERE export_name = ?1 ORDER BY id DESC LIMIT ?2"
@@ -121,6 +122,7 @@ impl StateStore {
                 &[name.into(), (limit as i64).into()],
                 file_record,
             ),
+            #[expect(clippy::as_conversions)]
             None => self.query(
                 &format!("SELECT {cols} FROM file_log ORDER BY id DESC LIMIT ?1"),
                 &[(limit as i64).into()],
@@ -137,6 +139,15 @@ impl StateStore {
             &format!("SELECT {cols} FROM file_log WHERE run_id = ?1 ORDER BY id ASC"),
             &[run_id.into()],
             file_record,
+        )
+    }
+
+    /// Each part `run_id` logged, in write order, with the high-water key its keyset page recorded.
+    pub fn page_cursor_highs(&self, run_id: &str) -> Result<Vec<(String, Option<String>)>> {
+        self.query(
+            "SELECT file_name, cursor_high FROM file_log WHERE run_id = ?1 ORDER BY id ASC",
+            &[run_id.into()],
+            |r| (r.text(0), r.opt_text(1)),
         )
     }
 
@@ -227,7 +238,7 @@ mod tests {
                 export_name: "orders",
                 file_name: &format!("orders_{i}.parquet"),
                 rows,
-                bytes: 100 * (i + 1) as i64,
+                bytes: 100 * i64::from(i + 1),
                 format: "parquet",
                 compression: Some("zstd"),
                 mode: "chunked",

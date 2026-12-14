@@ -31,12 +31,18 @@ pub fn add_transient_retries(n: u64) {
     TRANSIENT_RETRIES.fetch_add(n, Ordering::Relaxed);
 }
 
+/// The first wait of the object-store retry layer, before jitter.
+const OBJECT_RETRY_MIN_DELAY: Duration = Duration::from_millis(200);
+/// The longest wait of the object-store retry layer, before jitter.
+const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
+
 /// The production retry layer every object-store operator carries; `max_times == 0` makes a single attempt.
 pub(crate) fn retry_layer(max_times: usize) -> RetryLayer<RivetRetryNotify> {
+    use crate::error::retry::spent;
     RetryLayer::new()
         .with_max_times(max_times)
-        .with_min_delay(Duration::from_millis(200))
-        .with_max_delay(Duration::from_secs(10))
+        .with_min_delay(spent(OBJECT_RETRY_MIN_DELAY))
+        .with_max_delay(spent(OBJECT_RETRY_MAX_DELAY))
         .with_jitter()
         .with_notify(RivetRetryNotify)
 }
@@ -406,6 +412,17 @@ mod tests {
         AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
         take_from,
     };
+    /// The production object-store retry schedule, listed: the first and the longest wait, and the retries a load store takes.
+    #[test]
+    fn the_production_object_store_retry_schedule_is_these_delays() {
+        use std::time::Duration;
+        assert_eq!(
+            (super::OBJECT_RETRY_MIN_DELAY, super::OBJECT_RETRY_MAX_DELAY),
+            (Duration::from_millis(200), Duration::from_secs(10))
+        );
+        assert_eq!(super::super::gcs::LOAD_STORE_RETRIES, 3);
+    }
+
     /// The RELEASE half: a finished reservation must return its bytes, or the pool drains for the life of the process and every later part silently streams.
     #[test]
     fn a_finished_reservation_returns_its_bytes_so_the_next_part_can_one_shot() {

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 /// Resource-aware benchmark suite — Phase 2 stabilization.
 ///
 /// Covers the four resource-control features added in v0.5.0:
@@ -31,7 +33,9 @@ fn narrow_batch(n: usize) -> RecordBatch {
         Field::new("ts", DataType::Int64, false),
     ]));
     let col = |off: i64| -> Arc<dyn Array> {
-        Arc::new(Int64Array::from_iter_values(off..off + n as i64))
+        Arc::new(Int64Array::from_iter_values(
+            off..off + i64::try_from(n).unwrap(),
+        ))
     };
     RecordBatch::try_new(
         schema,
@@ -122,7 +126,7 @@ fn bench_auto_shrink(c: &mut Criterion) {
     let actual = batch_bytes(&batch);
 
     let mut g = c.benchmark_group("auto_shrink");
-    g.throughput(Throughput::Elements(N_ROWS as u64));
+    g.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     // No split needed (limit >> batch size)
     g.bench_function("no_split_needed", |b| {
@@ -171,7 +175,7 @@ fn bench_compression(c: &mut Criterion) {
 
     let batch = narrow_batch(N_ROWS);
     let mut g = c.benchmark_group("compression_profiles");
-    g.throughput(Throughput::Elements(N_ROWS as u64));
+    g.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     g.bench_function("none", |b| {
         b.iter(|| std::hint::black_box(write_parquet_with_codec(&batch, Compression::UNCOMPRESSED)))
@@ -217,20 +221,30 @@ fn compute_rows_per_group(schema: &Schema, target_mb: u64) -> usize {
     let estimated_row_bytes: u64 = schema
         .fields()
         .iter()
-        .map(|f| match f.data_type() {
-            DataType::Int64 | DataType::Float64 | DataType::Timestamp(_, _) => 8,
-            DataType::Int32 | DataType::Float32 => 4,
-            DataType::Int16 => 2,
-            DataType::Boolean => 1,
-            DataType::Utf8 | DataType::LargeUtf8 => 64,
-            _ => 16,
+        .map(|f| {
+            let matched = f.data_type();
+            if let DataType::Int64 | DataType::Float64 | DataType::Timestamp(_, _) = matched {
+                8
+            } else if let DataType::Int32 | DataType::Float32 = matched {
+                4
+            } else if let DataType::Int16 = matched {
+                2
+            } else if let DataType::Boolean = matched {
+                1
+            } else if let DataType::Utf8 | DataType::LargeUtf8 = matched {
+                64
+            } else {
+                16
+            }
         })
         .sum();
     if estimated_row_bytes == 0 {
         return 1000;
     }
     let target_bytes = target_mb * 1024 * 1024;
-    ((target_bytes / estimated_row_bytes) as usize).max(1000)
+    usize::try_from(target_bytes / estimated_row_bytes)
+        .unwrap()
+        .max(1000)
 }
 
 fn bench_row_group(c: &mut Criterion) {
@@ -287,7 +301,7 @@ fn bench_quality_cap(c: &mut Criterion) {
     let batch = hc_batch(N_ROWS);
 
     let mut g = c.benchmark_group("quality_uniqueness_cap");
-    g.throughput(Throughput::Elements(N_ROWS as u64));
+    g.throughput(Throughput::Elements(u64::try_from(N_ROWS).unwrap()));
 
     // No cap — track all N_ROWS distinct values
     g.bench_function("no_cap_all_rows", |b| {

@@ -221,7 +221,10 @@ fn every_type_loads_with_its_value(e: SqlEngine, columns: &str, rows: &[&str]) {
     load_ok(&rig);
     assert_eq!(
         sf.counts(&table, "id"),
-        (rows.len() as i64, rows.len() as i64)
+        (
+            i64::try_from(rows.len()).unwrap(),
+            i64::try_from(rows.len()).unwrap()
+        )
     );
 }
 

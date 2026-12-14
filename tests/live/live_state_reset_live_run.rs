@@ -255,7 +255,11 @@ impl Scenario {
             .flat_map(|p| parquet_ids(p))
             .collect();
         delivered.sort_unstable();
-        assert_eq!(source.len() as i64, ROWS, "fixture: the source row count");
+        assert_eq!(
+            i64::try_from(source.len()).unwrap(),
+            ROWS,
+            "fixture: the source row count"
+        );
         assert_eq!(
             delivered.len(),
             source.len(),
@@ -559,7 +563,7 @@ fn a_run_that_loses_its_checkpoint_rows_ends_gone(
         Vanish::RunRowOnly | Vanish::TasksOnly => {
             let table = match how {
                 Vanish::RunRowOnly => "chunk_run",
-                _ => "chunk_task",
+                Vanish::HeldDelete | Vanish::TasksOnly => "chunk_task",
             };
             s.state.exec(
                 &s.rig.config_path(),

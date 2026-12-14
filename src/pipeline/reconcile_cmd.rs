@@ -7,12 +7,12 @@ use crate::config::{Config, ExportConfig};
 use crate::error::Result;
 use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
-    ResolvedRunPlan, build_plan,
+    ResolvedRunPlan,
 };
 use crate::source;
 use crate::state::{ChunkTaskInfo, StateStore};
 
-use super::chunked::build_chunk_query_sql;
+use crate::plan::partition::build_chunk_query_sql;
 
 /// Output format for the reconcile report.
 pub enum ReconcileOutputFormat {
@@ -36,7 +36,7 @@ pub fn run_reconcile_command(
     let run_set = crate::pipeline::run_set::RunSet::select(&config, Some(export_name))?;
     let export = &run_set.declared()[0];
 
-    let plan = build_plan(&config, export, config_dir, false, false, false, params)?;
+    let plan = super::planning::build_plan_coded(&config, export, config_dir, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -206,6 +206,7 @@ pub(crate) fn reconcile_chunked_tasks<F>(
 where
     F: FnMut(&str) -> Result<Option<i64>>,
 {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
         _ => crate::rivet_bail!(

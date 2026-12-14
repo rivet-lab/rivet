@@ -18,6 +18,10 @@ exports:
     # Rivet appends: WHERE updated_at > '<last_cursor_value>'
     cursor_column: updated_at
 
+    # A date/time cursor loses a late commit or an equal-timestamp re-update.
+    # settle:
+    #   after: 5m                   # longer than your longest write transaction
+
     format: parquet
     compression: zstd
 

@@ -192,7 +192,7 @@ mod tests {
 
     fn lenenc(n: usize) -> Vec<u8> {
         assert!(n < 251);
-        vec![n as u8]
+        vec![u8::try_from(n).unwrap()]
     }
 
     fn tlv(ty: u8, value: Vec<u8>) -> Vec<u8> {
@@ -240,7 +240,11 @@ mod tests {
         raw.extend(vec![0u8; types.len().div_ceil(8)]);
         raw.extend(optional);
         let fde = FormatDescriptionEvent::new(BinlogVersion::Version4);
-        let ctx = BinlogCtx::new(raw.len(), &fde, EventType::TABLE_MAP_EVENT as u8);
+        let ctx = BinlogCtx::new(
+            raw.len(),
+            &fde,
+            crate::source::mysql::fake_server::event_type_byte(EventType::TABLE_MAP_EVENT),
+        );
         TableMapEvent::deserialize(ctx, &mut ParseBuf(&raw))
             .expect("a table map")
             .into_owned()

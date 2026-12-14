@@ -34,8 +34,7 @@ make fix-dry ARGS="--hunt target/hunt/<dir> --classes C1"   # plan a fix round (
 ```
 
 `make pr-ready` runs the offline suite, clippy with default features and with
-`--no-default-features --features jemalloc`, the Rust rules census
-(`dev/pytools/rust_rules.py`, `make rust-rules`), `cargo mutants --in-diff` over the
+`--no-default-features --features jemalloc`, `cargo mutants --in-diff` over the
 branch, and the PR rules (`dev/pytools/pr_ready.py`), which the `PR rules`
 workflow enforces on the PR itself:
 

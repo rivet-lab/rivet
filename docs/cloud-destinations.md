@@ -154,8 +154,11 @@ the formal invariants:
   `RIVET_VERIFY_DELIVERY_ABSENT`.
   A bucket or container that does not exist is not a legacy prefix: `rivet validate`
   exits 1 with `RIVET_VERIFY_MANIFEST_READ_ERROR` naming it.
-- **M8**: `--resume` against a `_SUCCESS`-marked prefix is refused without
-  `--force` (`RIVET_DEST_ALREADY_COMPLETE`, exit 5). `--resume --force`
+- **M8**: `--resume` against a `_SUCCESS`-marked prefix of a snapshot or
+  checkpointed export is refused without `--force`
+  (`RIVET_DEST_ALREADY_COMPLETE`, exit 5); a cursor export delivers its delta,
+  and a finished export whose `manifest.json` names a gone part is refused with
+  `RIVET_DEST_COMMITTED_PART_GONE`, also with `--force`. `--resume --force`
   continues an interrupted run of the export if there is one, else runs as a
   plain run does (a `full` export is exported again, a delta export continues
   past its cursor): new parts land beside the old ones, nothing is

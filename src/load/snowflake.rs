@@ -339,6 +339,7 @@ impl TargetLoader for SnowflakeLoader {
         ];
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match super::before_write(self.object_kind(name))? {
                 super::ObjectKind::Absent => {}
                 super::ObjectKind::Table => found[i] = true,
@@ -1268,7 +1269,12 @@ mod tests {
                     .map(|n| match &r[n] {
                         serde_json::Value::Null => serde_json::Value::Null,
                         serde_json::Value::String(t) => serde_json::Value::String(t.clone()),
-                        other => serde_json::Value::String(other.to_string()),
+                        other @ (serde_json::Value::Bool(_)
+                        | serde_json::Value::Number(_)
+                        | serde_json::Value::Array(_)
+                        | serde_json::Value::Object(_)) => {
+                            serde_json::Value::String(other.to_string())
+                        }
                     })
                     .collect()
             })
@@ -1776,7 +1782,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };
@@ -2139,7 +2145,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };

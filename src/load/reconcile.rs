@@ -264,6 +264,7 @@ pub fn select_runs(
         .into_iter()
         .filter(|(_, m)| m.status == ManifestStatus::Success)
         .collect();
+    #[expect(clippy::wildcard_enum_match_arm)]
     match mode {
         crate::load::plan::LoadMode::Full => latest_single_generation(keyed),
         _ => Ok(keyed
@@ -948,7 +949,7 @@ mod tests {
             crate::error::error_code(&e),
             Some("RIVET_LOAD_RUN_NOT_LOADABLE")
         );
-        let big = vec![b' '; MANIFEST_MAX_BYTES as usize + 1];
+        let big = vec![b' '; usize::try_from(MANIFEST_MAX_BYTES).unwrap() + 1];
         let (store, _g) = fs_store(&[("base/manifest-r1.json", big)]);
         let e = fetch_manifests_keyed(&store, "gs://my-bucket/base").unwrap_err();
         assert_eq!(
@@ -1959,7 +1960,7 @@ mod tests {
 
     #[test]
     fn fetch_manifests_keyed_refuses_a_manifest_over_the_cap() {
-        let big = vec![b' '; MANIFEST_MAX_BYTES as usize + 1];
+        let big = vec![b' '; usize::try_from(MANIFEST_MAX_BYTES).unwrap() + 1];
         let (store, _g) = fs_store(&[("base/manifest-r1.json", big)]);
         let err = fetch_manifests_keyed(&store, "gs://my-bucket/base").unwrap_err();
         assert!(format!("{err:#}").contains("CWE-400"), "{err:#}");

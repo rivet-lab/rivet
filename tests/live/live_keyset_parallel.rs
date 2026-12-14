@@ -96,7 +96,7 @@ fn assert_parallel_parity(rig: Rig, n: usize) {
         count, n,
         "row count must round-trip exactly across all workers (no boundary drop/dupe)"
     );
-    let expected: BTreeSet<i64> = (1..=n as i64).collect();
+    let expected: BTreeSet<i64> = (1..=i64::try_from(n).unwrap()).collect();
     assert_eq!(
         keys, expected,
         "the union of all workers' keys must equal 1..=n"
@@ -211,7 +211,7 @@ fn assert_two_full_runs_no_clobber(rig: Rig, n: usize) {
     );
     assert_eq!(
         keys,
-        (1..=n as i64).collect::<BTreeSet<i64>>(),
+        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>(),
         "the distinct key set is still 1..=n (each id present once per run)"
     );
 }
@@ -257,7 +257,7 @@ fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
             .expect("destination manifest.json");
     assert_eq!(
         manifest["row_count"].as_i64(),
-        Some(n as i64),
+        Some(i64::try_from(n).unwrap()),
         "resumed manifest must declare every row (done range not orphaned); got {}",
         manifest["row_count"]
     );
@@ -266,7 +266,10 @@ fn assert_parallel_crash_recovery(rig: Rig, n: usize) {
         count, n,
         "the parquet union must hold every row once (no dup)"
     );
-    assert_eq!(keys, (1..=n as i64).collect::<BTreeSet<i64>>());
+    assert_eq!(
+        keys,
+        (1..=i64::try_from(n).unwrap()).collect::<BTreeSet<i64>>()
+    );
 }
 
 fn crash_rig(rig: Rig) -> Rig {
@@ -809,7 +812,7 @@ fn parallel_keyset_worker_error_still_counts_the_durable_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a failed parallel-keyset run must count the parts it left durable \
          ({on_disk} on disk) — the retry guard reads this and nothing else"
     );
@@ -883,7 +886,7 @@ fn parallel_keyset_midrange_error_counts_pre_failure_page_parts_postgres() {
     let m = db.metrics_row(&run_id);
     assert_eq!(
         m.files_committed,
-        Some(on_disk as i64),
+        Some(i64::try_from(on_disk).unwrap()),
         "a mid-range failure must count the pages the failing range already made \
          durable ({on_disk} on disk, per-worker {per_worker:?})"
     );
@@ -1257,7 +1260,13 @@ fn assert_every_row_once(rig: &Rig, n: usize) {
             declared("min(id)"),
             declared("max(id)"),
         ),
-        (Some(n as i64), n as i64, n as i64, 1, n as i64),
+        (
+            Some(i64::try_from(n).unwrap()),
+            i64::try_from(n).unwrap(),
+            i64::try_from(n).unwrap(),
+            1,
+            i64::try_from(n).unwrap()
+        ),
         "manifest rows, declared rows, distinct ids, id range"
     );
 }
@@ -1379,7 +1388,11 @@ fn parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres() {
             keys.len(),
             worker_fanout(&out) >= 4,
         ),
-        (ROWS as usize, ROWS as usize, true),
+        (
+            usize::try_from(ROWS).unwrap(),
+            usize::try_from(ROWS).unwrap(),
+            true
+        ),
         "declared rows, distinct keys, workers"
     );
     assert!(
@@ -1670,7 +1683,7 @@ fn assert_timeout_fixture_delivered(rig: &Rig, what: &str) {
     let (count, ids, workers) = id_set_and_fanout(&rig.out_dir());
     assert_eq!(
         (count, ids == (1..=TIMEOUT_ROWS).collect::<BTreeSet<i64>>()),
-        (TIMEOUT_ROWS as usize, true),
+        (usize::try_from(TIMEOUT_ROWS).unwrap(), true),
         "{what}: rows, and ids equal the generated 1..=N"
     );
     assert!(workers >= 4, "{what}: {workers} workers");
@@ -1808,7 +1821,11 @@ fn a_sampler_under_the_statement_timeout_keeps_its_run_mysql() {
 }
 
 /// `Source::query_scalar_within` cancels a read that outlasts its budget with the coded statement-timeout error, and with no budget it returns the read's value.
-fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source, slow_count: &str) {
+fn assert_scalar_within_obeys_its_budget(
+    source: &mut dyn rivet::source::Source,
+    slow_count: &str,
+    forty_two: &str,
+) {
     let started = std::time::Instant::now();
     let err = source
         .query_scalar_within(slow_count, 1)
@@ -1828,7 +1845,7 @@ fn assert_scalar_within_obeys_its_budget(source: &mut dyn rivet::source::Source,
         started.elapsed()
     );
     assert_eq!(
-        source.query_scalar_within("SELECT 41 + 1", 1).unwrap(),
+        source.query_scalar_within(forty_two, 1).unwrap(),
         Some("42".to_string()),
         "the connection serves the next read after a cancelled one"
     );
@@ -1850,6 +1867,7 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_postgres() {
         &format!(
             "SELECT COUNT(*) FROM generate_series(1, {TIMEOUT_ROWS}) g WHERE pg_sleep(0.002) IS NOT NULL"
         ),
+        "SELECT 41 + 1",
     );
 }
 
@@ -1879,8 +1897,24 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
     assert_scalar_within_obeys_its_budget(
         &mut source,
         &format!("SELECT COUNT(*) FROM {table} WHERE SLEEP(0.002) = 0"),
+        "SELECT 41 + 1",
     );
     let _ = c.query_drop(format!("DROP TABLE IF EXISTS {table}"));
+}
+
+/// Oracle: the bounded scalar read is cancelled by the call timeout and leaves the connection usable; the caller holds the stand.
+#[cfg(feature = "oracle")]
+pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
+    let mut source =
+        rivet::source::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
+    assert_scalar_within_obeys_its_budget(
+        source.as_mut(),
+        &format!(
+            "SELECT COUNT(*) FROM (SELECT LEVEL l FROM dual CONNECT BY LEVEL <= {TIMEOUT_ROWS}) \
+             WHERE (SELECT COUNT(*) FROM dual CONNECT BY LEVEL <= 20000 + MOD(l, 1)) > 0"
+        ),
+        "SELECT 41 + 1 FROM dual",
+    );
 }
 
 /// Dense keys of a skew fixture: a block at the bottom of the key axis, the nil uuid among them.
@@ -1888,7 +1922,7 @@ const SKEW_DENSE: i64 = 180_000;
 /// Sparse keys of a skew fixture, spread over the whole key axis above the dense block.
 const SKEW_SPARSE: i64 = 20_000;
 /// Rows of a skew fixture.
-const SKEW_ROWS: usize = (SKEW_DENSE + SKEW_SPARSE) as usize;
+const SKEW_ROWS: i64 = SKEW_DENSE + SKEW_SPARSE;
 
 /// The integer keys of the skew fixture.
 fn skew_int_keys() -> BTreeSet<i64> {
@@ -1899,8 +1933,8 @@ fn skew_int_keys() -> BTreeSet<i64> {
 
 /// The uuid keys of the skew fixture as canonical lowercase text.
 fn skew_uuid_keys() -> BTreeSet<String> {
-    (0..SKEW_DENSE as u128)
-        .chain((1..=SKEW_SPARSE as u128).map(|g| g << 96))
+    (0..u128::try_from(SKEW_DENSE).unwrap())
+        .chain((1..=u128::try_from(SKEW_SPARSE).unwrap()).map(|g| g << 96))
         .map(|v| uuid::Uuid::from_u128(v).hyphenated().to_string())
         .collect()
 }
@@ -1947,7 +1981,7 @@ fn assert_within_twice_the_mean(spread: &std::collections::BTreeMap<usize, usize
 fn assert_skew_int_delivered(dir: &std::path::Path) {
     assert_eq!(
         (count_rows(dir), dir_parquet_id_set(dir)),
-        (SKEW_ROWS, skew_int_keys()),
+        (usize::try_from(SKEW_ROWS).unwrap(), skew_int_keys()),
         "every source id once"
     );
 }
@@ -1966,7 +2000,7 @@ fn assert_skew_uuid_delivered(dir: &std::path::Path) {
         .collect();
     assert_eq!(
         (ids.len(), distinct),
-        (SKEW_ROWS, want),
+        (usize::try_from(SKEW_ROWS).unwrap(), want),
         "every source uuid once"
     );
 }
@@ -1985,7 +2019,11 @@ fn assert_skew_mssql_uuid_delivered(dir: &std::path::Path, col: &str) {
             distinct.len(),
             distinct.contains(&"0".repeat(32))
         ),
-        (SKEW_ROWS, SKEW_ROWS, true),
+        (
+            usize::try_from(SKEW_ROWS).unwrap(),
+            usize::try_from(SKEW_ROWS).unwrap(),
+            true
+        ),
         "every source uuid once, the nil uuid among them"
     );
 }
@@ -2071,7 +2109,7 @@ fn a_skewed_integer_keyset_is_recut_by_density_postgres() {
     assert_skew_int_delivered(&rig.out_dir());
     assert_within_twice_the_mean(&spread);
     assert!(
-        read <= SKEW_ROWS as i64 * 6 / 5,
+        read <= SKEW_ROWS * 6 / 5,
         "the run read {read} tuples for {SKEW_ROWS} rows: the seek path counts or scans the table"
     );
     let _ = c.execute(&format!("DROP TABLE IF EXISTS {table}"), &[]);
@@ -2172,7 +2210,7 @@ fn assert_v7_delivered(dir: &std::path::Path) {
     let distinct: BTreeSet<String> = ids.iter().cloned().collect();
     assert_eq!(
         (ids.len(), distinct),
-        ((V7_BURST * V7_BURSTS) as usize, v7_keys()),
+        (usize::try_from(V7_BURST * V7_BURSTS).unwrap(), v7_keys()),
         "every source uuid once"
     );
 }
@@ -2266,7 +2304,7 @@ fn assert_hot_first_delivered(dir: &std::path::Path, fanned_out: bool) {
     let distinct: BTreeSet<(String, String)> = got.iter().cloned().collect();
     assert_eq!(
         (got.len(), distinct, worker_fanout(dir) >= 2 || !fanned_out),
-        ((HOT_FIRST + HOT_TAIL) as usize, want, true),
+        (usize::try_from(HOT_FIRST + HOT_TAIL).unwrap(), want, true),
         "rows, distinct key pairs, more than one worker"
     );
 }
@@ -2410,8 +2448,8 @@ fn uuid_v7_bursts_keep_row_percentiles_mssql() {
     assert_eq!(
         (ids.len(), distinct.len()),
         (
-            (V7_BURST * V7_BURSTS) as usize,
-            (V7_BURST * V7_BURSTS) as usize
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap(),
+            usize::try_from(V7_BURST * V7_BURSTS).unwrap()
         ),
         "every source uuid once"
     );

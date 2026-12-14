@@ -47,3 +47,176 @@ fn oracle_check_rejects_missing_table() {
     require_alive(LiveService::Oracle);
     check_rejects_missing_table(Rig::oracle_batch("probe"));
 }
+
+/// A keyset (`chunk_by_key`) or auto-keyed chunked export over a table the engine does not hold: `check`, `run`, `reconcile`, `repair` and `state accept` all refuse as `RIVET_SOURCE_TABLE_NOT_FOUND`.
+fn keyed_export_on_a_missing_table(base: Rig, key_line: Option<&str>) {
+    let absent = unique_name("kmt_absent");
+    let mut rig = base.repoint(&absent).export_named(&absent).mode("chunked");
+    if let Some(line) = key_line {
+        rig = rig.export_line(line);
+    }
+    let rig = rig.with_format("csv");
+    let said = rig.run_after(&["check"], &[], Pairing::SameRefusal);
+    let want = Refused::by_code("RIVET_SOURCE_TABLE_NOT_FOUND", 1);
+    assert_refused(&said.preflight, want);
+    assert_refused(&said.run, want);
+    for command in [
+        &["reconcile", "--export"][..],
+        &["repair", "--export"],
+        &["state", "accept", "--export"],
+    ] {
+        let mut argv = command.to_vec();
+        argv.push(&absent);
+        assert_refused(&rig.cli(&argv), want);
+    }
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_keyset_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_by_key: id"));
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_chunked_without_a_key_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), None);
+}
+
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Postgres);
+    keyed_export_on_a_missing_table(Rig::pg_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: mysql"]
+fn mysql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mysql);
+    keyed_export_on_a_missing_table(Rig::mysql_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: mssql"]
+fn mssql_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Mssql);
+    keyed_export_on_a_missing_table(Rig::mssql_batch("kmt"), Some("chunk_column: id"));
+}
+
+#[test]
+#[ignore = "live: oracle"]
+fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
+    require_alive(LiveService::Oracle);
+    keyed_export_on_a_missing_table(Rig::oracle_batch("kmt"), Some("chunk_column: id"));
+}
+
+/// A table the search_path reaches but the catalog probe's `public.` lookup does not still plans on its explicit `chunk_column:` and delivers.
+#[test]
+#[ignore = "live: postgres"]
+fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
+    require_alive(LiveService::Postgres);
+    let table = unique_name("kmt_sp").to_lowercase();
+    let mut c = pg_connect();
+    c.batch_execute(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
+         CREATE TABLE rivet.{table} (id INT NOT NULL, v TEXT); \
+         INSERT INTO rivet.{table} VALUES (1,'a'),(2,'b'),(3,'c')"
+    ))
+    .unwrap();
+    let rig = Rig::pg_batch(&table)
+        .mode("chunked")
+        .export_line("chunk_column: id")
+        .with_format("csv");
+    let check = rig.cli(&["check"]);
+    let said = String::from_utf8_lossy(&check.stderr).into_owned();
+    assert_eq!(check.status.code(), Some(0), "check:\n{said}");
+    assert!(!said.contains("RIVET_SOURCE_TABLE_NOT_FOUND"), "{said}");
+    rig.run_ok();
+    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
+        .unwrap();
+}
+
+/// A keyset export over a table the search_path reaches but the catalog probe misses is refused as unreadable with the qualify remedy by check, run, plan and reconcile, never as a missing table.
+#[test]
+#[ignore = "live: postgres"]
+fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
+    require_alive(LiveService::Postgres);
+    let table = unique_name("kmt_spk").to_lowercase();
+    let mut c = pg_connect();
+    c.batch_execute(&format!(
+        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
+         CREATE TABLE rivet.{table} (id INT PRIMARY KEY, v TEXT); \
+         INSERT INTO rivet.{table} VALUES (1,'a')"
+    ))
+    .unwrap();
+    let rig = Rig::pg_batch(&table)
+        .mode("chunked")
+        .export_line("chunk_by_key: id")
+        .with_format("csv");
+    let name = rig.export_name().to_string();
+    let want = Refused::by_code("RIVET_PLAN_SOURCE_UNREADABLE", 1);
+    for command in [
+        &["check", "--export"][..],
+        &["run", "--export"],
+        &["plan", "--export"],
+        &["reconcile", "--export"],
+    ] {
+        let mut argv = command.to_vec();
+        argv.push(&name);
+        let out = rig.cli(&argv);
+        assert_refused(&out, want);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains("Qualify the table as `schema.table`"),
+            "{said}"
+        );
+        assert!(!said.contains("does not exist"), "{said}");
+    }
+    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
+        .unwrap();
+}

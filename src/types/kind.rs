@@ -86,8 +86,8 @@ impl CommonKind {
 
 /// Native types an engine reads outside every `CommonKind` yet delivers as a type a common kind also delivers: engine, row label, why.
 #[cfg(test)]
-const ENGINE_ONLY_IN_COMMON_SHAPE: &[(super::override_table::Engine, &str, &str)] = {
-    use super::override_table::Engine::{Mssql, Mysql, Postgres};
+const ENGINE_ONLY_IN_COMMON_SHAPE: &[(crate::engine::SourceType, &str, &str)] = {
+    use crate::engine::SourceType::{Mssql, Mysql, Postgres};
     &[
         (
             Postgres,
@@ -147,7 +147,7 @@ const NEVER_ENGINE_ONLY: [CommonKind; 3] =
 /// Fails unless the rows no common kind reads but whose type is common-shaped are exactly the declared engine-only ones, none is a time, uuid or interval, and the doc's by-kind column for the engine matches the kinds read.
 #[cfg(test)]
 pub(crate) fn assert_engine_only_rows_are_declared(
-    engine: super::override_table::Engine,
+    engine: crate::engine::SourceType,
     rows: impl IntoIterator<Item = (String, Option<CommonKind>, RivetType)>,
 ) {
     let rows: Vec<_> = rows.into_iter().collect();
@@ -159,7 +159,7 @@ pub(crate) fn assert_engine_only_rows_are_declared(
 /// Fails unless the rows no common kind reads but whose type is common-shaped are exactly the declared engine-only ones, and none is a time, uuid or interval.
 #[cfg(test)]
 fn assert_rows_are_declared(
-    engine: super::override_table::Engine,
+    engine: crate::engine::SourceType,
     rows: Vec<(String, Option<CommonKind>, RivetType)>,
 ) {
     let loose: Vec<(String, CommonKind)> = rows
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "outside `CommonKind`")]
     fn a_time_read_by_no_kind_is_refused_even_under_a_declared_label() {
-        use super::super::override_table::Engine::Mysql;
+        use crate::engine::SourceType::Mysql;
         let time = RivetType::Time {
             unit: TimeUnit::Microsecond,
         };
@@ -313,20 +313,20 @@ mod tests {
     #[test]
     #[should_panic(expected = "outside `CommonKind`")]
     fn a_uuid_read_by_no_kind_is_refused_even_under_a_declared_label() {
-        use super::super::override_table::Engine::Mssql;
+        use crate::engine::SourceType::Mssql;
         assert_rows_are_declared(Mssql, vec![row("money", RivetType::Uuid)]);
     }
 
     #[test]
     #[should_panic(expected = "outside `CommonKind`")]
     fn an_interval_read_by_no_kind_is_refused_even_under_a_declared_label() {
-        use super::super::override_table::Engine::Postgres;
+        use crate::engine::SourceType::Postgres;
         assert_rows_are_declared(Postgres, vec![row("oid", RivetType::Interval)]);
     }
 
     #[test]
     fn a_time_uuid_or_interval_read_by_its_kind_is_no_engine_only_row() {
-        use super::super::override_table::Engine::Postgres;
+        use crate::engine::SourceType::Postgres;
         let read = |label: &str, kind: CommonKind| {
             (label.to_string(), Some(kind), kind.rivet_type().unwrap())
         };

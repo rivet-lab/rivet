@@ -53,7 +53,12 @@ fn claims() -> Vec<Value> {
 fn field(c: &Value, k: &str) -> Option<String> {
     c.get(k).map(|v| match v {
         Value::String(s) => s.clone(),
-        other => format!("{other:?}"),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::Sequence(_)
+        | Value::Mapping(_)
+        | Value::Tagged(_)) => format!("{other:?}"),
     })
 }
 

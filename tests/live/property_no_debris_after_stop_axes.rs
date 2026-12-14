@@ -90,6 +90,7 @@ pub const ENGINES: [&str; 5] = ["mysql", "pg", "mssql", "oracle", "mongo"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     Commit,
+    Read,
     Single,
     Chunked,
     Keyset,
@@ -233,6 +234,14 @@ impl Family {
                 Shape::Keyset,
                 Shape::MongoFull,
             ],
+            Family::Read => &[
+                Shape::Full,
+                Shape::Incremental,
+                Shape::TimeWindow,
+                Shape::Range,
+                Shape::Keyset,
+                Shape::MongoFull,
+            ],
             Family::Single => &[
                 Shape::Full,
                 Shape::Incremental,
@@ -260,6 +269,7 @@ impl Family {
             Family::PgSource => Some("pg"),
             Family::MysqlCdc => Some("mysql"),
             Family::Commit
+            | Family::Read
             | Family::Single
             | Family::Chunked
             | Family::Keyset
@@ -295,9 +305,9 @@ pub fn family_of(rel: &str) -> Option<Family> {
 /// The product file that defines `UnitPhase` and its hook names.
 pub const UNIT_PHASE_FILE: &str = "src/pipeline/unit_driver.rs";
 
-/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is `single`'s alone, a commit phase is every committing runner's).
+/// Where each `UnitPhase` is reached: variant, file, enclosing fn, and the family its hook belongs to (the source read is every runner that reads through the unit driver's, a commit phase is every committing runner's).
 pub const PHASE_SITES: [(&str, &str, &str, Family); 4] = [
-    ("SourceRead", UNIT_PHASE_FILE, "drive_unit", Family::Single),
+    ("SourceRead", UNIT_PHASE_FILE, "finish_read", Family::Read),
     (
         "FileWrite",
         "src/pipeline/commit.rs",
@@ -388,30 +398,12 @@ pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
     out
 }
 
-/// The `UnitPhase::<variant> => <value>` arms of `const fn <name>` in the unit driver's `text`, string values unquoted.
-pub fn unit_phase_arms(text: &str, name: &str) -> BTreeMap<String, String> {
-    let head = text
-        .find(&format!("fn {name}("))
-        .unwrap_or_else(|| panic!("no fn {name} in the unit driver"));
-    let body = &text[head..];
-    let body = &body[..body.find("\n    }\n").expect("end of the fn")];
-    let arm = regex::Regex::new(r#"UnitPhase::(\w+)\s*=>\s*(?:"([^"]+)"|(true|false))"#)
-        .expect("arm pattern");
-    arm.captures_iter(body)
-        .map(|c| {
-            let value = c.get(2).or_else(|| c.get(3)).map_or("", |m| m.as_str());
-            (c[1].to_string(), value.to_string())
-        })
-        .collect()
-}
-
-/// The hooks of the unit driver's phases from its `text`: every phase's, or only the phases that park the run.
-pub fn phase_hooks_of(text: &str, parking_only: bool) -> Vec<String> {
-    let blocks = unit_phase_arms(text, "blocks");
-    unit_phase_arms(text, "hook")
-        .into_iter()
-        .filter(|(variant, _)| !parking_only || blocks.get(variant).is_some_and(|b| b == "true"))
-        .map(|(_, hook)| hook)
+/// The hooks of the unit driver's phases, read from `UnitPhase::ALL`: every phase's, or only the phases that park the run.
+pub fn phase_hooks_of(parking_only: bool) -> Vec<String> {
+    rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .filter(|p| !parking_only || p.blocks())
+        .map(|p| p.hook().to_string())
         .collect()
 }
 
@@ -424,7 +416,7 @@ pub fn family_at(rel: &str, name: &str) -> Option<Family> {
         .or_else(|| family_of(rel))
 }
 
-/// The families that can reach the phase `site`: its file's, or for a driver fn the files that call it.
+/// The families that can reach the phase `site`: its file's, or for a driver fn the families of the files that call it, directly or through another free driver fn.
 pub fn phase_families_from_code(
     root: &Path,
     site: &(&str, &str, &str, Family),
@@ -432,10 +424,9 @@ pub fn phase_families_from_code(
     if site.1 != UNIT_PHASE_FILE {
         return family_of(site.1).into_iter().collect();
     }
-    let call = format!("{}(", site.2);
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
-    files
+    let texts: Vec<(String, String)> = files
         .iter()
         .filter_map(|f| {
             let rel = f
@@ -443,12 +434,44 @@ pub fn phase_families_from_code(
                 .ok()?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = blank_literals(&std::fs::read_to_string(f).ok()?);
-            let calls = text
-                .match_indices(&call)
-                .any(|(i, _)| !text[..i].trim_end().ends_with("fn"));
-            (rel != UNIT_PHASE_FILE && calls).then(|| family_of(&rel))?
+            Some((rel, blank_literals(&std::fs::read_to_string(f).ok()?)))
         })
+        .collect();
+    let calls = |text: &str, name: &str| -> Vec<usize> {
+        let call = format!("{name}(");
+        text.match_indices(&call)
+            .map(|(i, _)| i)
+            .filter(|&i| !text[..i].trim_end().ends_with("fn"))
+            .collect()
+    };
+    let fn_head = regex::Regex::new(
+        r"(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)",
+    )
+    .expect("fn pattern");
+    let driver = texts
+        .iter()
+        .find(|(rel, _)| rel == UNIT_PHASE_FILE)
+        .map(|(_, t)| t.as_str())
+        .unwrap_or_default();
+    let mut names: BTreeSet<String> = BTreeSet::from([site.2.to_string()]);
+    loop {
+        let before = names.len();
+        for name in names.clone() {
+            for at in calls(driver, &name) {
+                if let Some(h) = fn_head.captures_iter(&driver[..at]).last() {
+                    names.insert(h[1].to_string());
+                }
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    texts
+        .iter()
+        .filter(|(rel, _)| rel != UNIT_PHASE_FILE)
+        .filter(|(_, text)| names.iter().any(|n| !calls(text, n).is_empty()))
+        .filter_map(|(rel, _)| family_of(rel))
         .collect()
 }
 
@@ -516,7 +539,12 @@ impl Hook {
             Kind::PauseAt => format!("{}:{ms}", self.name),
             Kind::BlockAt => self.name.clone(),
             _ if self.indexed => format!("{}:0", self.name),
-            _ => self.name.clone(),
+            Kind::PanicAt
+            | Kind::PanicAtChunk
+            | Kind::ExitAtIndex
+            | Kind::FailAt
+            | Kind::ErrorAtIndex
+            | Kind::TransientOnce => self.name.clone(),
         }
     }
 }
@@ -597,7 +625,7 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
                             .trim_start()
                             .starts_with("self.hook()") =>
                     {
-                        phase_hooks_of(&text, kind == Kind::BlockAt)
+                        phase_hooks_of(kind == Kind::BlockAt)
                             .into_iter()
                             .map(|n| (n, false))
                             .collect()
@@ -956,7 +984,12 @@ impl Axis {
             },
             Axis::Parallel => match cell.shape {
                 Shape::Range | Shape::Keyset => None,
-                _ => Some("parallel fans out range and keyset chunks only"),
+                Shape::Full
+                | Shape::Incremental
+                | Shape::TimeWindow
+                | Shape::Cdc
+                | Shape::Load
+                | Shape::MongoFull => Some("parallel fans out range and keyset chunks only"),
             },
             Axis::Destination => match value {
                 "stdout" => Some("a stdout destination keeps nothing to grade"),
@@ -1158,8 +1191,8 @@ pub fn term_worse_than_kill(term: &Left, kill: &Left) -> Option<String> {
     };
     more(
         "staged .tmp file(s)",
-        term.staged as i64,
-        kill.staged as i64,
+        i64::try_from(term.staged).unwrap(),
+        i64::try_from(kill.staged).unwrap(),
     )
     .or_else(|| more("running run_status row(s)", term.running, kill.running))
     .or_else(|| more("run lease row(s)", term.leases, kill.leases))

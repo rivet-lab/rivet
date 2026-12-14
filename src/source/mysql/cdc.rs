@@ -335,7 +335,7 @@ impl MysqlChangeStream {
         let mut conn = connect_conn(url, tls)?;
         Self::refuse_unmet_prerequisites_on(&mut conn, configured_tables)?;
         crate::source::cdc::refuse_a_partial_image(
-            crate::source::cdc::CdcEngine::Mysql,
+            crate::config::SourceType::Mysql,
             Self::row_image_on(&mut conn),
         )?;
         if columns_from_grants {
@@ -734,7 +734,7 @@ impl MysqlChangeStream {
             spooled: None,
             spill_error: None,
             tx: crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 None,
             ),
             file,
@@ -836,7 +836,9 @@ impl MysqlChangeStream {
                 .query_first("SHOW MASTER STATUS")?
                 .ok_or_else(|| binlog_disabled("SHOW MASTER STATUS empty"))?,
         };
+        #[expect(clippy::expect_used)]
         let file: String = row.get(0).expect("binlog file column");
+        #[expect(clippy::expect_used)]
         let pos: u64 = row.get(1).expect("binlog pos column");
         Ok((file, pos))
     }
@@ -915,7 +917,7 @@ impl MysqlChangeStream {
         let projecting = readable.is_some();
         let with_dir = |mut s: Self| {
             s.tx = crate::source::cdc::tx_buffer::TxBuffer::new(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 spill_dir.clone(),
             );
             s.readable = readable;
@@ -1039,7 +1041,9 @@ impl MysqlChangeStream {
                 return Ok(false);
             }
         };
+        #[expect(clippy::as_conversions)]
         let log_pos = ev.header().log_pos() as u64;
+        #[expect(clippy::as_conversions)]
         let event_start = log_pos.saturating_sub(ev.header().event_size() as u64);
         let data = ev.read_data()?;
         if grants_re_read_due(
@@ -1082,6 +1086,7 @@ impl MysqlChangeStream {
                     .insert(tme.table_id(), (std::sync::Arc::new(tme), names, labels));
             }
             Some(EventData::RowsEvent(re)) => {
+                #[expect(clippy::wildcard_enum_match_arm)]
                 let op = match &re {
                     RowsEventData::WriteRowsEvent(_) => ChangeOp::Insert,
                     RowsEventData::UpdateRowsEvent(_) => ChangeOp::Update,
@@ -1111,14 +1116,7 @@ impl MysqlChangeStream {
                     return Ok(true);
                 };
                 for cfg in &self.configured_tables {
-                    if cfg.contains('.')
-                        || !crate::source::cdc::sink::table_matches(
-                            crate::source::cdc::CdcEngine::Mysql,
-                            cfg,
-                            &schema,
-                            &table,
-                        )
-                    {
+                    if !bare_name_matches(cfg, &schema, &table) {
                         continue;
                     }
                     match bare_event_route(self.bare_db.get(cfg).map(String::as_str), &schema) {
@@ -1141,7 +1139,7 @@ impl MysqlChangeStream {
                         .iter()
                         .find(|cfg| {
                             crate::source::cdc::sink::table_matches(
-                                crate::source::cdc::CdcEngine::Mysql,
+                                crate::config::SourceType::Mysql,
                                 cfg,
                                 &schema,
                                 &table,
@@ -1360,6 +1358,17 @@ fn boundary_marker(op: ChangeOp, position: &Position) -> ChangeEvent {
     }
 }
 
+/// Is `cfg` a bare (schema-less) configured name that the event's `schema.table` matches?
+fn bare_name_matches(cfg: &str, schema: &str, table: &str) -> bool {
+    !cfg.contains('.')
+        && crate::source::cdc::sink::table_matches(
+            crate::config::SourceType::Mysql,
+            cfg,
+            schema,
+            table,
+        )
+}
+
 /// Does an UNDECODABLE rows event belong to a table this run captures?
 pub(crate) fn undecodable_event_is_ours(
     resolved: Option<(&str, &str)>,
@@ -1372,7 +1381,7 @@ pub(crate) fn undecodable_event_is_ours(
         None => true,
         Some((schema, table)) => configured.iter().any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 c,
                 schema,
                 table,
@@ -1392,6 +1401,7 @@ fn lexer_may_refuse(policy: bool, mentioned: bool) -> bool {
 }
 
 fn classify_rows_event(ev: &RowsEventData<'_>) -> UndecodableRows {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match ev {
         RowsEventData::WriteRowsEventV1(_)
         | RowsEventData::UpdateRowsEventV1(_)
@@ -1485,6 +1495,7 @@ fn refuse_replica_without_relog(conn: &mut Conn) -> Result<()> {
 
 /// The server's error number of a driver error, when the server sent one.
 fn server_error_code(e: &mysql::Error) -> Option<u16> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match e {
         mysql::Error::MySqlError(m) => Some(m.code),
         _ => None,
@@ -1643,6 +1654,7 @@ fn word_is(toks: &[Tok<'_>], at: usize, w: &str) -> bool {
 
 /// The table name read at `at` as `(schema when given, table, index past it)`; `None` when no name stands there.
 fn table_name_at(toks: &[Tok<'_>], at: usize) -> Option<(Option<String>, String, usize)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let part = |i: usize| match toks.get(i)? {
         Tok::Word(w) => Some((*w).to_string()),
         quoted => quoted.identifier(),
@@ -1747,6 +1759,7 @@ fn alter_header(tokens: &[AlterToken], event_db: &str) -> Option<((String, Strin
 fn alter_spec_starts(tokens: &[AlterToken], at: usize) -> Vec<usize> {
     let (mut depth, mut starts) = (0usize, vec![at]);
     for (i, tok) in tokens.iter().enumerate().skip(at) {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match tok {
             AlterToken::Punct('(') => depth += 1,
             AlterToken::Punct(')') => depth = depth.saturating_sub(1),
@@ -1986,7 +1999,7 @@ fn captured_table(
         .iter()
         .any(|c| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 &c.to_ascii_lowercase(),
                 &schema,
                 &table,
@@ -2238,6 +2251,7 @@ pub(crate) fn names_purged_binlog(code: u16, message: &str) -> bool {
 
 /// A binlog dump error as it is shown: a purged log is a `SOURCE_CDC_LOG_GAP` refusal, anything else the driver's own error.
 fn binlog_read_error(e: mysql::Error, file: &str) -> anyhow::Error {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &e {
         mysql::Error::MySqlError(m) if names_purged_binlog(m.code, &m.message) => {
             crate::source::cdc::checkpoint_identity::log_gap(purged_binlog_message(
@@ -2410,7 +2424,7 @@ fn grants_re_read_due(
     let captured = |schema: &str, table: &str| {
         configured.iter().any(|cfg| {
             crate::source::cdc::sink::table_matches(
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 cfg,
                 schema,
                 table,
@@ -2685,8 +2699,8 @@ impl ChangeStream for MysqlChangeStream {
         self.readable.as_ref()?.get(configured).cloned()
     }
 
-    fn engine(&self) -> crate::source::cdc::CdcEngine {
-        crate::source::cdc::CdcEngine::Mysql
+    fn engine(&self) -> crate::config::SourceType {
+        crate::config::SourceType::Mysql
     }
 
     fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -2853,6 +2867,14 @@ mod tests {
             BareRoute::Elsewhere
         );
         assert_eq!(bare_event_route(None, "archive"), BareRoute::Unresolved);
+    }
+
+    #[test]
+    fn only_a_bare_name_naming_the_events_table_is_matched_by_bare_name() {
+        assert!(bare_name_matches("orders", "shop", "orders"));
+        assert!(!bare_name_matches("orders", "shop", "items"));
+        assert!(!bare_name_matches("shop.orders", "shop", "orders"));
+        assert!(!bare_name_matches("shop.orders", "shop", "items"));
     }
 
     #[test]
@@ -3692,15 +3714,19 @@ mod tests {
         fde: &'a mysql_common::binlog::events::FormatDescriptionEvent<'a>,
         event_type: mysql_common::binlog::consts::EventType,
     ) -> T {
-        let ctx = mysql_common::binlog::BinlogCtx::new(raw.len(), fde, event_type as u8);
+        let ctx = mysql_common::binlog::BinlogCtx::new(
+            raw.len(),
+            fde,
+            crate::source::mysql::fake_server::event_type_byte(event_type),
+        );
         T::deserialize(ctx, &mut mysql_common::io::ParseBuf(raw)).expect("an event")
     }
 
     fn table_map_event(id: u64, db: &str, table: &str) -> TableMapEvent<'static> {
         let mut raw = id.to_le_bytes()[..6].to_vec();
-        raw.extend([0, 0, db.len() as u8]);
+        raw.extend([0, 0, u8::try_from(db.len()).unwrap()]);
         raw.extend(db.as_bytes());
-        raw.extend([0, table.len() as u8]);
+        raw.extend([0, u8::try_from(table.len()).unwrap()]);
         raw.extend(table.as_bytes());
         raw.extend([0, 1, 3, 0, 0]);
         let fde = fde();
@@ -4533,7 +4559,9 @@ mod tests {
                     why.contains(bad) && why.contains("Set `binlog_row_image = FULL`"),
                     "{why}"
                 ),
-                other => panic!("{bad} must refuse, got {other:?}"),
+                other @ (RowImage::Whole | RowImage::KeyOnlyDeletes { .. }) => {
+                    panic!("{bad} must refuse, got {other:?}")
+                }
             }
         }
     }
@@ -5485,6 +5513,7 @@ impl CheckpointIdentity {
 
     /// What to WARN about when the resume proceeds but could not be verified.
     pub(crate) fn warning(&self) -> Option<String> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         match self {
             Self::Unverifiable => Some(format!(
                 "mysql cdc: this checkpoint carries no server identity, so rivet cannot \

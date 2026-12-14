@@ -9,6 +9,8 @@
 //! name and fails compilation-adjacent (plain `cargo test`) when a new engine
 //! or a new case lands without its row. Adding a case: add it to CASES with
 //! the three expectations; adding an engine: every case must decide.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 
@@ -1417,7 +1419,7 @@ fn conformance_columns_cover_every_source_engine() {
         .iter()
         .map(|e| e.to_ascii_lowercase())
         .collect();
-    let variants = enum_variants_lowercased("src/config/source.rs", "SourceType");
+    let variants = enum_variants_lowercased("src/engine.rs", "SourceType");
     // Parse sanity: a silent parse failure would make this vacuously pass.
     assert!(
         variants.len() >= 4 && variants.contains("postgres") && variants.contains("mongo"),

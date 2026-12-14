@@ -10,9 +10,7 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
-#[cfg(not(test))]
-use super::bq_rest::poll_interval;
-use super::bq_rest::{is_transient_status, no_attempt_made, should_back_off};
+use super::bq_rest::{is_transient_status, no_attempt_made, should_back_off, wait_before};
 use crate::config::snowflake_account::Account;
 use crate::error::codes;
 
@@ -21,16 +19,6 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
 /// One second in the unit tests, where a request is watched reaching the ceiling.
 #[cfg(test)]
 const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// How long to wait before poll or retry `attempt`: [`poll_interval`], a millisecond in the unit tests.
-#[cfg(not(test))]
-fn pause(attempt: u32) -> Duration {
-    poll_interval(attempt)
-}
-#[cfg(test)]
-fn pause(_attempt: u32) -> Duration {
-    Duration::from_millis(1)
-}
 
 /// Consecutive transient failures tolerated on one request before the load gives up.
 const MAX_TRANSIENT_RETRIES: u32 = 5;
@@ -346,7 +334,7 @@ impl SnowflakeApi {
                         )
                         .into());
                     }
-                    std::thread::sleep(pause(attempt));
+                    wait_before(attempt);
                     reply = self.get_statement(&handle, None)?;
                 }
                 status => return Err(statement_error(status, &reply.body)),
@@ -368,7 +356,7 @@ impl SnowflakeApi {
         let mut attempt = 0;
         while attempt <= MAX_TRANSIENT_RETRIES {
             if should_back_off(attempt) {
-                std::thread::sleep(pause(attempt));
+                wait_before(attempt);
             }
             let token = self.signer.token(unix_now())?;
             let url = format!("{}{}", self.endpoint, path(attempt > 0));
@@ -433,6 +421,7 @@ pub(crate) fn statement_body(sql: &str, context: &Context) -> Value {
 }
 
 /// A random version-4 UUID, the `requestId` that makes a resent statement the same statement.
+#[expect(clippy::as_conversions)]
 pub(crate) fn new_request_id() -> String {
     use rand::RngExt;
     let mut n: u128 = rand::rng().random();
@@ -1216,7 +1205,10 @@ mod tests {
         let stand = Stand::start(|_, _| (503, "upstream down".into()));
         let e = stand.api().run("SELECT 1").unwrap_err();
         assert_eq!(code_of(&e), Some("RIVET_LOAD_WAREHOUSE_UNAVAILABLE"));
-        assert_eq!(stand.statements().len(), MAX_TRANSIENT_RETRIES as usize + 1);
+        assert_eq!(
+            stand.statements().len(),
+            usize::try_from(MAX_TRANSIENT_RETRIES).unwrap() + 1
+        );
         assert!(
             format!("{e:#}").contains("HTTP 503: upstream down"),
             "{e:#}"

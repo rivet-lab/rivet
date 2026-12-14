@@ -948,7 +948,13 @@ fn live(engine: SqlEngine, tag: &str, shape: Shape) -> (String, Rig, Box<dyn std
     let (table, rig, guard) = shaped(engine, tag, shape);
     let anchor: &[Leftover] = match shape {
         Shape::KeysetCheckpoint => &[Leftover::ResumePoint],
-        _ => &[],
+        Shape::Full
+        | Shape::Incremental
+        | Shape::Range
+        | Shape::RangeCheckpoint
+        | Shape::Keyset
+        | Shape::RangeCheckpointParallel
+        | Shape::KeysetCheckpointParallel => &[],
     };
     (table, stopped_mid_run(rig, anchor).slowed(150), guard)
 }
@@ -1649,7 +1655,7 @@ fn killed_with_no_recorded_top_then_source_grows(engine: SqlEngine) {
     );
     rig.edit_state(
         "UPDATE keyset_range SET max_key = NULL WHERE export_name = '{export}' AND max_key IS NOT NULL",
-        recorded as u64,
+        u64::try_from(recorded).unwrap(),
     );
     engine.insert(&table, LIVE_ROWS + 1..=LIVE_ROWS + 3, 170, Some(10));
     recovers_to_the_source_as_it_is(&rig, RERUN, LIVE_ROWS + 3);
@@ -1761,7 +1767,7 @@ fn walks_out_of_a_cursor_destination_mismatch(
             "restore the destination and format the export had to continue",
             "empty that location first if the full pass lands in it too",
         ),
-        _ => (
+        ConfigEdit::DestinationPath | ConfigEdit::Compression => (
             "restore the destination and format the export had to continue",
             "starts over with a full pass delivered to",
         ),
@@ -1819,7 +1825,7 @@ fn cursor_destination_mismatch_mongo(edit: ConfigEdit) {
     let mongo = MongoTest::connect(MONGO_PORT, &db);
     let collection = match edit {
         ConfigEdit::Format => "reformatted",
-        _ => "moved",
+        ConfigEdit::DestinationPath | ConfigEdit::Compression => "moved",
     };
     mongo.seed_int_id(collection, N);
     let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -2157,19 +2163,15 @@ fn hold_a_lease(rig: &Rig, db: Option<&ScratchStateDb>) -> Box<dyn FnOnce() + Se
             })
         }
         None => {
-            use std::os::unix::io::AsRawFd;
             let path = rig
                 .config_path()
                 .parent()
                 .expect("a config directory")
                 .join(".rivet_state.db.lease-sab_cell_holder");
             let file = std::fs::File::create(&path).expect("a lease file beside the state");
-            // SAFETY: `flock` on a descriptor this cell owns.
-            let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            assert_eq!(locked, 0, "fixture: lock the lease file");
+            file.try_lock().expect("fixture: lock the lease file");
             Box::new(move || {
-                // SAFETY: `flock` on the descriptor this closure owns.
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+                file.unlock().expect("release the lease file lock");
                 drop(file);
             })
         }

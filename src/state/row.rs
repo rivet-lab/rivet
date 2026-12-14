@@ -105,18 +105,23 @@ pub(super) trait StateRow {
 
 impl StateRow for rusqlite::Row<'_> {
     fn text(&self, i: usize) -> String {
+        #[expect(clippy::unwrap_used)]
         self.get(i).unwrap()
     }
     fn opt_text(&self, i: usize) -> Option<String> {
+        #[expect(clippy::unwrap_used)]
         self.get(i).unwrap()
     }
     fn i64(&self, i: usize) -> i64 {
+        #[expect(clippy::unwrap_used)]
         self.get(i).unwrap()
     }
     fn opt_i64(&self, i: usize) -> Option<i64> {
+        #[expect(clippy::unwrap_used)]
         self.get(i).unwrap()
     }
     fn opt_bool(&self, i: usize) -> Option<bool> {
+        #[expect(clippy::unwrap_used)]
         self.get(i).unwrap()
     }
 }
@@ -199,6 +204,7 @@ impl StateStore {
             }
             StateConn::Postgres(client) => {
                 let mut c = client.borrow_mut();
+                #[expect(clippy::as_conversions)]
                 Ok(c.execute(&pg_sql(sql), &pg_params(params))? as usize)
             }
         }
@@ -335,10 +341,10 @@ mod tests {
     #[test]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL unset");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
-            return crate::test_hook::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+            return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
         }
         let mut client = super::super::connect_pg(&url).expect("connect pg state");
         let row = client

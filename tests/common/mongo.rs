@@ -211,6 +211,14 @@ impl MongoTest {
         self.insert_many(name, docs);
     }
 
+    /// Append `n` docs `{_id: first..first+n, v: "row<i>"}` (integer `_id`) to `name`, keeping what it holds.
+    pub fn append_int_id(&self, name: &str, first: i64, n: i64) {
+        let docs = (first..first + n)
+            .map(|i| doc! { "_id": i, "v": format!("row{i}") })
+            .collect();
+        self.insert_many(name, docs);
+    }
+
     /// Fresh collection of `n` docs with string `_id` `sku-00001`…
     pub fn seed_string_id(&self, name: &str, n: i64) {
         self.drop_collection(name);
@@ -438,7 +446,7 @@ impl MongoTest {
             while let Some(d) = cur.try_next().await.expect("mongo: cursor") {
                 let id = match d.get("_id") {
                     Some(Bson::Int64(i)) => *i,
-                    Some(Bson::Int32(i)) => *i as i64,
+                    Some(Bson::Int32(i)) => i64::from(*i),
                     _ => continue,
                 };
                 let v = match d.get(field) {
@@ -490,7 +498,7 @@ impl MongoTest {
             let docs: Vec<Document> = it
                 .by_ref()
                 .take(PER_BATCH)
-                .map(|i| doc! { "_id": i as i64, "v": i as i64, "pad": padding.clone() })
+                .map(|i| doc! { "_id": i64::try_from(i).unwrap(), "v": i64::try_from(i).unwrap(), "pad": padding.clone() })
                 .collect();
             self.insert_many(name, docs);
         }
