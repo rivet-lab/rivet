@@ -55,7 +55,7 @@ def enum_variants(rel: str, name: str, root: Path = ROOT) -> tuple[str, ...]:
 
 
 SCOPES = {
-    "source": enum_variants("src/engine.rs", "SourceType"),
+    "source": enum_variants("crates/rivet-core/src/engine.rs", "SourceType"),
     "target": enum_variants("src/config/load.rs", "LoadTargetKind"),
     "destination": enum_variants("src/config/destination.rs", "DestinationType"),
     "state": ("postgres-state", "sqlite-state"),
@@ -200,7 +200,7 @@ def parse_manifest(doc: dict, patch_dir: Path = HERE, root: Path = ROOT) -> list
 
 def unknown_cells(rows: list[Row], root: Path = ROOT) -> list[tuple[Row, str]]:
     """Declared cells with no `fn <name>(` in the tree — a renamed test would otherwise grade as absent forever."""
-    live, lib = (_fn_names(root / tree) for tree in ("tests", "src"))
+    live, lib = _fn_names(root / "tests"), _fn_names(root / "src") | _fn_names(root / "crates")
     out = []
     for r in rows:
         for c in r.cells:
@@ -221,9 +221,9 @@ SWITCH_SITE = re.compile(r'\bseeded!\(\s*"([^"]+)"')
 
 
 def switch_sites(root: Path = ROOT) -> dict[str, int]:
-    """Each `seeded!("<name>", ..)` switch in src/ and how many sites carry it."""
+    """Each `seeded!("<name>", ..)` switch in src/ and crates/ and how many sites carry it."""
     found: dict[str, int] = {}
-    for f in sorted((root / "src").rglob("*.rs")):
+    for f in sorted(p for d in ("src", "crates") for p in (root / d).rglob("*.rs")):
         for name in SWITCH_SITE.findall(f.read_text()):
             found[name] = found.get(name, 0) + 1
     return found
@@ -1106,7 +1106,7 @@ def self_test() -> int:
                 assert f"missing ['{drop}']" in str(e), str(e)
             else:
                 raise AssertionError(f"a {scope} seed that leaves out {drop} was accepted")
-    for scope, rel, name in (("source", "src/engine.rs", "SourceType"), ("target", "src/config/load.rs", "LoadTargetKind"),
+    for scope, rel, name in (("source", "crates/rivet-core/src/engine.rs", "SourceType"), ("target", "src/config/load.rs", "LoadTargetKind"),
                              ("destination", "src/config/destination.rs", "DestinationType")):
         assert SCOPES[scope] == enum_variants(rel, name), (scope, SCOPES[scope])
     assert {"bigquery", "snowflake", "clickhouse"} <= set(SCOPES["target"]) and {"s3", "gcs", "azure"} <= set(SCOPES["destination"])

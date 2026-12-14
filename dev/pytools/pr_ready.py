@@ -105,7 +105,7 @@ SEAMS = (
     ("src/cli/", "a command"),
     ("src/config/", "a config field"),
     ("src/source/", "a source or a type converter"),
-    ("src/types/", "a type converter"),
+    ("crates/rivet-core/src/types/", "a type converter"),
     ("src/destination/", "a destination or an output sink"),
     ("src/format/", "an output sink"),
     ("src/load/", "a write leg"),
@@ -173,9 +173,9 @@ C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 1
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
      "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
     (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
@@ -789,7 +789,7 @@ def unreleased(text: str) -> str:
 
 def changelog_verdict(changed: list[str], base_log: str, head_log: str, body: str | None) -> tuple[str, str]:
     """(verdict, line): a src/ change needs a changelog.d/ fragment (or an Unreleased entry) or an explicit "No user-visible change"."""
-    src = [p for p in changed if p.startswith("src/")]
+    src = [p for p in changed if p.startswith(("src/", "crates/"))]
     if not src:
         return "N/A", "no change under src/"
     fragments = [p for p in changed if p.startswith("changelog.d/") and p.endswith(".md") and p != "changelog.d/README.md"]

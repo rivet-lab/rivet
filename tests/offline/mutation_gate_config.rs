@@ -251,7 +251,7 @@ fn exclude_patterns_are_not_over_broad() {
     const UNRELATED: &[&str] = &[
         // Operator mutants whose function name merely SHARES A PREFIX with an
         // excluded one: `in check` must not mean `in check_*`.
-        "src/resource.rs:103:21: replace == with != in check_memory",
+        "crates/rivet-core/src/resource.rs:103:21: replace == with != in check_memory",
         "src/cli/dispatch.rs:35:45: replace == with != in check_export_selection",
         "src/preflight/analysis.rs:410:13: replace == with != in check_sparse_range",
         "src/pipeline/run.rs:642:14: replace == with != in run_waves",
@@ -271,7 +271,7 @@ fn exclude_patterns_are_not_over_broad() {
         "src/pipeline/pool.rs:100:1: replace predict_secs -> PredictedFrom with Default::default()",
         "src/tuning/adaptive.rs:100:1: replace GovernorState::observe -> Option<usize> with None",
         "src/pipeline/governor.rs:100:1: replace blind_signal_warning -> Option<String> with None",
-        "src/types/target.rs:100:1: replace decimal -> Resolved with Default::default()",
+        "crates/rivet-core/src/types/target.rs:100:1: replace decimal -> Resolved with Default::default()",
     ];
 
     let mut offenders = Vec::new();

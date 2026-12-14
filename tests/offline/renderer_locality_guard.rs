@@ -1,4 +1,4 @@
-//! ADR-0038 locality metric: every `TextForm` renders in ONE place, `src/types/delivery.rs`.
+//! ADR-0038 locality metric: every `TextForm` renders in ONE place, `crates/rivet-core/src/types/delivery.rs`.
 //! Production code under `src/source/` that builds a form's text itself is a local renderer;
 //! the set per form may only shrink.
 
@@ -371,7 +371,7 @@ fn canonical_callers(name: &str) -> Vec<String> {
 
 /// The `TextForm` labels, read from `TextForm::label` in delivery.rs.
 fn text_form_labels() -> BTreeSet<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/delivery.rs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs");
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .filter_map(|l| {
@@ -393,7 +393,7 @@ fn every_text_form_is_classified_and_every_canonical_renderer_exists() {
         "a TextForm was added or renamed: classify it in CANONICAL or ENGINE_PRODUCED"
     );
     let delivery = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/delivery.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs"),
     )
     .unwrap();
     for (_, renderer, _) in CANONICAL {

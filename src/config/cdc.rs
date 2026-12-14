@@ -1,6 +1,7 @@
 //! CDC export config: the `cdc:` block's types, the baseline pairing, and every rule that validates a `mode.
 
 use super::quantity::Knob;
+use crate::config::capability::EngineCapabilities as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

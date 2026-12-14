@@ -341,8 +341,8 @@ The work list for new cells: state, manifest, checkpoint, journal, commit and lo
 
 | site | kind | status |
 |---|---|---|
-| `src/error.rs:665` | `CodedError::new` | unmeasured |
-| `src/error.rs:674` | `CodedError::new` | unmeasured |
+| `crates/rivet-core/src/error.rs:665` | `CodedError::new` | unmeasured |
+| `crates/rivet-core/src/error.rs:674` | `CodedError::new` | unmeasured |
 
 ### format
 
@@ -736,7 +736,7 @@ The work list for new cells: state, manifest, checkpoint, journal, commit and lo
 
 | site | kind | status |
 |---|---|---|
-| `src/scalar.rs:56` | `anyhow!` | offline-only |
+| `crates/rivet-core/src/scalar.rs:56` | `anyhow!` | offline-only |
 
 ### source
 
@@ -1061,25 +1061,25 @@ The work list for new cells: state, manifest, checkpoint, journal, commit and lo
 
 | site | kind | status |
 |---|---|---|
-| `src/test_hook.rs:132` | `bail!` | live |
-| `src/test_hook.rs:144` | `bail!` | live |
-| `src/test_hook.rs:160` | `return Err` | live |
+| `crates/rivet-core/src/test_hook.rs:132` | `bail!` | live |
+| `crates/rivet-core/src/test_hook.rs:144` | `bail!` | live |
+| `crates/rivet-core/src/test_hook.rs:160` | `return Err` | live |
 
 ### types
 
 | site | kind | status |
 |---|---|---|
-| `src/types/override_type.rs:79` | `bail!` | offline-only |
-| `src/types/override_type.rs:92` | `anyhow!` | never |
-| `src/types/override_type.rs:98` | `anyhow!` | never |
-| `src/types/override_type.rs:105` | `anyhow!` | never |
-| `src/types/override_type.rs:112` | `anyhow!` | never |
-| `src/types/override_type.rs:120` | `bail!` | offline-only |
-| `src/types/override_type.rs:127` | `bail!` | offline-only |
-| `src/types/policy.rs:148` | `rivet_bail!` | live |
+| `crates/rivet-core/src/types/override_type.rs:79` | `bail!` | offline-only |
+| `crates/rivet-core/src/types/override_type.rs:92` | `anyhow!` | never |
+| `crates/rivet-core/src/types/override_type.rs:98` | `anyhow!` | never |
+| `crates/rivet-core/src/types/override_type.rs:105` | `anyhow!` | never |
+| `crates/rivet-core/src/types/override_type.rs:112` | `anyhow!` | never |
+| `crates/rivet-core/src/types/override_type.rs:120` | `bail!` | offline-only |
+| `crates/rivet-core/src/types/override_type.rs:127` | `bail!` | offline-only |
+| `crates/rivet-core/src/types/policy.rs:148` | `rivet_bail!` | live |
 
 ### workers
 
 | site | kind | status |
 |---|---|---|
-| `src/workers.rs:150` | `anyhow!` | never |
+| `crates/rivet-core/src/workers.rs:150` | `anyhow!` | never |

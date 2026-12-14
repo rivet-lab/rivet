@@ -2,7 +2,7 @@
 //!
 //! QA backlog Task 1.1.  For each of the four observable write-path
 //! boundaries, inject a panic via the `RIVET_TEST_PANIC_AT` hook (see
-//! `src/test_hook.rs`), observe the post-crash state, then re-run without
+//! `crates/rivet-core/src/test_hook.rs`), observe the post-crash state, then re-run without
 //! the injection and assert recovery produces the expected final state.
 //!
 //! Boundaries exercised:

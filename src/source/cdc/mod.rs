@@ -15,6 +15,7 @@ pub(crate) mod tx_buffer;
 pub(crate) mod validate;
 pub(crate) mod value;
 
+use crate::config::capability::EngineCapabilities as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
@@ -795,17 +796,43 @@ pub(crate) fn source_type_from_url(url: &str) -> Result<crate::config::SourceTyp
     Ok(t)
 }
 
-impl SourceType {
+/// The capture prerequisites of an engine.
+pub(crate) trait CdcPrerequisites {
     /// Does this engine make the SERVER retain log on the reader's behalf?
-    pub(crate) fn pins_log_for_reader(self) -> bool {
+    fn pins_log_for_reader(self) -> bool;
+
+    /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
+    fn refuse_unmet_prerequisites(
+        self,
+        url: &str,
+        tls: Option<&crate::config::TlsConfig>,
+        tables: &[String],
+        drain: DrainMode,
+        capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()>;
+
+    /// Ensure the resume anchor exists.
+    fn ensure_anchor(
+        self,
+        url: &str,
+        slot: &str,
+        capture_instance: Option<&str>,
+        checkpoint: Option<&std::path::Path>,
+        tls: Option<&crate::config::TlsConfig>,
+        prior: PriorRun,
+    ) -> Result<()>;
+}
+
+impl CdcPrerequisites for SourceType {
+    fn pins_log_for_reader(self) -> bool {
         match self {
             Self::Postgres => true,
             Self::Mysql | Self::Mssql | Self::Mongo | Self::Oracle => false,
         }
     }
 
-    /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
-    pub(crate) fn refuse_unmet_prerequisites(
+    fn refuse_unmet_prerequisites(
         self,
         url: &str,
         tls: Option<&crate::config::TlsConfig>,
@@ -855,8 +882,7 @@ impl SourceType {
         }
     }
 
-    /// Ensure the resume anchor exists.
-    pub(crate) fn ensure_anchor(
+    fn ensure_anchor(
         self,
         url: &str,
         slot: &str,
@@ -3747,6 +3773,7 @@ mod override_table_tests {
 #[cfg(test)]
 mod grants_prerequisite_tests {
     use super::{DrainMode, SourceType};
+    use crate::source::cdc::CdcPrerequisites as _;
 
     /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
     #[test]

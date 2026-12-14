@@ -111,7 +111,7 @@ cargo test --test live_type_golden -- --ignored
 
 ## Test-only fault injection
 
-A small env-var-driven hook in `src/test_hook.rs` lets the crash-matrix tests
+A small env-var-driven hook in `crates/rivet-core/src/test_hook.rs` lets the crash-matrix tests
 panic at precise pipeline boundaries without any cargo feature flag:
 
 ```bash
@@ -305,7 +305,7 @@ compose stack; each case is a row in the conformance matrix.
 
 ### Known-equivalent mutants (decimal canon)
 
-The six surviving mutants in `src/types/decimal.rs` are all `<` → `<=` on
+The six surviving mutants in `crates/rivet-core/src/types/decimal.rs` are all `<` → `<=` on
 branch guards where BOTH branches compute identical values at the boundary
 (e.g. `scale < 0` vs `scale <= 0`: at scale 0 the negative-scale arm divides
 by 10⁰ = 1 — the same result as the plain path; `frac.len() < scale` vs `<=`:

@@ -1736,7 +1736,11 @@ fn tree_items() -> &'static [HashMap<String, Item>] {
     static FILES: std::sync::OnceLock<Vec<HashMap<String, Item>>> = std::sync::OnceLock::new();
     FILES.get_or_init(|| {
         let mut out = Vec::new();
-        let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
+        let mut stack = vec![
+            repo_root().join("src"),
+            repo_root().join("crates"),
+            repo_root().join("tests"),
+        ];
         while let Some(dir) = stack.pop() {
             for p in std::fs::read_dir(&dir)
                 .into_iter()

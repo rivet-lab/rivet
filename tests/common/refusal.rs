@@ -17,7 +17,7 @@ use super::state_db::StateAt;
 pub use rivet_scenarios::leftover::{FAILED_RUN_LEAVES_ENV, Leftover};
 use rivet_scenarios::leftover::{Role, STATE_TABLES, role_of};
 
-/// The fault hooks (src/test_hook.rs) that make an invocation fail where the test said to.
+/// The fault hooks (crates/rivet-core/src/test_hook.rs) that make an invocation fail where the test said to.
 const FAULT_ENVS: &[&str] = &["RIVET_TEST_PANIC_AT", "RIVET_TEST_ERROR_AT"];
 
 /// Product defects every failed run may show until the product is fixed: the kind and why (pinned by tests/offline/rig_oracle_ratchet.rs; the list only shrinks).

@@ -13,7 +13,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/config/url.rs", 1),
     ("src/destination/azure.rs", 2),
     ("src/destination/s3.rs", 3),
-    ("src/gcp_auth.rs", 10),
+    ("crates/rivet-core/src/gcp_auth.rs", 10),
     ("src/init/yaml_scaffold.rs", 1),
     ("src/load/bq_rest.rs", 1),
     ("src/load/clickhouse.rs", 3),
@@ -69,6 +69,7 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates"), &mut files);
     let mut over = Vec::new();
     for file in files {
         let rel = file
@@ -76,7 +77,7 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == "src/secret.rs" || rel.contains("/tests/") || rel.ends_with("/tests.rs") {
+        if rel == "crates/rivet-core/src/secret.rs" || rel.contains("/tests/") || rel.ends_with("/tests.rs") {
             continue;
         }
         let ceiling = CEILINGS
@@ -100,9 +101,10 @@ fn a_zeroized_text_credential_is_a_secret_everywhere_outside_its_module() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates"), &mut files);
     let raw: Vec<String> = files
         .iter()
-        .filter(|f| !f.ends_with("src/secret.rs"))
+        .filter(|f| !f.ends_with("crates/rivet-core/src/secret.rs"))
         .filter(|f| {
             let text = std::fs::read_to_string(f).expect("read source file");
             text.lines()

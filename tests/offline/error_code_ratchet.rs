@@ -239,7 +239,7 @@ fn uncoded_bails_only_shrink() {
         if n > CEILING {
             format!(
                 "{n} uncoded error sites, ceiling {CEILING}: a new failure must carry a registered \
-                 code — `rivet_bail!(codes::…, …)`, adding the code to src/error.rs"
+                 code — `rivet_bail!(codes::…, …)`, adding the code to crates/rivet-core/src/error.rs"
             )
         } else {
             format!(

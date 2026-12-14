@@ -220,7 +220,7 @@ REDIRECT_ENV_NAME = re.compile(r"ENDPOINT|_HOST$|_ADDR$")
 def product_redirect_env() -> list[str]:
     """Environment variables `src/` reads by a literal name that move where an authenticated request goes, tests and test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
         found.update(n for n in ENV_READ.findall(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
@@ -249,7 +249,7 @@ def bigquery_spellings() -> list[str]:
 def product_secret_env() -> list[str]:
     """Secret-looking environment variables `src/` reads by a literal name, tests and the test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
         for name in ENV_READ.findall(p.read_text(errors="replace")):

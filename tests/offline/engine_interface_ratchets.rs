@@ -22,15 +22,15 @@ use crate::site_ledger::{hold, number};
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
-    ("SourceType", "src/engine.rs"),
+    ("SourceType", "crates/rivet-core/src/engine.rs"),
     ("CdcEngineOpts", "src/source/cdc/mod.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
-    ("NanosSource", "src/types/mod.rs"),
-    ("SqlEngine", "src/sql/dialect.rs"),
+    ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
+    ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
 
 /// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
-const ENGINE_INTERFACE_HOMES: &[&str] = &["src/sql/dialect.rs", "src/config/capability.rs"];
+const ENGINE_INTERFACE_HOMES: &[&str] = &["crates/rivet-core/src/sql/dialect.rs", "src/config/capability.rs"];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";

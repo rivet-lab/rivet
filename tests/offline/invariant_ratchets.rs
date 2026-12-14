@@ -406,15 +406,15 @@ fn credential_string_fields_are_each_listed() {
 fn redaction_needles_are_each_listed() {
     hold(
         "redaction-text-needles",
-        &needles_in("src/redact.rs"),
+        &needles_in("crates/rivet-core/src/redact.rs"),
         "a new secret shape is masked by its type at the sink, not by one more pattern in the text scanner (ADR 0040 D5)",
     );
 }
 
 #[test]
 fn retry_text_needles_are_each_listed() {
-    let mut needles = needles_in("src/error/retry.rs");
-    needles.extend(needles_in("src/error.rs"));
+    let mut needles = needles_in("crates/rivet-core/src/error/retry.rs");
+    needles.extend(needles_in("crates/rivet-core/src/error.rs"));
     hold(
         "retry-text-needles",
         &needles,

@@ -13,7 +13,7 @@
 # via their normal code paths).
 exclude_globs = [
     "src/fuzz.rs",
-    # src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
+    # crates/rivet-core/src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
     # (RIVET_TEST_PANIC_AT / _ERROR_AT / _PAUSE_AT) and a no-op in production,
     # and the code that READS the env is exercised only by the LIVE
     # fault-injection suites — not by the `--lib --bins` run this gate does, so
@@ -26,9 +26,9 @@ exclude_globs = [
     # The panic/exit/error primitives are guarded the same way by the whole
     # crash-injection suite: a hook that stops firing leaves those tests unable
     # to construct their crash and they fail on "the run succeeded".
-    "src/test_hook.rs",
-    # 2026-11-12: src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
-    "src/seeded.rs",
+    "crates/rivet-core/src/test_hook.rs",
+    # 2026-11-12: crates/rivet-core/src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
+    "crates/rivet-core/src/seeded.rs",
 ]
 
 exclude_re = [
@@ -1087,7 +1087,7 @@ exclude_re = [
     # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
-    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
+    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which crates/rivet-core/src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
     "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",

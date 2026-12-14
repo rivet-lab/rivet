@@ -29,7 +29,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 
-ENGINE_TABLE = "src/engine.rs"
+ENGINE_TABLE = "crates/rivet-core/src/engine.rs"
 KEY_ARM = re.compile(r'SourceType::(\w+) => "(\w+)"')
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", "dev/")

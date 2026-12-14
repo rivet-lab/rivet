@@ -1,0 +1,317 @@
+//! Cross-crate `pub` items of rivet-core: rustc reports no unused `pub` item, so every one must be named outside rivet-core or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 step 1, ADR-0042 *What the crate graph does not hold*).
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// The `src/` of rivet-core, repo-relative.
+const CORE_SRC: &str = "crates/rivet-core/src";
+
+/// The trees outside rivet-core that may name a rivet-core item: the `rivet` crate, its tests, benches and fuzz targets.
+const OUTSIDE: &[&str] = &["src", "tests", "benches", "fuzz", "examples"];
+
+/// `pub` items of rivet-core that no file outside it names, as (`file::item`, dated reason). Shrink-only.
+const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
+    // ratchet-pin: core-pub-unnamed (review 2027-02-01) strings
+    (
+        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_CASE",
+        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
+    ),
+    (
+        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
+        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
+    ),
+    (
+        "crates/rivet-core/src/error.rs::CONFIG_CURSOR_COLUMN_CASE",
+        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
+    ),
+    (
+        "crates/rivet-core/src/error.rs::SOURCE_STATEMENT_TIMEOUT",
+        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
+    ),
+    (
+        "crates/rivet-core/src/gcp_auth.rs::ServiceAccountKey",
+        "2026-12-14: the payload of the pub `AdcCredentials::ServiceAccount`, which rivet matches without naming it",
+    ),
+    (
+        "crates/rivet-core/src/gcp_auth.rs::UserCredentials",
+        "2026-12-14: the payload of the pub `AdcCredentials::User`, which rivet matches without naming it",
+    ),
+    (
+        "crates/rivet-core/src/sql/dialect.rs::CapFloors",
+        "2026-12-14: the return type of `cap_floors`, whose fields the batch controller reads without naming the type",
+    ),
+    (
+        "crates/rivet-core/src/types/outcome.rs::TargetDelivery",
+        "2026-12-14: the return type of `TargetOutcome::deliver_to`, which rivet calls without naming the type",
+    ),
+    (
+        "crates/rivet-core/src/types/target.rs::DuckType",
+        "2026-12-14: the payload of the pub `TargetType::DuckDb`, which rivet matches without naming it",
+    ),
+    (
+        "crates/rivet-core/src/url_text.rs::Authority",
+        "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
+    ),
+]; // ratchet-pin: end
+
+/// Whether `attrs` hold `#[cfg(test)]`: such an item is compiled only for rivet-core's own unit tests.
+fn test_only(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("cfg")
+            && a.parse_args::<syn::Ident>()
+                .is_ok_and(|i| i == "test")
+    })
+}
+
+/// Whether `attrs` hold `#[macro_export]`.
+fn exported(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("macro_export"))
+}
+
+/// Whether `vis` is a plain `pub`.
+fn public(vis: &syn::Visibility) -> bool {
+    matches!(vis, syn::Visibility::Public(_))
+}
+
+/// The names a `pub use` tree binds.
+fn use_leaves(tree: &syn::UseTree, out: &mut Vec<String>) {
+    match tree {
+        syn::UseTree::Path(p) => use_leaves(&p.tree, out),
+        syn::UseTree::Name(n) => out.push(n.ident.to_string()),
+        syn::UseTree::Rename(r) => out.push(r.rename.to_string()),
+        syn::UseTree::Group(g) => g.items.iter().for_each(|t| use_leaves(t, out)),
+        syn::UseTree::Glob(_) => {}
+    }
+}
+
+/// The names of the `pub` items, `pub` associated items, `pub` fields and exported macros among `items`, `#[cfg(test)]` ones left out.
+fn pub_names(items: &[syn::Item], out: &mut Vec<String>) {
+    for item in items {
+        match item {
+            syn::Item::Fn(f) if public(&f.vis) && !test_only(&f.attrs) => {
+                out.push(f.sig.ident.to_string());
+            }
+            syn::Item::Const(c) if public(&c.vis) && !test_only(&c.attrs) => {
+                out.push(c.ident.to_string());
+            }
+            syn::Item::Static(s) if public(&s.vis) && !test_only(&s.attrs) => {
+                out.push(s.ident.to_string());
+            }
+            syn::Item::Type(t) if public(&t.vis) && !test_only(&t.attrs) => {
+                out.push(t.ident.to_string());
+            }
+            syn::Item::Trait(t) if public(&t.vis) && !test_only(&t.attrs) => {
+                out.push(t.ident.to_string());
+            }
+            syn::Item::Enum(e) if public(&e.vis) && !test_only(&e.attrs) => {
+                out.push(e.ident.to_string());
+            }
+            syn::Item::Struct(s) if public(&s.vis) && !test_only(&s.attrs) => {
+                out.push(s.ident.to_string());
+                for field in s.fields.iter().filter(|f| public(&f.vis)) {
+                    if let Some(name) = &field.ident {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+            syn::Item::Use(u) if public(&u.vis) && !test_only(&u.attrs) => {
+                use_leaves(&u.tree, out);
+            }
+            syn::Item::Mod(m) if !test_only(&m.attrs) => {
+                if let Some((_, inner)) = &m.content {
+                    pub_names(inner, out);
+                }
+            }
+            syn::Item::Impl(i) if !test_only(&i.attrs) && i.trait_.is_none() => {
+                for member in &i.items {
+                    match member {
+                        syn::ImplItem::Fn(f) if public(&f.vis) && !test_only(&f.attrs) => {
+                            out.push(f.sig.ident.to_string());
+                        }
+                        syn::ImplItem::Const(c) if public(&c.vis) && !test_only(&c.attrs) => {
+                            out.push(c.ident.to_string());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            syn::Item::Macro(m) if exported(&m.attrs) => {
+                if let Some(name) = &m.ident {
+                    out.push(name.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every identifier token of `tokens`, groups included.
+fn idents_of(tokens: proc_macro2::TokenStream, out: &mut BTreeSet<String>) {
+    for tree in tokens {
+        match tree {
+            proc_macro2::TokenTree::Ident(i) => {
+                out.insert(i.to_string().trim_start_matches("r#").to_string());
+            }
+            proc_macro2::TokenTree::Group(g) => idents_of(g.stream(), out),
+            proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => {}
+        }
+    }
+}
+
+/// The identifiers of one source text: its tokens, comments and literals left out; a text that does not lex is read word by word.
+fn names_in(text: &str, out: &mut BTreeSet<String>) {
+    match text.parse::<proc_macro2::TokenStream>() {
+        Ok(tokens) => idents_of(tokens, out),
+        Err(_) => out.extend(
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_string),
+        ),
+    }
+}
+
+/// `file::item` for every `pub` item of `core` (repo-relative path, text) whose name `outside` never holds, sorted.
+fn unnamed(core: &[(String, String)], outside: &BTreeSet<String>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (rel, text) in core {
+        let file = syn::parse_file(text).unwrap_or_else(|e| panic!("{rel} does not parse: {e}"));
+        let mut names = Vec::new();
+        pub_names(&file.items, &mut names);
+        found.extend(
+            names
+                .into_iter()
+                .filter(|n| !outside.contains(n))
+                .map(|n| format!("{rel}::{n}")),
+        );
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Every new unnamed item, every stale or malformed pin.
+fn verdict(found: &[String], pinned: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    if pinned.windows(2).any(|w| w[0].0 >= w[1].0) {
+        errors.push("PUB_UNNAMED_OUTSIDE must be sorted and free of duplicates".to_string());
+    }
+    for (item, reason) in pinned {
+        let dated = reason
+            .split_once(": ")
+            .is_some_and(|(d, _)| d.len() == 10 && d.chars().filter(|c| *c == '-').count() == 2);
+        if !dated {
+            errors.push(format!(
+                "PUB_UNNAMED_OUTSIDE row `{item}`: the reason starts with `YYYY-MM-DD: `"
+            ));
+        }
+    }
+    for item in found {
+        if !pinned.iter().any(|(p, _)| p == item) {
+            errors.push(format!(
+                "{item}: a `pub` item of rivet-core that nothing outside rivet-core names: make it `pub(crate)`, \
+                 or pin it in PUB_UNNAMED_OUTSIDE with a dated reason"
+            ));
+        }
+    }
+    for (item, _) in pinned {
+        if !found.iter().any(|f| f == item) {
+            errors.push(format!(
+                "stale PUB_UNNAMED_OUTSIDE row `{item}`: it is named outside rivet-core or no longer `pub`, delete its row"
+            ));
+        }
+    }
+    errors
+}
+
+/// Every `.rs` file under the repo-relative `dir`, as (repo-relative path, text).
+fn files_under(repo: &Path, dir: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let root = repo.join(dir);
+    if root.is_dir() {
+        super::module_layer_guard::read_rust_files(repo, &root, &mut out);
+    }
+    out
+}
+
+#[test]
+fn every_pub_item_of_rivet_core_is_named_outside_it_or_pinned() {
+    let repo = super::nonvacuity::repo_root();
+    let core = files_under(&repo, CORE_SRC);
+    let mut outside = BTreeSet::new();
+    let mut read = 0;
+    for dir in OUTSIDE {
+        for (_, text) in files_under(&repo, dir) {
+            names_in(&text, &mut outside);
+            read += 1;
+        }
+    }
+    super::nonvacuity::require_enumerated(
+        read,
+        500,
+        "files outside rivet-core",
+        "OUTSIDE no longer reads the tree",
+    );
+    let mut every = 0;
+    for (_, text) in &core {
+        let mut names = Vec::new();
+        pub_names(
+            &syn::parse_file(text).expect("a rivet-core file parses").items,
+            &mut names,
+        );
+        every += names.len();
+    }
+    super::nonvacuity::require_enumerated(
+        every,
+        300,
+        "pub items of rivet-core",
+        "pub_names no longer reads rivet-core",
+    );
+    let found = unnamed(&core, &outside);
+    for item in &found {
+        println!("core-pub-unnamed | {item}");
+    }
+    let errors = verdict(&found, PUB_UNNAMED_OUTSIDE);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn an_unnamed_pub_item_is_reported_and_test_items_crate_items_and_named_ones_are_not() {
+    let core = vec![(
+        "crates/rivet-core/src/low.rs".to_string(),
+        "pub fn used() {}\npub fn lonely() {}\npub(crate) fn inner() {}\n#[cfg(test)]\npub fn helper() {}\n\
+         pub struct S { pub named: u8, pub unread: u8 }\nimpl S { pub fn method(&self) {} }\n\
+         pub use inner_mod::{Kept, Renamed as Alias};\n#[macro_export]\nmacro_rules! m { () => {} }\n"
+            .to_string(),
+    )];
+    let mut outside = BTreeSet::new();
+    names_in(
+        "fn f() { low::used(); let s: S = x; s.named; s.method(); Kept; m!(); } // lonely\nconst T: &str = \"unread\";",
+        &mut outside,
+    );
+    assert_eq!(
+        unnamed(&core, &outside),
+        vec![
+            "crates/rivet-core/src/low.rs::Alias",
+            "crates/rivet-core/src/low.rs::lonely",
+            "crates/rivet-core/src/low.rs::unread",
+        ]
+    );
+    let found = unnamed(&core, &outside);
+    assert_eq!(
+        verdict(
+            &found,
+            &[
+                ("crates/rivet-core/src/low.rs::Alias", "2026-12-14: x"),
+                ("crates/rivet-core/src/low.rs::gone", "2026-12-14: x"),
+                ("crates/rivet-core/src/low.rs::lonely", "no date"),
+            ]
+        ),
+        vec![
+            "PUB_UNNAMED_OUTSIDE row `crates/rivet-core/src/low.rs::lonely`: the reason starts with `YYYY-MM-DD: `",
+            "crates/rivet-core/src/low.rs::unread: a `pub` item of rivet-core that nothing outside rivet-core names: \
+             make it `pub(crate)`, or pin it in PUB_UNNAMED_OUTSIDE with a dated reason",
+            "stale PUB_UNNAMED_OUTSIDE row `crates/rivet-core/src/low.rs::gone`: it is named outside rivet-core or no \
+             longer `pub`, delete its row",
+        ]
+    );
+}

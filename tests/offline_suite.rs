@@ -72,6 +72,8 @@ mod cdc_evidence_matrix_guard;
 mod changelog_guard;
 #[path = "offline/chunking_matrix_guard.rs"]
 mod chunking_matrix_guard;
+#[path = "offline/cross_crate_pub_guard.rs"]
+mod cross_crate_pub_guard;
 #[path = "offline/cli_contract.rs"]
 mod cli_contract;
 #[path = "offline/config_fuzz.rs"]
