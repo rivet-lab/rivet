@@ -723,3 +723,61 @@ fn mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
         }
     }
 }
+
+/// Connections a run opens besides one per worker: the driver's server monitor and its RTT monitor.
+const CONNECTIONS_BESIDES_WORKERS: i64 = 2;
+
+/// The workers of the connection census run.
+const CENSUS_PARALLEL: i64 = 4;
+
+/// The server's `connections.totalCreated`, read by the test's own client.
+fn connections_created(m: &MongoTest) -> i64 {
+    use mongodb::bson::doc;
+    let status = m
+        .run_command_on("admin", doc! { "serverStatus": 1 })
+        .expect("serverStatus");
+    let conns = status
+        .get_document("connections")
+        .expect("serverStatus.connections");
+    conns
+        .get_i64("totalCreated")
+        .or_else(|_| conns.get_i32("totalCreated").map(i64::from))
+        .expect("serverStatus.connections.totalCreated")
+}
+
+/// A `parallel: 4` full export of the seeded `rivet.orders` opens at most `parallel + 2` server connections: one driver client per run (see #1531; v0.34.0 opened 30, the #1523 head 22).
+#[test]
+#[ignore = "live: requires docker compose up -d mongo, seeded by seeds/mongo_seed.py"]
+fn a_parallel_mongo_run_opens_at_most_parallel_plus_two_connections() {
+    use mongodb::bson::doc;
+    require_alive(LiveService::Mongo);
+    require_alive(LiveService::DuckDb);
+    let db = "rivet";
+    let m = MongoTest::connect(PORT, db);
+    let seeded = m
+        .run_command_on(db, doc! { "count": "orders" })
+        .ok()
+        .and_then(|r| r.get_i32("n").ok().map(i64::from).or(r.get_i64("n").ok()))
+        .unwrap_or(0);
+    assert!(
+        seeded > 0,
+        "rivet.orders is empty: seed it with `RIVET_MONGO_URI=mongodb://127.0.0.1:{PORT}/rivet python3 seeds/mongo_seed.py`"
+    );
+    let rig = batch(db, "orders")
+        .duckdb_oracle()
+        .export_line(&format!("parallel: {CENSUS_PARALLEL}"));
+    let before = connections_created(&m);
+    rig.run_ok();
+    let created = connections_created(&m) - before;
+    eprintln!("census parallel {CENSUS_PARALLEL}: connections.totalCreated +{created}");
+    rig.assert_complete(
+        "_id",
+        seeded,
+        "the parallel export must read the whole collection",
+    );
+    let bound = CENSUS_PARALLEL + CONNECTIONS_BESIDES_WORKERS;
+    assert!(
+        created <= bound,
+        "parallel {CENSUS_PARALLEL} created {created} server connections, more than parallel + {CONNECTIONS_BESIDES_WORKERS} = {bound}: the run opens more than one driver client"
+    );
+}

@@ -1,4 +1,4 @@
-//! ADR-0042 step 6: a parallel Mongo keyset export with `source.mongo.resume: true` resumes a crashed run with every `_id` once, opens one client per worker, and names its own setting in a refusal; run by the built binary against the in-process fake Mongo server.
+//! ADR-0042 step 6: a parallel Mongo keyset export with `source.mongo.resume: true` resumes a crashed run with every `_id` once, opens one driver client per run, and names its own setting in a refusal; run by the built binary against the in-process fake Mongo server.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -273,20 +273,22 @@ fn spans_the_ids(find: &Document) -> bool {
     one && unfiltered && on_id
 }
 
-/// Connections the Mongo driver may open per client against the fake: its monitor, its RTT monitor and one pooled connection.
-const CONNECTIONS_PER_CLIENT: usize = 3;
+/// Connections a run opens besides one per worker: the driver's server monitor and its RTT monitor.
+const CONNECTIONS_BESIDES_WORKERS: usize = 2;
 
-/// Clients a run opens besides its range workers, before the runner fans out.
-const CLIENTS_BESIDES_WORKERS: usize = 3;
+/// Sources a run opens besides its range workers, each probing the `_id` span once.
+const SOURCES_BESIDES_WORKERS: usize = 3;
 
-/// A `parallel: 4` run opens one client per worker and probes the `_id` span once per client, however many key ranges it cuts.
-#[test]
-fn a_parallel_run_opens_one_client_per_worker_not_one_per_range() {
-    let cell = cell();
+/// A `parallel`-worker run opens at most `parallel + 2` connections and probes the `_id` span once per source, however many key ranges it cuts.
+fn opens_one_client_per_run(parallel: usize) {
+    let cell = cell_of(parallel);
     let seen = record_finds(&cell);
     let out = run(&cell, &[]);
     assert!(out.status.success(), "{}", said(&out));
-    let connections = cell.fake.shelf.lock().unwrap().accepted;
+    let (connections, finds) = {
+        let shelf = cell.fake.shelf.lock().unwrap();
+        (shelf.accepted, shelf.finds)
+    };
     let spans = seen
         .lock()
         .unwrap()
@@ -295,17 +297,30 @@ fn a_parallel_run_opens_one_client_per_worker_not_one_per_range() {
         .count();
     let parts = declared_parts(&cell.out).len();
     eprintln!(
-        "census parallel {PARALLEL}: {connections} connections, {spans} id-span finds, {parts} part files"
+        "census parallel {parallel}: {connections} connections, {finds} finds, {spans} id-span finds, {parts} part files"
     );
-    let clients = PARALLEL + CLIENTS_BESIDES_WORKERS;
+    let bound = parallel + CONNECTIONS_BESIDES_WORKERS;
     assert!(
-        connections <= CONNECTIONS_PER_CLIENT * clients,
-        "parallel {PARALLEL} opened {connections} connections, more than {CONNECTIONS_PER_CLIENT} per client of {clients}: the clients scale with the range count"
+        connections <= bound,
+        "parallel {parallel} opened {connections} connections, more than parallel + {CONNECTIONS_BESIDES_WORKERS} = {bound}: the run opens more than one driver client"
     );
+    let sources = parallel + SOURCES_BESIDES_WORKERS;
     assert!(
-        spans <= 2 * clients,
-        "parallel {PARALLEL} sent {spans} id-span finds, more than one span probe per client of {clients}: the `_id` check scales with the range count"
+        spans <= 2 * sources,
+        "parallel {parallel} sent {spans} id-span finds, more than one span probe per source of {sources}: the `_id` check scales with the range count"
     );
+}
+
+/// A `parallel: 1` run opens at most 3 connections.
+#[test]
+fn a_parallel_1_run_opens_one_client_per_run() {
+    opens_one_client_per_run(1);
+}
+
+/// A `parallel: 4` run opens at most 6 connections: one driver client per run, not one per worker.
+#[test]
+fn a_parallel_4_run_opens_one_client_per_run_not_one_per_worker() {
+    opens_one_client_per_run(PARALLEL);
 }
 
 /// A parallel run after an unfinished sequential `resume` run is refused with a remedy that names `source.mongo.resume`, not `keyset_incremental`.
