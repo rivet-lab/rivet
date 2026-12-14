@@ -18,12 +18,53 @@ pub enum StateAt {
     Postgres(String),
 }
 
-/// The state backends rivet has: one per [`StateRef`] variant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StateBackend {
-    Sqlite,
-    Postgres,
+/// Declares [`StateBackend`] with `ALL` and each backend's `StateRef` variant name read from the declaration.
+macro_rules! state_backends {
+    ($($variant:ident => $label:literal),+ $(,)?) => {
+        /// The state backends rivet has: one per [`StateRef`] variant.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum StateBackend {
+            $($variant),+
+        }
+
+        impl StateBackend {
+            /// Every backend, in [`StateRef`] declaration order; its length is the number of `StateRef` variants.
+            pub const ALL: [StateBackend; StateRef::VARIANT_NAMES.len()] = [$(StateBackend::$variant),+];
+
+            /// The `StateRef` variant this backend is.
+            pub const fn variant_name(self) -> &'static str {
+                match self {
+                    $(StateBackend::$variant => stringify!($variant)),+
+                }
+            }
+
+            /// The word a verdict line names it by.
+            pub const fn label(self) -> &'static str {
+                match self {
+                    $(StateBackend::$variant => $label),+
+                }
+            }
+        }
+    };
 }
+
+state_backends!(Sqlite => "sqlite", Postgres => "postgres");
+
+const _: () = {
+    let mut i = 0;
+    while i < StateBackend::ALL.len() {
+        let b = StateBackend::ALL[i];
+        assert!(
+            super::cells::same(b.variant_name(), StateRef::VARIANT_NAMES[i]),
+            "StateBackend::ALL follows the StateRef variants in declaration order"
+        );
+        assert!(
+            b.label().eq_ignore_ascii_case(b.variant_name()),
+            "a backend's label is its StateRef variant name in lower case"
+        );
+        i += 1;
+    }
+};
 
 impl StateBackend {
     /// The backend a `RIVET_STATE_URL` value selects: a `postgres` URL is Postgres, an empty or `sqlite:` value is SQLite.
@@ -32,14 +73,6 @@ impl StateBackend {
             StateBackend::Postgres
         } else {
             StateBackend::Sqlite
-        }
-    }
-
-    /// The word a verdict line names it by.
-    pub const fn label(self) -> &'static str {
-        match self {
-            StateBackend::Sqlite => "sqlite",
-            StateBackend::Postgres => "postgres",
         }
     }
 }

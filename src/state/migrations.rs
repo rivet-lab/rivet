@@ -1578,6 +1578,9 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
 }
 
 #[cfg(test)]
+mod census;
+
+#[cfg(test)]
 mod tests {
     use super::super::{StateConn, StateStore, connect_pg, open_connection};
     use super::*;

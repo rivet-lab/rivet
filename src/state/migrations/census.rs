@@ -1,0 +1,627 @@
+//! The column census of both migration ladders: at every version each table holds the same columns on SQLite and Postgres, at a width that agrees, and no Postgres column is narrower than 64 bits.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{MIGRATIONS, PG_MIGRATIONS};
+use crate::state::StateRef;
+
+/// Declares the ladders, one per `StateRef` variant, with `ALL` and each one's variant name read from the declaration.
+macro_rules! ladders {
+    ($($variant:ident),+ $(,)?) => {
+        /// A migration ladder, named as the `StateRef` variant it migrates.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Ladder {
+            $($variant),+
+        }
+
+        impl Ladder {
+            /// Every ladder, in `StateRef` declaration order.
+            const ALL: [Ladder; StateRef::VARIANT_NAMES.len()] = [$(Ladder::$variant),+];
+
+            /// The `StateRef` variant this ladder migrates.
+            const fn name(self) -> &'static str {
+                match self {
+                    $(Ladder::$variant => stringify!($variant)),+
+                }
+            }
+        }
+    };
+}
+
+ladders!(Sqlite, Postgres);
+
+const _: () = {
+    let mut i = 0;
+    while i < Ladder::ALL.len() {
+        assert!(
+            same(Ladder::ALL[i].name(), StateRef::VARIANT_NAMES[i]),
+            "a ladder is named as its StateRef variant, in declaration order"
+        );
+        i += 1;
+    }
+};
+
+/// Whether two strings are byte-equal, usable in a const assertion.
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+impl Ladder {
+    /// The migration steps of this ladder.
+    fn steps(self) -> &'static [(i64, &'static str)] {
+        match self {
+            Ladder::Sqlite => MIGRATIONS,
+            Ladder::Postgres => PG_MIGRATIONS,
+        }
+    }
+
+    /// The storage a column declared `declared` gets on this backend; `None` is a type the census cannot read.
+    fn storage(self, declared: &str) -> Option<Storage> {
+        match (self, declared) {
+            (Ladder::Sqlite | Ladder::Postgres, "TEXT") => Some(Storage::Text),
+            (Ladder::Sqlite, "INTEGER" | "BIGINT") => Some(Storage::Int64),
+            (Ladder::Sqlite, "REAL") | (Ladder::Postgres, "DOUBLE PRECISION" | "FLOAT8") => {
+                Some(Storage::Float64)
+            }
+            (Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
+            (Ladder::Postgres, "INTEGER" | "INT" | "INT4" | "SERIAL") => Some(Storage::Int32),
+            (Ladder::Postgres, "BIGINT" | "INT8" | "BIGSERIAL") => Some(Storage::Int64),
+            (Ladder::Postgres, "BOOLEAN" | "BOOL") => Some(Storage::Bool),
+            (Ladder::Postgres, "TIMESTAMPTZ") => Some(Storage::Timestamp),
+            (Ladder::Sqlite | Ladder::Postgres, _) => None,
+        }
+    }
+}
+
+/// What a column holds on disk, with its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Storage {
+    Text,
+    Int16,
+    Int32,
+    Int64,
+    Bool,
+    Float64,
+    Timestamp,
+}
+
+impl Storage {
+    /// The width of an integer storage in bits; `None` for any other storage.
+    fn integer_bits(self) -> Option<u32> {
+        match self {
+            Storage::Int16 => Some(16),
+            Storage::Int32 => Some(32),
+            Storage::Int64 => Some(64),
+            Storage::Text | Storage::Bool | Storage::Float64 | Storage::Timestamp => None,
+        }
+    }
+
+    /// Whether a SQLite column of storage `self` and a Postgres column of storage `pg` hold the same values.
+    fn agrees_with(self, pg: Storage) -> bool {
+        match self {
+            Storage::Int64 => matches!(pg, Storage::Int64 | Storage::Bool),
+            Storage::Text => matches!(pg, Storage::Text | Storage::Timestamp),
+            Storage::Int16
+            | Storage::Int32
+            | Storage::Bool
+            | Storage::Float64
+            | Storage::Timestamp => self == pg,
+        }
+    }
+}
+
+/// Each table of a state: its columns with their declared types.
+type Schema = BTreeMap<String, BTreeMap<String, String>>;
+
+/// A census finding: one column of one table, first seen at `version`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Finding {
+    version: i64,
+    table: String,
+    column: String,
+    what: String,
+}
+
+impl std::fmt::Display for Finding {
+    /// `v<N> table.column: what`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "v{} {}.{}: {}",
+            self.version, self.table, self.column, self.what
+        )
+    }
+}
+
+/// A finding the census accepts until a dated review closes it.
+struct Exemption {
+    table: &'static str,
+    column: &'static str,
+    recorded: &'static str,
+    review: &'static str,
+    reason: &'static str,
+}
+
+const EXEMPT: &[Exemption] = &[Exemption {
+    table: "run_status",
+    column: "stops_on_lost_lease",
+    recorded: "2026-12-14",
+    review: "2027-03-14",
+    reason: "reads widen through pg_int and the value is spliced into the SQL text, never bound; closed by a BIGINT migration deferred to the bug phase, owner review",
+}];
+
+/// The words of `s` joined by one space.
+fn squeeze(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The leading identifier of `s` and the rest after it.
+fn ident(s: &str) -> Result<(String, &str), String> {
+    let s = s.trim_start();
+    let end = s
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    match end {
+        0 => Err(format!("no identifier at `{s}`")),
+        _ => Ok((s[..end].to_lowercase(), s[end..].trim_start())),
+    }
+}
+
+/// `s` with the case-insensitive keyword phrase `kw` and the spaces after it removed, if it starts with it.
+fn keyword<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let head = s.get(..kw.len())?;
+    head.eq_ignore_ascii_case(kw)
+        .then(|| s[kw.len()..].trim_start())
+}
+
+/// The declared type at the start of a column definition, up to its first constraint word.
+fn column_type(rest: &str) -> Result<String, String> {
+    const CONSTRAINT: &[&str] = &[
+        "NOT",
+        "NULL",
+        "DEFAULT",
+        "PRIMARY",
+        "UNIQUE",
+        "REFERENCES",
+        "CHECK",
+        "COLLATE",
+        "GENERATED",
+        "AUTOINCREMENT",
+        "CONSTRAINT",
+    ];
+    let words: Vec<String> = rest
+        .split_whitespace()
+        .map(str::to_uppercase)
+        .take_while(|w| !CONSTRAINT.contains(&w.as_str()))
+        .collect();
+    if words.is_empty() {
+        Err(format!("no declared type in `{rest}`"))
+    } else {
+        Ok(words.join(" "))
+    }
+}
+
+/// The comma-separated items of a parenthesised table body, commas inside nested parentheses or quotes kept.
+fn body_items(body: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut quoted, mut start) = (Vec::new(), 0usize, false, 0);
+    for (i, c) in body.char_indices() {
+        match c {
+            '\'' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                out.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(body[start..].trim());
+    out.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// Apply a `CREATE TABLE` (the text after those words) to `schema`.
+fn create_table(schema: &mut Schema, rest: &str) -> Result<(), String> {
+    let (guarded, rest) = match keyword(rest, "IF NOT EXISTS") {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let (name, rest) = ident(rest)?;
+    let body = rest
+        .strip_prefix('(')
+        .and_then(|b| b.strip_suffix(')'))
+        .ok_or_else(|| format!("`{name}` has no parenthesised body"))?;
+    if schema.contains_key(&name) {
+        return if guarded {
+            Ok(())
+        } else {
+            Err(format!("creates `{name}` twice"))
+        };
+    }
+    let mut columns = BTreeMap::new();
+    for item in body_items(body) {
+        let (first, after) = ident(item)?;
+        if ["primary", "unique", "constraint", "foreign", "check"].contains(&first.as_str()) {
+            continue;
+        }
+        columns.insert(first, column_type(after)?);
+    }
+    schema.insert(name, columns);
+    Ok(())
+}
+
+/// Apply an `ALTER TABLE` (the text after those words) to `schema`.
+fn alter_table(schema: &mut Schema, rest: &str) -> Result<(), String> {
+    let (name, action) = ident(rest)?;
+    let columns = schema
+        .get_mut(&name)
+        .ok_or_else(|| format!("alters `{name}`, which does not exist"))?;
+    if let Some(r) = keyword(action, "ADD COLUMN") {
+        let (guarded, r) = match keyword(r, "IF NOT EXISTS") {
+            Some(r) => (true, r),
+            None => (false, r),
+        };
+        let (col, r) = ident(r)?;
+        return match (columns.contains_key(&col), guarded) {
+            (true, true) => Ok(()),
+            (true, false) => Err(format!("adds `{name}.{col}` twice")),
+            (false, _) => {
+                columns.insert(col, column_type(r)?);
+                Ok(())
+            }
+        };
+    }
+    if let Some(r) = keyword(action, "DROP COLUMN") {
+        let (guarded, r) = match keyword(r, "IF EXISTS") {
+            Some(r) => (true, r),
+            None => (false, r),
+        };
+        let (col, _) = ident(r)?;
+        return match (columns.remove(&col).is_some(), guarded) {
+            (false, false) => Err(format!("drops `{name}.{col}`, which does not exist")),
+            (true, _) | (false, true) => Ok(()),
+        };
+    }
+    if let Some(r) = keyword(action, "RENAME COLUMN") {
+        let (from, r) = ident(r)?;
+        let r = keyword(r, "TO").ok_or_else(|| format!("unread rename of `{name}.{from}`"))?;
+        let (to, _) = ident(r)?;
+        let declared = columns
+            .remove(&from)
+            .ok_or_else(|| format!("renames `{name}.{from}`, which does not exist"))?;
+        columns.insert(to, declared);
+        return Ok(());
+    }
+    if let Some(r) = keyword(action, "RENAME TO") {
+        let (to, _) = ident(r)?;
+        let moved = schema.remove(&name).unwrap_or_default();
+        schema.insert(to, moved);
+        return Ok(());
+    }
+    if let Some(r) = keyword(action, "ALTER COLUMN") {
+        let (col, r) = ident(r)?;
+        let retyped = keyword(r, "TYPE").or_else(|| keyword(r, "SET DATA TYPE"));
+        return match (retyped, columns.get_mut(&col)) {
+            (Some(t), Some(declared)) => {
+                *declared = column_type(t.split(" USING ").next().unwrap_or(t))?;
+                Ok(())
+            }
+            (None, Some(_)) => Ok(()),
+            (_, None) => Err(format!("alters `{name}.{col}`, which does not exist")),
+        };
+    }
+    if ["ADD PRIMARY KEY", "ADD CONSTRAINT", "DROP CONSTRAINT"]
+        .iter()
+        .any(|kw| keyword(action, kw).is_some())
+    {
+        Ok(())
+    } else {
+        Err(format!("unread ALTER TABLE `{name}` action `{action}`"))
+    }
+}
+
+/// Apply one migration step's SQL to `schema`; a statement that may change a column and that the census cannot read is an error.
+fn apply(schema: &mut Schema, sql: &str) -> Result<(), String> {
+    const NO_COLUMN_CHANGE: &[&str] = &[
+        "CREATE INDEX",
+        "CREATE UNIQUE INDEX",
+        "DROP INDEX",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DO ",
+        "END ",
+        "SELECT",
+    ];
+    for stmt in sql.split(';').map(squeeze).filter(|s| !s.is_empty()) {
+        if let Some(r) = keyword(&stmt, "CREATE TABLE") {
+            create_table(schema, r)?;
+        } else if let Some(r) = keyword(&stmt, "ALTER TABLE") {
+            alter_table(schema, r)?;
+        } else if let Some(r) = keyword(&stmt, "DROP TABLE") {
+            let (name, _) = ident(keyword(r, "IF EXISTS").unwrap_or(r))?;
+            schema.remove(&name);
+        } else if !NO_COLUMN_CHANGE
+            .iter()
+            .any(|kw| keyword(&stmt, kw).is_some())
+        {
+            return Err(format!("unread statement `{stmt}`"));
+        }
+    }
+    Ok(())
+}
+
+/// The schema a fresh state holds after each version of `steps`.
+fn replay(steps: &[(i64, &str)]) -> Result<Vec<(i64, Schema)>, String> {
+    let mut schema = Schema::new();
+    steps
+        .iter()
+        .map(|&(v, sql)| {
+            apply(&mut schema, sql).map_err(|e| format!("v{v}: {e}"))?;
+            Ok((v, schema.clone()))
+        })
+        .collect()
+}
+
+/// The findings of one version: tables and columns on one ladder only, storages that disagree, and narrow Postgres integers.
+fn version_findings(version: i64, sqlite: &Schema, pg: &Schema) -> Vec<Finding> {
+    let finding = |table: &str, column: &str, what: String| Finding {
+        version,
+        table: table.to_string(),
+        column: column.to_string(),
+        what,
+    };
+    let tables: BTreeSet<&String> = sqlite.keys().chain(pg.keys()).collect();
+    let mut out = Vec::new();
+    for table in tables {
+        let (Some(s), Some(p)) = (sqlite.get(table), pg.get(table)) else {
+            out.push(finding(
+                table,
+                "*",
+                "the table is on one ladder only".to_string(),
+            ));
+            continue;
+        };
+        let columns: BTreeSet<&String> = s.keys().chain(p.keys()).collect();
+        for column in columns {
+            let what = match (s.get(column), p.get(column)) {
+                (Some(st), Some(pt)) => {
+                    match (Ladder::Sqlite.storage(st), Ladder::Postgres.storage(pt)) {
+                        (Some(ss), Some(ps)) if ps.integer_bits().is_some_and(|b| b < 64) => {
+                            Some(format!(
+                                "sqlite {st} is {ss:?}, postgres {pt} is {ps:?}: a {}-bit integer in the Postgres ladder",
+                                ps.integer_bits().unwrap_or_default()
+                            ))
+                        }
+                        (Some(ss), Some(ps)) if !ss.agrees_with(ps) => Some(format!(
+                            "sqlite {st} is {ss:?}, postgres {pt} is {ps:?}: the ladders disagree"
+                        )),
+                        (Some(_), Some(_)) => None,
+                        (None, _) | (_, None) => Some(format!(
+                            "sqlite {st}, postgres {pt}: a type the census cannot read"
+                        )),
+                    }
+                }
+                (Some(_), None) => Some("the column is on the SQLite ladder only".to_string()),
+                (None, Some(_)) => Some("the column is on the Postgres ladder only".to_string()),
+                (None, None) => None,
+            };
+            out.extend(what.map(|w| finding(table, column, w)));
+        }
+    }
+    out
+}
+
+/// The census of two ladders: each finding once, at the first version it appears.
+fn census(sqlite: &[(i64, &str)], pg: &[(i64, &str)]) -> Result<Vec<Finding>, String> {
+    let (sqlite, pg) = (replay(sqlite)?, replay(pg)?);
+    let pg: BTreeMap<i64, &Schema> = pg.iter().map(|(v, s)| (*v, s)).collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (v, s) in &sqlite {
+        let p = pg
+            .get(v)
+            .ok_or_else(|| format!("v{v} is on the SQLite ladder only"))?;
+        for f in version_findings(*v, s, p) {
+            if seen.insert((f.table.clone(), f.column.clone(), f.what.clone())) {
+                out.push(f);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The census of the ladders this build ships.
+fn shipped_census() -> Vec<Finding> {
+    census(Ladder::Sqlite.steps(), Ladder::Postgres.steps())
+        .unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
+}
+
+/// Whether an exemption covers `f`.
+fn exempt(f: &Finding) -> bool {
+    EXEMPT
+        .iter()
+        .any(|e| e.table == f.table && e.column == f.column)
+}
+
+#[test]
+fn every_version_of_both_ladders_holds_the_same_columns_at_an_agreeing_width() {
+    let findings = shipped_census();
+    let open: Vec<String> = findings
+        .iter()
+        .filter(|f| !exempt(f))
+        .map(Finding::to_string)
+        .collect();
+    assert!(
+        open.is_empty(),
+        "the migration ladders disagree on columns or widths:\n  {}",
+        open.join("\n  ")
+    );
+    for e in EXEMPT {
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.table == e.table && f.column == e.column),
+            "the exemption for {}.{} (recorded {}) matches no finding any more: delete it",
+            e.table,
+            e.column,
+            e.recorded
+        );
+    }
+}
+
+#[test]
+fn every_exemption_is_dated_and_says_why() {
+    let day = |s: &str| {
+        s.len() == 10
+            && s.char_indices()
+                .all(|(i, c)| matches!(i, 4 | 7) == (c == '-') && (c == '-' || c.is_ascii_digit()))
+    };
+    for e in EXEMPT {
+        assert!(
+            day(e.recorded) && day(e.review) && e.recorded < e.review,
+            "{}.{}: recorded {} and review {} must be days, the review after the record",
+            e.table,
+            e.column,
+            e.recorded,
+            e.review
+        );
+        assert!(
+            e.reason.split_whitespace().count() >= 8,
+            "{}.{}: the reason must say why",
+            e.table,
+            e.column
+        );
+    }
+}
+
+#[test]
+fn a_postgres_bigint_reverted_to_integer_is_a_finding_on_that_column() {
+    let mutant: Vec<(i64, String)> = PG_MIGRATIONS
+        .iter()
+        .map(|&(v, sql)| match v {
+            19 => (v, sql.replace("range_index BIGINT", "range_index INTEGER")),
+            _ => (v, sql.to_string()),
+        })
+        .collect();
+    let mutant: Vec<(i64, &str)> = mutant.iter().map(|(v, s)| (*v, s.as_str())).collect();
+    let findings = census(MIGRATIONS, &mutant).unwrap_or_else(|e| panic!("{e}"));
+    let named: Vec<String> = findings
+        .iter()
+        .filter(|f| !exempt(f))
+        .map(Finding::to_string)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "v19 keyset_range.range_index: sqlite INTEGER is Int64, postgres INTEGER is Int32: a 32-bit integer in the Postgres ladder"
+        ],
+        "the v19 class of drift must be named on its column"
+    );
+}
+
+#[test]
+fn the_census_model_agrees_with_the_sqlite_catalog_at_every_version() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
+    let model = replay(MIGRATIONS).unwrap_or_else(|e| panic!("{e}"));
+    for ((v, sql), (_, expected)) in MIGRATIONS.iter().zip(&model) {
+        conn.execute_batch(sql)
+            .unwrap_or_else(|e| panic!("apply v{v}: {e}"));
+        let mut catalog = Schema::new();
+        let mut tables = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence'",
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let names: Vec<String> = tables
+            .query_map([], |r| r.get(0))
+            .and_then(|rows| rows.collect())
+            .unwrap_or_else(|e| panic!("{e}"));
+        for name in names {
+            let mut info = conn
+                .prepare(&format!("PRAGMA table_info({name})"))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let columns: BTreeMap<String, String> = info
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        squeeze(&r.get::<_, String>(2)?).to_uppercase(),
+                    ))
+                })
+                .and_then(|rows| rows.collect())
+                .unwrap_or_else(|e| panic!("{e}"));
+            catalog.insert(name.to_lowercase(), columns);
+        }
+        assert_eq!(
+            &catalog, expected,
+            "v{v}: the census model differs from the SQLite catalog"
+        );
+    }
+}
+
+#[test]
+fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
+    let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
+        return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
+    };
+    if !url.starts_with("postgres") {
+        return crate::skip_log::skip_live("RIVET_TEST_STATE_URL is not a postgres URL");
+    }
+    let mut client =
+        crate::state::connect_pg(&url).unwrap_or_else(|e| panic!("connect pg state: {e}"));
+    client
+        .batch_execute(
+            "DROP SCHEMA IF EXISTS rivet_census_test CASCADE; \
+             CREATE SCHEMA rivet_census_test; SET search_path TO rivet_census_test;",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    let model = replay(PG_MIGRATIONS).unwrap_or_else(|e| panic!("{e}"));
+    for ((v, sql), (_, expected)) in PG_MIGRATIONS.iter().zip(&model) {
+        client
+            .batch_execute(sql)
+            .unwrap_or_else(|e| panic!("apply v{v}: {e}"));
+        let rows = client
+            .query(
+                "SELECT table_name::text, column_name::text, udt_name::text FROM information_schema.columns \
+                 WHERE table_schema = 'rivet_census_test'",
+                &[],
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut catalog: BTreeMap<String, BTreeMap<String, Option<Storage>>> = BTreeMap::new();
+        for row in rows {
+            let udt: String = row.get(2);
+            catalog
+                .entry(row.get(0))
+                .or_default()
+                .insert(row.get(1), Ladder::Postgres.storage(&udt.to_uppercase()));
+        }
+        let expected: BTreeMap<String, BTreeMap<String, Option<Storage>>> = expected
+            .iter()
+            .map(|(t, cols)| {
+                let cols = cols
+                    .iter()
+                    .map(|(c, d)| (c.clone(), Ladder::Postgres.storage(d)))
+                    .collect();
+                (t.clone(), cols)
+            })
+            .collect();
+        assert_eq!(
+            catalog, expected,
+            "v{v}: the census model differs from the Postgres catalog"
+        );
+    }
+    client
+        .batch_execute("DROP SCHEMA IF EXISTS rivet_census_test CASCADE;")
+        .unwrap_or_else(|e| panic!("{e}"));
+}

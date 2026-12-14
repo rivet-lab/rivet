@@ -428,6 +428,7 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
     "src/state/load_lease.rs env::var \"RIVET_STATE_LEASE_TTL_S\"",
     "src/state/migrations.rs env::var \"RIVET_TEST_STATE_URL\"",
+    "src/state/migrations/census.rs env::var \"RIVET_TEST_STATE_URL\"",
     "src/state/mod.rs env::var \"RIVET_STATE_URL\"",
     "src/state/row.rs env::var \"RIVET_TEST_STATE_URL\"",
     "src/state/run_status_store.rs env::var \"RIVET_TEST_STATE_URL\"",

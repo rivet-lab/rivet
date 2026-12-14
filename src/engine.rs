@@ -20,7 +20,7 @@ pub(crate) use enum_with_all;
 
 /// Declares an enum with data-carrying variants written out as usual and gives it `VARIANT_NAMES`, the variant names in declaration order; the list is read from the declaration, so a variant cannot be left out of it.
 macro_rules! enum_with_variant_names {
-    (@names $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident $({ $($field:tt)* })?),+ $(,)? }) => {
+    (@names $(# $meta:tt)* $vis:vis enum $name:ident { $($(# $vmeta:tt)* $variant:ident $({ $($field:tt)* })? $(( $($tuple:tt)* ))?),+ $(,)? }) => {
         impl $name {
             /// Every variant's name, in declaration order.
             pub const VARIANT_NAMES: [&'static str; [$(stringify!($variant)),+].len()] = [$(stringify!($variant)),+];
