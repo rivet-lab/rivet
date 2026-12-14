@@ -13,9 +13,8 @@ pub const ENV_IPC_EVENTS: &str = "RIVET_IPC_EVENTS";
 /// In-process event channel.
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
-#[expect(clippy::expect_used)]
 pub(crate) fn install_in_process_tx(tx: Sender<UiMessage>) {
-    *IN_PROCESS_TX.lock().expect("ipc tx mutex poisoned") = Some(tx);
+    *crate::sync::lock(&IN_PROCESS_TX) = Some(tx);
 }
 
 pub(crate) fn clear_in_process_tx() {
@@ -31,11 +30,7 @@ pub(crate) fn route_log_line(line: String) -> bool {
 }
 
 pub(crate) fn in_process_events_enabled() -> bool {
-    #[expect(clippy::expect_used)]
-    IN_PROCESS_TX
-        .lock()
-        .expect("ipc tx mutex poisoned")
-        .is_some()
+    crate::sync::lock(&IN_PROCESS_TX).is_some()
 }
 
 /// True if the current process is publishing events somewhere (stdout IPC for the `--parallel-export-processes` child path or the in-process channel for `--parallel-exports`).

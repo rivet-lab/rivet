@@ -829,12 +829,7 @@ fn build_array(
             let mut b = Date32Builder::with_capacity(rows.len());
             for row in rows {
                 match row.try_get::<NaiveDate, _>(idx) {
-                    #[expect(clippy::as_conversions)]
-                    #[expect(clippy::unwrap_used)]
-                    Ok(Some(d)) => b.append_value(
-                        (d - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
-                            + UNIX_EPOCH_DAY,
-                    ),
+                    Ok(Some(d)) => b.append_value(d.to_epoch_days() + UNIX_EPOCH_DAY),
                     Ok(None) => b.append_null(),
                     Err(e) => {
                         return Err(cell_mismatch(
@@ -1196,10 +1191,7 @@ impl crate::source::value_checksum::CellSource for MssqlCellSource<'_> {
     }
     fn date32(&self, col: usize, row: usize) -> Option<i32> {
         let d = self.rows[row].try_get::<NaiveDate, _>(col).ok().flatten()?;
-        #[expect(clippy::unwrap_used)]
-        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32 + UNIX_EPOCH_DAY)
+        Some(d.to_epoch_days() + UNIX_EPOCH_DAY)
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let legacy = matches!(cell(&self.rows[row], col), Some(ColumnData::DateTime(_)));

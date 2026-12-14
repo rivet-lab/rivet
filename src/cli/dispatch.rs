@@ -713,16 +713,23 @@ impl InitSnowflakeFlags {
                 "--snowflake-role is empty: leave the flag out to use the user's default role"
             );
         }
-        #[expect(clippy::expect_used)]
-        let [
-            account,
-            user,
-            private_key_path,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        ]: [String; 7] = values.try_into().expect("seven flags, seven values");
+        let Ok(
+            [
+                account,
+                user,
+                private_key_path,
+                warehouse,
+                database,
+                schema,
+                storage_integration,
+            ],
+        ) = <[String; 7]>::try_from(values)
+        else {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_RUN_INVARIANT,
+                "init: the --snowflake-* flags did not yield seven values"
+            );
+        };
         Ok(Some(init::InitSnowflakeTarget {
             account,
             user,

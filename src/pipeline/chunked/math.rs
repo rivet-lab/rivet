@@ -98,9 +98,10 @@ pub(crate) fn chunk_plan_fingerprint(
     use xxhash_rust::xxh3::xxh3_64;
     let kind = match chunk_by_days {
         Some(d) => format!("date_{d}d"),
-        #[expect(clippy::unwrap_used)]
-        None if chunk_count.is_some() => format!("count_{}", chunk_count.unwrap()),
-        None => format!("range_{chunk_size}"),
+        None => chunk_count.map_or_else(
+            || format!("range_{chunk_size}"),
+            |count| format!("count_{count}"),
+        ),
     };
     let mut buf: Vec<u8> =
         Vec::with_capacity(base_query.len() + chunk_column.len() + kind.len() + 24);

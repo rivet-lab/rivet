@@ -114,10 +114,7 @@ pub fn encode_list_cell(elems: &[ListElem]) -> Vec<u8> {
 }
 
 /// Cell `r` of a `List` array as [`ListElem`]s.
-fn list_cell_elems(arr: &dyn Array, r: usize) -> Vec<ListElem> {
-    use arrow::array::ListArray;
-    #[expect(clippy::expect_used)]
-    let list = arr.as_any().downcast_ref::<ListArray>().expect("List");
+fn list_cell_elems(list: &arrow::array::ListArray, r: usize) -> Vec<ListElem> {
     let v = list.value(r);
     let inner = v.as_ref();
     (0..inner.len())
@@ -272,7 +269,7 @@ fn with_cell_bytes<R>(arr: &dyn Array, r: usize, f: impl FnOnce(&[u8]) -> R) -> 
         DataType::Boolean => f(&[arr.as_boolean().value(r) as u8]),
         DataType::Utf8 => f(arr.as_string::<i32>().value(r).as_bytes()),
         DataType::Binary => f(arr.as_binary::<i32>().value(r)),
-        DataType::List(_) => f(&encode_list_cell(&list_cell_elems(arr, r))),
+        DataType::List(_) => f(&encode_list_cell(&list_cell_elems(arr.as_list::<i32>(), r))),
         _ => f(&[]),
     }
 }

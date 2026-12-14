@@ -196,14 +196,12 @@ pub fn rivet_type_to_arrow(t: &RivetType) -> Option<DataType> {
 
         // One-dimensional array: recursively resolve the inner element type.
         // Returns None if the inner type itself is Unsupported.
-        RivetType::List { inner } => rivet_type_to_arrow(inner).map(|inner_dt| {
+        RivetType::List { inner } => rivet_type_to_arrow(inner).and_then(|inner_dt| {
             let mut item = Field::new("item", inner_dt, true);
             if matches!(**inner, RivetType::Uuid) {
-                #[expect(clippy::expect_used)]
-                item.try_with_extension_type(ArrowUuid)
-                    .expect("Uuid extension is valid on FixedSizeBinary(16)");
+                item.try_with_extension_type(ArrowUuid).ok()?;
             }
-            DataType::List(Arc::new(item))
+            Some(DataType::List(Arc::new(item)))
         }),
 
         RivetType::Unsupported { .. } => None,
@@ -329,17 +327,9 @@ pub fn build_arrow_field(mapping: &TypeMapping) -> Option<Field> {
     // metadata object today).
     #[expect(clippy::wildcard_enum_match_arm)]
     match mapping.rivet_type {
-        RivetType::Json => {
-            #[expect(clippy::expect_used)]
-            field
-                .try_with_extension_type(ArrowJson::default())
-                .expect("Json extension only valid on Utf8/LargeUtf8 — invariant in mapping");
-        }
+        RivetType::Json => field.try_with_extension_type(ArrowJson::default()).ok()?,
         RivetType::Uuid if mapping.delivery == Delivery::Native => {
-            #[expect(clippy::expect_used)]
-            field
-                .try_with_extension_type(ArrowUuid)
-                .expect("Uuid extension only valid on FixedSizeBinary(16) — invariant in mapping");
+            field.try_with_extension_type(ArrowUuid).ok()?;
         }
         _ => {}
     }

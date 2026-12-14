@@ -263,6 +263,7 @@ src/
   quality.rs              Data quality checks (row count, null ratio, uniqueness)
   resource.rs             RSS sampling (macOS + Linux)
   sql.rs                  Identifier quoting + cursor escaping (CC9 / CC10)
+  sync.rs                 Mutex locking that recovers a poisoned guard
   test_budget.rs          Test-only wall-clock ceilings, widened under coverage
   host_env.rs             Env read seam for new reads; under test a process-global overlay replaces set_var
   test_num.rs             Test-only integer to float conversions

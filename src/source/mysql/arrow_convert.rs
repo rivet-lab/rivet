@@ -668,10 +668,7 @@ impl crate::source::value_checksum::CellSource for MysqlCellSource<'_> {
             }),
             _ => None,
         }?;
-        #[expect(clippy::unwrap_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32)
+        Some(d.to_epoch_days())
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         let dt = match self.rows[row].as_ref(col) {
@@ -1313,10 +1310,7 @@ fn build_array(
                     ),
                 };
                 match bytes {
-                    #[expect(clippy::expect_used)]
-                    Some(a) => b
-                        .append_value(a)
-                        .expect("16 bytes always fits FixedSizeBinary(16)"),
+                    Some(a) => crate::source::append_uuid(&mut b, a)?,
                     None => b.append_null(),
                 }
             }
@@ -1353,13 +1347,7 @@ fn build_array(
                     }
                 };
                 match d {
-                    Some(date) => {
-                        #[expect(clippy::expect_used)]
-                        let epoch =
-                            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                        #[expect(clippy::as_conversions)]
-                        b.append_value((date - epoch).num_days() as i32);
-                    }
+                    Some(date) => b.append_value(date.to_epoch_days()),
                     None => b.append_null(),
                 }
             }

@@ -748,11 +748,9 @@ pub(crate) fn run_waves(
 
 /// Arch-roast follow-up (2026-08-21): the representative-failure fold, written once.
 fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::error::Result<()> {
-    if failures.is_empty() {
+    let Some(primary_idx) = representative_failure_idx(&failures) else {
         return Ok(());
-    }
-    #[expect(clippy::unwrap_used)]
-    let primary_idx = representative_failure_idx(&failures).unwrap();
+    };
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
         return Err(primary);
@@ -1194,16 +1192,15 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
-            #[expect(clippy::unwrap_used)]
-            let mut q = queue.lock().unwrap();
+            let mut q = crate::sync::lock(queue);
             if q.is_empty() {
                 break;
             }
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
-            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
-                Some(i) => {
-                    #[expect(clippy::unwrap_used)]
-                    let e = q.remove(i).unwrap();
+            match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst))
+                .and_then(|i| q.remove(i))
+            {
+                Some(e) => {
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
                     }
@@ -1250,8 +1247,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
-        #[expect(clippy::unwrap_used)]
-        collected.lock().unwrap().push((res, summary, window));
+        crate::sync::lock(collected).push((res, summary, window));
     }
 }
 
@@ -1493,13 +1489,12 @@ pub(crate) fn run_pool(
         )
     );
 
-    #[expect(clippy::unwrap_used)]
     let PoolTally {
         summaries,
         failures,
         pool_windows,
         oks,
-    } = PoolTally::from_outcomes(collected.into_inner().unwrap());
+    } = PoolTally::from_outcomes(crate::sync::into_inner(collected));
     if let Some(r) = &realized {
         super::split::seal(r, summaries.iter().zip(oks.iter().copied()));
     }

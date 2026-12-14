@@ -1,7 +1,7 @@
 //! Under `verify: content`, whether a part a crashed run committed holds the rows its chunk read.
 
-use arrow::array::{Array, Float64Array, Int64Array};
-use arrow::datatypes::DataType;
+use arrow::array::{Array, ArrayRef, AsArray, PrimitiveArray};
+use arrow::datatypes::{ArrowPrimitiveType, DataType, Date32Type, Float64Type, Int64Type};
 
 use super::resume_m8::Listed;
 use crate::destination::Destination;
@@ -184,11 +184,10 @@ fn parquet_keys(bytes: Vec<u8>, column: &str, by_days: bool) -> Result<Keys> {
 /// The keys of one Arrow column.
 fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
     let dt = col.data_type();
-    let cast = |to: &DataType| arrow::compute::cast(col, to);
     #[expect(clippy::wildcard_enum_match_arm)]
     let keys = match dt {
         DataType::Date32 | DataType::Date64 | DataType::Timestamp(..) if by_days => {
-            date32_keys(&cast(&DataType::Date32)?)
+            date32_keys(&cast_primitive::<Date32Type>(col, &DataType::Date32)?)
         }
         _ if by_days => return Ok(Keys::Unreadable(format!("a day key of type {dt}"))),
         DataType::Int8
@@ -199,12 +198,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::UInt16
         | DataType::UInt32
         | DataType::UInt64 => {
-            let a = cast(&DataType::Int64)?;
-            #[expect(clippy::expect_used)]
-            let a = a
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .expect("cast to Int64 gives an Int64Array");
+            let a = cast_primitive::<Int64Type>(col, &DataType::Int64)?;
             a.iter().map(|v| v.map_or(Key::Null, Key::Int)).collect()
         }
         DataType::Float16
@@ -214,12 +208,7 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
         | DataType::Decimal64(..)
         | DataType::Decimal128(..)
         | DataType::Decimal256(..) => {
-            let a = cast(&DataType::Float64)?;
-            #[expect(clippy::expect_used)]
-            let a = a
-                .as_any()
-                .downcast_ref::<Float64Array>()
-                .expect("cast to Float64 gives a Float64Array");
+            let a = cast_primitive::<Float64Type>(col, &DataType::Float64)?;
             a.iter().map(|v| v.map_or(Key::Null, Key::Float)).collect()
         }
         _ => return Ok(Keys::Unreadable(format!("a key of type {dt}"))),
@@ -227,13 +216,27 @@ fn keys_of(col: &dyn Array, by_days: bool) -> Result<Keys> {
     Ok(Keys::Read(keys))
 }
 
+/// `col` cast to `to` and read as the primitive array `T`, or the internal refusal when the cast hands back another array.
+fn cast_primitive<T: ArrowPrimitiveType>(
+    col: &dyn Array,
+    to: &DataType,
+) -> Result<PrimitiveArray<T>> {
+    let cast: ArrayRef = arrow::compute::cast(col, to)?;
+    cast.as_primitive_opt::<T>().cloned().ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!(
+                "a `{}` key column cast to {to} came back as a {} array, not a {} one",
+                col.data_type(),
+                cast.data_type(),
+                T::DATA_TYPE
+            ),
+        )
+    })
+}
+
 /// The days of a `Date32` array.
-fn date32_keys(a: &dyn Array) -> Vec<Key> {
-    #[expect(clippy::expect_used)]
-    let a = a
-        .as_any()
-        .downcast_ref::<arrow::array::Date32Array>()
-        .expect("cast to Date32 gives a Date32Array");
+fn date32_keys(a: &PrimitiveArray<Date32Type>) -> Vec<Key> {
     a.iter()
         .map(|v| v.map_or(Key::Null, |d| Key::Int(d.into())))
         .collect()
@@ -254,8 +257,6 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
                 format!("no column `{column}`"),
             )
         })?;
-    #[expect(clippy::expect_used)]
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
     let mut keys = Vec::new();
     for record in reader.records() {
         let record = record?;
@@ -265,7 +266,7 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
         } else if by_days {
             let day = field.get(..10).unwrap_or(field);
             match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
-                Ok(d) => Key::Int((d - epoch).num_days()),
+                Ok(d) => Key::Int(i64::from(d.to_epoch_days())),
                 Err(_) => return Ok(Keys::Unreadable(format!("a day key `{field}`"))),
             }
         } else if let Ok(v) = field.parse::<i64>() {
@@ -283,6 +284,16 @@ fn csv_keys(bytes: &[u8], column: &str, by_days: bool) -> Result<Keys> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cast that comes back as another array than the one asked for is refused with the run-invariant code.
+    #[test]
+    fn a_cast_that_returns_another_array_is_refused_with_its_code() {
+        let ints = arrow::array::Int32Array::from(vec![1, 2]);
+        let got = cast_primitive::<Int64Type>(&ints, &DataType::Int64).unwrap();
+        assert_eq!(got.values().to_vec(), vec![1_i64, 2]);
+        let err = cast_primitive::<Int64Type>(&ints, &DataType::Float64).unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+    }
     use arrow::array::{Date32Array, Float64Array, Int64Array, StringArray};
     use arrow::datatypes::{Field, Schema};
     use arrow::record_batch::RecordBatch;

@@ -360,11 +360,7 @@ fn name_column(err: anyhow::Error, column: &str) -> anyhow::Error {
 
 /// A `Date32` cell as `YYYY-MM-DD`, or the coded refusal for a day count chrono cannot hold.
 fn write_date32(writer: &mut dyn Write, days: i32) -> Result<()> {
-    #[expect(clippy::expect_used)]
-    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-    #[expect(clippy::as_conversions)]
-    let date = chrono::Duration::try_days(days as i64).and_then(|d| epoch.checked_add_signed(d));
-    let Some(date) = date else {
+    let Some(date) = chrono::NaiveDate::from_epoch_days(days) else {
         if seeded!("csv-temporal-out-of-range-written-empty", true, false) {
             return Ok(());
         }

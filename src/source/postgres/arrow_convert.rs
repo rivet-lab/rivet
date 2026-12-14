@@ -702,10 +702,7 @@ impl crate::source::value_checksum::CellSource for PgCellSource<'_> {
             .try_get::<_, Option<chrono::NaiveDate>>(col)
             .ok()
             .flatten()?;
-        #[expect(clippy::expect_used)]
-        let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch valid");
-        #[expect(clippy::as_conversions)]
-        Some((d - epoch).num_days() as i32)
+        Some(d.to_epoch_days())
     }
     fn ts_micros(&self, col: usize, row: usize) -> Option<i64> {
         if self.columns[col].1 == Type::TIMESTAMPTZ {
@@ -902,13 +899,7 @@ fn build_array(
                     .try_get::<_, Option<chrono::NaiveDate>>(col_idx)
                     .map_err(|e| unrepresentable_temporal(column, "DATE", e))?
                 {
-                    Some(d) => {
-                        #[expect(clippy::expect_used)]
-                        let epoch =
-                            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                        #[expect(clippy::as_conversions)]
-                        b.append_value((d - epoch).num_days() as i32);
-                    }
+                    Some(d) => b.append_value(d.to_epoch_days()),
                     None => b.append_null(),
                 }
             }
@@ -961,10 +952,7 @@ fn build_array(
             for row in rows {
                 match row.try_get::<_, Option<PgUuidBytes>>(col_idx)? {
                     None => b.append_null(),
-                    #[expect(clippy::expect_used)]
-                    Some(PgUuidBytes(bytes)) => b
-                        .append_value(bytes)
-                        .expect("16 bytes always matches FixedSizeBinary(16)"),
+                    Some(PgUuidBytes(bytes)) => crate::source::append_uuid(&mut b, bytes)?,
                 }
             }
             Ok(Arc::new(b.finish()))
@@ -1253,17 +1241,12 @@ fn build_pg_list_array(
         DataType::Float32 => list_of!(f32, Float32Builder),
         DataType::Float64 => list_of!(f64, Float64Builder),
         DataType::Utf8 => build_pg_utf8_list(pg_type, col_idx, rows),
-        #[expect(clippy::as_conversions)]
-        #[expect(clippy::expect_used)]
         DataType::Date32 if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
             list_mapped!(
                 chrono::NaiveDate,
                 Date32Builder::new(),
                 b,
-                d => {
-                    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch is valid");
-                    b.append_value((d - epoch).num_days() as i32)
-                }
+                d => b.append_value(d.to_epoch_days())
             )
         }
         DataType::Time64(_) if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
@@ -1289,7 +1272,6 @@ fn build_pg_list_array(
                 ts => b.append_value(ts.and_utc().timestamp_micros())
             )
         }
-        #[expect(clippy::expect_used)]
         DataType::FixedSizeBinary(16)
             if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) =>
         {
@@ -1297,7 +1279,7 @@ fn build_pg_list_array(
                 PgUuidBytes,
                 FixedSizeBinaryBuilder::new(16),
                 b,
-                u => b.append_value(u.0).expect("a uuid is 16 bytes")
+                u => crate::source::append_uuid(b, u.0)?
             )
         }
         DataType::Binary if seeded!("pg-temporal-uuid-bytea-array-refused", false, true) => {
