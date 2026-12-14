@@ -1,0 +1,15 @@
+# Dated known defects of a warehouse leg, one entry per (engine, native type, target).
+#
+# The leg itself is derived (TypeMapping::deliver_to over the row's `delivery` in
+# docs/type-capability-matrix.yaml, written to docs/type-warehouse-legs.json); an entry here
+# names the type the leg should build instead and excuses only that cell:
+#   engine, native_type  a delivering row of the type ledger
+#   target               an ExportTarget label (duckdb, bigquery, snowflake, clickhouse)
+#   ideal                the type the target should build; differs from the derived leg, or
+#                        refuse:RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED
+#   since                the day the defect was recorded (YYYY-MM-DD)
+#   reason               why the leg misses its ideal and what fixes it
+#   defect_samples       optional sample literals (NULL for a NULL cell) the leg delivers wrong
+# A fix deletes its entry; tests/offline/type_capability_matrix_guard.rs refuses an entry whose
+# ideal is what `rivet load` builds today.
+defects: []

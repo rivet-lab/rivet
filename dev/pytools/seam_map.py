@@ -272,8 +272,8 @@ Site = tuple[tuple[Inline, ...], bool | None]
 class Scan:
     """The item definitions of one Rust file read as tokens in one `World`."""
 
-    def __init__(self, source: str, world: rust_attrs.World) -> None:
-        self.t = rust_attrs.lex(source)
+    def __init__(self, source: str, world: rust_attrs.World, tokens: list[rust_attrs.Tok] | None = None) -> None:
+        self.t = rust_attrs.lex(source) if tokens is None else tokens
         self.world = world
         self.defs: list[Def] = []
         self.macros: dict[str, tuple[int, int, bool | None]] = {}
@@ -694,12 +694,15 @@ class Mounts:
         self.root = root
         self.targets = targets_of(root)
         self.scans: dict[tuple[str, rust_attrs.World], Scan] = {}
+        self.tokens: dict[str, list[rust_attrs.Tok]] = {}
         self.views: dict[str, dict[str, tuple[bool, rust_attrs.World]]] = {}
 
     def scan(self, path: str, world: rust_attrs.World) -> Scan:
         """The scan of the Rust file at `path` read in `world`."""
         if (path, world) not in self.scans:
-            scan = Scan((self.root / path).read_text(errors="replace"), world)
+            if path not in self.tokens:
+                self.tokens[path] = rust_attrs.lex((self.root / path).read_text(errors="replace"))
+            scan = Scan("", world, self.tokens[path])
             scan.unfold()
             self.scans[(path, world)] = scan
         return self.scans[(path, world)]

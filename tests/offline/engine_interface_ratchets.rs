@@ -1,8 +1,8 @@
 //! Engine-interface debt: each engine branch in shared code and each default-bodied method of `Source`, `BatchSink` and every trait object their members hand out (`Catalog`) is a ledger line that only shrinks.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::OnceLock;
 
+use syn::parse::discouraged::Speculative;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::visit_mut::{self, VisitMut};
@@ -169,24 +169,77 @@ impl VisitMut for StripTests {
     }
 }
 
+/// The items of a file as `syn::File` parses them, a top-level test-only inline `mod` skipped unparsed.
+fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result<syn::File> {
+    let attrs = input.call(Attribute::parse_inner)?;
+    let mut items = Vec::new();
+    while !input.is_empty() {
+        let fork = input.fork();
+        if fork
+            .call(Attribute::parse_outer)
+            .is_ok_and(|a| test_only(&a))
+            && fork.parse::<syn::Visibility>().is_ok()
+            && fork.peek(Token![mod])
+            && fork.peek2(syn::Ident)
+            && fork.peek3(syn::token::Brace)
+            && fork.parse::<Token![mod]>().is_ok()
+            && fork.parse::<syn::Ident>().is_ok()
+            && fork.parse::<proc_macro2::TokenTree>().is_ok()
+        {
+            input.advance_to(&fork);
+            continue;
+        }
+        items.push(input.parse()?);
+    }
+    Ok(syn::File {
+        shebang: None,
+        attrs,
+        items,
+    })
+}
+
 /// `text` parsed as a file with its test-only code removed.
 fn parse_product(file: &str, text: &str) -> syn::File {
-    let mut ast =
-        syn::parse_file(text).unwrap_or_else(|e| panic!("{file}: syn cannot parse it: {e}"));
+    let parsed = if text.starts_with('\u{feff}') || text.starts_with("#!") {
+        syn::parse_file(text)
+    } else {
+        syn::parse::Parser::parse_str(parse_items_skipping_test_mods, text)
+    };
+    let mut ast = parsed.unwrap_or_else(|e| panic!("{file}: syn cannot parse it: {e}"));
     StripTests.visit_file_mut(&mut ast);
     ast
 }
 
-/// Every product file of `src/` parsed from the one read `product_texts` made, test-only code removed, with its crate-relative path.
-fn product_asts() -> Vec<(String, syn::File)> {
+/// Every product file of `src/` with its crate-relative path and text, from the one read `product_texts` makes.
+fn product_sources() -> Vec<(String, String)> {
     product_texts("src")
         .into_iter()
-        .map(|(path, text)| {
-            let r = rel(&path);
-            let ast = expand_enum_declarations(parse_product(&r, &text));
-            (r, ast)
-        })
+        .map(|(path, text)| (rel(&path), text))
         .collect()
+}
+
+/// The files of `sources` that `keep` selects, in order, parsed with test-only code removed.
+fn parse_where(
+    sources: &[(String, String)],
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(String, syn::File)> {
+    sources
+        .iter()
+        .filter(|(r, _)| keep(r))
+        .map(|(r, text)| (r.clone(), expand_enum_declarations(parse_product(r, text))))
+        .collect()
+}
+
+/// Every file of `sources` parsed with test-only code removed.
+fn parse_all(sources: &[(String, String)]) -> Vec<(String, syn::File)> {
+    parse_where(sources, |_| true)
+}
+
+/// The engine enums, read from the parse of their defining files only.
+fn engine_enums_of(sources: &[(String, String)]) -> Vec<EngineEnum> {
+    engine_enums(&parse_where(sources, |r| {
+        ENGINE_ENUMS.iter().any(|(_, home)| *home == r)
+    }))
 }
 
 /// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
@@ -1587,98 +1640,97 @@ impl<'ast> Visit<'ast> for Definitions {
     }
 }
 
-/// What the product tree says, read once from one parse of `src/`.
-struct Analysis {
-    engine_sites: Vec<String>,
-    default_sites: Result<Vec<String>, String>,
-    evasions: Vec<String>,
-    drift: Vec<String>,
-    missing_dirs: Vec<String>,
-}
-
-/// The analysis of `src/`, parsed once for every test.
-fn analysis() -> &'static Analysis {
-    static A: OnceLock<Analysis> = OnceLock::new();
-    A.get_or_init(|| {
-        let files = product_asts();
-        let enums = engine_enums(&files);
-        let shapes = Shapes::read(&files);
-        let traits = shapes.sets();
-        let engines: Vec<String> = enums
-            .iter()
-            .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
-            .flat_map(|e| e.variants.clone())
-            .collect();
-        let mut d = Definitions {
-            names: HashMap::new(),
-            engines,
-            engine_like: Vec::new(),
-        };
-        files.iter().for_each(|(_, ast)| d.visit_file(ast));
-        let mut drift: Vec<String> = ENGINE_ENUMS
-            .iter()
-            .filter(|(n, _)| d.names.get(*n) != Some(&1))
-            .map(|(n, _)| format!("`{n}` must be defined once in src/: the reader resolves paths by this name"))
-            .collect();
-        let unlisted: Vec<&String> = d
-            .engine_like
-            .iter()
-            .filter(|n| !ENGINE_ENUMS.iter().any(|(l, _)| l == n))
-            .collect();
-        if !unlisted.is_empty() {
-            drift.push(format!(
-                "enum(s) {unlisted:?} have two or more variants named like a SourceType variant: add them to ENGINE_ENUMS"
-            ));
-        }
-        Analysis {
-            engine_sites: engine_branch_sites(&files, &enums),
-            default_sites: shapes.default_sites(),
-            evasions: files
-                .iter()
-                .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &traits))
-                .collect(),
-            drift,
-            missing_dirs: engine_dirs(&enums)
-                .into_iter()
-                .filter(|dir| !files.iter().any(|(f, _)| f.starts_with(dir)))
-                .collect(),
-        }
-    })
+/// The engine enum names not defined exactly once in `files`, and the engine-like enums not listed.
+fn enum_drift(files: &[(String, syn::File)], enums: &[EngineEnum]) -> Vec<String> {
+    let engines: Vec<String> = enums
+        .iter()
+        .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
+        .flat_map(|e| e.variants.clone())
+        .collect();
+    let mut d = Definitions {
+        names: HashMap::new(),
+        engines,
+        engine_like: Vec::new(),
+    };
+    files.iter().for_each(|(_, ast)| d.visit_file(ast));
+    let mut drift: Vec<String> = ENGINE_ENUMS
+        .iter()
+        .filter(|(n, _)| d.names.get(*n) != Some(&1))
+        .map(|(n, _)| {
+            format!("`{n}` must be defined once in src/: the reader resolves paths by this name")
+        })
+        .collect();
+    let unlisted: Vec<&String> = d
+        .engine_like
+        .iter()
+        .filter(|n| !ENGINE_ENUMS.iter().any(|(l, _)| l == n))
+        .collect();
+    if !unlisted.is_empty() {
+        drift.push(format!(
+            "enum(s) {unlisted:?} have two or more variants named like a SourceType variant: add them to ENGINE_ENUMS"
+        ));
+    }
+    drift
 }
 
 #[test]
 fn engine_branches_are_each_listed() {
-    hold("engine-branches", &analysis().engine_sites, REMEDY_ENGINE);
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let dirs = engine_dirs(&enums);
+    let shared = parse_where(&sources, |f| {
+        !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
+    });
+    hold(
+        "engine-branches",
+        &engine_branch_sites(&shared, &enums),
+        REMEDY_ENGINE,
+    );
 }
 
 #[test]
 fn source_trait_defaults_are_each_listed() {
-    match &analysis().default_sites {
-        Ok(sites) => hold("source-trait-defaults", sites, REMEDY_DEFAULTS),
+    let sources = product_sources();
+    engine_enums_of(&sources);
+    match Shapes::read(&parse_all(&sources)).default_sites() {
+        Ok(sites) => hold("source-trait-defaults", &sites, REMEDY_DEFAULTS),
         Err(e) => panic!("{e}"),
     }
 }
 
 #[test]
 fn the_engine_enums_are_the_listed_ones_and_their_names_are_unique() {
-    let drift = &analysis().drift;
-    assert_eq!(drift, &Vec::<String>::new(), "engine enums drift");
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let drift = enum_drift(&parse_all(&sources), &enums);
+    assert_eq!(drift, Vec::<String>::new(), "engine enums drift");
 }
 
 #[test]
 fn every_per_engine_directory_exists_and_holds_product_files() {
-    let missing = &analysis().missing_dirs;
+    let sources = product_sources();
+    let missing: Vec<String> = engine_dirs(&engine_enums_of(&sources))
+        .into_iter()
+        .filter(|dir| !sources.iter().any(|(f, _)| f.starts_with(dir)))
+        .collect();
     assert_eq!(
         missing,
-        &Vec::<String>::new(),
+        Vec::<String>::new(),
         "these hold no product file: the shared-code filter reads the wrong path"
     );
 }
 
 #[test]
 fn no_engine_enum_is_named_through_an_alias_rename_re_export_const_or_qualified_path() {
-    let found = &analysis().evasions;
-    assert_eq!(found, &Vec::<String>::new(), "{REMEDY_EVASION}");
+    let sources = product_sources();
+    let enums = engine_enums_of(&sources);
+    let files = parse_all(&sources);
+    let traits = Shapes::read(&files).sets();
+    let found: Vec<String> = files
+        .iter()
+        .flat_map(|(f, ast)| read_evasions(f, ast, &enums, &traits))
+        .collect();
+    assert_eq!(found, Vec::<String>::new(), "{REMEDY_EVASION}");
 }
 
 /// A source with every shape the reader must count and every near miss it must not.
