@@ -20,7 +20,7 @@ pub enum StateAt {
 
 /// Declares [`StateBackend`] with `ALL` and each backend's `StateRef` variant name read from the declaration.
 macro_rules! state_backends {
-    ($($variant:ident => $label:literal),+ $(,)?) => {
+    ($($variant:ident),+ $(,)?) => {
         /// The state backends rivet has: one per [`StateRef`] variant.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum StateBackend {
@@ -37,18 +37,11 @@ macro_rules! state_backends {
                     $(StateBackend::$variant => stringify!($variant)),+
                 }
             }
-
-            /// The word a verdict line names it by.
-            pub const fn label(self) -> &'static str {
-                match self {
-                    $(StateBackend::$variant => $label),+
-                }
-            }
         }
     };
 }
 
-state_backends!(Sqlite => "sqlite", Postgres => "postgres");
+state_backends!(Sqlite, Postgres);
 
 const _: () = {
     let mut i = 0;
@@ -73,6 +66,14 @@ impl StateBackend {
             StateBackend::Postgres
         } else {
             StateBackend::Sqlite
+        }
+    }
+
+    /// The word a verdict line names it by.
+    pub const fn label(self) -> &'static str {
+        match self {
+            StateBackend::Sqlite => "sqlite",
+            StateBackend::Postgres => "postgres",
         }
     }
 }
