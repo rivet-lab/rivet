@@ -141,7 +141,7 @@ impl TableIntrospection {
         base: &str,
         column_overrides: &ColumnOverrides,
     ) -> Result<()> {
-        self.primary_key = src.catalog().primary_key(table)?.unwrap_or_default();
+        self.primary_key = catalog::primary_key_or_empty(src.catalog(), table)?;
         let mappings = src.catalog().type_mappings(base, column_overrides)?;
         self.tuple_cursor_columns = mappings
             .iter()
@@ -1317,6 +1317,50 @@ mod override_probe_tests {
         refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(other)).unwrap();
         refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(anyhow::anyhow!("plain")))
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod composite_key_read_tests {
+    use super::TableIntrospection;
+    use crate::config::SourceType;
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::types::ColumnOverrides;
+
+    fn read(
+        catalog: ScriptedCatalog,
+    ) -> (TableIntrospection, crate::error::Result<()>, Vec<String>) {
+        let mut src = ScriptedSource::over(catalog);
+        let mut intro = TableIntrospection::default();
+        let res = intro.read_composite_key(
+            SourceType::Postgres,
+            &mut src,
+            "public.t",
+            "SELECT * FROM public.t",
+            &ColumnOverrides::default(),
+        );
+        (intro, res, src.catalog.seen_queries.clone())
+    }
+
+    #[test]
+    fn a_composite_key_check_takes_the_key_in_order_and_an_unsaid_key_as_empty() {
+        let (intro, res, asked) =
+            read(ScriptedCatalog::default().key_with(|_| Ok(Some(vec!["b".into(), "a".into()]))));
+        res.unwrap();
+        assert_eq!(intro.primary_key, ["b", "a"]);
+        assert_eq!(asked, ["SELECT * FROM public.t"]);
+        let (intro, res, _) = read(ScriptedCatalog::default().key_with(|_| Ok(None)));
+        res.unwrap();
+        assert!(intro.primary_key.is_empty());
+    }
+
+    #[test]
+    fn a_failed_key_read_stops_the_composite_key_check_before_it_reads_types() {
+        let (intro, res, asked) =
+            read(ScriptedCatalog::default().key_with(|_| Err(anyhow::anyhow!("connection reset"))));
+        assert_eq!(format!("{:#}", res.expect_err("stops")), "connection reset");
+        assert!(intro.primary_key.is_empty() && intro.tuple_cursor_columns.is_empty());
+        assert!(asked.is_empty(), "{asked:?}");
     }
 }
 
