@@ -1238,94 +1238,93 @@ pub(crate) fn run_keyset_parallel(
             let (sem_r, slots_r, pool_r) = (&semaphore, &slots, &pool);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                pool_r.run_unit(|wsrc| {
-                    let mut cursor = lo;
-                    let mut pages = 0usize;
-                    let mut rmax: Option<String> = None;
-                    let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
-                    let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
-                    let range_index = state_i64(ridx, "range index")?;
-                    let unit = super::commit::UnitId::Range(range_index);
-                    loop {
-                        let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                        test_hook::maybe_error_at_index("keyset_parallel_worker", range_index)?;
-                        if pages > 0 {
-                            crate::test_hook::maybe_error_at_index(
-                                "keyset_parallel_worker_midrange",
-                                range_index,
-                            )?;
-                        }
-                        let base =
-                            parallel_part_name(&plan_r.export_name, tag_r, ridx, pages, ext_r);
-                        let (parts, page) = drive_page(
-                            &mut *wsrc,
-                            plan_r,
-                            PageSpec {
-                                key_plan: key_plan_r,
-                                size: page_size,
-                                cursor: cursor.as_deref(),
-                                upper: hi.as_deref(),
-                            },
-                            &**dest,
-                            &base,
-                        );
-                        for p in parts {
-                            range_parts.push(crate::state::KeysetRangePart {
-                                file_name: p.file_name.clone(),
-                                rows: p.rows,
-                                bytes: state_i64(p.bytes, "part bytes")?,
-                            });
-                            fan_r.part(unit, p);
-                        }
-                        let page = page.map_err(|e| {
-                            crate::error::recoded(
-                                &e,
-                                crate::error::codes::RUN_UNITS_FAILED,
-                                format!("page {pages}: {e:#}"),
-                            )
-                        })?;
-                        let Some(page) = page else { break };
-                        fan_r.observe(page.observed);
-                        rmax = page.next_cursor.clone().or(rmax);
-                        if ridx == 0 {
-                            let mut first = rfirst_r.lock().unwrap_or_else(|e| e.into_inner());
-                            if first.is_none() {
-                                *first = page.first_cursor.clone();
-                            }
-                        }
-                        local_checks.push(page.checksums);
-                        let next = next_seek(
-                            cursor.as_deref(),
-                            page.rows,
-                            page_size,
-                            page.next_cursor,
-                            key_r,
-                            pages,
-                            &format!("export '{}'", plan_r.export_name),
-                        )?;
-                        pages += 1;
-                        match next {
-                            Some(n) => cursor = Some(n),
-                            None => break,
-                        }
-                    }
-                    if let Some(sref) = sref_r {
-                        commit_range_checkpoint(
-                            sref,
-                            rid_r,
-                            plan_r,
-                            ridx,
-                            rmax.as_deref(),
-                            &range_parts,
+                let mut wsrc = pool_r.take()?;
+                let mut cursor = lo;
+                let mut pages = 0usize;
+                let mut rmax: Option<String> = None;
+                let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
+                let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
+                let range_index = state_i64(ridx, "range index")?;
+                let unit = super::commit::UnitId::Range(range_index);
+                loop {
+                    let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
+                    test_hook::maybe_error_at_index("keyset_parallel_worker", range_index)?;
+                    if pages > 0 {
+                        crate::test_hook::maybe_error_at_index(
+                            "keyset_parallel_worker_midrange",
+                            range_index,
                         )?;
                     }
-                    test_hook::maybe_exit_at_index("keyset_parallel_range_committed", range_index);
-                    rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
-                    for c in local_checks {
-                        fan_r.contribute(unit, c);
+                    let base = parallel_part_name(&plan_r.export_name, tag_r, ridx, pages, ext_r);
+                    let (parts, page) = drive_page(
+                        &mut *wsrc,
+                        plan_r,
+                        PageSpec {
+                            key_plan: key_plan_r,
+                            size: page_size,
+                            cursor: cursor.as_deref(),
+                            upper: hi.as_deref(),
+                        },
+                        &**dest,
+                        &base,
+                    );
+                    for p in parts {
+                        range_parts.push(crate::state::KeysetRangePart {
+                            file_name: p.file_name.clone(),
+                            rows: p.rows,
+                            bytes: state_i64(p.bytes, "part bytes")?,
+                        });
+                        fan_r.part(unit, p);
                     }
-                    Ok(())
-                })
+                    let page = page.map_err(|e| {
+                        crate::error::recoded(
+                            &e,
+                            crate::error::codes::RUN_UNITS_FAILED,
+                            format!("page {pages}: {e:#}"),
+                        )
+                    })?;
+                    let Some(page) = page else { break };
+                    fan_r.observe(page.observed);
+                    rmax = page.next_cursor.clone().or(rmax);
+                    if ridx == 0 {
+                        let mut first = rfirst_r.lock().unwrap_or_else(|e| e.into_inner());
+                        if first.is_none() {
+                            *first = page.first_cursor.clone();
+                        }
+                    }
+                    local_checks.push(page.checksums);
+                    let next = next_seek(
+                        cursor.as_deref(),
+                        page.rows,
+                        page_size,
+                        page.next_cursor,
+                        key_r,
+                        pages,
+                        &format!("export '{}'", plan_r.export_name),
+                    )?;
+                    pages += 1;
+                    match next {
+                        Some(n) => cursor = Some(n),
+                        None => break,
+                    }
+                }
+                if let Some(sref) = sref_r {
+                    commit_range_checkpoint(
+                        sref,
+                        rid_r,
+                        plan_r,
+                        ridx,
+                        rmax.as_deref(),
+                        &range_parts,
+                    )?;
+                }
+                test_hook::maybe_exit_at_index("keyset_parallel_range_committed", range_index);
+                rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
+                for c in local_checks {
+                    fan_r.contribute(unit, c);
+                }
+                pool_r.give_back(wsrc);
+                Ok(())
             });
         }
     });
