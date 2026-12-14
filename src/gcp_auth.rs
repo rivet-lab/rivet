@@ -42,7 +42,7 @@ use reqsign::{GoogleToken, GoogleTokenLoad};
 use serde::{Deserialize, Serialize};
 
 use crate::error::retry::{
-    MAX_TRANSIENT_RETRIES, is_transient_status, poll_interval, should_back_off,
+    MAX_TRANSIENT_RETRIES, is_transient_status, should_back_off, wait_before, wait_before_async,
 };
 
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -527,7 +527,7 @@ impl AdcUserTokenLoader {
         let mut attempt = 0;
         let (access_token, expires_in) = loop {
             if should_back_off(attempt) {
-                tokio::time::sleep(poll_interval(attempt)).await;
+                wait_before_async(attempt).await;
             }
             match request_grant(client, url, body.expose()).await {
                 Ok(minted) => break minted,
@@ -1019,7 +1019,7 @@ impl BlockingAdcTokenSource {
         let mut attempt = 0;
         loop {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             match self.request_grant_once(url, body.expose()) {
                 Ok((access_token, expires_in)) => {
