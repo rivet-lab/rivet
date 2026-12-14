@@ -1169,8 +1169,7 @@ pub(crate) fn run_keyset_parallel(
     )?;
 
     let incremental = kp.incremental;
-    let (floor, ceil): KeyWindow = if reads_incremental_window(incremental, resume_run_id.is_some())
-    {
+    let (floor, ceil): KeyWindow = if reads_window(incremental, resume_run_id.is_some()) {
         let anchor = progress.cursor()?.last_cursor_value;
         let Some(window) = incremental_window(src, plan, kp, anchor)? else {
             log::info!(
@@ -1551,7 +1550,7 @@ fn seeks_from_persisted_cursor(
 }
 
 /// Does a parallel run read the `(anchor, ceiling]` window past the stored cursor, rather than the whole key space or the ranges a crashed run left?
-fn reads_incremental_window(incremental: bool, resuming_crash: bool) -> bool {
+fn reads_window(incremental: bool, resuming_crash: bool) -> bool {
     incremental && !resuming_crash
 }
 
@@ -1839,10 +1838,10 @@ mod tests {
     /// Only a fresh incremental run reads the window past the stored cursor; a crash resume reads its stored ranges.
     #[test]
     fn only_a_fresh_incremental_run_reads_the_window_past_its_cursor() {
-        assert!(reads_incremental_window(true, false), "fresh incremental");
-        assert!(!reads_incremental_window(true, true), "crash resume");
-        assert!(!reads_incremental_window(false, false), "full pass");
-        assert!(!reads_incremental_window(false, true), "full-pass resume");
+        assert!(reads_window(true, false), "fresh incremental");
+        assert!(!reads_window(true, true), "crash resume");
+        assert!(!reads_window(false, false), "full pass");
+        assert!(!reads_window(false, true), "full-pass resume");
     }
 
     /// The keyset accessors read the plan's keyset strategy: its key column and page size.

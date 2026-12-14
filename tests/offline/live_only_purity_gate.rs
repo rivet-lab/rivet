@@ -123,7 +123,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // worth spending: the runner-bypass class in the process rules is precisely a
     // per-runner decision that no offline test grades.
     ("src/pipeline/keyset.rs::run_keyset", 3, 0, 1, 0),
-    ("src/pipeline/keyset.rs::run_keyset_parallel", 3, 0, 1, 2),
+    ("src/pipeline/keyset.rs::run_keyset_parallel", 2, 0, 1, 2),
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
