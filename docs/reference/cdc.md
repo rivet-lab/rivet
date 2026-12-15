@@ -517,6 +517,7 @@ db.createRole({ role: "rivet_view", privileges: [
 | Mode | What is read |
 |---|---|
 | Batch (`table:` of the collection) | `SELECT * FROM <view>`; the view's fields only |
+| `rivet check` and `rivet plan` of a batch export | The type report reads the view through the call the run uses, so an account that may only read the view passes `check --strict` as it passes `run --strict`. The row count is read from the base collection's metadata when the account holds `collStats` on it (`catalog estimate`), else counted through the view: a collection scan, labelled `count through the view`, with one warning naming the grant below. A base that is a time series collection (whose `$collStats` counts buckets) or itself a view is always counted through the view, and the warning names its kind |
 | Batch `query:` | Not applicable: a MongoDB source reads a collection |
 | CDC snapshot and stream | The collection through the stream pipeline: insert, replace, update (`updatedFields`, `removedFields`, `truncatedArrays`), the post-image and the delete pre-image keep only the view's fields |
 | Update of hidden fields only | Not delivered as a row; the checkpoint advances over it |
@@ -527,6 +528,7 @@ db.createRole({ role: "rivet_view", privileges: [
 Limits:
 
 - A CDC run needs `find` and `changeStream` on the collection (or database-wide); the view protects batch reads, the pipeline protects change events.
+- An account granted only the view has no access to the collection's metadata, so `check` and `plan` count through the view, which scans the collection. To avoid the scan of a plain collection, grant the `collStats` action on the base collection (it exposes the count and the size, not the data): `{ resource: { db: "app", collection: "users" }, actions: ["collStats"] }` added to the role's privileges.
 - A delete carries its pre-image from MongoDB 6.0 with pre- and post-images enabled on the collection; before that, or without them, it carries only its key.
 - A view created, replaced or dropped while a run is open is read by the next run.
 

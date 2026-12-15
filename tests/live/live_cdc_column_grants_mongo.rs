@@ -45,12 +45,37 @@ impl ViewAccount {
     }
 
     fn create_view(&self, name: &str, pipeline: Vec<Document>) {
+        self.create_view_on(name, &self.base, pipeline);
+    }
+
+    fn create_view_on(&self, name: &str, on: &str, pipeline: Vec<Document>) {
         self.admin
             .run_command_on(
                 &self.db,
-                doc! { "create": name, "viewOn": &self.base, "pipeline": pipeline },
+                doc! { "create": name, "viewOn": on, "pipeline": pipeline },
             )
             .unwrap_or_else(|e| panic!("create view {name}: {e}"));
+    }
+
+    fn create_time_series_base(&self, rows: i64) {
+        self.admin
+            .run_command_on(
+                &self.db,
+                doc! { "create": &self.base, "timeseries": { "timeField": "t", "metaField": "m" } },
+            )
+            .unwrap_or_else(|e| panic!("create time series {}: {e}", self.base));
+        self.admin.insert_many(
+            &self.base,
+            (0..rows)
+                .map(|i| {
+                    doc! {
+                        "t": mongodb::bson::DateTime::from_millis(1_700_000_000_000 + i * 1000),
+                        "m": { "k": i % 3 },
+                        "v": i,
+                    }
+                })
+                .collect(),
+        );
     }
 
     fn privilege(&self, collection: &str, actions: &[&str]) -> Document {
@@ -73,6 +98,14 @@ impl ViewAccount {
         self.grant(vec![
             self.privilege(view, &["find"]),
             self.privilege("", &["listCollections"]),
+        ]);
+    }
+
+    fn view_with_stats(&self, view: &str) {
+        self.grant(vec![
+            self.privilege(view, &["find"]),
+            self.privilege("", &["listCollections"]),
+            self.privilege(&self.base, &["collStats"]),
         ]);
     }
 
@@ -203,13 +236,16 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
         "check says what the policy guarantees on MongoDB:\n{said}"
     );
     rig.run_ok();
+    let parts: Vec<_> = parquet_dirs(&rig.out_dir())
+        .iter()
+        .flat_map(|d| read_all_parts(d))
+        .collect();
+    assert_view_delivered(&parts, &account);
+}
 
-    let (names, cells) = names_and_cells(
-        &parquet_dirs(&rig.out_dir())
-            .iter()
-            .flat_map(|d| read_all_parts(d))
-            .collect::<Vec<_>>(),
-    );
+/// The delivered parts hold the view's fields and every source `_id`, and no hidden field by name or value.
+fn assert_view_delivered(parts: &[arrow::record_batch::RecordBatch], account: &ViewAccount) {
+    let (names, cells) = names_and_cells(parts);
     assert!(
         !cells
             .iter()
@@ -233,6 +269,171 @@ fn a_view_account_delivers_no_hidden_field_by_name_or_value_in_batch_mongo() {
         cells.iter().any(|c| c.contains("ann")) && cells.iter().any(|c| c.contains("bob")),
         "the view's field is delivered: {cells:?}"
     );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_strict_and_run_strict_agree_under_a_view_grant_mongo() {
+    let account = ViewAccount::new(&unique_name("cgs"), "people");
+    seed_people(&account);
+    account.create_view("people_public", vec![project(&["name"])]);
+    account.view_only("people_public");
+
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let checked = said_by(&pair.preflight);
+    let rows = account.admin.count(&account.base);
+    assert!(
+        checked.contains(&format!("Row estimate: ~{rows}  (count through the view)")),
+        "check counts the {rows} rows of the view the run reads and says so:\n{checked}"
+    );
+    assert_eq!(
+        checked.matches("grant the `collStats` action").count(),
+        1,
+        "one warning names the scan and the grant that avoids it:\n{checked}"
+    );
+    let parts: Vec<_> = parquet_dirs(&rig.out_dir())
+        .iter()
+        .flat_map(|d| read_all_parts(d))
+        .collect();
+    assert_view_delivered(&parts, &account);
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_reads_the_count_from_the_base_metadata_when_collstats_is_granted_mongo() {
+    let account = ViewAccount::new(&unique_name("cgm"), "people");
+    seed_people(&account);
+    account.create_view("people_public", vec![project(&["name"])]);
+    account.view_with_stats("people_public");
+
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let checked = said_by(&pair.preflight);
+    let rows = account.admin.count(&account.base);
+    assert!(
+        checked.contains(&format!("Row estimate: ~{rows}  (catalog estimate)")),
+        "check reads the {rows} rows from the base's metadata:\n{checked}"
+    );
+    assert!(
+        !checked.contains("collStats") && !checked.contains("count through the view"),
+        "no scan, no warning when the account holds collStats:\n{checked}"
+    );
+}
+
+/// What `check --strict` said of the row count, held to the rows the run delivered (read from the parquet footers) and the source holds.
+fn assert_check_agrees_with_delivery(
+    checked: &str,
+    delivered: usize,
+    account: &ViewAccount,
+    basis: &str,
+    warning: &str,
+) {
+    let source = usize::try_from(account.admin.count(&account.base)).expect("a count");
+    assert_eq!(
+        delivered, source,
+        "the run delivers every document the source holds"
+    );
+    assert!(
+        checked.contains(&format!("Row estimate: ~{delivered}  ({basis})")),
+        "check says {delivered} rows ({basis}), as the run delivers:\n{checked}"
+    );
+    assert!(
+        !checked.contains("catalog estimate"),
+        "no figure of this base is a catalog estimate:\n{checked}"
+    );
+    assert_eq!(
+        checked.matches(warning).count(),
+        1,
+        "one warning says why the count is a scan: {warning}\n{checked}"
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_counts_documents_not_buckets_of_a_time_series_base_with_collstats_mongo() {
+    let account = ViewAccount::new(&unique_name("cgt"), "ts");
+    account.create_time_series_base(600);
+    account.create_view("ts_v", vec![project(&["v"])]);
+    account.view_with_stats("ts_v");
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
+    assert_check_agrees_with_delivery(
+        &said_by(&pair.preflight),
+        delivered,
+        &account,
+        "count through the view",
+        "is a time series collection, whose `$collStats` counts buckets",
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_counts_documents_of_a_time_series_base_without_collstats_mongo() {
+    let account = ViewAccount::new(&unique_name("cgu"), "ts");
+    account.create_time_series_base(600);
+    account.create_view("ts_v", vec![project(&["v"])]);
+    account.view_only("ts_v");
+    let rig = batch_rig(&account);
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
+    assert_check_agrees_with_delivery(
+        &said_by(&pair.preflight),
+        delivered,
+        &account,
+        "count through the view",
+        "is a time series collection, whose `$collStats` counts buckets",
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_counts_through_the_view_when_the_base_is_itself_a_view_mongo() {
+    let account = ViewAccount::new(&unique_name("cgw"), "bv");
+    account.admin.insert_many(
+        "bvc",
+        (0..40_i64)
+            .map(|i| doc! { "_id": i, "name": format!("n{i}"), "pass": format!("{SECRET}{i}") })
+            .collect(),
+    );
+    account.create_view_on("bv", "bvc", Vec::new());
+    account.create_view("bv_v", vec![project(&["name"])]);
+    account.view_with_stats("bv_v");
+    let rig = batch_rig(&account);
+    let plain = rig.cli(&["check"]);
+    assert!(plain.status.success(), "plain check: {}", said_by(&plain));
+    assert!(
+        said_by(&plain).contains("Row estimate: ~40  (count through the view)"),
+        "plain check counts the 40 documents through the view:\n{}",
+        said_by(&plain)
+    );
+    let pair = rig.strict_check_then_run_pass();
+    let delivered = total_parquet_rows(&rig.out_dir());
+    assert_check_agrees_with_delivery(
+        &said_by(&pair.preflight),
+        delivered,
+        &account,
+        "count through the view",
+        "is itself a view, which `$collStats` cannot read",
+    );
+}
+
+#[test]
+#[ignore = "live: requires docker compose up -d mongo-auth-rs"]
+fn check_counts_documents_of_a_time_series_collection_without_the_policy_mongo() {
+    let account = ViewAccount::new(&unique_name("cgx"), "ts");
+    account.create_time_series_base(600);
+    let rig = Rig::mongo_batch(&account.base).source_url(&ViewAccount::admin_url(&account.db));
+    let checked = rig.cli(&["check", "--strict"]);
+    assert!(checked.status.success(), "{}", said_by(&checked));
+    assert!(
+        said_by(&checked).contains("Row estimate: ~600"),
+        "check counts the documents, not the buckets, of a time series collection:\n{}",
+        said_by(&checked)
+    );
+    rig.run_ok();
+    assert_eq!(total_parquet_rows(&rig.out_dir()), 600);
 }
 
 /// One refusal of a batch run under `columns_from: grants`: its code, its words, and that nothing was written.
@@ -392,6 +593,13 @@ fn a_batch_without_the_policy_reads_every_field_as_before_mongo() {
     let account = ViewAccount::new(&unique_name("cgp"), "people");
     seed_people(&account);
     let rig = Rig::mongo_batch(&account.base).source_url(&ViewAccount::admin_url(&account.db));
+    let checked = rig.cli(&["check", "--strict"]);
+    assert!(checked.status.success(), "{}", said_by(&checked));
+    assert!(
+        said_by(&checked).contains("Row estimate: ~2"),
+        "check counts the base collection without the policy:\n{}",
+        said_by(&checked)
+    );
     rig.run_ok();
     let (_, cells) = names_and_cells(
         &parquet_dirs(&rig.out_dir())

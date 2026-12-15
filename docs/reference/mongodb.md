@@ -92,6 +92,28 @@ Export: products
 `max_connections`, "only chunked mode benefits from parallelism" — are worded for
 SQL sources and don't apply to Mongo; ignore them.)
 
+**An account that may read only a view** (`source.columns_from: grants`, see
+[CDC - column grants](cdc.md#mongodb---fields-granted-through-a-view-sourcecolumns_from-grants)).
+That account has no access to the base collection's metadata, so `check` and `plan` read
+the row count in one of two ways:
+
+- With the `collStats` action on the base collection, the count comes from the collection's metadata, in
+  milliseconds, and the report says `(catalog estimate)`.
+- Without it, `check` counts through the view, which scans the collection (seconds on millions of
+  documents); the report says `(count through the view)` and the log carries one warning naming the
+  scan and the grant that avoids it.
+
+A base that is a time series collection (its `$collStats` counts buckets, not documents) or is itself a view
+(which `$collStats` cannot read) is always counted through the view, whatever the account holds: the report says
+`(count through the view)` and the warning names the kind of the base, with no grant to add.
+
+To avoid the scan of a plain base collection, add `collStats` on it to the account's role. It exposes the count
+and the size, not the documents:
+
+```js
+{ resource: { db: "app", collection: "users" }, actions: ["collStats"] }
+```
+
 ### 3. Warehouse portability — `rivet check --target snowflake`
 
 ```console

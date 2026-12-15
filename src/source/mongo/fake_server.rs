@@ -12,6 +12,19 @@ const OP_MSG: i32 = 2013;
 /// A hook run on every `find` before it is answered.
 type OnFind = Box<dyn FnMut(&mut Shelf, &Document) + Send>;
 
+/// How the server answers a `$collStats` aggregate.
+pub(super) enum Stats {
+    Counts(i64),
+    NoCount,
+    Refused(i32),
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self::Counts(0)
+    }
+}
+
 /// What the server lists and finds right now.
 #[derive(Default)]
 pub(super) struct Shelf {
@@ -21,6 +34,9 @@ pub(super) struct Shelf {
     pub listing_fails: bool,
     pub listed: usize,
     pub view: bool,
+    pub time_series: bool,
+    pub stats: Stats,
+    pub aggregates: usize,
     pub finds: usize,
     pub on_find: Option<OnFind>,
 }
@@ -100,12 +116,28 @@ fn answer(shelf: &mut Shelf, db: &str, command: &Document) -> Document {
                         subtype: BinarySubtype::Uuid,
                         bytes: bytes.clone(),
                     };
+                    let kind = if shelf.time_series { "timeseries" } else { "collection" };
                     Bson::Document(
-                        doc! { "name": name.clone(), "type": "collection", "info": { "uuid": uuid } },
+                        doc! { "name": name.clone(), "type": kind, "info": { "uuid": uuid } },
                     )
                 })
                 .collect();
             doc! { "cursor": { "id": 0i64, "ns": format!("{db}.$cmd.listCollections"), "firstBatch": rows }, "ok": 1.0 }
+        }
+        "aggregate" => {
+            shelf.aggregates += 1;
+            let batch = match shelf.stats {
+                Stats::Counts(n) => vec![Bson::Document(doc! { "count": n })],
+                Stats::NoCount => vec![Bson::Document(doc! { "ns": "x" })],
+                Stats::Refused(code) => {
+                    return doc! {
+                        "ok": 0.0, "errmsg": format!("refused with {code}"), "code": code,
+                        "codeName": "Refused",
+                    };
+                }
+            };
+            let coll = command.get_str("aggregate").unwrap_or("t").to_string();
+            doc! { "cursor": { "id": 0i64, "ns": format!("{db}.{coll}"), "firstBatch": batch }, "ok": 1.0 }
         }
         "find" => {
             shelf.finds += 1;
