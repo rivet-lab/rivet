@@ -196,7 +196,12 @@ def _mysql(url: str, sql: str) -> Proc:
     c = _container_for(url)
     if c is None:
         return _no_container(url)
-    return docker_exec(c, *mysql_client("rivet"), stdin=sql)
+    u = urllib.parse.urlsplit(url)
+    user = urllib.parse.unquote(u.username or "rivet")
+    if user == "rivet":
+        return docker_exec(c, *mysql_client("rivet"), stdin=sql)
+    db = u.path.lstrip("/")
+    return docker_exec(c, *mysql_client(*([db] if db else []), user=user, password=urllib.parse.unquote(u.password or "")), stdin=sql)
 
 
 def _sqlcmd(url: str, *, q: str | None = None, sql: str | None = None) -> Proc:

@@ -444,7 +444,7 @@ guarantees:
       postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres, asserts: "the next run delivers the rows of the run that failed" }
       mysql: { test: run_validate_failure_holds_the_incremental_cursor_mysql, asserts: "the next run delivers the rows of the run that failed" }
       mssql: { test: run_validate_failure_holds_the_incremental_cursor_mssql, asserts: "the next run delivers the rows of the run that failed" }
-      mongo: { test: run_validate_failure_holds_the_resume_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
+      mongo: { test: run_validate_failure_holds_the_incremental_cursor_mongo, asserts: "the next run delivers the rows of the run that failed" }
       oracle: { test: run_validate_failure_holds_the_incremental_cursor_oracle, asserts: "the next run delivers the rows of the run that failed" }
 
   - id: success_marker_follows_the_validate_verdict
@@ -502,7 +502,7 @@ guarantees:
       mysql: { test: plan_refuses_a_table_that_does_not_exist_mysql, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
       mssql: { test: plan_refuses_a_table_that_does_not_exist_mssql, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
       oracle: { test: plan_refuses_a_table_that_does_not_exist_oracle, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
-      mongo: { test: plan_refuses_a_collection_that_does_not_exist_mongo, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
+      mongo: { test: plan_refuses_a_table_that_does_not_exist_mongo, asserts: "`plan` over a source it cannot read exited {} and {} the artifact" }
 
   - id: every_named_failure_has_a_stable_code_and_its_kind_decides_the_exit
     stated:
