@@ -18,6 +18,7 @@ mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
+pub mod need;
 use rivet_core::test_num as num;
 #[cfg(feature = "oracle")]
 mod oracle;

@@ -13,6 +13,7 @@
 //! Discovered during the v0.7.8 type-roundtrip → Snowflake landing exercise.
 //! Auto-memory: `rivet-mysql-uint64-decimal-override-bug`.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 use super::helpers::{MysqlCleanup, read_parquet_batches, setup_mysql_matrix_table};
@@ -23,7 +24,7 @@ use arrow::datatypes::DataType;
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn mysql_uint64_with_decimal_override_preserves_values() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("type_rt_my_u64dec");
     setup_mysql_matrix_table(&table_name);
@@ -36,7 +37,7 @@ fn mysql_uint64_with_decimal_override_preserves_values() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -50,7 +51,8 @@ exports:
       type: local
       path: {path}
 "#,
-        path = out_dir.path().display()
+        path = out_dir.path().display(),
+        mysql_url = mysql.url(),
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
 
