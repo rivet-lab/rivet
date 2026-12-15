@@ -10,27 +10,6 @@ mod mssql;
 mod mysql;
 #[cfg(feature = "oracle")]
 mod oracle;
-#[cfg(not(feature = "oracle"))]
-mod oracle {
-    //! Without the `oracle` feature every Oracle read refuses with the feature's own coded error.
-
-    /// The `oracle` feature's refusal, for one `--table`.
-    pub(super) fn introspect_table(
-        req: &super::engine::TableRequest<'_>,
-    ) -> crate::error::Result<super::TableInfo> {
-        let _ = req.cdc;
-        Err(crate::source::oracle_feature_missing())
-    }
-
-    /// The `oracle` feature's refusal, for a schema scan.
-    pub(super) fn scan(
-        req: &super::engine::ScanRequest<'_>,
-        _: &mut Vec<String>,
-    ) -> crate::error::Result<Vec<super::TableInfo>> {
-        let _ = req.cdc;
-        Err(crate::source::oracle_feature_missing())
-    }
-}
 mod postgres;
 mod yaml_scaffold;
 

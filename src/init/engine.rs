@@ -159,8 +159,20 @@ pub(super) fn of(engine: SourceType) -> InitEngine {
             wide_rows_one_worker: false,
         },
         SourceType::Oracle => InitEngine {
+            #[cfg(feature = "oracle")]
             introspect_table: super::oracle::introspect_table,
+            #[cfg(not(feature = "oracle"))]
+            introspect_table: |req| {
+                let _ = req.cdc;
+                Err(crate::source::oracle_feature_missing())
+            },
+            #[cfg(feature = "oracle")]
             scan: super::oracle::scan,
+            #[cfg(not(feature = "oracle"))]
+            scan: |req, _| {
+                let _ = req.cdc;
+                Err(crate::source::oracle_feature_missing())
+            },
             schema_scope: oracle_schema_scope,
             table_scope: quoted_schema_table,
             header_names_schema: true,

@@ -33,13 +33,10 @@ impl TryFrom<SourceType> for SqlEngine {
 
     /// The dialect of `source`, or [`NotSql`] for a source that has none.
     fn try_from(source: SourceType) -> Result<Self, NotSql> {
-        match source {
-            SourceType::Postgres => Ok(Self::Postgres),
-            SourceType::Mysql => Ok(Self::Mysql),
-            SourceType::Mssql => Ok(Self::Mssql),
-            SourceType::Oracle => Ok(Self::Oracle),
-            SourceType::Mongo => Err(NotSql(source)),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|e| e.source_type() == source)
+            .ok_or(NotSql(source))
     }
 }
 
