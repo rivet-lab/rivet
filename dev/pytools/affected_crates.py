@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
-FORMATS = ("names", "nextest", "mutants")
+FORMATS = ("names", "nextest", "mutants", "hashfiles")
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 MANIFEST_ENV = ("CARGO_MANIFEST_DIR", "CARGO_WORKSPACE_DIR")
 ALL_OUTSIDE = "ALL (outside every package's source roots)"
@@ -68,7 +68,7 @@ def resolved(literal: str, bases: Iterable[Path], root: Path, manifest: Path) ->
 
 
 def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
-    """The repo paths the member's Rust sources name as string literals; `.` when a file builds a path from the manifest dir but names none."""
+    """The repo paths the member's Rust sources name as string literals; `.` when a file builds a path from the manifest dir, whatever else it names."""
     manifest = Path(package["manifest_path"]).parent
     out: set[str] = set()
     for own in owned:
@@ -82,7 +82,7 @@ def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
             for lit in {*LITERAL.findall(text), *(m for line in text.splitlines() for m in LITERAL.findall(line))}:
                 if lit and not any(c.isspace() for c in lit):
                     named |= resolved(lit, (f.parent, manifest, root), root, manifest)
-            if not named and any(e in text for e in MANIFEST_ENV):
+            if any(e in text for e in MANIFEST_ENV):
                 named.add(".")
             out |= named
     return out
@@ -147,6 +147,11 @@ def render(selected: set[str], every: set[str], fmt: str) -> str:
     return flags if fmt == "nextest" else f"{flags} --test-package {','.join(names)}"
 
 
+def hash_globs(regions: dict[str, set[str]], root: Path) -> list[str]:
+    """The `hashFiles` patterns for every member's Rust sources, from the regions; a region that is a file is named as is."""
+    return sorted({r if (root / r).is_file() else ("" if r == "." else r + "/") + "**/*.rs" for rs in regions.values() for r in rs})
+
+
 def changed_files(base: str, head: str, git: Git) -> list[str]:
     """The files changed between the merge base of `base` and `head`, and `head`; a rename is its two paths."""
     merge_base = git(["merge-base", base, head]).strip()
@@ -164,6 +169,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--explain", action="store_true", help="print each changed file's package on stderr")
     args = ap.parse_args(argv)
     ws = load_graph()
+    if args.format == "hashfiles":
+        print("\n".join(hash_globs(ws.regions, ROOT)))
+        return 0
     selected, why = select(changed_files(args.base, args.head, lambda a: shell(["git", *a])), *ws)
     if args.explain:
         for path, pkg in why.items():
@@ -217,13 +225,12 @@ VERIFIER_ALL = (
 
 
 def grade_verifier(g: Grader) -> None:
-    """On this workspace every file the #1543 verifier named selects every package, and only a rivet-cli or scenarios source selects a subset."""
+    """On this workspace every file the #1543 verifier named selects every package, and a file under a crate that builds a manifest-dir path selects every package."""
     ws = load_graph()
     every = sorted(ws[0])
     for f in VERIFIER_ALL:
         g.expect(f"workspace: {f} selects every package", sorted(select([f], *ws)[0]), every)
-    for f in ("tests/scenarios/src/lib.rs", "tests/live_suite.rs", "build.rs"):
-        g.expect(f"workspace: {f} selects rivet-cli and rivet-scenarios", sorted(select([f], *ws)[0]), ["rivet-cli", "rivet-scenarios"])
+    g.expect("workspace: a file rivet-core builds paths to selects every package", sorted(select(["tests/live_suite.rs"], *ws)[0]), every)
 
 
 def grade_selection(g: Grader) -> None:
@@ -261,6 +268,19 @@ def grade_render(g: Grader) -> None:
     g.expect("nothing selected runs the workspace", render(set(), every, "nextest"), "--workspace")
 
 
+def grade_hashfiles(g: Grader) -> None:
+    """The cache key's patterns follow the members: a change under any member's regions changes a pattern's files."""
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        fixture_workspace(tmp, {"a": [], "b": ["a"]})
+        ws = load_graph(tmp)
+        g.expect("hashfiles: one pattern per member dir", hash_globs(ws.regions, tmp), ["crates/a/**/*.rs", "crates/b/**/*.rs"])
+    ws = load_graph()
+    globs = hash_globs(ws.regions, ROOT)
+    g.expect("hashfiles: rivet-core's sources are hashed", "crates/rivet-core/**/*.rs" in globs, True)
+    g.expect("hashfiles: rivet-cli's src and tests are hashed", {"src/**/*.rs", "tests/**/*.rs"} <= set(globs), True)
+
+
 def grade_cargo(g: Grader) -> None:
     """A package dir added to a real workspace is picked up from `cargo metadata`, with its reverse dependencies and the files it reads."""
     with tempfile.TemporaryDirectory() as t:
@@ -282,6 +302,9 @@ def grade_cargo(g: Grader) -> None:
         g.expect("cargo: an include_str! path is read by its crate", ws.reads["throwaway"], {"docs/x.md"})
         g.expect("cargo: a manifest-dir path with no named file reads everything", ws.reads["b"], {"."})
         g.expect("cargo: a change in a reads-everything crate's neighbour selects it", sorted(select(["crates/throwaway/src/lib.rs"], *ws)[0]), ["b", "throwaway"])
+        (tmp / "crates/throwaway/src/lib.rs").write_text('const X: &str = include_str!("../../../docs/x.md");\nconst Y: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/a/src/lib.rs");\n')
+        ws = load_graph(tmp)
+        g.expect("cargo: a built path beside a named path still reads everything", ws.reads["throwaway"], {".", "docs/x.md"})
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         fixture_workspace(tmp, {"a": []})
@@ -326,7 +349,7 @@ def grade_git(g: Grader) -> None:
 def self_test() -> int:
     """Grade the selection, the output forms, the `cargo metadata` reader, the merge-base diff and the #1543 verifier files."""
     g = Grader()
-    for grade in (grade_selection, grade_render, grade_cargo, grade_git, grade_verifier):
+    for grade in (grade_selection, grade_render, grade_hashfiles, grade_cargo, grade_git, grade_verifier):
         grade(g)
     for line in g.failed:
         print(f"FAIL {line}", file=sys.stderr)

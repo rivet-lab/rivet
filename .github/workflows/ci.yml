@@ -227,6 +227,7 @@ jobs:
       outcome: ${{ steps.plan.outcome }}
       packages: ${{ steps.affected.outputs.packages }}
       mutants_scope: ${{ steps.affected.outputs.mutants }}
+      hash_globs: ${{ steps.hashed.outputs.globs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -274,12 +275,19 @@ jobs:
       # header). A hit therefore removes RE-runs (an infra flake, a docs-only
       # push, a rebase onto a main that did not touch src/ or tests/), never
       # the first grading of a change.
+      - name: The Rust sources the outcomes key hashes (every workspace member)
+        id: hashed
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          globs=$(python3 -m dev.pytools.affected_crates --format hashfiles)
+          { echo "globs<<HASH_GLOBS_EOF"; echo "$globs"; echo "HASH_GLOBS_EOF"; } >> "$GITHUB_OUTPUT"
       - name: Restore mutation outcomes
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(steps.hashed.outputs.globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       # Prebuilt binaries: `cargo install` compiled cargo-mutants from source
       # on every cold cache (68s on PR #314).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -722,7 +730,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(needs.mutants-plan.outputs.hash_globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       - name: Publish this run's verdict
         id: report
         if: always()
