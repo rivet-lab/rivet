@@ -52,6 +52,7 @@ runs:
       run: |
         PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -v ON_ERROR_STOP=1 -f dev/e2e/seed_pg.sql
         mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
+        uv run --frozen python -m dev.pytools.stand_seed --read-back postgres mysql
 
     - name: Seed Oracle database
       if: ${{ inputs.stack != 'none' }}
@@ -59,6 +60,7 @@ runs:
       run: |
         docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
         uv run --frozen python -m dev.release_oracle.typed_seed --load oracle
+        uv run --frozen python -m dev.pytools.stand_seed --read-back oracle
 
     - name: Seed MSSQL database
       if: ${{ inputs.stack != 'none' }}
@@ -68,6 +70,7 @@ runs:
         docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
           -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
         uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
+        uv run --frozen python -m dev.pytools.stand_seed --read-back mssql
 
     - name: Seed heavy fixture (content_items)
       if: ${{ inputs.stack != 'none' }}
