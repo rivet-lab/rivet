@@ -1,9 +1,9 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities, and every stand container declares its health and its restart policy.
 
-use super::stand::readiness::{Down, Readiness, Version};
+use super::stand::readiness::{Down, Readiness, Version, outside_registry};
 use super::stand::{self, Stand};
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::Path;
 
 /// A server on a free loopback port that greets every connection with `greeting` and closes.
@@ -54,9 +54,9 @@ fn mysql_readiness(stand: &Stand, port: u16) -> Readiness {
 fn a_port_answering_another_server_is_down_naming_both_identities() {
     let port = fake_server(mysql_greeting("5.7.44"));
     let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
-    let tcp = TcpStream::connect(("127.0.0.1", port)).is_ok();
-    println!("tcp probe on 127.0.0.1:{port}: {}", if tcp { "up" } else { "down" });
-    assert!(tcp, "the fake server does not accept");
+    let tcp = outside_registry("mysql", "127.0.0.1", port);
+    println!("tcp probe on 127.0.0.1:{port}: {tcp:?}");
+    assert_eq!(tcp, Readiness::Up, "the fake server does not accept");
     let readiness = mysql_readiness(&stand, port);
     println!("entry readiness: {readiness:?}");
     let Readiness::Down(down) = readiness else {
