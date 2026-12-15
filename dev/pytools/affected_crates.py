@@ -293,6 +293,13 @@ def grade_cargo(g: Grader) -> None:
         g.expect("cargo: a root package owns only its targets' dirs", ws.regions["top"], {"src", "tests"})
         g.expect("cargo: a root package source selects it", sorted(select(["src/lib.rs"], *ws)[0]), ["top"])
         g.expect("cargo: a root file outside its targets selects all", sorted(select(["docs/x.md"], *ws)[0]), ["a", "top"])
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        fixture_workspace(tmp, {"a": [], "b": []})
+        (tmp / "crates/b/Cargo.toml").write_text('[package]\nname = "b"\nversion = "0.0.0"\nedition = "2021"\n\n[dev-dependencies]\na = { path = "../a" }\n')
+        ws = load_graph(tmp)
+        g.expect("cargo: a dev-dependency edge is a dependency", ws.deps["b"], {"a"})
+        g.expect("cargo: a change in a selects its dev-dependent", sorted(select(["crates/a/src/lib.rs"], *ws)[0]), ["a", "b"])
 
 
 def grade_git(g: Grader) -> None:
