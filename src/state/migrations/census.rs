@@ -67,10 +67,10 @@ impl Ladder {
                 Some(Storage::Float64)
             }
             (Ladder::Sqlite | Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
-            (Ladder::Sqlite | Ladder::Postgres, "INT" | "INT4") => Some(Storage::Int32),
-            (Ladder::Postgres, "INTEGER" | "SERIAL") => Some(Storage::Int32),
-            (Ladder::Sqlite | Ladder::Postgres, "INT8") => Some(Storage::Int64),
-            (Ladder::Postgres, "BIGINT" | "BIGSERIAL") => Some(Storage::Int64),
+            (Ladder::Sqlite | Ladder::Postgres, "INT" | "INT4")
+            | (Ladder::Postgres, "INTEGER" | "SERIAL") => Some(Storage::Int32),
+            (Ladder::Sqlite | Ladder::Postgres, "INT8")
+            | (Ladder::Postgres, "BIGINT" | "BIGSERIAL") => Some(Storage::Int64),
             (Ladder::Postgres, "BOOLEAN" | "BOOL") => Some(Storage::Bool),
             (Ladder::Postgres, "TIMESTAMPTZ") => Some(Storage::Timestamp),
             (Ladder::Sqlite | Ladder::Postgres, _) => None,
@@ -117,6 +117,9 @@ impl Storage {
 
 /// Each table of a state: its columns with their declared types.
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The schema after every version of one ladder.
+type Catalog = Vec<(i64, Schema)>;
 
 /// A census finding: one column of one table, first seen at `version`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -441,7 +444,7 @@ fn census_of(sqlite: &[(i64, Schema)], pg: &[(i64, Schema)]) -> Result<Vec<Findi
 }
 
 /// The schema after every version of the shipped ladders: SQLite read from the catalog of a migrated database, Postgres from its ladder text.
-fn shipped_catalogs() -> (Vec<(i64, Schema)>, Vec<(i64, Schema)>) {
+fn shipped_catalogs() -> (Catalog, Catalog) {
     let pg =
         replay(PG_MIGRATIONS).unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"));
     (sqlite_catalog(MIGRATIONS), pg)
@@ -482,7 +485,7 @@ impl std::fmt::Display for Entry {
 }
 
 /// Every (version, table, column, declared type, width) of one ladder's catalog.
-fn entries(ladder: Ladder, catalog: Vec<(i64, Schema)>) -> Vec<Entry> {
+fn entries(ladder: Ladder, catalog: Catalog) -> Vec<Entry> {
     catalog
         .into_iter()
         .flat_map(move |(version, schema)| {
@@ -510,7 +513,7 @@ fn listing() -> (Vec<Entry>, Vec<Entry>) {
 }
 
 /// The schema a fresh SQLite database holds after each version of `steps`, read from its catalog.
-fn sqlite_catalog(steps: &[(i64, &str)]) -> Vec<(i64, Schema)> {
+fn sqlite_catalog(steps: &[(i64, &str)]) -> Catalog {
     let conn = rusqlite::Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
     steps
         .iter()
