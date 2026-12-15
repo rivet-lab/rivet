@@ -80,11 +80,12 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 if __package__:
-    from . import cdc_stand, shell
+    from . import cdc_stand, registry, shell
     from .duckcli import ARGV as DUCKDB
 else:  # executed as a plain script: `python3 dev/pytools/cdc_soak.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cdc_stand  # type: ignore[no-redef]
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
 
@@ -377,20 +378,14 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
         return dc_exec("postgres-cdc", *cdc_stand.psql_argv(q), timeout=timeout)
 
     print("== CDC postgres ==")
+    slot = registry.mint("sweep_slot")
     pg(
         "DROP TABLE IF EXISTS sweep_src; CREATE TABLE sweep_src (id BIGINT PRIMARY KEY, "
         "k INT, maybe_null INT, amount DECIMAL(38,10), label TEXT, uid UUID, ts TIMESTAMP, "
         "payload JSONB, d DATE);"
     ).check("postgres: CREATE TABLE sweep_src")
-    pg(
-        "SELECT pg_drop_replication_slot('sweep_slot') FROM pg_replication_slots "
-        "WHERE slot_name='sweep_slot';"
-    )
     try:
-        # `test_decoding` is the TEXT-rendering reader — the one whose parser has
-        # to survive the session's timezone/datestyle/bytea_output. Creating the
-        # slot is also the wal_level=logical assertion: it cannot succeed without.
-        pg("SELECT pg_create_logical_replication_slot('sweep_slot','test_decoding');").check(
+        pg(f"SELECT pg_create_logical_replication_slot('{slot}','test_decoding');").check(
             "postgres: create logical slot (needs wal_level=logical)"
         )
         pg(
@@ -407,7 +402,7 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
             rivet,
             "postgres",
             "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
-            "slot: sweep_slot, until_current: true",
+            f"slot: {slot}, until_current: true",
             out / "pg",
         )
         compare(
@@ -419,11 +414,9 @@ def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
             view(str(out / "pg" / "*.parquet")),
         )
     finally:
-        # An orphaned slot keeps pinning WAL on the stand until someone notices
-        # the disk — the bash left one behind on every early exit.
         pg(
-            "SELECT pg_drop_replication_slot('sweep_slot') FROM pg_replication_slots "
-            "WHERE slot_name='sweep_slot';"
+            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+            f"WHERE slot_name='{slot}';"
         )
         pg("DROP TABLE IF EXISTS sweep_src;")
 

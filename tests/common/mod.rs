@@ -429,6 +429,7 @@ pub fn says_text_remedy(said: &str, column: &str) -> bool {
     flat(said).contains(&flat(&text_remedy(column)))
 }
 
+/// A test object name in the stand registry's object-name grammar, `<prefix>_<pid>_<n>`, owned by this process.
 pub fn unique_name(prefix: &str) -> String {
     let c = NAME_COUNTER.fetch_add(1, Ordering::SeqCst);
     let pid = std::process::id();
@@ -565,30 +566,41 @@ pub fn quiet_window_guard() -> held_lock::HeldLock {
 mod unique_name_tests {
     use super::*;
 
-    /// A name is `<prefix>_<pid>_<n>` and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
+    /// The owner the registry's object-name grammar reads from `name`: the whole match's start, the pid and the host tag.
+    fn owner(name: &str) -> (usize, String, Option<String>) {
+        let grammar = regex::Regex::new(registry::stand_object_name()).unwrap();
+        let m = grammar.captures(name).unwrap();
+        (
+            m.get(0).unwrap().start(),
+            m["pid"].to_string(),
+            m.name("host").map(|h| h.as_str().to_string()),
+        )
+    }
+
+    /// A name is `<prefix>_<pid>_<n>` in the registry's grammar and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
     #[test]
     fn a_name_is_the_prefix_plus_pid_and_counter_only() {
         let prefix = "pm_check_equals_run_u";
         let name = unique_name(prefix);
-        let rest = name
-            .strip_prefix(prefix)
-            .and_then(|r| r.strip_prefix('_'))
-            .unwrap();
-        let parts: Vec<&str> = rest.split('_').collect();
-        assert_eq!(parts.len(), 2, "{name}");
-        assert_eq!(parts[0], std::process::id().to_string(), "{name}");
-        assert!(parts[1].parse::<u64>().is_ok(), "{name}");
+        let (start, pid, host) = owner(&name);
+        assert_eq!(&name[..start], prefix, "{name}");
+        assert_eq!(pid, std::process::id().to_string(), "{name}");
+        assert_eq!(host, None, "{name}");
         assert!(prefix.len() + "_99999_999".len() <= 32, "{name}");
     }
 
-    /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes.
+    /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes, and the grammar reads it back.
     #[test]
     fn the_host_tag_is_the_fnv_1a_the_sweep_recomputes() {
         assert_eq!(host_tag_of(b"rivet-host"), "a715c858");
         let name = host_unique_name("hints_xe");
-        let parts: Vec<&str> = name.split('_').collect();
-        assert_eq!(parts.len(), 5, "{name}");
-        assert!(parts[2].starts_with('h') && parts[2].len() == 9, "{name}");
-        assert_eq!(parts[3], std::process::id().to_string(), "{name}");
+        let (start, pid, host) = owner(&name);
+        assert_eq!(&name[..start], "hints_xe", "{name}");
+        assert_eq!(pid, std::process::id().to_string(), "{name}");
+        assert_eq!(
+            host,
+            Some(host_tag_of(rustix::system::uname().nodename().to_bytes())),
+            "{name}"
+        );
     }
 }

@@ -345,9 +345,8 @@ def _pg_slots(source: str, container: str, db: str | None = "rivet") -> None:
     q = lambda sql: shell.docker_exec(container, *cdc_stand.psql_argv(sql, db=db), timeout=300)  # noqa: E731
     slots = q("SELECT slot_name FROM pg_replication_slots WHERE NOT active")
     dropped, failed = [], []
-    legacy = set(registry.load().get("legacy_slot_names", []))
     for slot in _lines(slots) if slots.ok else []:
-        if registry.orphaned(slot) or slot in legacy:
+        if registry.orphaned(slot):
             lit = slot.replace("'", "''")
             (dropped if q(f"SELECT pg_drop_replication_slot('{lit}')").ok else failed).append(slot)
     if dropped or failed:
@@ -803,7 +802,7 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"databases": ["rivet"], "test_object_suffix": registry.load()["test_object_suffix"]}
+    narrow = {"databases": ["rivet"], "object_name": registry.load()["object_name"]}
     out = io.StringIO()
     with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
             mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \
@@ -860,12 +859,35 @@ def _self_test() -> int:
                         f"DROP LOGIN [{ms['user']}]", f"DROP LOGIN [{ms['held']}]"], f"the SQL Server sweep dropped {ms_drops}"
     assert f"mssql: 1 orphaned logins dropped, 1 FAILED: ['{ms['held']}']" in ms_report, \
         f"a login the server refused to drop must be reported as not dropped, the sweep said: {ms_report}"
+    _pg_slots_self_test()
     _fake_gcs_self_test()
     _cloud_sweep_self_test()
     _arms_self_test()
     print("sweep self-test ok: a non-ASCII table is dropped as itself, the Oracle and SQL Server arms drop only a dead pid's objects, "
           "the fake-gcs arm drops only a dead pid's prefix, and the cloud sweep runs only in the gate or when named")
     return 0
+
+
+def _pg_slots_self_test() -> None:
+    """Offline: the slot arm drops only an inactive slot the grammar names a dead owner of; a fixed or live name stays."""
+    import contextlib
+    import io
+    from unittest import mock
+
+    dead = 2**22 + 12345
+    listed = [f"perf_pg_{dead}_0", "perf_pg", "rivet_matrix_soak", f"soak_pg_{os.getpid()}_1"]
+    dropped: list[str] = []
+
+    def fake(_container: str, *argv: str, **_kw) -> shell.Proc:
+        """A psql that lists `listed` and records each dropped slot."""
+        if argv[-1].startswith("SELECT slot_name"):
+            return shell.Proc(argv, 0, "\n".join(listed) + "\n", "")
+        dropped.append(argv[-1].split("'")[1])
+        return shell.Proc(argv, 0, "", "")
+
+    with mock.patch.object(shell, "docker_exec", fake), contextlib.redirect_stdout(io.StringIO()):
+        _pg_slots("postgres-cdc", "fake-container")
+    assert dropped == [f"perf_pg_{dead}_0"], f"the slot arm dropped {dropped}"
 
 
 def _cloud_sweep_self_test() -> None:

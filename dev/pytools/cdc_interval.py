@@ -95,10 +95,11 @@ from pathlib import Path
 from typing import Callable
 
 if __package__:
-    from . import shell
+    from . import registry, shell
     from .duckcli import ARGV as DUCKDB
 else:  # executed as a plain script: `python3 dev/pytools/cdc_interval.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
 
@@ -1303,11 +1304,8 @@ def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, lo
     db = pg_db()
     require_db(db)
     cfg, out, ckpt = work / "pg.yaml", work / "pg_out", work / "pg.ckpt"
+    slot = registry.mint("bl_pg")
     log.say("PG: setup")
-    db.q(
-        "SELECT pg_drop_replication_slot('bl_pg') FROM pg_replication_slots "
-        "WHERE slot_name='bl_pg'"
-    )
     db.sql(
         "DROP TABLE IF EXISTS bl; CREATE TABLE bl (id bigint primary key, "
         "v bigint not null, pad varchar(64) not null)"
@@ -1319,19 +1317,19 @@ def baseline_pg(*, n: int, batch: int, work: Path, rivet: Path, tt: TimeTool, lo
         cfg,
         f"""source: {{ type: postgres, url: "{PG_URL}" }}
 exports:
-  - {{ name: bl, table: bl, mode: cdc, format: parquet, cdc: {{ checkpoint: "{ckpt}", slot: bl_pg, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{out}" }} }}
+  - {{ name: bl, table: bl, mode: cdc, format: parquet, cdc: {{ checkpoint: "{ckpt}", slot: {slot}, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{out}" }} }}
 """,
     )
 
     def cleanup() -> None:
         db.q(
-            "SELECT pg_drop_replication_slot('bl_pg') FROM pg_replication_slots "
-            "WHERE slot_name='bl_pg'"
+            f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+            f"WHERE slot_name='{slot}'"
         )
         db.q("DROP TABLE IF EXISTS bl")
 
-    with fixtures(cleanup, keep_hint="slot bl_pg is still pinning WAL; drop it with "
-                  "SELECT pg_drop_replication_slot('bl_pg');"):
+    with fixtures(cleanup, keep_hint=f"slot {slot} is still pinning WAL; drop it with "
+                  f"SELECT pg_drop_replication_slot('{slot}');"):
         pin_run(rivet, cfg, "PG")  # pin the slot, drain 0
         log.say(f"PG: pump {n} in {batch}-row txns")
         # MODERATE transactions on purpose: the question is memory-vs-BACKLOG, and
@@ -1348,11 +1346,11 @@ exports:
         db.sql("CALL bl_pump()", timeout=None).check("CALL bl_pump()")
         wal = db.q(
             "SELECT COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn),0)"
-            "::bigint/1048576 FROM pg_replication_slots WHERE slot_name='bl_pg'"
+            f"::bigint/1048576 FROM pg_replication_slots WHERE slot_name='{slot}'"
         )
         if not wal.strip().isdigit():
             raise shell.Fail(
-                f"slot bl_pg reports no retained WAL ({wal!r}) after pumping {n} rows",
+                f"slot {slot} reports no retained WAL ({wal!r}) after pumping {n} rows",
                 hint="the pin run did not create the slot, so nothing was retained "
                 "and the drain below would measure an empty backlog",
             )
@@ -1610,6 +1608,7 @@ class Soak:
         self.out = work / "out"
         self.cfg = work / "cdc.yaml"
         self.ckpt = work / "cdc.ckpt"
+        self.slot = registry.mint("soak_pg")
         self.next_file = work / "next"
         self.phases_raw = phases_raw
         self.phases = phases_minutes(phases_raw)
@@ -1636,17 +1635,13 @@ class Soak:
         shell.rm_rf(self.ckpt)
         shell.atomic_write(self.next_file, "1\n")
         if self.engine == "pg":
-            self.db.q(
-                "SELECT pg_drop_replication_slot('soak_pg') FROM pg_replication_slots "
-                "WHERE slot_name='soak_pg'"
-            )
             self.db.sql(
                 "DROP TABLE IF EXISTS sk; CREATE TABLE sk (id bigint primary key, "
                 "v bigint not null, pad varchar(64) not null)"
             ).check("create sk")
             cfg = f"""source: {{ type: postgres, url: "{PG_URL}" }}
 exports:
-  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", slot: soak_pg, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
+  - {{ name: sk, table: sk, mode: cdc, format: parquet, cdc: {{ checkpoint: "{self.ckpt}", slot: {self.slot}, until_current: true, rollover: {ROLLOVER} }}, destination: {{ type: local, path: "{self.out}" }} }}
 """
         elif self.engine == "mysql":
             self.db.sql(
@@ -1784,8 +1779,8 @@ exports:
                 f"interrupted — {self.engine} fixture kept "
                 f"(table sk / collection sk, checkpoint {self.ckpt})"
                 + (
-                    "; slot soak_pg is STILL PINNING WAL — drop it with SELECT "
-                    "pg_drop_replication_slot('soak_pg');"
+                    f"; slot {self.slot} is STILL PINNING WAL — drop it with SELECT "
+                    f"pg_drop_replication_slot('{self.slot}');"
                     if self.engine == "pg"
                     else ""
                 )
@@ -1793,8 +1788,8 @@ exports:
             return
         if self.engine == "pg":
             self.db.q(
-                "SELECT pg_drop_replication_slot('soak_pg') FROM pg_replication_slots "
-                "WHERE slot_name='soak_pg'"
+                f"SELECT pg_drop_replication_slot('{self.slot}') FROM pg_replication_slots "
+                f"WHERE slot_name='{self.slot}'"
             )
             self.db.q("DROP TABLE IF EXISTS sk")
         elif self.engine == "mysql":

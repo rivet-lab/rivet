@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import os
 import re
 import socket
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -170,18 +172,25 @@ def bq_tmp(name: str) -> str:
     return load()["bigquery"]["tmp_prefix"] + name
 
 
-def orphaned(name: str) -> bool:
-    """Is `name` a test object whose creating process is gone?"""
-    m = re.search(load()["test_object_suffix"], name)
-    if not m:
-        return False
-    try:
-        os.kill(int(m.group(1)), 0)
-    except ProcessLookupError:
-        return True
-    except (PermissionError, OverflowError, ValueError):
-        return False
-    return False
+class Owner(NamedTuple):
+    """The process that minted a test object name, and the machine tag when the name carries one."""
+
+    pid: int
+    host: str | None
+
+
+_MINTED = itertools.count()
+
+
+def mint(prefix: str) -> str:
+    """A test object name in the one object-name grammar, owned by this process: `<prefix>_<pid>_<n>`."""
+    return f"{prefix}_{os.getpid()}_{next(_MINTED)}"
+
+
+def owner(name: str) -> Owner | None:
+    """The owner the object-name grammar reads from `name`, or None for a name the grammar did not mint."""
+    m = re.search(load()["object_name"], name)
+    return Owner(int(m["pid"]), m["host"]) if m else None
 
 
 def host_tag_of(host: bytes) -> str:
@@ -192,9 +201,27 @@ def host_tag_of(host: bytes) -> str:
     return f"{h:08x}"
 
 
+def _gone(pid: int) -> bool:
+    """Whether no process with this id runs on this machine."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OverflowError, ValueError):
+        return False
+    return False
+
+
+def orphaned(name: str) -> bool:
+    """Is `name` a grammar-minted test object whose owner, judgeable on this machine, is gone?"""
+    o = owner(name)
+    return o is not None and o.host in (None, host_tag_of(socket.gethostname().encode())) and _gone(o.pid)
+
+
 def orphaned_here(name: str) -> bool:
-    """Is `name` a `<prefix>_h<tag>_<pid>_<n>` object of THIS machine whose creating process is gone?"""
-    return re.search(rf"_h{host_tag_of(socket.gethostname().encode())}_[0-9]+_[0-9]+$", name) is not None and orphaned(name)
+    """Is `name` a test object minted with THIS machine's tag whose creating process is gone?"""
+    o = owner(name)
+    return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
 
 
 def _port_rows_self_test() -> None:
@@ -236,6 +263,8 @@ def _self_test() -> None:
     assert bq_tmp("gate").startswith("rivet_tmp_")
     assert all(warehouse()), "the registry names a project, a bucket and a location"
     assert set(snowflake()) == {"connection", "warehouse", "database", "schema", "storage_integration"}
+    assert owner(mint("perf_pg")) == Owner(os.getpid(), None), "a minted name is recognised as this process's"
+    assert owner("perf_pg") is None and owner("rivet_matrix_soak") is None, "a name the grammar did not mint has no owner"
     assert not orphaned("users"), "a persistent fixture is never an orphan"
     assert not orphaned(f"t_{os.getpid()}_3"), "a live process's object is spared"
     dead = 2**22 + 12345
@@ -246,6 +275,7 @@ def _self_test() -> None:
     assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}_1"), "this machine's live pid is spared"
     assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's pid is not judged here"
     assert not orphaned_here(f"hints_xe_{dead}_1"), "an untagged name has no machine to judge it"
+    assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's object is never judged by pid here"
     print("registry self-test ok")
 
 

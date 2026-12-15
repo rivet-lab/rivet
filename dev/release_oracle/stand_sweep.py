@@ -1,9 +1,9 @@
 """Drop replication slots a dead gate left on the stand's PostgreSQL servers, before the gate starts.
 
-A killed run leaves its slot behind (`upg_po_19909`, 1.2 GB of WAL on 2026-10-22), and every
-later `rivet doctor` on that server fails on "inactive slot(s) are pinning WAL" — a red with no
-product cause. A slot is stale when it is inactive, carries a gate prefix, and either names a
-process id that is no longer alive or has been seen inactive for `MAX_AGE_H` hours (PostgreSQL 16
+A killed run leaves its slot behind (1.2 GB of WAL on 2026-10-22), and every later `rivet doctor`
+on that server fails on "inactive slot(s) are pinning WAL" — a red with no product cause. A slot is
+stale when it is inactive, the one object-name grammar (`dev/pytools/registry.py::owner`) names its
+owner, and that owner is gone or the slot has been seen inactive for `MAX_AGE_H` hours (PostgreSQL 16
 keeps no slot age, so the age is the sweep's own record).
 
     python3 -m dev.release_oracle.stand_sweep --self-test
@@ -13,43 +13,28 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
-from pathlib import Path
 
+from ..pytools import registry
 from .core import ROOT
 
 __all__ = ["stale_slots", "sweep"]
 
-PREFIX = re.compile(r"^(?:upg|rivet)_")
-PID = re.compile(r"_(\d{2,7})$")
 MAX_AGE_H = 24
 SEEN = ROOT / "target" / "stand-slots-seen.json"
 URLS = ("RIVET_CDC_POSTGRES_URL", "RIVET_ORACLE_POSTGRES_URL")
 
 
-def alive(pid: int) -> bool:
-    """Whether a process with this id exists on this machine."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def stale_slots(slots: list[tuple[str, bool]], seen: dict[str, float], now: float,
-                is_alive=alive, max_age_h: float = MAX_AGE_H) -> tuple[list[str], dict[str, float]]:
-    """(slots to drop, the inactive gate slots' first-seen times to keep) from (name, active) rows."""
+                orphaned=registry.orphaned, max_age_h: float = MAX_AGE_H) -> tuple[list[str], dict[str, float]]:
+    """(slots to drop, the inactive grammar-owned slots' first-seen times to keep) from (name, active) rows."""
     drop, keep = [], {}
     for name, active in slots:
-        if active or not PREFIX.match(name):
+        if active or registry.owner(name) is None:
             continue
         first = seen.get(name, now)
-        pid = PID.search(name)
-        if (pid and not is_alive(int(pid.group(1)))) or now - first >= max_age_h * 3600:
+        if orphaned(name) or now - first >= max_age_h * 3600:
             drop.append(name)
         else:
             keep[name] = first
@@ -87,15 +72,16 @@ def sweep() -> list[str]:
 
 
 def self_test() -> None:
-    """Only inactive gate slots go: a dead pid at once, any other after its age; an active or foreign slot stays."""
-    now = 1_000_000.0
-    rows = [("upg_po_19909", False), ("upg_po_4242", False), ("upg_po_19910", True), ("rivet_rivet_public_cdc", False),
-            ("rivet_old", False), ("app_slot", False), ("pg_extra_11", False)]
-    seen = {"rivet_old": now - 25 * 3600, "rivet_rivet_public_cdc": now - 3600}
-    drop, keep = stale_slots(rows, seen, now, is_alive=lambda pid: pid == 4242)
-    assert drop == ["upg_po_19909", "rivet_old"], drop
-    assert keep == {"upg_po_4242": now, "rivet_rivet_public_cdc": now - 3600}, keep
-    assert stale_slots([("rivet_x", False)], {}, now)[0] == [], "a slot first seen now is kept"
+    """Only inactive grammar-owned slots go: a gone owner at once, any other after its age; an active or unowned slot stays."""
+    now, dead, live = 1_000_000.0, 2**22 + 12345, os.getpid()
+    rows = [(f"upg_po_{dead}_0", False), (f"upg_po_{live}_1", False), (f"upg_po_{dead}_2", True),
+            (f"rivet_cdc_{live}_3", False), (f"perf_pg_{live}_4", False), ("rivet_rivet_public_cdc", False),
+            ("perf_pg", False), ("rivet_matrix_soak", False), ("app_slot", False)]
+    seen = {f"perf_pg_{live}_4": now - 25 * 3600, f"rivet_cdc_{live}_3": now - 3600, "rivet_rivet_public_cdc": now - 25 * 3600}
+    drop, keep = stale_slots(rows, seen, now)
+    assert drop == [f"upg_po_{dead}_0", f"perf_pg_{live}_4"], drop
+    assert keep == {f"upg_po_{live}_1": now, f"rivet_cdc_{live}_3": now - 3600}, keep
+    assert stale_slots([(f"rivet_x_{live}_0", False)], {}, now)[0] == [], "a live owner's slot first seen now is kept"
     print("stand_sweep self-test: ok")
 
 
