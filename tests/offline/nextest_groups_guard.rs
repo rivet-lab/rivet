@@ -76,11 +76,79 @@ fn items_in(root: &std::path::Path, dir: &str) -> Vec<Item> {
 
 /// `(module::test, body)` for every `#[test]` under tests/live.
 fn live_tests(root: &std::path::Path) -> Vec<(String, String)> {
-    items_in(root, "tests/live")
-        .into_iter()
+    let items = items_in(root, "tests/live");
+    let arms = engine_arms(root);
+    items
+        .iter()
         .filter(|i| i.is_test)
-        .map(|i| (format!("{}::{}", i.module, i.name), i.calls))
+        .map(|i| {
+            (
+                format!("{}::{}", i.module, i.name),
+                cell_body(&items, i, &arms),
+            )
+        })
         .collect()
+}
+
+/// `(SourceType variant, the LiveSource pattern it maps to)`, read from `LiveSource::of` in tests/common/sql_engine.rs.
+fn engine_arms(root: &std::path::Path) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(root.join("tests/common/sql_engine.rs"))
+        .expect("read tests/common/sql_engine.rs");
+    let arms: Vec<(String, String)> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("SourceType::"))
+        .filter_map(|l| l.split_once(" => LiveSource::"))
+        .map(|(v, pat)| {
+            (
+                v.to_string(),
+                format!("LiveSource::{}", pat.trim_end_matches(',')),
+            )
+        })
+        .collect();
+    assert!(
+        arms.len() >= 2,
+        "found {arms:?} — the LiveSource::of scan is broken"
+    );
+    arms
+}
+
+/// The text a generated cell runs: its body's arm for the cell's engine and the helpers that arm calls; any other test's own body.
+fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> String {
+    let call: String = cell.calls.split_whitespace().collect();
+    let Some((name, rest)) = call.split_once("(SourceType::") else {
+        return cell.calls.clone();
+    };
+    let variant = rest.trim_end_matches(')').trim_end_matches(',');
+    let Some(body) = items
+        .iter()
+        .find(|i| !i.is_test && i.module == cell.module && i.name == name)
+    else {
+        return cell.calls.clone();
+    };
+    let head = arms
+        .iter()
+        .find(|(v, _)| v == variant)
+        .and_then(|(_, pat)| body.calls.find(&format!("{pat} =>")));
+    let Some(start) = head else {
+        return body.calls.clone();
+    };
+    let arm: String = body.calls[start..]
+        .lines()
+        .enumerate()
+        .take_while(|(n, l)| {
+            *n == 0
+                || !["LiveSource::", "#[cfg"]
+                    .iter()
+                    .any(|k| l.trim_start().starts_with(k))
+        })
+        .map(|(_, l)| format!("{l}\n"))
+        .collect();
+    let helpers: String = items
+        .iter()
+        .filter(|h| !h.is_test && h.name != name && calls_fn(&arm, &h.name))
+        .map(|h| h.calls.as_str())
+        .collect();
+    arm + &helpers
 }
 
 /// Every `pub fn` of tests/common/toxi.rs that changes the admin API's state: all but the guard.
