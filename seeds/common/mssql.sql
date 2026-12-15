@@ -8,7 +8,6 @@ DROP TABLE IF EXISTS users;
 DROP VIEW IF EXISTS orders_sparse_for_export;
 DROP TABLE IF EXISTS orders_sparse;
 DROP TABLE IF EXISTS orders_coalesce;
-DROP TABLE IF EXISTS rivet_type_matrix;
 CREATE TABLE users (
     id INT IDENTITY(1,1) PRIMARY KEY, name NVARCHAR(100) NOT NULL, email NVARCHAR(200) NOT NULL,
     age INT NULL, balance DECIMAL(12,2) NULL, is_active BIT NOT NULL, bio NVARCHAR(MAX) NULL,
@@ -114,64 +113,6 @@ SELECT CASE value%5 WHEN 0 THEN N'MacBook Pro 16"' WHEN 1 THEN N'Dell XPS 15' WH
        CASE WHEN value%3=0 THEN NULL ELSE DATEADD(DAY,value%365,CONVERT(DATETIME2(6),'2025-01-01')) END,
        DATEADD(DAY,value%365,CONVERT(DATETIME2(6),'2024-01-01'))
 FROM GENERATE_SERIES(CONVERT(BIGINT,1),CONVERT(BIGINT,150000));
-GO
--- ─── Type-matrix: the FULL canonical SQL Server type matrix ────────────────
--- Ports tests/type_roundtrip/fixtures/mssql_schema.sql + _seed.sql — the
--- natively-supported subset (no json/enum/interval/array — T-SQL has no
--- first-class type). Mirrors the PG/MySQL matrices in SQL Server's own types:
--- smallint→bigint, tinyint, bit, decimal×3, real/float, date/time(6),
--- datetime2, datetimeoffset (NON-UTC offsets, incl. negative), nvarchar/
--- varchar/char, varbinary, uniqueidentifier, nullable + all-null.
-CREATE TABLE rivet_type_matrix (
-    id            BIGINT          NOT NULL PRIMARY KEY,
-    c_smallint    SMALLINT        NOT NULL,
-    c_int         INT             NOT NULL,
-    c_bigint      BIGINT          NOT NULL,
-    c_tinyint     TINYINT         NOT NULL,
-    c_bit         BIT             NOT NULL,
-    amount        DECIMAL(18,2)   NULL,
-    fee           DECIMAL(20,6)   NULL,
-    price         DECIMAL(10,2)   NULL,
-    c_real        REAL            NOT NULL,
-    c_float       FLOAT           NOT NULL,
-    c_date        DATE            NOT NULL,
-    c_time        TIME(6)         NOT NULL,
-    created_at    DATETIME2       NOT NULL,
-    created_at_tz DATETIMEOFFSET  NULL,
-    label         NVARCHAR(200)   NOT NULL,
-    c_varchar     VARCHAR(50)     NOT NULL,
-    c_char        CHAR(10)        NOT NULL,
-    raw_bytes     VARBINARY(8)    NOT NULL,
-    uid           UNIQUEIDENTIFIER NOT NULL,
-    c_nvarchar    NVARCHAR(100)   NOT NULL,
-    note_nullable NVARCHAR(500)   NULL,
-    note_all_null NVARCHAR(500)   NULL
-);
-GO
-INSERT INTO rivet_type_matrix
-    (id, c_smallint, c_int, c_bigint, c_tinyint, c_bit, amount, fee, price,
-     c_real, c_float, c_date, c_time, created_at, created_at_tz, label, c_varchar, c_char,
-     raw_bytes, uid, c_nvarchar, note_nullable, note_all_null)
-VALUES
-    -- Row 1 datetimeoffset carries a NON-UTC positive offset (13:45:30+05:30).
-    (1, 30000, 2000000000, 9000000000, 200, 1, 1234.56, 0.000001, 9999.99,
-     2.5, 3.141592653589793, '2026-01-15', '13:45:30.123456',
-     '2026-01-15T13:45:30.123456', '2026-01-15 13:45:30.123456 +05:30',
-     N'first label', 'ascii-vc', 'fixedchar',
-     0x00112233445566FF, '6F9619FF-8B86-D011-B42D-00C04FC964FF',
-     N'héllo wörld', N'present', NULL),
-    -- Row 2 carries a NEGATIVE (western) offset -08:00 (the naive-parser trap).
-    (2, -30000, -2000000000, -9000000000, 0, 0, -0.01, -0.000001, -0.01,
-     -0.5, -2.5, '1999-12-31', '00:00:00.000000',
-     '2000-01-01T00:00:00', '2000-01-01 00:00:00.000000 -08:00',
-     N'second', 'vc2', 'c2',
-     0xDEADBEEF, '00000000-0000-0000-0000-000000000001',
-     N'unicode: ✓ 日本語', NULL, NULL),
-    (3, 0, 0, 0, 255, 1, 0.00, 0.000000, 0.00,
-     0.0, 0.0, '2026-06-05', '23:59:59.999999',
-     '2026-06-05T23:59:59.999999', NULL, N'third', 'vc3', 'c3',
-     0x00, '11111111-2222-3333-4444-555555555555',
-     N'plain', N'also present', NULL);
 GO
 
 -- === GARBAGE PROFILE ===

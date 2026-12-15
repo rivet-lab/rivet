@@ -53,6 +53,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import named_cells
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import named_cells  # type: ignore[no-redef]
+
+if __package__:
     from . import md_visible
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,6 +81,7 @@ if not Path(CARGO).exists():
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
 TRAILER = re.compile(r"^\s*(co-authored-by|claude-session):", re.I)
+FOOTER = re.compile(r"Generated (with|by) \[?Claude", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
 SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
@@ -142,7 +149,7 @@ def graded_diff(revs: str, run=git) -> str:
 
 
 def text_violations(text: str, where: str, *, message: bool = False) -> list[str]:
-    """Cyrillic, a closing keyword before `#N`, or an attribution trailer in commit or PR text."""
+    """Cyrillic, a closing keyword before `#N`, an attribution trailer, or an attribution footer in commit or PR text."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         if message and line.startswith("#"):
@@ -154,6 +161,8 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
             out.append(f"{where}:{i}: closing keyword `{m.group(0)}` (write `see #N`): {line.strip()[:100]}")
         if TRAILER.match(line):
             out.append(f"{where}:{i}: attribution trailer: {line.strip()[:100]}")
+        if FOOTER.search(line):
+            out.append(f"{where}:{i}: attribution footer (no Generated-with/by-Claude line)")
     return out
 
 
@@ -838,10 +847,10 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
     n = len(git("rev-list", "--no-merges", f"{mb}..HEAD").split())
-    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword or trailer"))
+    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword, trailer or footer"))
     if body is not None:
         bad = text_violations(body, "PR text")
-        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
+        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword, trailer or footer"))
     diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
@@ -1058,6 +1067,15 @@ def dev_reach_verdict() -> tuple[str, str]:
     return ("FAIL", "; ".join(bad[:5])) if bad else ("PASS", counted)
 
 
+def named_cells_verdict() -> tuple[str, str]:
+    """(verdict, line) of every test a ledger, seed, gate list or nextest filter names against the nextest listing."""
+    try:
+        bad, counted = named_cells.check(ROOT, named_cells.listing_doc(ROOT))
+    except RuntimeError as e:
+        return "FAIL", str(e)[:200]
+    return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1079,6 +1097,7 @@ def run_local(args: argparse.Namespace) -> int:
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
     rows.append(("secrets scan", *secrets_tree()))
     rows.append(("dev reachability", *dev_reach_verdict()))
+    rows.append(("named cells", *named_cells_verdict()))
     rows += branch_rows(args.base, body, expiry=True)
     sha = git("rev-parse", "--short", "HEAD").strip()
     print_rows(f"make pr-ready @ {sha} (base {args.base}){' --fast' if args.fast else ''}; logs {out}", rows)
@@ -1118,7 +1137,7 @@ def run_text(args: argparse.Namespace) -> int:
     for b in bad:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
-        print("Commits and PR text are English, carry no attribution trailer, and say `see #N`, never `fixes #N`."
+        print("Commits and PR text are English, carry no attribution trailer or footer, and say `see #N`, never `fixes #N`."
               " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
               " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
@@ -1148,6 +1167,16 @@ def self_test() -> int:
     assert text_violations("x\n\nClaude-Session: https://x\n", "m"), "trailer must fail"
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
     assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
+    assert text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text") == [
+        "PR text:6: attribution footer (no Generated-with/by-Claude line)"], "a PR body with the footer must fail"
+    assert text_violations("t\n\n_generated BY claude code_\n", "PR text"), "the footer in any case must fail"
+    assert not text_violations("t\n\n## Why\nGenerated with the Claude-free codegen.\n", "PR text"), "a PR body without the footer must pass"
+    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nCo-Authored-By: A <a@b>\n"
+    try:
+        refused = commit_violations("base..HEAD")
+    finally:
+        globals()["git"] = real_git
+    assert refused == ["commit abc1234567:3: attribution trailer: Co-Authored-By: A <a@b>"], f"a commit with the trailer must fail: {refused}"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
     def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
         """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
@@ -1703,7 +1732,7 @@ def self_test() -> int:
     me = sys.modules[__name__]
     graded = []
     stubs = dict(
-        offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        offline_suite=lambda out: ("PASS", "stub"), named_cells_verdict=lambda: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )

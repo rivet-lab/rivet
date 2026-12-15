@@ -3,6 +3,7 @@ x-stand:
   services:
     postgres:
       role: batch
+      seed: {files: [dev/postgres/init.sql, seeds/generated/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
@@ -10,6 +11,7 @@ x-stand:
       live: {Postgres: 5432}
     mysql:
       role: batch
+      seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -17,6 +19,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
+      seed: {files: [dev/mssql/init.sql, seeds/generated/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql
@@ -24,6 +27,7 @@ x-stand:
       live: {Mssql: 1433}
     oracle:
       role: batch
+      seed: {files: [seeds/common/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
       source: true
       primary: true
       engine: oracle
@@ -31,27 +35,32 @@ x-stand:
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
+      seed: cells
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql-cdc:
       role: cdc
+      seed: cells
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
     mysql-reset:
       role: cdc
+      seed: cells
       engine: mysql
       dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
       gate: mysql-reset
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
+      seed: cells
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-governor:
       role: batch
+      seed: cells
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
@@ -92,6 +101,7 @@ x-stand:
       live: {ProxySql: 6033}
     mysql-tz:
       role: batch
+      seed: cells
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-tz
@@ -124,6 +134,7 @@ x-stand:
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
+      seed: {files: [seeds/mongo_seed.py], read_back: rows}
       source: true
       primary: true
       engine: mongo
@@ -131,6 +142,7 @@ x-stand:
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
+      seed: cells
       source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
@@ -140,6 +152,7 @@ x-stand:
       live: {MongoRs: 27017}
     mongo-auth:
       role: batch
+      seed: cells
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin"
       gate: mongo-auth
@@ -147,6 +160,7 @@ x-stand:
       live: {MongoAuth: 27017}
     mongo-auth-rs:
       role: cdc
+      seed: cells
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin&directConnection=true"
       gate: mongo-auth-rs
@@ -154,6 +168,7 @@ x-stand:
       live: {MongoAuthRs: 27017}
     mongos:
       role: shard-router
+      seed: cells
       source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
@@ -163,6 +178,7 @@ x-stand:
       live: {MongoShard: 27017}
     mysql-stmt-84-lctn1:
       role: batch
+      seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
       engine: mysql
       dsn: "mysql://root@{addr}"
       gate: mysql-stmt
@@ -227,6 +243,7 @@ services:
       - "127.0.0.1:${RIVET_POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
       interval: 5s
@@ -349,6 +366,7 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_PORT:-3306}:3306"
     volumes:
       - ./dev/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
       interval: 5s
