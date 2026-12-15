@@ -12,6 +12,9 @@ pub const LIST_VAR: &str = "RIVET_STAND_NEEDS";
 /// The value of [`LIST_VAR`] that lists.
 pub const LIST_VALUE: &str = "list";
 
+/// Set to `1` by nextest in every test process: the one runner where ending the process after a listing cannot end other tests.
+pub const NEXTEST_VAR: &str = "NEXTEST";
+
 /// The first word of a listed line: `RIVET-STAND-NEEDS <cell> <service>[,<service>...]`.
 pub const LIST_MARK: &str = "RIVET-STAND-NEEDS";
 
@@ -152,6 +155,9 @@ impl<A: Needs, B: Needs, C: Needs> Needs for (A, B, C) {
 /// Declare the stand entries a cell needs: in list mode print them and end the cell, else stop with the down text of the first one not there and return the handles.
 pub fn needs<N: Needs>() -> N::Held {
     if std::env::var(LIST_VAR).is_ok_and(|v| v == LIST_VALUE) {
+        if !under_nextest(std::env::var(NEXTEST_VAR).ok().as_deref()) {
+            panic!("{}", list_refusal());
+        }
         let cell = std::thread::current()
             .name()
             .unwrap_or("<unnamed test>")
@@ -162,6 +168,18 @@ pub fn needs<N: Needs>() -> N::Held {
         std::process::exit(0);
     }
     N::hold()
+}
+
+/// Whether the `NEXTEST` value says one test per process.
+pub fn under_nextest(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// The refusal of list mode outside nextest: a libtest binary shares one process, so a listing must fail the cell, never end the run.
+pub fn list_refusal() -> String {
+    format!(
+        "{LIST_VAR}={LIST_VALUE} needs `cargo nextest run` (one test per process); this run is not under nextest"
+    )
 }
 
 /// The listed line of one cell's needs.

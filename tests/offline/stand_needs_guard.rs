@@ -1,7 +1,8 @@
 //! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
 
 use super::need::{
-    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, list_line, unhealthy_text, unreachable_text,
+    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, list_line, list_refusal, under_nextest,
+    unhealthy_text, unreachable_text,
 };
 use super::nonvacuity::require_enumerated;
 use super::stand::stand;
@@ -105,4 +106,13 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
 fn a_declaration_lists_its_cell_and_services() {
     let line = list_line("module::cell", &<(Mysql, MysqlCdc)>::entries());
     assert_eq!(line, format!("{LIST_MARK} module::cell mysql,mysql-cdc"));
+}
+
+/// List mode is honoured only where nextest runs one test per process; libtest gets a refusal that fails the cell.
+#[test]
+fn list_mode_is_refused_outside_nextest() {
+    assert!(under_nextest(Some("1")));
+    assert!(!under_nextest(None));
+    assert!(!under_nextest(Some("0")));
+    assert!(list_refusal().contains("nextest"));
 }
