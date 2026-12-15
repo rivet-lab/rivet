@@ -1,4 +1,4 @@
-//! The generated typed seeds are the generator's output and every ledger row has a column (ADR-0043 H12, PR A).
+//! The generated typed seeds are the generator's output, every ledger row has a column, and no file defines `rivet_type_matrix` by hand (ADR-0043 H12).
 
 use std::process::{Command, Output};
 
@@ -15,7 +15,7 @@ fn python(args: &[&str]) -> Output {
         })
 }
 
-/// The generator grades its own output: determinism, one column per ledger row, a changed value or a dropped column is caught.
+/// The generator grades its own output: determinism, one readable column per ledger row, a changed value, a dropped column or a hand copy is caught.
 #[test]
 fn the_typed_seed_generator_passes_its_self_test() {
     let out = python(&["-m", "dev.release_oracle.typed_seed", "--self-test"]);
@@ -28,7 +28,7 @@ fn the_typed_seed_generator_passes_its_self_test() {
     );
 }
 
-/// Each committed generated seed equals the generator output, each ledger row has its column, and each hand copy is generated or pending.
+/// Each committed generated seed equals the generator output, each ledger row has its column, and no file outside seeds/generated defines the table.
 #[test]
 fn the_committed_typed_seeds_are_the_generator_output() {
     let out = python(&["-m", "dev.release_oracle.typed_seed", "--check"]);

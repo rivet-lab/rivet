@@ -8,7 +8,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 
 // 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199). 2026-12-14: a `varies: none` ledger row whose cited body names two engines counts here.
 // 2026-12-14: the type ledger's warehouse legs derive from ExportTarget::ALL (199 -> 198).
-const ENGINE_LIST_CEILING: u64 = 198; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-14: #1525 removes the typed-seed ENGINES tuple (198 -> 197).
+const ENGINE_LIST_CEILING: u64 = 197; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
