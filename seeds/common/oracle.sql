@@ -16,7 +16,6 @@
 --     distinguishes the two where MySQL cannot.
 --   * DECIMAL(p,s) → NUMBER(p,s). FLOAT → BINARY_FLOAT, DOUBLE → BINARY_DOUBLE.
 --   * DATE → DATE. Oracle DATE always carries a time of day (here 00:00:00).
---   * TIME(6) → INTERVAL DAY(0) TO SECOND(6) (Oracle has no time-of-day type).
 --   * DATETIME → TIMESTAMP(0), DATETIME(6) → TIMESTAMP(6) (both naive).
 --   * TIMESTAMP(6) (MySQL: UTC-stored, rendered in the session zone) →
 --     TIMESTAMP(6) WITH LOCAL TIME ZONE — same semantics. Seeded with an explicit
@@ -43,9 +42,6 @@
 --     id = i explicitly (MySQL's CTE fill yields id = i), then the identity is moved
 --     past the max with START WITH LIMIT VALUE so later inserts do not collide.
 --   * ENGINE/CHARSET clauses dropped (DB charset is AL32UTF8).
---   * rivet_type_matrix.uid: UID is an Oracle RESERVED WORD (ORA-03050), so the
---     column is the quoted identifier "UID" (catalog name UID, like every other
---     column). A reader must quote it; this is the one quoted identifier here.
 --
 -- Values
 --   * EMPTY STRING IS NULL IN ORACLE. row_hash_probe row 4 seeds a = '' in MySQL;
@@ -78,7 +74,6 @@ DROP TABLE IF EXISTS orders PURGE;
 DROP TABLE IF EXISTS users CASCADE CONSTRAINTS PURGE;
 DROP TABLE IF EXISTS orders_sparse PURGE;
 DROP TABLE IF EXISTS orders_coalesce PURGE;
-DROP TABLE IF EXISTS rivet_type_matrix PURGE;
 DROP TABLE IF EXISTS row_hash_probe PURGE;
 
 CREATE TABLE users (
@@ -205,110 +200,6 @@ CREATE TABLE orders_coalesce (
 CREATE INDEX idx_orders_coalesce_updated_at ON orders_coalesce(updated_at);
 CREATE INDEX idx_orders_coalesce_created_at ON orders_coalesce(created_at);
 
--- ─── Type-matrix: the MySQL canonical type matrix, in Oracle's nearest types ──
--- Same columns and rows as seeds/common/mysql.sql; see the header for each
--- substitution (unsigned → NUMBER+CHECK, TIME → INTERVAL DAY TO SECOND,
--- ENUM/SET/YEAR/BIT → constrained VARCHAR2/NUMBER, BINARY → RAW pre-padded).
-CREATE TABLE rivet_type_matrix (
-    id NUMBER(19) PRIMARY KEY,
-    c_tinyint NUMBER(3) NOT NULL,
-    c_tinyint_u NUMBER(3) NOT NULL CHECK (c_tinyint_u BETWEEN 0 AND 255),
-    c_bool NUMBER(1) NOT NULL CHECK (c_bool IN (0, 1)),
-    c_boolean BOOLEAN NOT NULL,
-    c_smallint NUMBER(5) NOT NULL,
-    c_smallint_u NUMBER(5) NOT NULL CHECK (c_smallint_u BETWEEN 0 AND 65535),
-    c_int NUMBER(10) NOT NULL,
-    c_int_u NUMBER(10) NOT NULL CHECK (c_int_u BETWEEN 0 AND 4294967295),
-    c_bigint NUMBER(19) NOT NULL,
-    c_bigint_u NUMBER(20) NOT NULL CHECK (c_bigint_u BETWEEN 0 AND 18446744073709551615),
-    amount NUMBER(18, 2) NULL,
-    fee NUMBER(20, 6) NULL,
-    price NUMBER(10, 2) NULL,
-    c_float BINARY_FLOAT NOT NULL,
-    c_double BINARY_DOUBLE NOT NULL,
-    c_date DATE NOT NULL,
-    c_time INTERVAL DAY(0) TO SECOND(6) NOT NULL,
-    created_at_dt TIMESTAMP(6) NOT NULL,
-    created_at_ts TIMESTAMP(6) WITH LOCAL TIME ZONE NOT NULL,
-    label VARCHAR2(200) NOT NULL,
-    c_char CHAR(10) NOT NULL,
-    c_text VARCHAR2(4000) NOT NULL,
-    c_varchar VARCHAR2(50) NOT NULL,
-    long_text CLOB NOT NULL,
-    medium_text CLOB NOT NULL,
-    raw_bytes RAW(4) NOT NULL,
-    var_bytes RAW(8) NOT NULL,
-    blob_bytes BLOB NOT NULL,
-    "UID" VARCHAR2(36) NOT NULL,
-    extras JSON NOT NULL,
-    enum_col VARCHAR2(1) NOT NULL CHECK (enum_col IN ('a', 'b', 'c')),
-    set_col VARCHAR2(5) NOT NULL CHECK (set_col IN ('x', 'y', 'z', 'x,y', 'x,z', 'y,z', 'x,y,z')),
-    year_col NUMBER(4) NOT NULL CHECK (year_col BETWEEN 1901 AND 2155),
-    c_bit1 NUMBER(1) NOT NULL CHECK (c_bit1 IN (0, 1)),
-    c_bit8 NUMBER(3) NOT NULL CHECK (c_bit8 BETWEEN 0 AND 255),
-    note_nullable VARCHAR2(500),
-    note_all_null VARCHAR2(500)
-);
-
-INSERT INTO rivet_type_matrix (
-    id, c_tinyint, c_tinyint_u, c_bool, c_boolean,
-    c_smallint, c_smallint_u, c_int, c_int_u, c_bigint, c_bigint_u,
-    amount, fee, price, c_float, c_double, c_date, c_time,
-    created_at_dt, created_at_ts, label, c_char, c_text, c_varchar,
-    long_text, medium_text,
-    raw_bytes, var_bytes, blob_bytes, "UID", extras,
-    enum_col, set_col, year_col, c_bit1, c_bit8,
-    note_nullable, note_all_null
-) VALUES
-  (1, 5, 255, 1, TRUE,
-      1, 65535, 2, 4294967295, 9223372036854775807, 18446744073709551615,
-      0.10, 0.000001, 1234.56, 1.5f, 2.25d,
-      DATE '2035-08-07', INTERVAL '0 09:08:07.987654' DAY(0) TO SECOND(6),
-      TIMESTAMP '2035-08-07 09:08:07.987654', TIMESTAMP '2035-08-07 09:08:07.987654 +00:00',
-      'payments-like', 'char-a    ', 'text row 1', 'varchar-a',
-      TO_CLOB(RPAD('L', 4000, 'L')) || RPAD('L', 1000, 'L'), RPAD('M', 3000, 'M'),
-      HEXTORAW('00ff0123'), HEXTORAW('0102030405060708'), TO_BLOB(HEXTORAW('cafebabe')),
-      'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380011',
-      JSON_OBJECT('tier' VALUE 'gold', 'n' VALUE 1),
-      'b', 'x,y', 2024, 1, 255,
-      'line1' || CHR(10) || 'line2', NULL),
-  (2, -5, 0, 0, FALSE,
-      -1, 0, -2, 0, -9223372036854775808, 9223372036854775808,
-      0.20, 0.000002, -99.99, -1.5f, -2.25d,
-      DATE '2019-02-03', INTERVAL '0 03:07:06.554433' DAY(0) TO SECOND(6),
-      TIMESTAMP '2019-02-03 03:07:06.554433', TIMESTAMP '2019-02-03 03:07:06.554433 +00:00',
-      'payments-like', 'char-b    ', 'text row 2', 'varchar-b',
-      TO_CLOB(RPAD('L', 4000, 'L')), RPAD('M', 2000, 'M'),
-      HEXTORAW('deadbeef'), HEXTORAW('aabbccddeeff0011'), TO_BLOB(HEXTORAW('00')),
-      'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380022',
-      JSON_ARRAY('a', 'b'),
-      'a', 'x', 2000, 0, 1,
-      'quote "and", comma', NULL),
-  (3, 127, 200, 1, TRUE,
-      32767, 60000, 2147483647, 4000000000, 0, 1,
-      999999999999.99, 10.123456, 0.01, 0.0f, 1e100d,
-      DATE '2020-01-15', INTERVAL '0 00:00:00.000001' DAY(0) TO SECOND(6),
-      TIMESTAMP '2020-01-15 00:00:00.000001', TIMESTAMP '2020-01-15 00:00:00.000001 +00:00',
-      'payments-like', 'char-c    ', 'text row 3', 'varchar-c',
-      TO_CLOB(RPAD('L', 3000, 'L')), RPAD('M', 1000, 'M'),
-      HEXTORAW('cafe0000'), HEXTORAW('ff'), TO_BLOB(HEXTORAW('dead')),
-      'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380033',
-      JSON_OBJECT('big' VALUE TRUE),
-      'c', 'y,z', 1999, 1, 255,
-      NULL, NULL),
-  (4, -128, 1, 0, FALSE,
-      -32768, 1, -2147483648, 1, 42, 0,
-      -100.05, -0.123456, 9999999.99, 3.14f, -1e50d,
-      DATE '2021-06-30', INTERVAL '0 12:59:59.999999' DAY(0) TO SECOND(6),
-      TIMESTAMP '2021-06-30 12:59:59.999999', TIMESTAMP '2021-06-30 12:59:59.999999 +00:00',
-      'payments-like', 'char-d    ', 'text row 4', 'varchar-d',
-      TO_CLOB(RPAD('L', 2000, 'L')), RPAD('M', 500, 'M'),
-      HEXTORAW('00000000'), HEXTORAW('00'), EMPTY_BLOB(),
-      'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380044',
-      JSON_OBJECT(),
-      'a', 'z', 1970, 0, 0,
-      'unicode: ' || UNISTR('\65E5\672C\8A9E \D83D\DE80'), NULL);
-
 -- ============================================================================
 -- DATA FILL — fast-profile reproduction of the Rust seeder (fast.rs, MySQL path).
 -- CONNECT BY LEVEL row generator = the MySQL recursive CTE; id = i explicitly.
@@ -386,7 +277,7 @@ COMMIT;
 BEGIN
     FOR t IN (SELECT column_value AS name FROM TABLE(sys.odcivarchar2list(
         'USERS', 'ORDERS', 'EVENTS', 'PAGE_VIEWS', 'CONTENT_ITEMS',
-        'ORDERS_SPARSE', 'ORDERS_COALESCE', 'RIVET_TYPE_MATRIX'))) LOOP
+        'ORDERS_SPARSE', 'ORDERS_COALESCE'))) LOOP
         DBMS_STATS.GATHER_TABLE_STATS(ownname => USER, tabname => t.name);
     END LOOP;
 END;

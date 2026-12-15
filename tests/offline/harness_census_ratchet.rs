@@ -1,4 +1,4 @@
-//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families and copied bodies.
+//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families, copied bodies and prose na ledger cells.
 //! The measure lives in `dev/pytools/harness_census.py`; this runs it and holds each count under its ceiling.
 
 use std::process::Command;
@@ -6,9 +6,10 @@ use std::process::Command;
 // 5 -> 1 (2026-12-13): ADR-0043 H9 PR 1 folds runner_cells!, phase_cells!, state_cells!, backend_axis! and backend_fn_cell! into cells!.
 const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2027-02-01)
 
-// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199).
+// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199). 2026-12-14: a `varies: none` ledger row whose cited body names two engines counts here.
 // 2026-12-14: the type ledger's warehouse legs derive from ExportTarget::ALL (199 -> 198).
-const ENGINE_LIST_CEILING: u64 = 198; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-14: #1525 removes the typed-seed ENGINES tuple (198 -> 197).
+const ENGINE_LIST_CEILING: u64 = 197; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
@@ -20,12 +21,15 @@ const COPIED_LINE_CEILING: u64 = 5352; // ratchet-pin: harness-copied-lines (rev
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
 const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+// 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
+const PROSE_NA_CEILING: u64 = 707; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
 
 // 17 -> 8 (2026-12-14): `BatchRunner::reaches` answers which phases an accepted runner reaches; the na cells left are the pairs `runs_on` refuses.
-const PHASE_NA_CELL_CEILING: u64 = 8; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+// 8 -> 0 (2026-12-15): a runner the capability seam refuses has no cell; the guard derives it from `BatchRunner::needs`.
+const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
@@ -58,6 +62,7 @@ fn the_hand_written_engine_axis_only_shrinks() {
         ("sibling_families", SIBLING_FAMILY_CEILING),
         ("copied_lines", COPIED_LINE_CEILING),
         ("copied_crash_lines", COPIED_CRASH_LINE_CEILING),
+        ("prose_na_cells", PROSE_NA_CEILING),
         ("axis_generic_fns", AXIS_GENERIC_FN_CEILING),
         ("phase_na_cells", PHASE_NA_CELL_CEILING),
     ];

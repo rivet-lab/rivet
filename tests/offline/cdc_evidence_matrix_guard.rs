@@ -75,15 +75,20 @@ fn shape_id(s: &Value) -> String {
         .to_string()
 }
 
-/// `(state, note)` for one engine's cell — the cell is a one-key map.
-fn cell<'a>(shape: &'a Value, engine: &str) -> (&'a str, String) {
-    let c = shape
-        .get(engine)
-        .unwrap_or_else(|| panic!("shape `{}` has no cell for `{engine}`", shape_id(shape)));
+/// `(state, note)` for one engine's cell (a one-key map), or `None` for a column a `needs:` shape leaves to `capability_matrix_guard`.
+fn cell<'a>(shape: &'a Value, engine: &str) -> Option<(&'a str, String)> {
+    let Some(c) = shape.get(engine) else {
+        assert!(
+            shape.get("needs").is_some(),
+            "shape `{}` has no cell for `{engine}`",
+            shape_id(shape)
+        );
+        return None;
+    };
     let map = c.as_mapping().expect("a cell is a mapping");
     for key in ["sound", "vacuous", "absent", "gap", "na"] {
         if let Some(v) = map.get(Value::from(key)) {
-            return (key, v.as_str().unwrap_or("").to_string());
+            return Some((key, v.as_str().unwrap_or("").to_string()));
         }
     }
     panic!(
@@ -111,7 +116,9 @@ fn every_cdc_engine_has_a_cell_in_every_shape() {
     );
     for s in shapes(&m) {
         for e in &engines {
-            let (state, _) = cell(s, e);
+            let Some((state, _)) = cell(s, e) else {
+                continue;
+            };
             assert!(
                 !state.is_empty(),
                 "shape `{}` / engine `{e}`: empty state",
@@ -127,7 +134,9 @@ fn every_na_states_why_not_merely_that_it_does_not_apply() {
     let m = matrix();
     for s in shapes(&m) {
         for e in &engines {
-            let (state, note) = cell(s, e);
+            let Some((state, note)) = cell(s, e) else {
+                continue;
+            };
             if state != "na" {
                 continue;
             }
@@ -213,7 +222,9 @@ fn a_sound_cell_cites_where_the_evidence_lives() {
 
     for s in shapes(&m) {
         for e in &engines {
-            let (state, note) = cell(s, e);
+            let Some((state, note)) = cell(s, e) else {
+                continue;
+            };
             if state != "sound" {
                 continue;
             }
@@ -291,7 +302,9 @@ fn every_cell_is_sound_or_a_justified_na() {
     let mut unsound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in shapes(&m) {
         for e in &engines {
-            let (state, _) = cell(s, e);
+            let Some((state, _)) = cell(s, e) else {
+                continue;
+            };
             if state != "sound" && state != "na" {
                 unsound.entry(shape_id(s)).or_default().push(e.clone());
             }
