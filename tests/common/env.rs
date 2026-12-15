@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use super::stand;
+use super::{need, stand};
 
 // ─── Live service endpoints (match docker-compose.yaml) ────────────────────
 
@@ -435,19 +435,14 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-/// Stop the test naming the entry and what answered in its place unless the stand entry behind `service` is ready.
+/// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
 pub fn require_alive(service: LiveService) {
     let (entry, at) = service.reach();
     let readiness = match at {
         Some((host, port)) => entry.readiness_at(&host, port),
         None => entry.health(),
     };
-    if let stand::readiness::Readiness::Down(down) = readiness {
-        panic!(
-            "live test requires {service:?}: {down}.\nhint: {}",
-            entry.start_hint()
-        );
-    }
+    need::require_ready(&format!("{service:?}"), readiness, &entry.start_hint());
 }
 
 /// Stop the test unless the stand entry `service` is ready where `url` points.
