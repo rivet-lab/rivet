@@ -11,6 +11,7 @@ use super::{
 use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
 use ::mysql::prelude::Queryable;
 use arrow::array::{Array, Int32Array, Int64Array};
+use rivet::config::SourceType;
 use std::path::Path;
 
 /// `(SqlEngine variant, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard reads it.
@@ -24,6 +25,49 @@ pub enum SqlEngine {
     Mssql,
     #[cfg(feature = "oracle")]
     Oracle,
+}
+
+/// The live driver of a source engine: a SQL engine, or MongoDB.
+#[derive(Clone, Copy, Debug)]
+pub enum LiveSource {
+    Sql(SqlEngine),
+    Mongo,
+}
+
+impl LiveSource {
+    /// The driver of `kind`; a build without the `oracle` feature has none for Oracle.
+    pub fn of(kind: SourceType) -> LiveSource {
+        match kind {
+            SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),
+            SourceType::Mysql => LiveSource::Sql(SqlEngine::Mysql),
+            SourceType::Mssql => LiveSource::Sql(SqlEngine::Mssql),
+            #[cfg(feature = "oracle")]
+            SourceType::Oracle => LiveSource::Sql(SqlEngine::Oracle),
+            #[cfg(not(feature = "oracle"))]
+            SourceType::Oracle => stop(format!("{kind:?}: this build has no Oracle source")),
+            SourceType::Mongo => LiveSource::Mongo,
+        }
+    }
+}
+
+/// The SQL engine of `kind`, for a body whose matrix row grades no MongoDB cell.
+pub fn sql(kind: SourceType) -> SqlEngine {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => engine,
+        LiveSource::Mongo => stop(format!("{kind:?} has no SQL engine")),
+    }
+}
+
+/// The arm of a body for an engine its matrix row grades `na` or `gap`: no generated cell calls it.
+pub fn no_cell(kind: SourceType) {
+    stop(format!(
+        "{kind:?} has no generated cell in this row: the matrix grades it na or gap"
+    ))
+}
+
+/// Stop a body called for an engine it has no cell for; a wiring fault, not a check of the property.
+fn stop(why: String) -> ! {
+    std::panic::panic_any(why)
 }
 
 impl SqlEngine {
