@@ -23,7 +23,10 @@ fn the_filename_sanitizer_has_exactly_one_implementation() {
     let allowed: &[(&str, &str)] = &[("manifest.rs", "file_token IS the sanitizer")];
 
     let mut found: Vec<String> = Vec::new();
-    let mut stack = vec![src.clone()];
+    let mut stack = vec![
+        src.clone(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates"),
+    ];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;

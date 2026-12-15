@@ -11,7 +11,7 @@
 //!   * `4` schema-drift (`on_schema_drift: fail` tripped — needs review)
 //!
 //! The class boundaries themselves are pinned by fast unit tests in
-//! `src/error.rs` (transient→2, syntax→1, schema-drift→4, data-integrity→3) and
+//! `crates/rivet-core/src/error.rs` (transient→2, syntax→1, schema-drift→4, data-integrity→3) and
 //! `src/pipeline/reconcile_cmd.rs` (a mismatch classifies to 3). This file proves
 //! the *end-to-end wiring*: a real `rivet run` / `rivet reconcile` against live
 //! Postgres returns the data-integrity code `3` — i.e. `main` actually routes the

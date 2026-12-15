@@ -150,7 +150,7 @@ pub(crate) fn product_code(text: &str) -> String {
     out
 }
 
-/// Files a `#[cfg(test)] mod name;` declaration makes test-only: `name.rs` or `name/` beside it.
+/// Files a `#[cfg(test)] mod name;` or rivet-core `testkit` declaration makes test-only: `name.rs` or `name/` beside it.
 fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
     let dir = match file.file_stem().and_then(|s| s.to_str()) {
         Some("mod" | "lib" | "main") => file.parent().unwrap().to_path_buf(),
@@ -159,10 +159,15 @@ fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf
     };
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find("#[cfg(test)]") {
-        let after = &rest[at + "#[cfg(test)]".len()..];
+    let next_gate = |s: &str| TEST_GATES.iter().filter_map(|g| s.find(g)).min();
+    while let Some(at) = next_gate(rest) {
+        let Some(close) = rest[at..].find(']') else {
+            break;
+        };
+        let after = &rest[at + close + 1..];
         let decl = after.trim_start();
         let decl = decl.strip_prefix("pub(crate) ").unwrap_or(decl);
+        let decl = decl.strip_prefix("pub ").unwrap_or(decl);
         if let Some(name) = decl
             .strip_prefix("mod ")
             .and_then(|d| d.split_once(';'))
@@ -176,6 +181,9 @@ fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf
     }
     out
 }
+
+/// The attribute openings that make the next `mod` test-only: `cfg(test)`, and the rivet-core `testkit` gate.
+const TEST_GATES: [&str; 2] = ["#[cfg(test)]", "#[cfg(any(test, feature = "];
 
 /// Every `.rs` file under `dir`, recursively.
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -224,9 +232,10 @@ pub(crate) fn product_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
 
 /// The uncoded error sites of `src/`'s product code.
 fn uncoded_sites() -> usize {
-    product_sources("src")
-        .iter()
-        .map(|(_, code)| bare_bails(code))
+    ["src", "crates"]
+        .into_iter()
+        .flat_map(product_sources)
+        .map(|(_, code)| bare_bails(&code))
         .sum()
 }
 
@@ -239,7 +248,7 @@ fn uncoded_bails_only_shrink() {
         if n > CEILING {
             format!(
                 "{n} uncoded error sites, ceiling {CEILING}: a new failure must carry a registered \
-                 code — `rivet_bail!(codes::…, …)`, adding the code to src/error.rs"
+                 code — `rivet_bail!(codes::…, …)`, adding the code to crates/rivet-core/src/error.rs"
             )
         } else {
             format!(

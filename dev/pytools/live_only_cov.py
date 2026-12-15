@@ -94,7 +94,7 @@ def defining_files(name: str) -> set[str]:
         # critic RED-proved that adding one type parameter to a signature turns
         # a real CONTRADICTED into a silent line of report (2026-08-29).
         got = subprocess.run(
-            ["grep", "-rlE", rf"fn {name}\s*[(<]", str(ROOT / "src")],
+            ["grep", "-rlE", rf"fn {name}\s*[(<]", str(ROOT / "src"), str(ROOT / "crates")],
             capture_output=True, text=True, check=False,
         ).stdout
     except OSError:

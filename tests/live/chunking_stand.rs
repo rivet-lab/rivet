@@ -2510,7 +2510,7 @@ fn stand_environment_profile_mssql() {
 /// Two things in the same file show this is an oversight, not a decision. Sixty
 /// lines above, the DATE branch hard-errors on both a NULL bound and an
 /// unparseable one (detect.rs:240-266). And the shared, error-RETURNING
-/// `parse_scalar_i64` (src/scalar.rs:52) is used at detect.rs:25 for the
+/// `parse_scalar_i64` (crates/rivet-core/src/scalar.rs:52) is used at detect.rs:25 for the
 /// `COUNT(*)` — where a wrong value is harmless — and not for the bounds, where
 /// it is catastrophic.
 ///

@@ -1,5 +1,3 @@
-//! The shared live-test skip recorder, defined once in `src/skip_log.rs`.
+//! The shared live-test skip recorder, defined once in `crates/rivet-core/src/skip_log.rs`.
 
-#[path = "../../src/skip_log.rs"]
-mod skip_log;
-pub use skip_log::skip_live;
+pub use rivet_core::skip_log::skip_live;

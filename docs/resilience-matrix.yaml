@@ -5,7 +5,7 @@
 # guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
 # A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in src/pipeline/unit_driver.rs).
 #
-# The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
+# The fault-injection engine is crates/rivet-core/src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
 # The batch at-least-once contract is the 4-boundary sweep
 # after_source_read → after_file_write → after_manifest_update → after_cursor_commit:

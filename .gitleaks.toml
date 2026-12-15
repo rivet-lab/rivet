@@ -13,7 +13,7 @@ description = "Throwaway test key material: the ClickHouse stand's self-signed T
 targetRules = ["private-key"]
 paths = [
   '''^dev/clickhouse/tls/server\.key$''',
-  '''^src/gcp_auth\.rs$''',
+  '''^crates/rivet-core/src/gcp_auth\.rs$''',
   '''^src/load/snowflake_rest\.rs$''',
   '''^tests/fixtures/destination_credential/test_rsa_pkcs8\.pem$''',
 ]

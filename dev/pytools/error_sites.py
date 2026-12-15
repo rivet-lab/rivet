@@ -224,7 +224,7 @@ def measure() -> int:
 
 def report() -> int:
     """Write docs/error-sites.md from the two exports of `measure`."""
-    sources = {p.relative_to(ROOT).as_posix(): p.read_text() for p in sorted((ROOT / "src").rglob("*.rs"))}
+    sources = {p.relative_to(ROOT).as_posix(): p.read_text() for d in ("src", "crates") for p in sorted((ROOT / d).rglob("*.rs"))}
     cov = [segments(json.loads((COV / f"{n}.json").read_text()), str(ROOT)) for n in ("offline", "live")]
     rows = table(sources, *cov)
     sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()

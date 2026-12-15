@@ -1558,7 +1558,7 @@ fn repair_beside_a_live_run(engine: SqlEngine) {
 
 // kill_*: the process killed at a named point of each runner
 
-/// Crash `rig`'s run at `point` (a fault hook of src/test_hook.rs: a panic, or a hard exit of a parallel worker).
+/// Crash `rig`'s run at `point` (a fault hook of crates/rivet-core/src/test_hook.rs: a panic, or a hard exit of a parallel worker).
 fn crashed_at(rig: &Rig, point: &str) {
     let crash = rig.run_with_env("RIVET_TEST_PANIC_AT", point);
     assert!(
