@@ -110,7 +110,10 @@ fn the_entry_version_is_the_dotted_tag_of_its_image() {
         ("server:16.14@sha256:ab", Some("16.14")),
         ("server:7.0.37-jammy@sha256:ab", Some("7.0.37")),
         ("vendor/server:24.8.14.39@sha256:ab", Some("24.8.14.39")),
-        ("registry.example/vendor/server:2022-CU25-ubuntu-22.04@sha256:ab", None),
+        (
+            "registry.example/vendor/server:2022-CU25-ubuntu-22.04@sha256:ab",
+            None,
+        ),
         ("vendor/server:23-slim-faststart@sha256:ab", None),
         ("vendor/pooler@sha256:ab", None),
         ("localhost:5000/server", None),
@@ -126,7 +129,11 @@ fn the_entry_version_is_the_dotted_tag_of_its_image() {
     assert!(v.named_in("16.14 (Debian 16.14-1.pgdg120+1)"));
     assert!(v.named_in("PostgreSQL 16.14.2 on x86_64"));
     assert!(!v.named_in("16.1 (Debian 16.1-1)"));
-    assert!(!Version::of_image("server:16.1").expect("a version").named_in("16.14"));
+    assert!(
+        !Version::of_image("server:16.1")
+            .expect("a version")
+            .named_in("16.14")
+    );
     assert!(!v.named_in("17.2 (Homebrew)"));
     assert!(!v.named_in("pgdg16.14"));
 }
@@ -162,7 +169,8 @@ fn every_stand_container_declares_its_health_and_the_root_file_its_restart_polic
             if !service.healthcheck {
                 without_health.push(format!("{rel}:{}", service.name));
             }
-            if rel == "docker-compose.yaml" && service.restart.as_deref() != Some("unless-stopped") {
+            if rel == "docker-compose.yaml" && service.restart.as_deref() != Some("unless-stopped")
+            {
                 without_restart.push(service.name.clone());
             }
         }

@@ -103,7 +103,10 @@ impl fmt::Display for Down {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Down::Closed { service, addr } => {
-                write!(f, "stand entry `{service}` is DOWN: nothing accepts on {addr}")
+                write!(
+                    f,
+                    "stand entry `{service}` is DOWN: nothing accepts on {addr}"
+                )
             }
             Down::Unanswered {
                 service,
