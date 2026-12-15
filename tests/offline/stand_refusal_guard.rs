@@ -445,7 +445,11 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
         .replace("role: batch", "role: pooler")
         .replace("      seed: cells\n", "");
     assert_eq!(
-        parse(&no_rows).expect("a pooler parses").entry("pg").expect("entry").seed,
+        parse(&no_rows)
+            .expect("a pooler parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
         stand::Seed::NoRows
     );
     let seed_err: fn(&E) -> bool = |e| matches!(e, E::Seed { service, .. } if service == "pg");

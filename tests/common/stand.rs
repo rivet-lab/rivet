@@ -1186,9 +1186,12 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
         .get("files")
         .ok_or_else(|| seed_err(name, "names no seed `files`"))
         .and_then(|v| seed_files(name, v))?;
-    let read_back = map
-        .get("read_back")
-        .ok_or_else(|| seed_err(name, "names no `read_back`, so the loader's exit would be its only grade"))?;
+    let read_back = map.get("read_back").ok_or_else(|| {
+        seed_err(
+            name,
+            "names no `read_back`, so the loader's exit would be its only grade",
+        )
+    })?;
     let read_back = read_back
         .as_str()
         .and_then(ReadBack::parse)
