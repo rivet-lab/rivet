@@ -19,7 +19,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from dev.pytools.ledger_cells import row_cells  # noqa: E402
+from dev.pytools.ledger_cells import ledger_axis, row_cells  # noqa: E402
 
 MATRIX = "refusal_names_true_cause"
 VERDICT = re.compile(rf"^{MATRIX} (\S+) (PASS|RED|NOT_GRADED) (.*)$")
@@ -63,7 +63,7 @@ def sabotage_cells(doc: dict) -> list[tuple[str, str, dict]]:
     for row in doc["scenarios"]:
         if not str(row["id"]).startswith("refusal_"):
             continue
-        cells += [(row["id"], column, cell) for column, cell in row_cells(doc["engines"], row)]
+        cells += [(row["id"], column, cell) for column, cell in row_cells(doc["engines"], row, ledger_axis("docs/sabotage-matrix.yaml", doc))]
     return cells
 
 

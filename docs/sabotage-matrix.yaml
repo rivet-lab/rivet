@@ -89,12 +89,18 @@ scenarios:
     oracle:   { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle }
   - id: refusal_state_copy_target_not_empty
     what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written"
-    varies: none
-    cell: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
+    postgres: { test: a_state_copy_into_a_state_with_rows_is_refused_and_walked_out }
+    mysql:    { na: "the refusal is the state copy's and does not depend on the source engine: the postgres row carries it (its cell streams a MySQL source)" }
+    mssql:    { na: "the refusal is the state copy's and does not depend on the source engine: the postgres row carries it" }
+    mongo:    { na: "the refusal is the state copy's and does not depend on the source engine: the postgres row carries it" }
+    oracle:   { na: "the refusal is the state copy's and does not depend on the source engine: the postgres row carries it" }
   - id: refusal_source_session_time_zone_not_applied
     what: "RIVET_SOURCE_SESSION_TIME_ZONE_NOT_APPLIED: a MySQL session still off UTC after rivet's `SET time_zone` (a proxy answered it without forwarding); a direct connection delivers, the same run again through the proxy refuses"
-    varies: none
-    cell: { test: a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read }
+    mysql:    { test: a_session_time_zone_the_proxy_dropped_is_refused_before_a_row_is_read }
+    postgres: { na: "the session-time-zone guard is MySQL's: PostgreSQL reads `timestamptz` as an instant and `timestamp` without a zone, never through a session SET" }
+    mssql:    { na: "the session-time-zone guard is MySQL's: SQL Server's datetime types carry no session time zone" }
+    mongo:    { na: "the session-time-zone guard is MySQL's: MongoDB dates are UTC instants" }
+    oracle:   { na: "the session-time-zone guard is MySQL's: Oracle's TIMESTAMP WITH TIME ZONE carries its zone and rivet sets no session zone there" }
 
   - id: refusal_state_cursor_owner_mismatch
     what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal"
@@ -414,8 +420,11 @@ scenarios:
 
   - id: refusal_source_cdc_cell_unsupported
     what: "RIVET_SOURCE_CDC_CELL_UNSUPPORTED: a captured cell of a type the stream cannot carry"
-    varies: none
-    cell: { test: a_cell_the_stream_cannot_carry_is_refused_by_code_postgres }
+    postgres: { test: a_cell_the_stream_cannot_carry_is_refused_by_code_postgres }
+    mysql:    { na: "no MySQL value reaches the sink's `build_column` refusal: BIT(64) lands UInt64 (2026-11-20, #1122), a TINYINT(1) outside 0 and 1 and a TIME past a day are RIVET_SOURCE_VALUE_UNREPRESENTABLE, and an ENUM or SET label is read from the binlog table map that binlog_row_metadata = FULL, the only mode the stream opens under, carries; `label_refusal` guards a table map without labels" }
+    mssql:    { na: "every SQL Server column type the stream reads arrives as a typed value its column builds exactly (MONEY and SMALLMONEY as Numeric at scale 4 since the tiberius pin 3630ffb); `xml`, `sql_variant` and the CLR types arrive as text through the source-side decoder (2026-11-25: `xml` was refused there before), not through the sink's `build_column`" }
+    mongo:    { na: "a MongoDB change row is two text cells (`_id` as text, `document` as JSON text; `to_change_event` in src/source/mongo/cdc.rs) and a text column reads any bytes, so the sink's `build_column` has no Mongo cell to refuse" }
+    oracle:   { na: "the server rounds a NUMBER to its declared scale at insert and refuses one past its precision, so every mined NUMBER text fits its Decimal column; BINARY_FLOAT/BINARY_DOUBLE NaN and Infinity are Float values; a date is mined in `SYYYY` form and parses; the sink's `build_column` has no Oracle cell to refuse (a redo whose text `decode` cannot read is the undecodable class, refusal_source_cdc_undecodable)" }
 
   - id: refusal_source_value_unrepresentable
     what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold"
@@ -544,8 +553,11 @@ scenarios:
 
   - id: refusal_load_key_column_lands_inexact
     what: "RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT: an incremental load whose cursor lands as text or whose primary-key column lands finer-collapsed; declare the column's type under `columns:` and run the export again"
-    varies: none
-    cell: { test: an_oracle_number_cursor_is_refused_into_clickhouse }
+    postgres: { na: "the refusal is the load's and does not depend on the source engine: the Oracle row carries it" }
+    mysql:    { na: "the refusal is the load's and does not depend on the source engine: the Oracle row carries it" }
+    mssql:    { na: "the refusal is the load's and does not depend on the source engine: the Oracle row carries it (a SQL Server cell cannot be a walk: the oracle reads datetime2(7) at microseconds and is off there)" }
+    mongo:    { na: "the refusal is the load's and does not depend on the source engine: the Oracle row carries it" }
+    oracle:   { test: an_oracle_number_cursor_is_refused_into_clickhouse }
 
   - id: refusal_load_target_object_conflict
     what: "RIVET_LOAD_TARGET_OBJECT_CONFLICT: the warehouse object at the target name is not what the load writes (a view, another object, a table beside its change log)"
@@ -1083,8 +1095,11 @@ scenarios:
 
   - id: refusal_plan_chunk_key_null
     what: "RIVET_PLAN_CHUNK_KEY_NULL: a range or date `chunk_column` with NULL values (also a `--pool --split` key), which every window's predicate would drop"
-    varies: none
-    cell: { gap: "asserted by its code offline (detect: null_keyed_rows_in_integer_range_bail_not_silently_dropped); the walk needs a chunked cell with a NULL key: refuse twice, a NOT NULL column, a `WHERE col IS NOT NULL` query, `mode: full`, and one wrong remedy" }
+    postgres: { gap: "asserted by its code offline (detect: null_keyed_rows_in_integer_range_bail_not_silently_dropped); the walk needs a chunked cell with a NULL key: refuse twice, a NOT NULL column, a `WHERE col IS NOT NULL` query, `mode: full`, and one wrong remedy" }
+    mysql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "a document store has no `chunk_column`: a collection is read whole or by `_id` ranges" }
+    oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_plan_cursor_nullable
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
@@ -1104,13 +1119,19 @@ scenarios:
 
   - id: refusal_source_keyset_key_coarse
     what: "RIVET_SOURCE_KEYSET_KEY_COARSE: a keyset page that ends on the key value it started after (a TIMESTAMP(7..9) key read at microseconds)"
-    varies: none
-    cell: { gap: "asserted by its code offline (keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a keyset cell on a sub-microsecond key: refuse twice, a cast in a curated query, a unique integer key, and one wrong remedy" }
+    postgres: { gap: "asserted by its code offline (keyset: a_coarse_key_an_unreadable_key_and_gone_pages_are_refused_by_code); the walk needs a keyset cell on a sub-microsecond key: refuse twice, a cast in a curated query, a unique integer key, and one wrong remedy" }
+    mysql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "MongoDB pages by `_id` in its own reader; `next_seek` is the SQL keyset's" }
+    oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_state_chunk_run_unfinished
     what: "RIVET_STATE_CHUNK_RUN_UNFINISHED: a plain run that meets an unfinished chunk checkpoint run of its export"
-    varies: none
-    cell: { gap: "asserted by its code offline (chunked: an_unfinished_chunk_run_is_refused_by_code_raced_or_not); the walk needs a chunked cell crashed mid-run: refuse twice, `--resume`, `rivet state reset-chunks`, and one wrong remedy" }
+    postgres: { gap: "asserted by its code offline (chunked: an_unfinished_chunk_run_is_refused_by_code_raced_or_not); the walk needs a chunked cell crashed mid-run: refuse twice, `--resume`, `rivet state reset-chunks`, and one wrong remedy" }
+    mysql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mssql:    { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
+    mongo:    { na: "a document store has no `chunk_column`: a collection is read whole or by `_id` ranges" }
+    oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_dest_committed_part_gone
     what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"

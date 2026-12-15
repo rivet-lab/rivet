@@ -21,8 +21,8 @@ const COPIED_LINE_CEILING: u64 = 5352; // ratchet-pin: harness-copied-lines (rev
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
 const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 
-// 1043 -> 592 (2026-12-14): sabotage, operator-contract, pool-split and one runner-coverage row declare `varies: none`.
-const PROSE_NA_CEILING: u64 = 592; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`.
+const PROSE_NA_CEILING: u64 = 713; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)

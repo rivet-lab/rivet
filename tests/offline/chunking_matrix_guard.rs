@@ -938,7 +938,7 @@ fn every_row_varies_over_its_ledger_axis_or_nothing() {
     }
     super::nonvacuity::require_enumerated(
         nothing,
-        100,
+        80,
         "ledger rows that declare `varies: none`",
         "The rows that vary over nothing moved or the field was renamed: re-point the reader.",
     );

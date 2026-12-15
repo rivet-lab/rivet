@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from dev.pytools.engine_keys import source_keys  # noqa: E402
-from dev.pytools.ledger_cells import row_cells, varies_over_nothing  # noqa: E402
+from dev.pytools.ledger_cells import ledger_axis, row_cells, varies_over_nothing  # noqa: E402
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", "dev/")
@@ -54,6 +54,7 @@ SIMILARITY = fractions.Fraction(4, 5)
 CRASH = re.compile(r"crash|resume|recover")
 PIECE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+FN_HEAD = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 AXIS_GENERIC = re.compile(r"\bfn\s+(\w+)\s*<[^>{(]*?\w+\s*:\s*\w*(?:Engine|Source)\b")
 LEDGER = "docs/resilience-matrix.yaml"
 PHASE_ROW = re.compile(r"^  - id: batch_crash_\w+$")
@@ -478,14 +479,15 @@ def ledger_sites(ledgers: dict[str, dict], bodies: dict[str, list[Tok]], table: 
     prose, branches, detail = 0, [], []
     for path, doc in sorted(ledgers.items()):
         columns = doc.get("engines") or []
+        axis = ledger_axis(path, doc)
         for row in doc.get("scenarios") or []:
+            cells = row_cells(columns, row, axis)
             if varies_over_nothing(row):
-                test = row["cell"].get("test")
+                test = cells[0][1].get("test")
                 named = set().union(*(words_of(t, table) for t in bodies.get(test, [])))
                 if len(named) >= 2:
                     branches.append(f"engine branch under `varies: none`: {path} {row['id']} cites {test}, naming {sorted(named)}")
                 continue
-            cells = row_cells(columns, row)
             na = [c for c, cell in cells if "na" in cell]
             if len(columns) >= MIN_ENGINES and na and len(cells) - len(na) <= 1:
                 prose += len(na)

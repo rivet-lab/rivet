@@ -99,8 +99,11 @@ scenarios:
 
   - id: run_lease_per_source
     what: "2026-10-15 gate class B: on one PostgreSQL state, a run of an export name on another source runs beside a live run of that name; a run on the same source is refused RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable); the live run delivers, then the refused command run again delivers"
-    varies: none
-    cell: { test: one_export_name_runs_beside_itself_on_another_source_and_is_refused_on_the_same }
+    postgres: { test: one_export_name_runs_beside_itself_on_another_source_and_is_refused_on_the_same }
+    mysql:    { na: "one cell holds the pair: the live run reads PostgreSQL and the run beside it MySQL; the lease key is one function for every engine (run_lease_key)" }
+    mssql:    { na: "the lease key is one function for every engine (run_lease_key); the postgres cell pairs two engines" }
+    mongo:    { na: "the lease key is one function for every engine (run_lease_key); the postgres cell pairs two engines" }
+    oracle:   { na: "the lease key is one function for every engine (run_lease_key); the postgres cell pairs two engines" }
 
   - id: concurrent_full_runs
     what: "RESULTS 4: a second concurrent `full` run is refused, or the prefix holds each key once"
@@ -199,8 +202,11 @@ scenarios:
 
   - id: cdc_hex_enum_label_delivery
     what: "an ENUM label MySQL writes as a hex literal (a binary-charset label of bytes that are not utf8mb3 text; the digits carry no zero padding) is delivered by a stream, its label read from the binlog table map, and the rig oracle grades the delivered rows against the source"
-    varies: none
-    cell: { test: a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql }
+    postgres: { na: "a PostgreSQL enum value arrives as its label text; no label is read from a catalog rendering" }
+    mysql:    { test: a_hex_enum_label_in_a_stream_is_delivered_from_the_table_map_mysql }
+    mssql:    { na: "SQL Server has no ENUM type" }
+    mongo:    { na: "a MongoDB document carries no ENUM column" }
+    oracle:   { na: "Oracle has no ENUM type" }
 
   - id: plan_unreadable_source
     what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact"
@@ -262,18 +268,27 @@ scenarios:
 
   - id: cdc_value_under_a_type_no_catalog_bears
     what: "a PostgreSQL CDC value written under a type name no catalog type bears now, whose column holds a non-text type, is refused as RIVET_SOURCE_CDC_CELL_UNSUPPORTED (exit 5) on every run; the checkpoint deleted alone is refused again; the printed remedy (the slot dropped first, the destination's files moved out, the `cdc_snapshot` rows deleted) delivers the source"
-    varies: none
-    cell: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    postgres: { test: a_value_under_a_renamed_domain_is_refused_and_the_printed_remedy_delivers_postgres }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
 
   - id: cdc_value_under_a_type_no_catalog_bears_rebaselined_before_the_slot_drop
     what: "a PostgreSQL CDC re-baseline run before the slot was dropped writes a snapshot and `cdc_snapshot` rows and is refused; the slot dropped after it is refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5); the printed recovery (those files moved out and those rows deleted again) delivers the source"
-    varies: none
-    cell: { test: a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres }
+    postgres: { test: a_rebaseline_run_before_the_slot_drop_is_recovered_by_the_printed_text_postgres }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
 
   - id: cdc_value_under_a_type_no_catalog_bears_remedy_into_a_warehouse
     what: "a PostgreSQL CDC stream loaded into ClickHouse and refused for a value under a type no catalog type bears: the printed remedy followed in order (slot dropped, destination emptied, `cdc_snapshot` rows deleted, re-run) is refused by the load as RIVET_LOAD_REBASELINE_OVER_CHANGES (exit 5) until the printed `<table>__changes` truncate is done, then the load ends exit 0 with the rows equal to the source"
-    varies: none
-    cell: { test: a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate }
+    postgres: { test: a_postgres_unresolved_label_refusal_remedy_loads_after_the_changes_truncate }
+    mysql:    { na: "a MySQL binlog row carries no type labels, so no value outlives the type that wrote it" }
+    mssql:    { na: "a SQL Server CDC row carries no type labels, so no value outlives the type that wrote it" }
+    mongo:    { na: "a MongoDB change stream carries no column types to resolve" }
+    oracle:   { na: "an Oracle mining row carries no type labels, so no value outlives the type that wrote it" }
 
   - id: cdc_truncate_code
     what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source"
@@ -338,13 +353,19 @@ scenarios:
 
   - id: check_doctor_run_refuse_a_capture_instance_that_misses_a_column_by_name
     what: "a SQL Server capture instance is judged against the table by column NAME: a column added after another was dropped leaves the counts equal and the new column uncaptured, and `check`, `doctor` and `run` refuse it with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) like any partial instance, while a drop alone is accepted"
-    varies: none
-    cell: { test: a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql }
+    postgres: { na: "logical decoding sends the whole row; there is no capture instance" }
+    mysql:    { na: "the binlog row image is a server setting, not a per-table column list" }
+    mssql:    { test: a_column_added_after_another_was_dropped_is_refused_by_check_doctor_and_run_mssql }
+    mongo:    { na: "a MongoDB change event has no capture instance" }
+    oracle:   { na: "supplemental logging is declared per table, not as a column list the table can drift from" }
 
   - id: doctor_names_a_capture_instance_the_capture_job_has_not_reached
     what: "`rivet doctor` tells three states of a SQL Server capture instance apart, each with its cause and remedy: an instance `cdc.change_tables` holds that the login may read but whose minimum LSN is still NULL names the capture job and `sp_cdc_start_job` after a bounded wait; an instance the login may not read (outside the gating role or without SELECT on a captured column) says `this login cannot read it` at once with the grants to give; a name the catalog does not hold says `cdc.change_tables has no capture instance with this name` at once with the `sp_cdc_enable_table` hint"
-    varies: none
-    cell: { test: doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql }
+    postgres: { na: "there is no capture instance catalog; the slot check names an absent slot itself" }
+    mysql:    { na: "there is no capture instance; the binlog is the log" }
+    mssql:    { test: doctor_does_not_call_an_instance_missing_while_the_capture_job_has_not_reached_it_mssql }
+    mongo:    { na: "a MongoDB change stream has no capture instance" }
+    oracle:   { na: "there is no capture instance; the prerequisites are asked by oracle::cdc::prerequisites" }
 
   - id: mongo_page_size_remedy
     what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan"
@@ -434,8 +455,11 @@ scenarios:
 
   - id: cdc_files_refuse_a_partial_before_image
     what: "`rivet cdc --output` and `rivet run` with `mode: cdc` refuse an update whose before image carries fewer values than its column names under a whole after image (MySQL binlog_row_image NOBLOB with only a TEXT column changed, MINIMAL with every column set, a MINIMAL primary-key update) by RIVET_SOURCE_CDC_PREREQUISITE, write none of its values and leave the checkpoint short of it, so a repeat is refused the same way; the re-baseline the refusal names delivers the next change whole"
-    varies: none
-    cell: { test: cdc_to_files_refuses_a_partial_before_image_mysql }
+    postgres: { na: "a PostgreSQL before image is named by before_names (the replica identity's columns) or is as wide as its relation, so a key-only pre-image is whole under its own names (flush_refuses_a_partial_before_image_and_writes_a_named_or_whole_one)" }
+    mysql:    { test: cdc_to_files_refuses_a_partial_before_image_mysql }
+    mssql:    { na: "a SQL Server update is delivered as its after image only: the before image (operation 3) is skipped, so no short before image reaches the file sink (map_op_maps_the_three_ops_and_skips_the_before_image)" }
+    mongo:    { na: "every MongoDB image is the fixed pair [_id, document] under the two IMAGE_NAMES (mongo/cdc.rs), so its values and its names cannot differ in length" }
+    oracle:   { na: "every Oracle before image is the whole row under image_names (ALL COLUMNS supplemental logging is required at open, oracle_cdc_table_without_all_column_logging_is_refused)" }
 
   - id: init_config_runs_full
     what: "the config `rivet init --mode full` writes runs as written"
@@ -534,8 +558,11 @@ scenarios:
 
   - id: load_cursor_landing_as_text
     what: "2026-11-10 finding: an incremental load whose cursor column lands as text (a bare Oracle NUMBER) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `int64` and running the export again then delivers the source, ordered as a number across a digit boundary"
-    varies: none
-    cell: { test: an_oracle_number_cursor_is_refused_into_clickhouse }
+    postgres: { na: "a PostgreSQL numeric lands as an integer or a decimal and no PostgreSQL type that orders as a number lands as text; the classification of a text landing is unit-tested at the shared seam (preflight::key_admission)" }
+    mysql:    { na: "a MySQL numeric lands as an integer or a decimal and no MySQL type that orders as a number lands as text; the classification is unit-tested at the shared seam (preflight::key_admission)" }
+    mssql:    { na: "a SQL Server numeric lands as an integer or a decimal and no SQL Server type that orders as a number lands as text; the classification is unit-tested at the shared seam (preflight::key_admission)" }
+    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only; there is no incremental cursor" }
+    oracle:   { test: an_oracle_number_cursor_is_refused_into_clickhouse }
 
   - id: load_primary_key_landing_finer_than_microsecond
     what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond"
@@ -547,8 +574,11 @@ scenarios:
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
     what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it"
-    varies: none
-    cell: { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
+    postgres: { na: "a PostgreSQL timestamp holds at most microseconds, so the landing loses nothing" }
+    mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
+    mssql:    { test: an_mssql_cdc_sub_microsecond_key_declared_timestamp_check_agrees_with_load_into_clickhouse }
+    mongo:    { na: "a MongoDB timestamp holds at most milliseconds and its key is the document _id" }
+    oracle:   { na: "an Oracle CDC stream cannot be loaded (RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so no CDC key is admitted by its landing" }
 
   - id: load_key_landing_of_a_query_export
     what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table"
@@ -623,5 +653,8 @@ scenarios:
 
   - id: mssql_lock_timeout_exits_retryable
     what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock"
-    varies: none
-    cell: { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
+    postgres: { na: "PostgreSQL has no lock_timeout_s tuning knob in rivet; its lock_not_available (55P03) is a typed verdict the retry classifier reads, covered offline" }
+    mysql:    { na: "MySQL error 1205 is a typed verdict the retry classifier already reads (src/error/retry.rs), covered offline" }
+    mssql:    { test: an_mssql_read_blocked_past_its_lock_timeout_exits_retryable }
+    mongo:    { na: "MongoDB has no row lock a read waits on" }
+    oracle:   { na: "an Oracle read does not wait on a row lock (multiversion reads)" }
