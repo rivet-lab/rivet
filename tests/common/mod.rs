@@ -18,8 +18,7 @@ mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
-#[path = "../../src/test_num.rs"]
-mod num;
+use rivet_core::test_num as num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -39,6 +38,7 @@ mod state_db;
 mod storage;
 mod tls_stub;
 mod toxi;
+pub mod type_legs;
 mod verify;
 mod warehouse;
 

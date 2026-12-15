@@ -117,6 +117,7 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 2026-12-13 (measured): H9 census baseline pinned by the ratchet, measured by `dev/pytools/harness_census.py`: `cell_macros` 1, `engine_lists` 199, `sibling_families` 14, `copied_lines` 3528, `copied_crash_lines` 1654; targets unchanged.
 2026-12-13: re-measured after merging main at 8f553023 (which includes be129917); +1 from be129917 (`engine_lists` 199 to 200, `dev/release_oracle/typed_seed.py` `ENGINES`); 8f553023 adds no count; the other four counts are unchanged.
 2026-12-13: #1515 derives one engine axis from ALL (`engine_lists` 200 to 199); the other four counts are unchanged.
+2026-12-13 (measured, #1521): the census counts body-renamed copies, test-emitting macros, untracked files and each `macro_rules!` definition per file; re-measured on the merge with main at 045ab2e0 (which includes 7955413b, #1515), #1516 census to this census: `cell_macros` 1 to 1, `engine_lists` 199 to 199, `sibling_families` 14 to 14, `copied_lines` 3528 to 5363, `copied_crash_lines` 1654 to 1946; targets unchanged.
 
 ### H0 as implemented
 
@@ -141,7 +142,6 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 - **Python reads the view.** `dev/pytools/registry.py` reads `dev/stand/stand.json` (`live_services`); `stand_stacks.py` and `stand_profiles.py` take the services a live test names from it instead of scanning `tests/common/env.rs` text. Removing a live service from a CI stack's list is red in `stand_stacks --self-test`.
 - **JSON view.** `dev/stand/stand.json` is generated from the stand; a test compares it and `RIVET_BLESS_STAND_JSON=1` rewrites it.
 - **Census.** Port literals 812 to 786 and DSN literals 450 to 446 (pins lowered in this diff); container 229, require_alive 1225, ignore reasons 3657 and nextest names 297 unchanged.
-- **Bridge.** Until PR 2 removes them, a test requires every `sources:` and `gate_profiles:` row of `registry.yaml` to equal the entries (container, URL, service, profile).
 - **Left for later.** The ClickHouse special case in `LiveService::addr` and the match of `live.<variant>` by `Debug` name stay as they were.
 - Sync points removed: 7 (the 3 CDC URL consts, the `LiveService::addr` port table, the 2 Mongo port consts, the registry.rs yaml lookups, the env.rs hint scan of two Python guards, the hand compose lists of two guards and the Oracle regex). Guards added: refusal table (one per StandError cause), no literal published port, no literal DSN password, totality over the product enums, the JSON view, plus 1 bridge that PR 2 deletes.
 

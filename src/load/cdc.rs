@@ -26,6 +26,7 @@
 //! functions are also *warehouse*-specific ([`Warehouse`]): BigQuery reads JSON
 //! with `JSON_VALUE`, Snowflake with `PARSE_JSON(...):path`.
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::source::cdc::order;
 use crate::types::target::{BqType, ChType, SfType, TargetColumnSpec, TargetStatus, TargetType};
 

@@ -1,12 +1,13 @@
-//! Module layering of `src/`: a top-level module references only the modules below it in `LAYERS`.
+//! Module layering of `src/` and `crates/rivet-core/src/`, read as one module tree: a top-level module references only the modules below it in `LAYERS`.
 //! Today's upward references are `EXCEPTIONS`; that list only shrinks.
 //! The pairs of modules that reference each other are `CYCLES`; that list only shrinks too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Top-level modules of `src/`, bottom layer first: (module, what the layer is for).
+/// Top-level modules of `src/` and `crates/rivet-core/src/`, bottom layer first: (module, what the layer is for).
 const LAYERS: &[(&str, &str)] = &[
+    ("engine", "the engine identity every layer names"),
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
@@ -45,7 +46,6 @@ const LAYERS: &[(&str, &str)] = &[
         "the credential type every formatting prints as REDACTED",
     ),
     ("tuning", "source tuning profiles and adaptive sizing"),
-    ("engine", "the engine identity every layer names"),
     ("types", "the internal type system and delivered text forms"),
     (
         "gcp_auth",
@@ -74,7 +74,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),
-    ("lib", "the library crate root and its re-export windows"),
+    (
+        "lib",
+        "the crate roots of rivet and rivet-core and their re-export windows",
+    ),
     ("main", "the rivet binary"),
     ("bin", "the side binaries: rivet-mcp, seed"),
 ];
@@ -127,12 +130,6 @@ const CYCLES: &[PinnedCycle] = &[
         reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
     },
     PinnedCycle {
-        a: "config",
-        b: "url_text",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: url_text -> config in src/url_text.rs; closed when the test stops naming the module",
-    },
-    PinnedCycle {
         a: "connect",
         b: "pipeline",
         kind: CycleKind::TestOnly,
@@ -154,13 +151,7 @@ const CYCLES: &[PinnedCycle] = &[
         a: "error",
         b: "seeded",
         kind: CycleKind::Code,
-        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
-    },
-    PinnedCycle {
-        a: "gcp_auth",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: gcp_auth -> load in src/gcp_auth.rs; closed when the test stops naming the module",
+        reason: "2026-12-12: error calls the seeded! macros from crates/rivet-core/src/error.rs and crates/rivet-core/src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
     },
     PinnedCycle {
         a: "init",
@@ -226,14 +217,74 @@ const CYCLES: &[PinnedCycle] = &[
         a: "redact",
         b: "secret",
         kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: redact -> secret in src/redact.rs; closed when the test stops naming the module",
+        reason: "2026-12-12: test code only: redact -> secret in crates/rivet-core/src/redact.rs; closed when the test stops naming the module",
     },
-    PinnedCycle {
-        a: "redact",
-        b: "url_text",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: url_text -> redact in src/url_text.rs; closed when the test stops naming the module",
-    },
+]; // ratchet-pin: end
+
+/// References from a `rivet-core` module to a module outside it, code or test, still open, as (`from -> to`, dated reason). Shrink-only.
+const CORE_OPEN: &[(&str, &str)] = &[
+    // ratchet-pin: core-open-edges (review 2027-02-01) strings
+]; // ratchet-pin: end
+
+/// The test-only rivet-core items and modules that modules outside rivet-core use, as (path, dated reason); each sits behind the rivet-core `testkit` feature. Shrink-only.
+const CORE_TEST_ITEMS: &[(&str, &str)] = &[
+    // ratchet-pin: core-test-items (review 2027-02-01) strings
+    (
+        "error::assert_coded",
+        "2026-12-14: tests of cli, config, connect, destination, enrich, format, init, load, manifest, mcp, pipeline, plan, preflight, quality, source and state assert coded errors with it",
+    ),
+    (
+        "gcp_auth::TEST_RSA_PKCS8_PEM",
+        "2026-12-14: load::bigquery and load::snowflake_rest tests build service-account credentials with it",
+    ),
+    (
+        "gcp_auth::isolated_loader_for_test",
+        "2026-12-14: load::bq_rest token-endpoint tests mint through it",
+    ),
+    (
+        "host_env::remove",
+        "2026-12-14: config, destination, load, notify and source tests unset env reads through it",
+    ),
+    (
+        "host_env::set",
+        "2026-12-14: config, destination, load, notify and source tests overlay env reads through it",
+    ),
+    (
+        "redact::routed_logger_for_test",
+        "2026-12-14: cli::logger_tests build the logger through it",
+    ),
+    (
+        "skip_log",
+        "2026-12-14: testkit module; load, pipeline, source and state live tests record skips with it",
+    ),
+    (
+        "test_arrow",
+        "2026-12-14: testkit module; enrich, load, pipeline and source tests use it",
+    ),
+    (
+        "test_budget",
+        "2026-12-14: testkit module; config, load, pipeline, source and state tests use it",
+    ),
+    (
+        "test_num",
+        "2026-12-14: testkit module; pipeline, plan and source tests use it",
+    ),
+    (
+        "test_stub",
+        "2026-12-14: testkit module; connect, destination, load, notify, pipeline and source tests use it",
+    ),
+    (
+        "types::characterization",
+        "2026-12-14: the four engines' type_table.rs tests build their cases from it",
+    ),
+    (
+        "types::kind::assert_engine_only_rows_are_declared",
+        "2026-12-14: the four engines' arrow_convert tests call it",
+    ),
+    (
+        "url_text::corpus",
+        "2026-12-14: config, connect and source tests read its URL shapes",
+    ),
 ]; // ratchet-pin: end
 
 #[derive(Clone, Debug, PartialEq)]
@@ -401,12 +452,13 @@ struct PathRef {
     bind: Option<String>,
 }
 
-/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`.
+/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`, `test_items` the named items it declares.
 #[derive(Default)]
 struct FileScan {
     paths: Vec<PathRef>,
     gated: Vec<FileScan>,
     test_mods: Vec<Vec<String>>,
+    test_items: Vec<Vec<String>>,
     inline_mods: Vec<Vec<String>>,
     macros: Vec<String>,
     scoped_macros: Vec<String>,
@@ -455,16 +507,21 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
     t.len()
 }
 
-/// Whether an attribute gates its item on `test`; None for a `cfg` shape this guard does not read.
+/// Whether an attribute gates its item on `test` or on the rivet-core `testkit` feature; None for a `cfg` shape this guard does not read.
 pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
     let words: Vec<&str> = (0..attr.len()).filter_map(|i| name_at(attr, i)).collect();
     if words.first() != Some(&"cfg") || !words.contains(&"test") {
         return Some(false);
     }
     let all = words.get(1) == Some(&"all") && !words.iter().any(|w| matches!(*w, "not" | "any"));
+    let testkit = attr
+        .iter()
+        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()));
     match words.as_slice() {
         ["cfg", "test"] => Some(true),
         ["cfg", "not", "test"] => Some(false),
+        ["cfg", "any", "test", "feature"] if testkit => Some(true),
+        ["cfg", "not", "any", "test", "feature"] if testkit => Some(false),
         _ if all => Some(true),
         _ => None,
     }
@@ -702,6 +759,23 @@ pub(crate) fn starts_item(t: &[(Tok, usize)], i: usize) -> bool {
     }
 }
 
+/// The name a `fn`, `struct`, `enum`, `union`, `trait`, `mod`, `type`, `static` or `const` item that starts at `i` declares, attributes and visibility skipped.
+fn declared_name(t: &[(Tok, usize)], i: usize) -> Option<&str> {
+    let mut k = after_visibility(t, after_attributes(t, i));
+    while matches!(ident_at(t, k), Some("unsafe" | "async"))
+        || (ident_at(t, k) == Some("const")
+            && matches!(ident_at(t, k + 1), Some("fn" | "unsafe" | "async")))
+    {
+        k += 1;
+    }
+    match ident_at(t, k)? {
+        "fn" | "struct" | "enum" | "union" | "trait" | "mod" | "type" | "static" | "const" => {
+            name_at(t, k + 1).filter(|n| *n != "_")
+        }
+        _ => None,
+    }
+}
+
 /// The index after the item, statement, field or arm that starts at `i`.
 pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
     let mut i = after_attributes(t, i);
@@ -812,6 +886,7 @@ fn scan_file(text: &str, base: &[String], lexer: fn(&str) -> Toks) -> FileScan {
 /// Folds a scan of test-gated tokens into `out` as one gated scan.
 fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
     out.test_mods.append(&mut sub.test_mods);
+    out.test_items.append(&mut sub.test_items);
     out.unread.append(&mut sub.unread);
     out.macros.append(&mut sub.macros);
     out.scoped_macros.append(&mut sub.scoped_macros);
@@ -962,6 +1037,10 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                             let mut path = ctx(&mods);
                             path.push(name);
                             out.test_mods.push(path);
+                        }
+                        if let Some(name) = declared_name(t, close + 1) {
+                            out.test_items
+                                .push(chained(&ctx(&mods), &[name.to_string()]));
                         }
                         let end = skip_item(t, close + 1);
                         let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
@@ -1181,7 +1260,7 @@ fn module_aliases(
     }
 }
 
-/// One reference from a top-level module to another; `test` marks one that only test code makes.
+/// One reference from a top-level module to another; `test` marks one that only test code makes, `test_only` names the `#[cfg(test)]` item or module it reaches.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
     from: String,
@@ -1190,6 +1269,7 @@ struct Reference {
     file: String,
     line: usize,
     test: bool,
+    test_only: Option<String>,
 }
 
 impl Reference {
@@ -1199,7 +1279,7 @@ impl Reference {
     }
 }
 
-/// One scanned file: its `src/`-relative path, layer, module path, and the path head that names the library root.
+/// One scanned file: its repo-relative path, layer, module path, and the path head that names the library root.
 struct Unit<'a> {
     rel: &'a str,
     layer: String,
@@ -1208,9 +1288,10 @@ struct Unit<'a> {
     found: FileScan,
 }
 
-/// Scans one `src/`-relative file as part of the library or of a binary.
+/// Scans one repo-relative file as part of the library or of a binary.
 fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
-    let mut base: Vec<String> = rel
+    let inner = module_rel(rel);
+    let mut base: Vec<String> = inner
         .trim_end_matches(".rs")
         .split('/')
         .map(str::to_string)
@@ -1219,7 +1300,7 @@ fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
     let binary = layer == "bin" || layer == "main";
     if binary {
         base.clear();
-    } else if base.last().is_some_and(|p| p == "mod") || rel == "lib.rs" {
+    } else if base.last().is_some_and(|p| p == "mod") || inner == "lib.rs" {
         base.pop();
     }
     Unit {
@@ -1253,6 +1334,12 @@ fn all_references_with(
         .collect();
     let under_test =
         |u: &Unit| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
+    let test_items: BTreeSet<&[String]> = units
+        .iter()
+        .filter(library)
+        .flat_map(|u| u.found.test_mods.iter().chain(&u.found.test_items))
+        .map(Vec::as_slice)
+        .collect();
     let lib: Vec<&Unit> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
     modules.extend(lib.iter().flat_map(|u| u.found.inline_mods.iter().cloned()));
@@ -1282,10 +1369,11 @@ fn all_references_with(
             }
         }
     }
-    let extern_self: Vec<String> = lib
+    let mut extern_self: Vec<String> = lib
         .iter()
         .flat_map(|u| u.found.extern_self.iter().cloned())
         .collect();
+    extern_self.push("rivet_core".to_string());
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
         let aliases = module_aliases(
@@ -1313,7 +1401,7 @@ fn all_references_with(
             u.found.paths.iter().collect()
         };
         let every_path: Vec<&PathRef> = scans.iter().flat_map(|(s, _)| s.paths.iter()).collect();
-        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
+        unread.extend(u.found.unread.iter().map(|e| format!("{}:{e}", u.rel)));
         for (scan, test) in scans {
             let aliases = module_aliases(
                 if test { &every_path } else { &product_paths },
@@ -1322,18 +1410,22 @@ fn all_references_with(
                 if library(&u) { &extern_self } else { &[] },
             )
             .unwrap_or_else(|e| {
-                unread.push(format!("src/{}:{e}", u.rel));
+                unread.push(format!("{}:{e}", u.rel));
                 BTreeMap::new()
             });
             let mut push = |target: Vec<String>, line: usize| {
                 if target[0] != u.layer {
+                    let test_only = (1..=target.len())
+                        .find(|k| test_items.contains(&target[..*k]))
+                        .map(|k| target[..k].join("::"));
                     refs.push(Reference {
                         from: u.layer.clone(),
                         to: target[0].clone(),
                         item: target.join("::"),
-                        file: format!("src/{}", u.rel),
+                        file: u.rel.to_string(),
                         line,
                         test,
+                        test_only,
                     });
                 }
             };
@@ -1379,7 +1471,13 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     let present: BTreeSet<&str> = files
         .iter()
-        .map(|(rel, _)| rel.split('/').next().unwrap().trim_end_matches(".rs"))
+        .map(|(rel, _)| {
+            module_rel(rel)
+                .split('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".rs")
+        })
         .collect();
     for module in &present {
         if !rank.contains_key(module) {
@@ -1390,7 +1488,7 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     for module in rank.keys().filter(|m| !present.contains(*m)) {
         errors.push(format!(
-            "LAYERS places `{module}`, which src/ no longer has: delete its line"
+            "LAYERS places `{module}`, which neither src/ nor rivet-core has: delete its line"
         ));
     }
     if exceptions.windows(2).any(|w| w[0] >= w[1]) {
@@ -1470,13 +1568,7 @@ fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
         }
     }
     for p in pins {
-        let dated = p.reason.split_once(": ").is_some_and(|(d, _)| {
-            d.len() == 10
-                && d.bytes().enumerate().all(|(i, c)| {
-                    matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
-                })
-        });
-        if p.a >= p.b || !dated {
+        if p.a >= p.b || !dated(p.reason) {
             errors.push(format!(
                 "CYCLES row `{} <-> {}`: `a` sorts before `b` and the reason starts with `YYYY-MM-DD: `",
                 p.a, p.b
@@ -1516,6 +1608,161 @@ fn cycle_verdict(refs: &[Reference], pins: &[PinnedCycle]) -> Vec<String> {
     errors
 }
 
+/// Whether `reason` starts with `YYYY-MM-DD: `.
+fn dated(reason: &str) -> bool {
+    reason.split_once(": ").is_some_and(|(d, _)| {
+        d.len() == 10
+            && d.bytes().enumerate().all(|(i, c)| {
+                matches!(i, 4 | 7) == (c == b'-') && (matches!(i, 4 | 7) || c.is_ascii_digit())
+            })
+    })
+}
+
+/// Every reason a `core` module references a module outside `core` (code or test) that `open` does not pin, and every stale or malformed pin.
+fn core_verdict(
+    refs: &[Reference],
+    layers: &[&str],
+    core: &[&str],
+    open: &[(&str, &str)],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for m in core.iter().filter(|m| !layers.contains(m)) {
+        errors.push(format!(
+            "rivet-core names `{m}`, which LAYERS does not place"
+        ));
+    }
+    if open.windows(2).any(|w| w[0].0 >= w[1].0) {
+        errors.push("CORE_OPEN must be sorted and free of duplicates".to_string());
+    }
+    for (edge, reason) in open {
+        if !dated(reason) {
+            errors.push(format!(
+                "CORE_OPEN row `{edge}`: the reason starts with `YYYY-MM-DD: `"
+            ));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for r in refs
+        .iter()
+        .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
+    {
+        let edge = format!("{} -> {}", r.from, r.to);
+        if !open.iter().any(|(e, _)| *e == edge) {
+            errors.push(format!(
+                "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
+                 rivet-core, pass it in from above, or move the test to `{}`",
+                place(r),
+                r.from,
+                r.item,
+                r.to
+            ));
+        }
+        seen.insert(edge);
+    }
+    for (edge, _) in open.iter().filter(|(e, _)| !seen.contains(*e)) {
+        errors.push(format!(
+            "stale CORE_OPEN row `{edge}`: rivet-core no longer references that module, delete its row"
+        ));
+    }
+    errors
+}
+
+/// Every `#[cfg(test)]` rivet-core item a module outside `core` uses that `pinned` does not list, and every stale or malformed pin.
+fn core_test_item_verdict(
+    refs: &[Reference],
+    core: &[&str],
+    pinned: &[(&str, &str)],
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    if pinned.windows(2).any(|w| w[0].0 >= w[1].0) {
+        errors.push("CORE_TEST_ITEMS must be sorted and free of duplicates".to_string());
+    }
+    for (item, reason) in pinned.iter().filter(|(_, reason)| !dated(reason)) {
+        errors.push(format!(
+            "CORE_TEST_ITEMS row `{item}`: the reason starts with `YYYY-MM-DD: `, not `{reason}`"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let outside = refs
+        .iter()
+        .filter(|r| !core.contains(&r.from.as_str()) && core.contains(&r.to.as_str()));
+    for r in outside {
+        let Some(item) = &r.test_only else { continue };
+        if seen.insert(item.as_str()) && !pinned.iter().any(|(p, _)| p == item) {
+            errors.push(format!(
+                "{}: `{}` uses `{item}`, a `#[cfg(test)]` item of rivet-core that a crate above it cannot reach: \
+                 put it behind the rivet-core testkit seam and pin it in CORE_TEST_ITEMS with a dated reason",
+                place(r),
+                r.from
+            ));
+        }
+    }
+    for (item, _) in pinned.iter().filter(|(p, _)| !seen.contains(p)) {
+        errors.push(format!(
+            "stale CORE_TEST_ITEMS row `{item}`: no module outside rivet-core uses it, delete its row"
+        ));
+    }
+    errors
+}
+
+/// The ADR-0044 placement rows as (module, crate): the first cell names the modules (`m.rs` or `m/`), the crate is the first name in backticks of the second.
+fn adr_placements(adr: &str) -> Vec<(String, String)> {
+    adr.lines()
+        .filter_map(|l| {
+            let mut cells = l.strip_prefix("| `")?.split(" | ");
+            let modules = cells.next()?;
+            let krate = cells.next()?.split('`').nth(1)?.to_string();
+            let named = modules
+                .split('`')
+                .filter(|m| m.ends_with(".rs") || m.ends_with('/'))
+                .map(|m| m.trim_end_matches(".rs").trim_end_matches('/').to_string());
+            Some(named.map(|m| (m, krate.clone())).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect()
+}
+
+/// Every reason the placement rows do not place each module of `layers` exactly once.
+fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (m, _) in placements {
+        if !layers.contains(&m.as_str()) {
+            errors.push(format!("ADR-0044 places `{m}`, which LAYERS does not name"));
+        }
+        if !seen.insert(m.as_str()) {
+            errors.push(format!("ADR-0044 places `{m}` in more than one row"));
+        }
+    }
+    for m in layers.iter().filter(|m| !seen.contains(*m)) {
+        errors.push(format!(
+            "`{m}` has no row in the ADR-0044 placement table: give it one, its crate decides what rivet-core may reference"
+        ));
+    }
+    errors
+}
+
+/// The modules the placement rows put in `rivet-core`, sorted.
+fn core_of(placements: &[(String, String)]) -> Vec<&str> {
+    let mut core: Vec<&str> = placements
+        .iter()
+        .filter(|(_, krate)| krate == "rivet-core")
+        .map(|(m, _)| m.as_str())
+        .collect();
+    core.sort_unstable();
+    core.dedup();
+    core
+}
+
+/// The placement rows of ADR-0044 in the tree.
+fn tree_placements() -> Vec<(String, String)> {
+    let adr = std::fs::read_to_string(
+        super::nonvacuity::repo_root().join("docs/adr/0044-layered-crates-in-one-workspace.md"),
+    )
+    .expect("read ADR-0044");
+    adr_placements(&adr)
+}
+
 /// Every `.rs` file under `dir` as (`root`-relative path, text), sorted.
 pub(crate) fn read_rust_files(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
     for e in std::fs::read_dir(dir).expect("read dir").flatten() {
@@ -1537,19 +1784,49 @@ pub(crate) fn read_rust_files(root: &Path, dir: &Path, out: &mut Vec<(String, St
     out.sort();
 }
 
-/// The files of `src/`.
+/// The `src/` directories of the workspace's product crates, repo-relative: the `rivet` package and every crate under `crates/`.
+pub(crate) fn src_roots() -> Vec<String> {
+    let repo = super::nonvacuity::repo_root();
+    let mut roots = vec!["src".to_string()];
+    let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
+        .expect("read crates/")
+        .flatten()
+        .filter(|e| e.path().join("src").is_dir())
+        .map(|e| format!("crates/{}/src", e.file_name().to_string_lossy()))
+        .collect();
+    crates.sort();
+    roots.extend(crates);
+    roots
+}
+
+/// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root().join("src");
+    let repo = super::nonvacuity::repo_root();
     let mut files = Vec::new();
-    read_rust_files(&root, &root, &mut files);
+    read_rust_files(&repo, &repo.join("src"), &mut files);
+    for root in src_roots().iter().skip(1) {
+        read_rust_files(&repo, &repo.join(root), &mut files);
+    }
+    files.sort();
     files
 }
 
-/// An in-memory tree for the scanner's own tests.
+/// The path of a repo-relative source file inside its crate's `src/`: one module tree, since the `rivet` root re-exports each `rivet-core` module under its own name.
+fn module_rel(rel: &str) -> &str {
+    rel.strip_prefix("src/")
+        .or_else(|| {
+            rel.strip_prefix("crates/")
+                .and_then(|r| r.split_once("/src/"))
+                .map(|(_, inner)| inner)
+        })
+        .unwrap_or(rel)
+}
+
+/// An in-memory tree for the scanner's own tests, its `src/`-relative paths made repo-relative.
 fn in_memory_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
     files
         .iter()
-        .map(|(rel, text)| (rel.to_string(), text.to_string()))
+        .map(|(rel, text)| (format!("src/{rel}"), text.to_string()))
         .collect()
 }
 
@@ -1631,6 +1908,233 @@ fn module_cycles_are_the_pinned_ones() {
     }
     let errors = cycle_verdict(&refs, CYCLES);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
+    let (refs, unread) = all_references(&src_files());
+    assert_eq!(unread, Vec::<String>::new());
+    let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
+    let placements = tree_placements();
+    let core = core_of(&placements);
+    super::nonvacuity::require_enumerated(
+        core.len(),
+        10,
+        "rivet-core modules of the ADR-0044 placement table",
+        "adr_placements no longer reads the table",
+    );
+    for r in refs
+        .iter()
+        .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
+    {
+        println!("core-open | {}", place(r));
+    }
+    let errors = core_verdict(&refs, &layers, &core, CORE_OPEN);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+/// The top-level modules whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
+fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<&'a str> {
+    files
+        .iter()
+        .filter_map(|(rel, _)| rel.strip_prefix(root)?.strip_prefix('/'))
+        .filter_map(|inner| inner.split('/').next())
+        .map(|top| top.trim_end_matches(".rs"))
+        .filter(|top| !matches!(*top, "lib" | "main" | "bin"))
+        .collect()
+}
+
+#[test]
+fn the_rivet_core_crate_holds_exactly_the_rivet_core_rows_of_the_placement_table() {
+    let placements = tree_placements();
+    let core: BTreeSet<&str> = core_of(&placements).into_iter().collect();
+    let files = src_files();
+    let in_crate = top_modules_under(&files, "crates/rivet-core/src");
+    super::nonvacuity::require_enumerated(
+        in_crate.len(),
+        10,
+        "top-level modules of crates/rivet-core/src",
+        "src_files no longer reads the rivet-core crate",
+    );
+    assert_eq!(
+        in_crate, core,
+        "crates/rivet-core/src holds a module the placement table does not put in rivet-core, or misses one it does"
+    );
+    let left: Vec<&str> = top_modules_under(&files, "src")
+        .intersection(&core)
+        .copied()
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<&str>::new(),
+        "a rivet-core module is still under src/"
+    );
+}
+
+#[test]
+fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
+    let placements = tree_placements();
+    super::nonvacuity::require_enumerated(
+        placements.len(),
+        30,
+        "rows of the ADR-0044 placement table",
+        "adr_placements no longer reads the table",
+    );
+    let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
+    assert_eq!(
+        placement_verdict(&placements, &layers),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn no_module_outside_rivet_core_uses_a_test_only_core_item_except_the_pinned_ones() {
+    let (refs, unread) = all_references(&src_files());
+    assert_eq!(unread, Vec::<String>::new());
+    let placements = tree_placements();
+    let core = core_of(&placements);
+    for r in refs.iter().filter(|r| {
+        r.test_only.is_some() && !core.contains(&r.from.as_str()) && core.contains(&r.to.as_str())
+    }) {
+        println!(
+            "core-test-item | {} | {}",
+            r.test_only.as_deref().unwrap_or(""),
+            place(r)
+        );
+    }
+    assert_eq!(
+        core_test_item_verdict(&refs, &core, CORE_TEST_ITEMS),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_placement_table_missing_doubling_or_inventing_a_module_fails() {
+    let adr = "| Module | Crate |\n|---|---|\n| `low.rs`, `mid/` | `rivet-core` | x |\n| `high/` | the `rivet` bin | x |\n| `rivet-core` | `low` | x |\n";
+    let placements = adr_placements(adr);
+    assert_eq!(
+        placements,
+        vec![
+            ("low".to_string(), "rivet-core".to_string()),
+            ("mid".to_string(), "rivet-core".to_string()),
+            ("high".to_string(), "rivet".to_string()),
+        ]
+    );
+    assert_eq!(core_of(&placements), vec!["low", "mid"]);
+    assert_eq!(
+        placement_verdict(&placements, &["low", "mid", "high"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        placement_verdict(&placements[1..], &["low", "mid", "high"]),
+        vec![
+            "`low` has no row in the ADR-0044 placement table: give it one, its crate decides what rivet-core may reference"
+        ]
+    );
+    let doubled = [placements.clone(), placements[..1].to_vec()].concat();
+    assert_eq!(
+        placement_verdict(&doubled, &["low", "mid", "high"]),
+        vec!["ADR-0044 places `low` in more than one row"]
+    );
+    assert_eq!(
+        placement_verdict(&placements, &["low", "high"]),
+        vec!["ADR-0044 places `mid`, which LAYERS does not name"]
+    );
+}
+
+#[test]
+fn a_test_only_core_item_used_from_above_is_named_and_a_stale_row_fails() {
+    let files = [
+        (
+            "lib.rs",
+            "pub mod low;\npub mod high;\n#[cfg(test)]\nmod kit;\n",
+        ),
+        (
+            "low.rs",
+            "pub fn a() {}\n#[cfg(test)]\npub(crate) fn helper() {}\n#[cfg(test)]\npub(crate) mod corpus { pub fn urls() {} }\n",
+        ),
+        ("kit.rs", "pub fn k() {}\n"),
+        (
+            "high.rs",
+            "pub fn up() { crate::low::a(); }\n#[cfg(test)]\nmod tests {\n    use crate::low::helper;\n    fn t() { helper(); crate::low::corpus::urls(); crate::kit::k(); }\n}\n",
+        ),
+    ];
+    let (refs, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread, Vec::<String>::new());
+    let core = ["kit", "low"];
+    let errors = core_test_item_verdict(&refs, &core, &[]);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors[0]
+            .starts_with("high -> low::helper at src/high.rs:4 (test): `high` uses `low::helper`"),
+        "{errors:?}"
+    );
+    assert!(errors[1].contains("uses `low::corpus`"), "{errors:?}");
+    assert!(errors[2].contains("uses `kit`"), "{errors:?}");
+    let pinned = [
+        ("kit", "2026-12-14: testkit"),
+        ("low::corpus", "2026-12-14: corpus"),
+        ("low::helper", "2026-12-14: helper"),
+    ];
+    assert_eq!(
+        core_test_item_verdict(&refs, &core, &pinned),
+        Vec::<String>::new()
+    );
+    let stale = [
+        pinned[0],
+        pinned[1],
+        pinned[2],
+        ("low::z", "2026-12-14: gone"),
+    ];
+    assert_eq!(
+        core_test_item_verdict(&refs, &core, &stale),
+        vec![
+            "stale CORE_TEST_ITEMS row `low::z`: no module outside rivet-core uses it, delete its row"
+        ]
+    );
+    let malformed = [pinned[1], pinned[0], ("low::helper", "undated")];
+    assert_eq!(core_test_item_verdict(&refs, &core, &malformed).len(), 2);
+}
+
+#[test]
+fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
+    let files = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "pub fn a() {}\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
+        ),
+        ("high.rs", "pub fn up() {}\n"),
+    ];
+    let (refs, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread, Vec::<String>::new());
+    let layers = ["low", "high", "lib"];
+    let errors = core_verdict(&refs, &layers, &["low"], &[]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].starts_with("low -> high::up at src/low.rs:3 (test): rivet-core module `low`"),
+        "{errors:?}"
+    );
+    let pinned = [("low -> high", "2026-12-14: pinned")];
+    assert_eq!(
+        core_verdict(&refs, &layers, &["low"], &pinned),
+        Vec::<String>::new()
+    );
+    let stale = [("low -> lib", "2026-12-14: gone")];
+    let errors = core_verdict(&refs, &layers, &["low"], &[pinned[0], stale[0]]);
+    assert_eq!(
+        errors,
+        vec![
+            "stale CORE_OPEN row `low -> lib`: rivet-core no longer references that module, delete its row"
+        ]
+    );
+    let errors = core_verdict(
+        &refs,
+        &layers,
+        &["low", "nowhere"],
+        &[("low -> high", "undated")],
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
 }
 
 /// The cycle verdict of an in-memory tree against `pins`.
@@ -2826,6 +3330,7 @@ fn the_first_reference_of_a_direction_is_the_lowest_line_not_the_smallest_text()
         file: format!("src/{from}.rs"),
         line,
         test: false,
+        test_only: None,
     };
     let refs = [
         at("a", "b", 10),

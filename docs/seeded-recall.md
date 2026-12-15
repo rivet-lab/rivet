@@ -10,7 +10,7 @@ records whether they went red.
 
 A seed with `switch: <name>` has no patch: its defect is a `seeded!("<name>", defect, good)`
 site in `src/`. `seeded!` expands to `good` unless the cargo feature `seeded` is on, so a
-build without the feature holds no defect code (`src/seeded.rs`). The runner builds the clean
+build without the feature holds no defect code (`crates/rivet-core/src/seeded.rs`). The runner builds the clean
 tree once with `--features seeded`, runs the cells with `RIVET_SEED` unset (the control), then
 once per switch with `RIVET_SEED=<name>`. A row naming a switch the source lacks, and a source
 switch no row names, are both reported. A seed whose defect changes a signature or a `const`,
@@ -115,7 +115,7 @@ delete the row.
 
 1. Pick a bug class from history: a fixed defect whose fix commit you can name.
 2. Write the defect as a `seeded!("<seed-name>", defect, good)` site in `src/` (see
-   `src/seeded.rs`) and name it in the manifest with `switch: <seed-name>`, at the seed level
+   `crates/rivet-core/src/seeded.rs`) and name it in the manifest with `switch: <seed-name>`, at the seed level
    or on an engine. A new seed is never a patch: patch form is frozen, and the seed-recall
    self-test fails a `patch:` row that `dev/seeded/patch_seeds.py` does not list.
    A seed that is still a patch is converted by writing its site, replacing `patch:` with

@@ -5,7 +5,7 @@
 //! Scope:
 //!
 //! - Unit-level coverage of `crate::redact::*` lives in
-//!   [`src/redact.rs#tests`].  This file complements those by exercising
+//!   [`crates/rivet-core/src/redact.rs#tests`].  This file complements those by exercising
 //!   the *application* — proving the redactor is actually wired into
 //!   the structures that persist or emit user-facing error context
 //!   (`RunSummary::error_message`, `validate` JSON output, journal

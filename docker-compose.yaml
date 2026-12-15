@@ -3,34 +3,40 @@ x-stand:
   services:
     postgres:
       role: batch
+      source: true
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       live: {Postgres: 5432}
     mysql:
       role: batch
+      source: true
       primary: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       live: {Mysql: 3306}
     mssql:
       role: batch
+      source: true
       primary: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       live: {Mssql: 1433}
     oracle:
       role: batch
+      source: true
       primary: true
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
+      source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql-cdc:
       role: cdc
+      source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
     mysql-reset:
@@ -41,6 +47,7 @@ x-stand:
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
+      source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-governor:
@@ -117,12 +124,14 @@ x-stand:
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
+      source: true
       primary: true
       engine: mongo
       dsn: "mongodb://{addr}"
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
+      source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_RS_PORT
@@ -145,6 +154,7 @@ x-stand:
       live: {MongoAuthRs: 27017}
     mongos:
       role: shard-router
+      source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_SHARD_PORT

@@ -62,10 +62,10 @@ class Leg:
 
 @lru_cache(maxsize=1)
 def probe_rows() -> int:
-    """`PROBE_BATCH_SIZE` as the product declares it in src/tuning/memory.rs."""
-    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "src/tuning/memory.rs").read_text())
+    """`PROBE_BATCH_SIZE` as the product declares it in crates/rivet-core/src/sql/dialect.rs."""
+    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "crates/rivet-core/src/sql/dialect.rs").read_text())
     if not m:
-        raise RuntimeError("src/tuning/memory.rs declares no PROBE_BATCH_SIZE")
+        raise RuntimeError("crates/rivet-core/src/sql/dialect.rs declares no PROBE_BATCH_SIZE")
     return int(m[1])
 
 

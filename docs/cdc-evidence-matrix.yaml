@@ -446,6 +446,7 @@ shapes:
       Tombstones and the 'live current state is WHERE NOT __is_deleted' contract must be
       asserted against real rows read back, on every engine that can delete.
     mutant: "invert the __is_deleted flag; a sound cell goes RED on the read-back"
+    needs: [cdc_load]
     postgres: { sound: "covered by the delete-capture cells in cdc-matrix" }
     mysql:    { sound: "covered by the delete-capture cells in cdc-matrix" }
     mssql:    { sound: "covered by the delete-capture cells in cdc-matrix" }
@@ -460,7 +461,6 @@ shapes:
         delete (measured {_id:9,v:'doomed'}, not the earlier 'seed'). RED against
         `ChangeOp::Delete => cse.full_document` — and the disagreement is the finding: the
         pre-existing delete test stays GREEN against that same mutant." 
-    oracle: { na: "`rivet load` refuses an Oracle CDC stream in the preview (the engine capability seam, Capability::CdcLoad, asked at config validation and by src/load/cdc.rs::SourceEngine::try_from), so no __is_deleted is ever computed for it; the capture half — a DELETE carries its whole before-image — is oracle_cdc_update_and_delete_carry_full_types (live_cdc_oracledb.rs)" }
 
   - id: every_reading_of_one_config_agrees
     what: >

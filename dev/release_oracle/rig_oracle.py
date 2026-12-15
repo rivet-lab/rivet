@@ -62,6 +62,7 @@ import time
 from collections import Counter
 
 from . import type_edges
+from . import type_legs
 from .cdc_position import READERS, MysqlReader, position_findings
 
 META = ("__op", "__pos", "__seq")
@@ -190,7 +191,7 @@ def catalog_duck(native: str | None) -> str | None:
 
 
 def override_duck(declared: str) -> str | None:
-    """The DuckDB type a parquet column of a `columns:` override type (src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
+    """The DuckDB type a parquet column of a `columns:` override type (crates/rivet-core/src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
     t = " ".join(declared.lower().split())
     m = re.fullmatch(r"(?:decimal|numeric)\((\d+), ?(\d+)\)", t)
     if m:
@@ -261,14 +262,13 @@ def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
     with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
         doc = yaml.safe_load(f)
     forms = set(doc.get("forms") or {})
-    # One `rows:` list serves both modes; its `clickhouse:` map is read under the flat keys below, and `renders:` (by delivery) under each row's own render.
     eng = (doc.get("engines") or {}).get(engine) or {}
     rows, by_delivery = [r for r in eng.get("rows") or [] if not isinstance(r, dict) or r.get("delivery")], eng.get("renders") or {}
     if mode == "cdc":
         rows = [r for r in rows if not isinstance(r, dict) or type_edges.row_cdc(r).kind == type_edges.EXACT]
     ch_keys = {"type": "clickhouse", "today": "today_clickhouse", "defect": "clickhouse_defect", "defect_samples": "clickhouse_defect_samples"}
     rows = [{**r, "render": {**by_delivery.get(r.get("delivery"), {}), **(r.get("render") or {})},
-             **{ch_keys[k]: v for k, v in (r.get("clickhouse") or {}).items()}} if isinstance(r, dict) else r for r in rows]
+             **{ch_keys[k]: v for k, v in type_legs.leg(engine, r, "clickhouse").items()}} if isinstance(r, dict) else r for r in rows]
     out = {norm_native(r["native_type"]): r for r in rows if isinstance(r, dict) and r.get("native_type")}
     out.update({re.sub(r" (NOT )?NULL$", "", k): r for k, r in list(out.items()) if re.search(r" (NOT )?NULL$", k)})
     for n, r in out.items():

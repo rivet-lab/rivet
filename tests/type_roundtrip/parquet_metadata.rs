@@ -1,7 +1,7 @@
 //! End-to-end check that Rivet's `rivet.*` field metadata reaches the
 //! Parquet file footer (and is visible to any downstream Arrow reader).
 //!
-//! Three keys, defined in [`src/types/mapping.rs`]:
+//! Three keys, defined in [`crates/rivet-core/src/types/mapping.rs`]:
 //!
 //!   * `rivet.native_type`   — the source DB native type label
 //!   * `rivet.fidelity`      — `exact` / `compatible` / `logical_string` / …

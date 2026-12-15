@@ -1,5 +1,6 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
+use crate::config::capability::EngineCapabilities as _;
 use std::path::Path;
 
 use std::collections::HashMap;
@@ -1615,14 +1616,30 @@ mod tests {
         );
     }
 
+    /// The split is declined before the source is touched exactly where the seam refuses the range split, on every engine.
     #[test]
-    fn mongo_source_is_not_range_split_capable() {
-        assert!(
-            split_declined(SourceType::Mongo, 8),
-            "Mongo has no inline SQL range literal — range-splitting it would panic"
-        );
-        for engine in [SourceType::Postgres, SourceType::Mysql, SourceType::Mssql] {
-            assert!(!split_declined(engine, 8), "{engine:?}");
+    fn the_range_split_is_declined_exactly_where_the_seam_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        for engine in SourceType::ALL {
+            let mut cfg = Config::from_yaml(
+                "source:\n  type: postgres\n  url: postgresql://u:p@127.0.0.1:1/db\nexports:\n\
+                 \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+                 \x20   format: parquet\n    destination: { type: local, path: ./out }\n",
+            )
+            .unwrap();
+            cfg.source.source_type = engine;
+            let got = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 8);
+            let declined = engine.refusal(Capability::RangeSplit).is_some();
+            assert_eq!(split_declined(engine, 8), declined, "{engine:?}");
+            assert!(
+                split_declined(engine, 1),
+                "{engine:?}: one unit is no split"
+            );
+            match (declined, got) {
+                (true, Ok(None)) => {}
+                (false, Err(_)) => {}
+                (declined, got) => panic!("{engine:?}: declined={declined}, got {got:?}"),
+            }
         }
     }
 

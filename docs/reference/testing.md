@@ -111,7 +111,7 @@ cargo test --test live_type_golden -- --ignored
 
 ## Test-only fault injection
 
-A small env-var-driven hook in `src/test_hook.rs` lets the crash-matrix tests
+A small env-var-driven hook in `crates/rivet-core/src/test_hook.rs` lets the crash-matrix tests
 panic at precise pipeline boundaries without any cargo feature flag:
 
 ```bash
@@ -235,11 +235,11 @@ enters review with its interaction tests or not at all.
 
 ## Module layers (offline guard)
 
-`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` in one
+`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and `crates/rivet-core/src/` (one module tree: the `rivet` root re-exports each rivet-core module under its own name) in one
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`error < test_hook < skip_log < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < engine < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -262,6 +262,19 @@ delete its line: the stale-entry check makes both one change. A new module goes 
 `LAYERS` above everything it references. `LAYERS` may be reordered only when the
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
+
+### The rivet-core boundary
+
+`module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
+crate from the ADR-0044 placement table, which must place every module of `LAYERS`
+exactly once. A reference from a `rivet-core` module to a module outside it fails,
+from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
+name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
+reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
+fails until it is deleted. A module outside `rivet-core` that names a `#[cfg(test)]`
+item or module of a `rivet-core` module fails unless `CORE_TEST_ITEMS` pins it (path,
+dated reason), under the shrink-only pin `core-test-items`: each such item moves
+behind the testkit seam before the extraction.
 
 ### Module cycles
 
@@ -292,7 +305,7 @@ compose stack; each case is a row in the conformance matrix.
 
 ### Known-equivalent mutants (decimal canon)
 
-The six surviving mutants in `src/types/decimal.rs` are all `<` → `<=` on
+The six surviving mutants in `crates/rivet-core/src/types/decimal.rs` are all `<` → `<=` on
 branch guards where BOTH branches compute identical values at the boundary
 (e.g. `scale < 0` vs `scale <= 0`: at scale 0 the negative-scale arm divides
 by 10⁰ = 1 — the same result as the plain path; `frac.len() < scale` vs `<=`:
