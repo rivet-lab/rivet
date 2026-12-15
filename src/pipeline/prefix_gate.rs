@@ -6,7 +6,7 @@ use crate::config::{Config, DestinationConfig, ExportConfig, ExportMode};
 use crate::error::Result;
 use crate::error::retry::RetryClass;
 use crate::manifest::{MANIFEST_FILENAME, MANIFEST_MAX_BYTES, RunManifest, SUCCESS_FILENAME};
-use crate::state::StateStore;
+use crate::state::{RunScope, StateStore};
 
 use super::prefix_verdict::{
     Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict, Read,
@@ -44,8 +44,10 @@ pub(crate) fn resume_verdict(
     force: bool,
 ) -> ResumeVerdict {
     let class = mode_class(config, export);
+    let source = config.source.state_key();
+    let scope = RunScope::new(&export.name, &source);
     let (evidence, read_cause, state_error) =
-        read_evidence(dest, export, state, class == ModeClass::Cursor);
+        read_evidence(dest, export, state, scope, class == ModeClass::Cursor);
     let inspection = inspect(&evidence);
     let action = resume_action(inspection.verdict.kind(), class, force);
     ResumeVerdict {
@@ -61,6 +63,7 @@ fn read_evidence(
     dest_config: &DestinationConfig,
     export: &ExportConfig,
     state: &StateStore,
+    scope: RunScope<'_>,
     cursor: bool,
 ) -> (PrefixEvidence, Option<RetryClass>, Option<anyhow::Error>) {
     let manifest_mode = if export.mode == ExportMode::Cdc {
@@ -80,7 +83,7 @@ fn read_evidence(
         part_ranges: BTreeMap::new(),
     };
     let uri = super::finalize::destination_uri_for_manifest(dest_config);
-    let (view, last_success, mut state_error) = state_view(state, &export.name, &uri);
+    let (view, last_success, mut state_error) = state_view(state, scope, &uri);
     ev.state = view;
     let mut cause = None;
     let dest = match crate::destination::create_destination(dest_config) {
@@ -101,7 +104,7 @@ fn read_evidence(
     }
     let target = if cursor {
         state
-            .newest_delivering_run(&export.name, &uri)
+            .newest_delivering_run(scope, &uri)
             .unwrap_or_else(|e| {
                 state_error.get_or_insert(e);
                 None
@@ -124,8 +127,7 @@ fn read_evidence(
     if let Read::Done(Some(copy)) = &ev.last_delivery {
         ev.part_ranges.extend(page_ranges(state, copy));
     }
-    ev.part_ranges
-        .extend(chunk_part_ranges(state, &export.name));
+    ev.part_ranges.extend(chunk_part_ranges(state, scope));
     ev.listing = read(dest.list_prefix(""), &mut cause);
     (ev, cause, state_error)
 }
@@ -204,25 +206,25 @@ fn read_manifest_at(
     }
 }
 
-/// What the state records about `export`'s runs at `uri`, its newest successful run there, and the first state read that failed.
+/// What the state records about `scope`'s runs at `uri`, its newest successful run there, and the first state read that failed.
 fn state_view(
     state: &StateStore,
-    export: &str,
+    scope: RunScope<'_>,
     uri: &str,
 ) -> (StateView, Option<String>, Option<anyhow::Error>) {
     let mut error = None;
     let mut keep = |e: anyhow::Error| {
         error.get_or_insert(e);
     };
-    let newest = state.newest_run(export).unwrap_or_else(|e| {
+    let newest = state.newest_run(scope).unwrap_or_else(|e| {
         keep(e);
         None
     });
-    let failed = last_run_failed(state, export).unwrap_or_else(|e| {
+    let failed = state.last_run_failed(scope).unwrap_or_else(|e| {
         keep(e);
         false
     });
-    let last_success = state.newest_success_run(export, uri).unwrap_or_else(|e| {
+    let last_success = state.newest_success_run(scope, uri).unwrap_or_else(|e| {
         keep(e);
         None
     });
@@ -239,12 +241,6 @@ fn state_view(
         recorded_success: last_success.is_some(),
     };
     (view, last_success, error)
-}
-
-/// Whether the export's newest journaled run failed.
-fn last_run_failed(state: &StateStore, export_name: &str) -> Result<bool> {
-    let newest = state.get_metrics(Some(export_name), 1)?;
-    Ok(newest.first().is_some_and(|m| m.status == "failed"))
 }
 
 /// The key range of each keyset page the manifest's run logged: from the previous page's high (the run's own low for the first) to its own.
@@ -272,8 +268,8 @@ fn page_ranges(state: &StateStore, m: &RunManifest) -> BTreeMap<String, PartRang
 }
 
 /// The recorded key range of each part the newest chunk run wrote.
-fn chunk_part_ranges(state: &StateStore, export: &str) -> BTreeMap<String, PartRange> {
-    let Ok(Some((run_id, ..))) = state.get_latest_chunk_run(export) else {
+fn chunk_part_ranges(state: &StateStore, scope: RunScope<'_>) -> BTreeMap<String, PartRange> {
+    let Ok(Some((run_id, ..))) = state.get_latest_chunk_run(scope) else {
         return BTreeMap::new();
     };
     state
@@ -396,7 +392,9 @@ fn or_open(b: &Option<String>) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::prefix_verdict::ReadStep;
+    use crate::manifest::{ManifestStatus, run_unique_manifest_name};
+    use crate::pipeline::prefix_verdict::{ReadStep, VerdictKind};
+    use crate::state::FilePart;
 
     /// An unreadable prefix keeps its cause's typed verdict: a transient read exits 2, a permanent one 1.
     #[test]
@@ -423,5 +421,94 @@ mod tests {
         };
         assert_eq!(exit(Some(transient)), 2);
         assert_eq!(exit(Some(RetryClass::Permanent)), 1);
+    }
+
+    /// An incremental export reads past an empty newest success to the run that delivered parts; every other mode reads the newest success as the delivery.
+    #[test]
+    fn a_cursor_export_reads_the_last_run_that_delivered_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let verdict_of = |mode: &str| {
+            let yaml = format!(
+                "source: {{ type: postgres, url: \"postgres://u:p@127.0.0.1:1/db\" }}\n\
+                 exports:\n  - name: orders\n    table: orders\n    mode: {mode}\n\
+                 \x20   cursor_column: id\n    format: parquet\n\
+                 \x20   destination: {{ type: local, path: \"{}\" }}\n",
+                out.display()
+            );
+            let path = dir.path().join("rivet.yaml");
+            std::fs::write(&path, yaml).unwrap();
+            let config = Config::load_with_params(path.to_str().unwrap(), None).unwrap();
+            let export = &config.exports[0];
+            let dest = export.destination.clone();
+            let source = config.source.state_key();
+            let state = StateStore::open_in_memory().unwrap();
+            for (run, at, parts) in [
+                ("a1", "2026-01-01T00:00:00Z", vec![("a.parquet", 10)]),
+                ("a2", "2026-01-02T00:00:00Z", vec![]),
+            ] {
+                state.begin_run(run, "orders", &dest.uri(), at).unwrap();
+                state.record_run_source(run, &source).unwrap();
+                state.finish_run(run, "success", at).unwrap();
+                for (file, rows) in &parts {
+                    state
+                        .record_file(FilePart {
+                            run_id: run,
+                            export_name: "orders",
+                            file_name: file,
+                            rows: *rows,
+                            bytes: 1,
+                            format: "parquet",
+                            compression: None,
+                            cursor_high: None,
+                        })
+                        .unwrap();
+                }
+                let m = RunManifest {
+                    export_name: "orders".into(),
+                    export_family: "orders".into(),
+                    mode: "batch".into(),
+                    status: ManifestStatus::Success,
+                    ..RunManifest::for_test(run, &parts)
+                };
+                let body = serde_json::to_vec(&m).unwrap();
+                std::fs::write(out.join(run_unique_manifest_name(run)), &body).unwrap();
+                if run == "a2" {
+                    std::fs::write(out.join(MANIFEST_FILENAME), &body).unwrap();
+                    std::fs::write(out.join(SUCCESS_FILENAME), "").unwrap();
+                }
+            }
+            resume_verdict(&config, &dest, export, &state, false)
+                .inspection
+                .verdict
+                .kind()
+        };
+        assert_eq!(verdict_of("incremental"), VerdictKind::CompleteGone);
+        assert_eq!(verdict_of("full"), VerdictKind::Complete);
+    }
+
+    /// The key range of each part the newest chunk run completed is read back; a task that wrote no part names none.
+    #[test]
+    fn the_chunk_part_ranges_are_those_of_the_newest_chunk_runs_completed_parts() {
+        let state = StateStore::open_in_memory().unwrap();
+        let scope = RunScope::new("orders", "pg://a/db");
+        assert!(chunk_part_ranges(&state, scope).is_empty());
+        state.create_chunk_run("c1", "orders", "ph", 3).unwrap();
+        state
+            .insert_chunk_tasks("c1", &[(1, 10), (11, 20)])
+            .unwrap();
+        state
+            .complete_chunk_task("c1", 0, 10, Some("a.parquet"))
+            .unwrap();
+        state.complete_chunk_task("c1", 1, 0, None).unwrap();
+        let expected = BTreeMap::from([(
+            "a.parquet".to_string(),
+            PartRange::Part {
+                lo: Some("1".into()),
+                hi: Some("10".into()),
+            },
+        )]);
+        assert_eq!(chunk_part_ranges(&state, scope), expected);
     }
 }
