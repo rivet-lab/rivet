@@ -48,15 +48,17 @@ def rows(engine: str, url: str, table: str) -> int | None:
 
 
 def split_statements(text: str) -> list[str]:
-    """`text` cut at every `;` outside a single-quoted literal, each part stripped, empty parts dropped."""
-    out, cur, quote = [], "", False
-    for c in text:
-        quote ^= c == "'"
-        if c == ";" and not quote:
+    """`text` without its `--` and `/* */` comments, cut at every `;` outside a single-quoted literal, each part stripped, empty parts dropped."""
+    out, cur = [], ""
+    for m in re.finditer(r"'(?:[^']|'')*'?|--[^\n]*|/\*[\s\S]*?(?:\*/|$)|;|[^';/-]+|[/-]", text):
+        tok = m.group()
+        if tok == ";":
             out.append(cur)
             cur = ""
+        elif tok.startswith(("--", "/*")):
+            cur += " "
         else:
-            cur += c
+            cur += tok
     return [s for s in (x.strip() for x in [*out, cur]) if s]
 
 
