@@ -449,8 +449,8 @@ pub fn transaction_over_wide(
 mod slot_name_tests {
     use super::*;
 
-    /// A URL no server answers, so a guard's drop does nothing.
-    const NOWHERE: &str = "postgresql://u@127.0.0.1:1/none?connect_timeout=1";
+    /// A URL that does not parse, so a guard's drop connects nowhere and does nothing.
+    const NOWHERE: &str = "";
 
     /// A slot guard takes only a name minted in this process: a scaffold's fixed slot, a minted name with a suffix and another process's name are refused.
     #[test]
