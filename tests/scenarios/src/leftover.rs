@@ -2,7 +2,7 @@
 
 use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
-use rivet::state::{TABLE_ROLES, TableRole};
+use rivet::state::for_tests::{TABLE_ROLES, TableRole};
 
 macro_rules! define_leftover {
     ($($variant:ident => $slug:literal;)+) => {
@@ -73,7 +73,7 @@ impl Role {
     }
 }
 
-/// Every table the state schema creates and how its rows are read, derived from the roles `rivet::state::TABLE_ROLES` declares.
+/// Every table the state schema creates and how its rows are read, derived from the roles `rivet::state::for_tests::TABLE_ROLES` declares.
 pub const STATE_TABLES: [(&str, Role); TABLE_ROLES.len()] = {
     let mut out = [("", Role::Telemetry); TABLE_ROLES.len()];
     let mut i = 0;

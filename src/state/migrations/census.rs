@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, created_table_names,
+    MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, TableRole,
+    created_table_names,
 };
 use crate::state::StateRef;
 
@@ -680,4 +681,55 @@ fn a_table_without_a_role_and_a_role_without_a_table_are_drift() {
             "`b` has no role in TABLE_ROLES",
         ]
     );
+}
+
+/// The role each table must carry, stated by how its rows are written: the run record, observations a failed run may add, the delivered files, the observed schema, the chunk plan, and the next run's start.
+const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
+    (
+        TableRole::Journal,
+        &["export_metrics", "run_status", "load_run"],
+    ),
+    (
+        TableRole::Telemetry,
+        &[
+            "run_journal",
+            "run_aggregate",
+            "export_harm",
+            "export_shape",
+            "strategy_snapshot",
+            "state_lease",
+            "schema_version",
+            "rivet_schema_version",
+        ],
+    ),
+    (TableRole::FileLog, &["file_log"]),
+    (TableRole::ObservedSchema, &["export_schema"]),
+    (
+        TableRole::ChunkCheckpoint,
+        &["chunk_run", "chunk_task", "keyset_range", "run_shape"],
+    ),
+    (
+        TableRole::ResumePoint,
+        &[
+            "export_state",
+            "export_progression",
+            "loaded_source_run",
+            "cdc_snapshot",
+            "export_load_spec",
+            "export_load_spec_run",
+            "load_spec_version",
+        ],
+    ),
+];
+
+#[test]
+fn every_table_carries_the_role_its_rows_are_written_for() {
+    let mut declared: Vec<(&str, TableRole)> = TABLE_ROLES.to_vec();
+    declared.sort_by_key(|(t, _)| *t);
+    let mut expected: Vec<(&str, TableRole)> = ROLE_BY_HOW_ROWS_ARE_WRITTEN
+        .iter()
+        .flat_map(|(role, tables)| tables.iter().map(move |t| (*t, *role)))
+        .collect();
+    expected.sort_by_key(|(t, _)| *t);
+    assert_eq!(declared, expected);
 }
