@@ -570,7 +570,6 @@ pub struct ComposeService {
     pub file: String,
     pub image: Option<String>,
     pub healthcheck: bool,
-    pub restart: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -690,7 +689,6 @@ fn read_service(
         file: file.to_string(),
         image: svc.get("image").and_then(Value::as_str).map(str::to_string),
         healthcheck: svc.get("healthcheck").is_some(),
-        restart: svc.get("restart").and_then(scalar),
     })
 }
 

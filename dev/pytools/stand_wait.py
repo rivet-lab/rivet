@@ -87,6 +87,19 @@ def tcp_healthchecks(compose_text: str) -> dict[str, bool]:
     return found
 
 
+def http_without_host(compose_text: str) -> list[str]:
+    """Every service whose healthcheck sends an HTTP request line that is not HTTP/1.1 with a Host header."""
+    import yaml
+
+    bad = []
+    for name, svc in (yaml.safe_load(compose_text).get("services") or {}).items():
+        test = (svc.get("healthcheck") or {}).get("test") or []
+        words = " ".join([test] if isinstance(test, str) else map(str, test))
+        if "/dev/tcp" in words and "HTTP/" in words and not ("HTTP/1.1" in words and "Host:" in words):
+            bad.append(name)
+    return sorted(bad)
+
+
 def verdict(svc: Service) -> str:
     """`ready`, `waiting` or `failed` for one service from its container state and its docker health."""
     if svc.state in ("exited", "dead"):
@@ -212,6 +225,10 @@ def self_test() -> int:
     shell = 'services:\n  p:\n    healthcheck:\n      test: ["CMD-SHELL", "%s"]\n'
     assert tcp_healthchecks(shell % "(echo > /dev/tcp/127.0.0.1/6033) || exit 1") == {"p": False}, "a /dev/tcp healthcheck under CMD-SHELL was accepted"
     assert tcp_healthchecks(shell % "bash -c '(echo > /dev/tcp/127.0.0.1/6033)' || exit 1") == {"p": True}, "a /dev/tcp healthcheck under bash -c was refused"
+    http = {rel: http_without_host((ROOT / rel).read_text()) for rel in COMPOSE_FILES}
+    assert not any(http.values()), f"a /dev/tcp HTTP healthcheck without HTTP/1.1 and a Host header gets 400 from the server: {http}"
+    assert http_without_host(shell % "printf 'GET / HTTP/1.0' >&3; exec 3<>/dev/tcp/h/1") == ["p"], "an HTTP/1.0 request without Host was accepted"
+    assert http_without_host(shell % "printf 'GET / HTTP/1.1 Host: x' >&3; exec 3<>/dev/tcp/h/1") == [], "an HTTP/1.1 request with Host was refused"
     print(f"stand_wait compose guard: {len(checked)} /dev/tcp healthcheck(s) all under bash -c: {', '.join(sorted(checked))}")
     print("stand_wait self-test ok: healthy, late-healthy, unhealthy, crashed, finished one-shot, never-ready, no healthcheck, every compose service declares one")
     return 0

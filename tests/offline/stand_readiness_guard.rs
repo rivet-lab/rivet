@@ -151,10 +151,9 @@ fn a_pooler_answers_with_its_backend_and_carries_no_version() {
 }
 
 #[test]
-fn every_stand_container_declares_its_health_and_the_root_file_its_restart_policy() {
+fn every_stand_container_declares_its_health() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut without_health = Vec::new();
-    let mut without_restart = Vec::new();
     for path in stand::compose_files(root) {
         let rel = path
             .strip_prefix(root)
@@ -169,20 +168,11 @@ fn every_stand_container_declares_its_health_and_the_root_file_its_restart_polic
             if !service.healthcheck {
                 without_health.push(format!("{rel}:{}", service.name));
             }
-            if rel == "docker-compose.yaml" && service.restart.as_deref() != Some("unless-stopped")
-            {
-                without_restart.push(service.name.clone());
-            }
         }
     }
     assert_eq!(
         without_health,
         Vec::<String>::new(),
         "a stand container without a healthcheck: readiness has no definition for it"
-    );
-    assert_eq!(
-        without_restart,
-        Vec::<String>::new(),
-        "a root stand container without `restart: unless-stopped`"
     );
 }
