@@ -4,7 +4,7 @@
 pub(crate) mod env;
 #[path = "../common/registry.rs"]
 mod registry;
-use super::stand;
+use super::{need, stand};
 
 use std::path::Path;
 
@@ -234,6 +234,41 @@ fn the_json_view_is_the_committed_stand_json() {
         have, want,
         "dev/stand/stand.json drifted from the compose files; regenerate with RIVET_BLESS_STAND_JSON=1"
     );
+}
+
+/// Every entry that names seed files names files the repo holds, and the read-back derives each table's rows from them (`dev/pytools/stand_seed.py --check`).
+#[test]
+fn every_seeded_entry_names_files_the_read_back_derives() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut seeded = 0;
+    for entry in compose_defaults().entries() {
+        if let stand::Seed::Files { files, .. } = &entry.seed {
+            seeded += 1;
+            for file in files {
+                assert!(
+                    root.join(file).exists(),
+                    "{}: seed file {file} does not exist",
+                    entry.service
+                );
+            }
+        }
+    }
+    assert!(seeded > 0, "no stand entry names seed files");
+    for args in [["--check"], ["--self-test"]] {
+        let out = std::process::Command::new("python3")
+            .args(["-m", "dev.pytools.stand_seed"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap_or_else(|e| panic!("run python3: {e}; python3 is a prerequisite"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "stand_seed {args:?} fails:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 const STAND_SOURCE_COUNT: usize = 10; // ratchet-pin: stand-sources (review 2027-02-01) min

@@ -123,19 +123,37 @@ impl Eng {
         }
     }
 
-    /// The matrix's TIMEZONE-AWARE timestamp column, per engine.
-    ///
-    /// The names genuinely differ (`created_at_ts` on MySQL, `created_at_tz` on
-    /// PostgreSQL and SQL Server), and the value-consumer guard needs to point
-    /// its uniqueness gate at THIS column rather than at `id`: an integer key
-    /// renders on every build, so a check over it cannot notice a rendering
-    /// failure — the guard's own uniqueness leg was inert until it aimed here.
-    fn tz_column(self) -> &'static str {
+    /// The engine's key in docs/type-capability-matrix.yaml and its seed's name under seeds/generated.
+    fn ledger_key(self) -> &'static str {
         match self {
-            Eng::My => "created_at_ts",
-            Eng::Pg | Eng::Ms => "created_at_tz",
-            Eng::Or => unreachable!("Oracle's type matrix is live_oracle's own fixture"),
+            Eng::Pg => "postgres",
+            Eng::My => "mysql",
+            Eng::Ms => "mssql",
+            Eng::Or => "oracle",
         }
+    }
+
+    /// The generated type matrix's timezone-aware column: the column of the ledger dialect's `seed.tz_native` type in `seeds/generated/<engine>.sql`.
+    fn tz_column(self) -> String {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read =
+            |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        let ledger: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&read(format!("{root}/docs/type-capability-matrix.yaml")))
+                .expect("the type ledger parses");
+        let native = ledger["engines"][self.ledger_key()]["seed"]["tz_native"]
+            .as_str()
+            .unwrap_or_else(|| panic!("engines.{}.seed.tz_native is missing", self.ledger_key()))
+            .to_string();
+        read(format!("{root}/seeds/generated/{}.sql", self.ledger_key()))
+            .lines()
+            .filter_map(|l| l.trim().strip_suffix(','))
+            .find_map(|d| {
+                d.strip_suffix(native.as_str())
+                    .and_then(|n| n.strip_suffix(' '))
+            })
+            .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
+            .to_string()
     }
 
     fn rig(self, table: &str) -> Rig {

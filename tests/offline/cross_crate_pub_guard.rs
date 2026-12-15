@@ -101,7 +101,7 @@ fn use_leaves(tree: &syn::UseTree, out: &mut Vec<String>) {
         syn::UseTree::Glob(_) => {}
     }
 }
-
+/// The names of the `pub` items, `pub` associated items, `pub` fields and exported macros among `items` and the items a macro invocation among them declares, `#[cfg(test)]` ones left out.
 /// The names of the `pub` items, `pub` associated items, `pub` fields and exported macros among `items`, `#[cfg(test)]` ones left out.
 fn pub_names(items: &[syn::Item], out: &mut Vec<String>) {
     for item in items {
@@ -189,6 +189,13 @@ fn pub_names(items: &[syn::Item], out: &mut Vec<String>) {
             && let Some(name) = &m.ident
         {
             out.push(name.to_string());
+        }
+        if let syn::Item::Macro(m) = item
+            && m.ident.is_none()
+            && !test_only(&m.attrs)
+            && let Ok(body) = syn::parse2::<syn::File>(m.mac.tokens.clone())
+        {
+            pub_names(&body.items, out);
         }
     }
 }

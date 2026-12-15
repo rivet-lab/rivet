@@ -657,15 +657,15 @@ pub fn is_transient(err: &anyhow::Error) -> bool {
 }
 
 /// The shortest wait between polls or retries of an HTTP request.
-pub const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(200);
+pub(crate) const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(200);
 /// The longest wait between polls or retries of an HTTP request.
-pub const POLL_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const POLL_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Consecutive transient failures (429 / 5xx / connection error) tolerated on one HTTP request before the caller gives up.
 pub const MAX_TRANSIENT_RETRIES: u32 = 5;
 
 /// Backoff for poll or retry `attempt`: exponential from [`POLL_MIN`], capped at [`POLL_MAX`].
-pub fn poll_interval(attempt: u32) -> std::time::Duration {
+fn poll_interval(attempt: u32) -> std::time::Duration {
     let scaled = POLL_MIN.saturating_mul(1u32 << attempt.min(16));
     scaled.min(POLL_MAX)
 }
@@ -729,6 +729,8 @@ mod tests {
                 ms(5_000)
             ]
         );
+        assert_eq!(super::poll_interval(1_000), super::POLL_MAX);
+        assert!(super::poll_interval(0) < super::poll_interval(2));
         assert_eq!(super::MAX_TRANSIENT_RETRIES, 5);
         assert_eq!((super::POLL_MIN, super::POLL_MAX), (ms(200), ms(5_000)));
         let retried: Duration = (1..=super::MAX_TRANSIENT_RETRIES)
