@@ -25,7 +25,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-cras
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
 
 // 17 -> 8 (2026-12-14): `BatchRunner::reaches` answers which phases an accepted runner reaches; the na cells left are the pairs `runs_on` refuses.
-const PHASE_NA_CELL_CEILING: u64 = 8; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+// 8 -> 0 (2026-12-15): a runner the capability seam refuses has no cell; the guard derives it from `BatchRunner::needs`.
+const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

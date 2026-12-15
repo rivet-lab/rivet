@@ -449,6 +449,9 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
+    #[serde(default)]
+    needs: Vec<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -525,17 +528,14 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// `(column, cell)` for every column the matrix declares; panics if a
-    /// column is absent (a silently-missing column is exactly the hole the
-    /// guard exists to catch).
+    /// `(column, cell)` for every column the matrix declares; panics on an absent column unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         engines
             .iter()
-            .map(|eng| {
-                let cell = self.cells.get(eng).unwrap_or_else(|| {
-                    panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
-                });
-                (eng.as_str(), cell)
+            .filter_map(|eng| match self.cells.get(eng) {
+                Some(cell) => Some((eng.as_str(), cell)),
+                None if !self.needs.is_empty() => None,
+                None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
     }
@@ -894,7 +894,7 @@ fn pool_split_shared_seam_scenarios_name_existing_regression_tests() {
         "select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
         "incremental_and_cdc_exports_are_not_splittable",
         "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
-        "mongo_source_is_not_range_split_capable",
+        "the_range_split_is_declined_exactly_where_the_seam_refuses",
     ];
     // Cross-check the list against the matrix text so a `what` that stops naming a test (or names a
     // new one) is caught — the list must not drift from the ledger it guards.

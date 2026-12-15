@@ -5939,7 +5939,7 @@ seeds:
       oracle:
         cells: ["lib:a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling", "lib:split_unit_manifests_skips_a_failed_sibling_attempt"]
       mongo:
-        na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
+        na: "a MongoDB giant is never range-split (the_range_split_is_declined_exactly_where_the_seam_refuses), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
 
   - name: named-profile-falls-back
     class: a named AWS profile is resolved with the ambient environment layered over it, so an ambient AWS_PROFILE or AWS keys select another identity and a missing profile falls through to environment keys or instance metadata
