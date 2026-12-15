@@ -257,7 +257,7 @@ def plan_counts(sources: dict[str, str], hooks: list[str], backends: list[tuple[
 
 def lib_live_tests() -> set[str]:
     """Bare names of the ignored tests under src/ that need a service: every `#[ignore = ..]` fn but a measurement."""
-    return {name for f in sorted((ROOT / "src").rglob("*.rs")) for reason, name in IGNORED_TEST.findall(f.read_text())
+    return {name for f in sorted(p for d in ("src", "crates") for p in (ROOT / d).rglob("*.rs")) for reason, name in IGNORED_TEST.findall(f.read_text())
             if reason and not reason.startswith("measurement")}
 
 

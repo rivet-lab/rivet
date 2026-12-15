@@ -1,5 +1,6 @@
 //! YAML scaffold generation for `rivet init`.
 
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb, per_worker_rss_mb};
 

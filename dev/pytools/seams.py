@@ -26,7 +26,7 @@ from dev.pytools.error_sites import sites as exit_sites
 ROOT = Path(__file__).resolve().parents[2]
 RULES = Path.home() / ".claude" / "rivet-process-rules.md"
 GIT = "/usr/bin/git"
-SCAN_ROOTS = ("src", "tests", "dev", "seeds", ".cargo")
+SCAN_ROOTS = ("src", "crates", "tests", "dev", "seeds", ".cargo")
 SKIP_DIRS = {"target", ".claude", "node_modules", ".venv", "worktrees", "__pycache__", ".git"}
 SUFFIXES = {".rs", ".py", ".sql", ".yaml", ".yml", ".toml", ".sh"}
 COMMENT = {".rs": "//", ".py": "#", ".sh": "#", ".yaml": "#", ".yml": "#", ".toml": "#", ".sql": "--"}
@@ -182,7 +182,7 @@ class Tree:
 
     def kind(self, path: str, line: int) -> str:
         """prod, test or dev for one site."""
-        if not path.startswith(("src/", "tests/")):
+        if not path.startswith(("src/", "crates/", "tests/")):
             return "dev"
         if path.startswith("tests/") or is_test_file(path) or line in self.test_lines(path):
             return "test"

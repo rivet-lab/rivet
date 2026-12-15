@@ -31,7 +31,7 @@ engine, which native type of which engine it comes from.
 ## Types by kind
 
 Types that mean the same on every engine are decided once, in one shared place
-(`CommonKind` in [`src/types/kind.rs`](https://github.com/rivet-lab/rivet/blob/main/src/types/kind.rs)),
+(`CommonKind` in [`crates/rivet-core/src/types/kind.rs`](https://github.com/rivet-lab/rivet/blob/main/src/types/kind.rs)),
 and delivered as the same `RivetType` whichever engine the column comes from.
 A type only one engine (or some engines) carries is decided in that engine's own
 table and is listed in the engine's section. How a value is read off the wire
@@ -593,7 +593,7 @@ definition — no override needed; see the MySQL section.)
 | `lossy` | Rejected in strict mode |
 | `unsupported` | Requires policy override |
 
-See [`src/types/fidelity.rs`](https://github.com/rivet-lab/rivet/blob/main/src/types/fidelity.rs).
+See [`crates/rivet-core/src/types/fidelity.rs`](https://github.com/rivet-lab/rivet/blob/main/src/types/fidelity.rs).
 
 ## CSV serialization
 

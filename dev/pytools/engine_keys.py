@@ -1,4 +1,4 @@
-"""The source engines as the product names them: the `SourceType::key_name` table of src/engine.rs, the one reader the dev tools share."""
+"""The source engines as the product names them: the `SourceType::key_name` table of crates/rivet-core/src/engine.rs, the one reader the dev tools share."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ENGINE_TABLE = "src/engine.rs"
+ENGINE_TABLE = "crates/rivet-core/src/engine.rs"
 KEY_ARM = re.compile(r'SourceType::(\w+) => "(\w+)"')
 
 

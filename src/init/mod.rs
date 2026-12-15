@@ -12,6 +12,7 @@ mod oracle;
 mod postgres;
 mod yaml_scaffold;
 
+use crate::config::capability::EngineCapabilities as _;
 pub(crate) use artifact::{
     ChunkCandidate, CursorCandidate, CursorCandidateReason, DiscoveryArtifact, TableDiscovery,
 };
