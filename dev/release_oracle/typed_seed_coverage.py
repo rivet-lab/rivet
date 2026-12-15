@@ -14,6 +14,7 @@ BASE = "8f5530235"
 ABSENT = {
     ("oracle", "type", "NUMBER(19)"): "the ledger row NUMBER(19,0) is the same catalog type (precision 19, scale 0); the seed holds every hand value of it",
 }
+SAME_TYPE = {("oracle", "NUMBER(19)"): "NUMBER(19,0)"}
 CONSTRAINT = re.compile(r"\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|CHECK\b|DEFAULT\b|CONSTRAINT\b|UNIQUE\b|REFERENCES\b|COLLATE\b|CHARACTER\s+SET\b).*$", re.I | re.S)
 TYPED = re.compile(r"(?:DATE|TIME|TIMESTAMP|TIMESTAMPTZ)\s+('(?:[^']|'')*')$|([+-]?[0-9.]+(?:[eE][+-]?\d+)?)::\w+$", re.I)
 INSTANT = re.compile(r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d(?:\.\d+)?)\s*(Z|[+-]\d\d(?::?\d\d)?)?")
@@ -141,10 +142,20 @@ def hand(paths: list[str]) -> list[tuple[str, list[str]]]:
     return [c for p in paths for c in columns(git("show", f"{BASE}:{p}"))]
 
 
-def generated(engine: str) -> tuple[set[str], set[str]]:
-    """The native types and value keys the generated seed of one engine holds."""
-    cols = typed_seed.all_columns(engine)
-    return {norm_type(c.native) for c in cols}, {k for c in cols for lit in c.lits if (k := value_key(engine, lit))}
+def pairs(engine: str, cols: list[tuple[str, list[str]]]) -> set[tuple[str, str]]:
+    """The (native type, value key) of every non-NULL literal of `cols`."""
+    return {(t, k) for t, lits in cols for lit in lits if (k := value_key(engine, lit))}
+
+
+def generated(engine: str) -> list[tuple[str, list[str]]]:
+    """Every column of the generated seed of one engine: native type and literals."""
+    return [(norm_type(c.native), list(c.lits)) for c in typed_seed.all_columns(engine)]
+
+
+def lost(engine: str, old: list[tuple[str, list[str]]], new: list[tuple[str, list[str]]]) -> tuple[list[str], list[tuple[str, str]]]:
+    """The native types and the (native type, value) pairs of `old` that `new` does not hold."""
+    same = [(SAME_TYPE.get((engine, t), t), lits) for t, lits in old]
+    return sorted({t for t, _ in old} - {t for t, _ in new}), sorted(pairs(engine, same) - pairs(engine, new))
 
 
 def report() -> tuple[list[str], list[str]]:
@@ -152,14 +163,24 @@ def report() -> tuple[list[str], list[str]]:
     rows, missing = [], []
     for engine, paths in hand_copies().items():
         cols = hand(paths)
-        old_types = {t for t, _ in cols}
-        old_vals = {k for _, lits in cols for lit in lits if (k := value_key(engine, lit))}
-        new_types, new_vals = generated(engine)
-        lost_t, lost_v = sorted(old_types - new_types), sorted(old_vals - new_vals)
+        old_types, old_vals = {t for t, _ in cols}, pairs(engine, cols)
+        lost_t, lost_v = lost(engine, cols, generated(engine))
         rows.append(f"| {engine} | {len(old_types)} | {len(old_types) - len(lost_t)} | {len(old_vals)} | {len(old_vals) - len(lost_v)} |")
         missing += [f"{engine} type {t}: {ABSENT.get((engine, 'type', t), 'UNEXPLAINED')}" for t in lost_t]
-        missing += [f"{engine} value {v!r}: {ABSENT.get((engine, 'value', v), 'UNEXPLAINED')}" for v in lost_v]
+        missing += [f"{engine} value {t} {v!r}: {ABSENT.get((engine, 'value', t, v), 'UNEXPLAINED')}" for t, v in lost_v]
     return rows, missing
+
+
+def self_test() -> None:
+    """A value moved to a column of another declared type is lost, even when the engine still holds it."""
+    hand_cols = [("DATETIME2", ["'2000-01-01T00:00:00'"]), ("DATETIME2(6)", ["'2026-01-15 13:45:30.123456'"])]
+    moved = [("DATETIME2", ["'2026-06-23 10:00:00.1234567'"]), ("DATETIME2(6)", ["'2026-01-15 13:45:30.123456'", "'2000-01-01 00:00:00'"])]
+    assert lost("mssql", hand_cols, moved) == ([], [("DATETIME2", "instant:2000-01-01 00:00:00")]), lost("mssql", hand_cols, moved)
+    kept = [("DATETIME2", ["'2000-01-01 00:00:00'"]), ("DATETIME2(6)", ["'2026-01-15T13:45:30.123456'"])]
+    assert lost("mssql", hand_cols, kept) == ([], []), lost("mssql", hand_cols, kept)
+    tz = [("DATETIMEOFFSET", ["'2000-01-01 00:00:00.000000 -08:00'"])]
+    assert lost("oracle", [("NUMBER(19)", ["42"])], [("NUMBER(19,0)", ["42"])]) == (["NUMBER(19)"], []), "a value under a type of the same catalog type is kept"
+    assert lost("mssql", tz, [("DATETIMEOFFSET(6)", tz[0][1])]) == (["DATETIMEOFFSET"], [("DATETIMEOFFSET", "instant:2000-01-01 00:00:00.000000-08:00")])
 
 
 def main() -> int:
@@ -173,4 +194,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        print("typed_seed_coverage self-test: ok")
+        sys.exit(0)
     sys.exit(main())
