@@ -657,9 +657,9 @@ pub fn is_transient(err: &anyhow::Error) -> bool {
 }
 
 /// The shortest wait between polls or retries of an HTTP request.
-pub const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(200);
+pub(crate) const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(200);
 /// The longest wait between polls or retries of an HTTP request.
-pub const POLL_MAX: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const POLL_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Consecutive transient failures (429 / 5xx / connection error) tolerated on one HTTP request before the caller gives up.
 pub const MAX_TRANSIENT_RETRIES: u32 = 5;
