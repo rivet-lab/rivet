@@ -53,6 +53,33 @@ labelled_enum! {
 }
 
 labelled_enum! {
+    ReadBack {
+        Rows => "rows",
+    }
+}
+
+impl Role {
+    /// Whether an engine entry of this role holds rows a cell reads, so it names how they arrive.
+    pub const fn holds_rows(self) -> bool {
+        match self {
+            Role::Batch | Role::Cdc | Role::Router => true,
+            Role::Proxy | Role::Pooler | Role::Store | Role::Warehouse | Role::Validator => false,
+        }
+    }
+}
+
+/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, the cells' own objects, or none (an entry that holds no rows).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seed {
+    Files {
+        files: Vec<String>,
+        read_back: ReadBack,
+    },
+    Cells,
+    NoRows,
+}
+
+labelled_enum! {
     Stack {
         Core => "core",
         Lean => "lean",
@@ -299,6 +326,10 @@ pub enum StandError {
     Source {
         service: String,
     },
+    Seed {
+        service: String,
+        why: String,
+    },
     Template {
         site: String,
         spec: String,
@@ -369,6 +400,7 @@ impl fmt::Display for StandError {
             StandError::Source { service } => {
                 write!(f, "{service}: only an engine entry can be a source")
             }
+            StandError::Seed { service, why } => write!(f, "{service}: seed: {why}"),
             StandError::Template { site, spec, fault } => {
                 write!(f, "{site}: `{spec}`: {fault}")
             }
@@ -781,6 +813,7 @@ pub struct Entry {
     pub stacks: Vec<Stack>,
     pub half: Option<String>,
     pub seed_sql: Option<String>,
+    pub seed: Seed,
     pub live: Vec<(String, Probe)>,
     pub image: Option<String>,
 }
@@ -841,7 +874,7 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 14] = [
+const ENTRY_KEYS: [&str; 15] = [
     "role",
     "primary",
     "source",
@@ -855,8 +888,11 @@ const ENTRY_KEYS: [&str; 14] = [
     "stacks",
     "half",
     "seed_sql",
+    "seed",
     "live",
 ];
+const SEED_CELLS: &str = "cells";
+const SEED_SUFFIXES: [&str; 3] = [".sql", ".py", "/"];
 
 fn bad(service: &str, key: &str, value: &dyn fmt::Debug) -> StandError {
     StandError::BadValue {
@@ -1097,6 +1133,80 @@ fn stacks_of(f: &Fields) -> Result<Vec<Stack>, StandError> {
     Ok(out)
 }
 
+fn seed_err(service: &str, why: &str) -> StandError {
+    StandError::Seed {
+        service: service.to_string(),
+        why: why.to_string(),
+    }
+}
+
+fn is_seed_path(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.split('/').any(|p| p == ".." || p == ".")
+        && SEED_SUFFIXES.iter().any(|s| path.ends_with(s))
+}
+
+fn seed_files(service: &str, value: &Value) -> Result<Vec<String>, StandError> {
+    let items = value
+        .as_sequence()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| seed_err(service, "`files` is a non-empty list of seed paths"))?;
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let path = item
+            .as_str()
+            .filter(|p| is_seed_path(p) && !out.iter().any(|o| o == p))
+            .ok_or_else(|| bad(service, "seed.files", item))?;
+        out.push(path.to_string());
+    }
+    Ok(out)
+}
+
+fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError> {
+    let name = f.service;
+    let holds_rows = role.holds_rows() && matches!(subject, Subject::Engine(_));
+    let Some(value) = f.get("seed") else {
+        return if holds_rows {
+            Err(seed_err(
+                name,
+                "an engine entry that holds rows names its seed files and read-back, or `seed: cells`",
+            ))
+        } else {
+            Ok(Seed::NoRows)
+        };
+    };
+    if !holds_rows {
+        return Err(seed_err(name, "an entry that holds no rows names no seed"));
+    }
+    if value.as_str() == Some(SEED_CELLS) {
+        return Ok(Seed::Cells);
+    }
+    let map = value.as_mapping().ok_or_else(|| bad(name, "seed", value))?;
+    for key in map.keys() {
+        if !matches!(key.as_str(), Some("files" | "read_back")) {
+            return Err(StandError::UnknownKey {
+                service: name.to_string(),
+                key: format!("seed.{key:?}"),
+            });
+        }
+    }
+    let files = map
+        .get("files")
+        .ok_or_else(|| seed_err(name, "names no seed `files`"))
+        .and_then(|v| seed_files(name, v))?;
+    let read_back = map.get("read_back").ok_or_else(|| {
+        seed_err(
+            name,
+            "names no `read_back`, so the loader's exit would be its only grade",
+        )
+    })?;
+    let read_back = read_back
+        .as_str()
+        .and_then(ReadBack::parse)
+        .ok_or_else(|| bad(name, "seed.read_back", read_back))?;
+    Ok(Seed::Files { files, read_back })
+}
+
 fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>, StandError> {
     let name = service.name.as_str();
     let Some(value) = f.get("live") else {
@@ -1179,6 +1289,7 @@ fn entry_of(
         stacks: stacks_of(&f)?,
         half: f.word("half", is_token)?.map(str::to_string),
         seed_sql: f.text("seed_sql")?.map(str::to_string),
+        seed: seed_of(&f, role, subject)?,
         live: live_of(service, &f)?,
         image: service
             .image
@@ -1386,6 +1497,13 @@ impl Stand {
                     Subject::Infra => ("infra", ""),
                 };
                 let endpoint = e.primary.as_ref();
+                let seed = match &e.seed {
+                    Seed::Files { files, read_back } => {
+                        serde_json::json!({"files": files, "read_back": read_back.label()})
+                    }
+                    Seed::Cells => serde_json::json!(SEED_CELLS),
+                    Seed::NoRows => serde_json::Value::Null,
+                };
                 (
                     e.service.clone(),
                     serde_json::json!({
@@ -1405,6 +1523,7 @@ impl Stand {
                         "stacks": e.stacks.iter().map(|s| s.label()).collect::<Vec<_>>(),
                         "half": e.half,
                         "seed_sql": e.seed_sql,
+                        "seed": seed,
                         "live": e.live.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
                         "version": e.version().map(|v| v.to_string()),
                     }),

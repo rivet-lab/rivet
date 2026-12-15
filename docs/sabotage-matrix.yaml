@@ -396,10 +396,10 @@ scenarios:
 
   - id: refusal_source_cdc_log_gap
     what: "RIVET_SOURCE_CDC_LOG_GAP: the retained log no longer reaches back to the checkpoint"
-    postgres: { test: a_dropped_slot_after_a_changes_run_is_refused_by_code_postgres }
-    mysql:    { test: binlogs_purged_past_the_checkpoint_after_a_changes_run_are_refused_by_code_mysql }
-    mssql:    { test: a_change_table_cleaned_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mssql }
-    mongo:    { gap: "refused by code twice and the wrong remedy walked in an_oplog_rolled_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mongo, which then follows the re-baseline recipe and counts the snapshot itself: the rig oracle has no reader for the throwaway replica set the cell starts, so the walk helper cannot grade `DeliversTheSource` there (a reader for a cell-started replica set would close it)" }
+    postgres: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres }
+    mysql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql }
+    mssql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql }
+    mongo:    { gap: "refused by code twice and the wrong remedy walked in retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo, which then follows the re-baseline recipe and counts the snapshot itself: the rig oracle has no reader for the throwaway replica set the cell starts, so the walk helper cannot grade `DeliversTheSource` there (a reader for a cell-started replica set would close it)" }
     oracle:   { test: a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle }
 
   - id: refusal_source_cdc_truncated
@@ -407,7 +407,7 @@ scenarios:
     postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }
     mysql:    { test: a_cdc_truncate_is_refused_by_code_mysql }
     mssql:    { na: "no SQL Server site: the server itself refuses TRUNCATE on a table enabled for CDC (the capture stays whole), so there is no truncate inside the stream to refuse" }
-    mongo:    { test: a_cdc_collection_drop_is_refused_by_code_mongo }
+    mongo:    { test: a_cdc_truncate_is_refused_by_code_mongo }
     oracle:   { test: a_cdc_truncate_is_refused_by_code_oracle }
 
   - id: refusal_source_cdc_undecodable
@@ -804,7 +804,7 @@ scenarios:
     postgres: { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_postgres }
     mysql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mysql }
     mssql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mssql }
-    mongo:    { test: a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo }
+    mongo:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo }
     oracle:   { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle }
 
   - id: beside_run_cdc

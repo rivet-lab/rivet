@@ -3,6 +3,7 @@ x-stand:
   services:
     pg18-batch:
       role: batch
+      seed: {files: [dev/stand/seeds/common/postgres.sql], read_back: rows}
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       gate: pg18-batch
@@ -185,7 +186,7 @@ services:
 
   # Mongo batch: standalone; heavy PERF collections (orders 200k, events
   # 500k — deliberately similar in shape/volume to the SQL seed, but not
-  # required to match it row-for-row). Seeded by up.sh: seeds/mongo_seed.py →
+  # required to match it row-for-row). Seeded by up.sh: ../../seeds/mongo_seed.py →
   # mongoimport (no initdb hook so the seed pipeline stays python+bash).
   mongo44-batch:
     image: *img-mongo44
