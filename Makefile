@@ -138,34 +138,40 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
+	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(SEED) --source postgres --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load postgres
+	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
 # Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
 # (deviations are listed in the script header). Runs as the stand's `rivet` user.
 seed-oracle:
 	docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql
 	$(PY) -m dev.release_oracle.typed_seed --load oracle
+	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
 	$(SEED) --source mysql --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
+	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
+	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /dev/stdin < dev/mssql/init.sql
 	$(SEED) --source mssql --tier standard --coalesce-rows 0
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
+	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: typed-seed-coverage
 typed-seed-coverage:
 	$(PY) -m dev.release_oracle.typed_seed_coverage
 
-# Mongo has no shared bench fixture (the live suite self-seeds each collection
-# via the Rig), so this seeds a standard `rivet.orders`/`rivet.users` collection
-# for demos + manual runs. Idempotent (drops + rebuilds). See dev/mongo/seed.js.
+# The one Mongo seed (seeds/mongo_seed.py) at demo sizes, loaded into the stand's `mongo` entry and read back.
+MONGO_SEED_SIZES := RIVET_SEED_USERS=1000 RIVET_SEED_ORDERS=5000 RIVET_SEED_CONTENT_ITEMS=500 RIVET_SEED_WIDE_ROWS=20
 seed-mongo:
-	docker compose exec -T mongo mongosh --quiet "mongodb://127.0.0.1:27017/rivet?directConnection=true" < dev/mongo/seed.js
+	$(MONGO_SEED_SIZES) RIVET_MONGO_URI="$$($(PY) -m dev.pytools.stand_seed --url mongo)" $(PY) seeds/mongo_seed.py
+	$(MONGO_SEED_SIZES) $(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # ── Garbage-profile fixture ─────────────────────────────────────────────────
 # Materialize the obfuscated GARBAGE profile — the anonymized SHAPE of a real

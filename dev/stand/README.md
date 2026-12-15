@@ -71,8 +71,9 @@ The cells read the sharded cluster at `RIVET_TEST_MONGO_SHARD_PORT` (default 279
   (modulo arithmetic from fixed epochs), so all six SQL instances hold the
   **same rows**; `stand-verify` asserts identical count/sum tuples (sums in
   integer cents to dodge client decimal formatting).
-- `mongo_seed.py` (host python3, stdlib only) — deterministic Extended-JSON
-  generator; `stand-up` pipes it into `mongoimport` inside each mongo container.
+- `seeds/mongo_seed.py` at the repo root (host python3, stdlib only for this use), the one Mongo
+  seed — `{orders|events} COUNT USER_MOD` prints deterministic Extended JSON;
+  `stand-up` pipes it into `mongoimport` inside each mongo container.
   Heavy perf collections `orders` 200k + `events` 500k docs on the batch
   instances (same shape/volume class; Mongo is volume-parity, not
   row-parity). `$numberInt`/`$numberLong` wrappers pin identical BSON types

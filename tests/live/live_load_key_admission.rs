@@ -1,6 +1,7 @@
 //! A keyed load's key and order columns are admitted by the type they land as (docs/operator-contract-matrix.yaml, load_key_columns_admitted_by_landed_type): an incremental cursor that lands as text, and a primary-key column that lands finer-collapsed, are refused by code before the warehouse is touched, and the named remedy delivers the source.
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 const INEXACT: Refused = Refused::by_code("RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT", 5);
 
@@ -388,30 +389,36 @@ fn an_oracle_text_cursor_is_admitted_into_clickhouse() {
     );
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
-fn an_oracle_sub_microsecond_key_is_refused_into_clickhouse() {
-    oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, false);
+/// The operator-contract row `load_primary_key_landing_finer_than_microsecond` on the source `kind`.
+fn a_sub_microsecond_key_is_refused_into_clickhouse(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Mysql) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, false);
+        }
+        LiveSource::Mongo => no_cell(kind),
+    }
 }
 
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle + clickhouse + fake-gcs"]
-fn an_oracle_sub_microsecond_query_key_is_refused_into_clickhouse() {
-    oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, true);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
-fn an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse() {
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, false);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql + clickhouse + fake-gcs"]
-fn an_mssql_sub_microsecond_query_key_declared_timestamp_is_refused_into_clickhouse() {
-    mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
+/// The operator-contract row `load_key_landing_of_a_query_export` on the source `kind`.
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Mysql) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            mssql_sub_microsecond_key(WarehouseKind::ClickHouse, true, true);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            oracle_sub_microsecond_key_is_refused(WarehouseKind::ClickHouse, true);
+        }
+        LiveSource::Mongo => no_cell(kind),
+    }
 }
 
 #[test]
@@ -443,3 +450,33 @@ fn an_mssql_cdc_sub_microsecond_key_is_admitted_at_its_precision_into_clickhouse
 fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
     mssql_exact_key_is_admitted(WarehouseKind::ClickHouse);
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_mssql() {
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_key_is_refused_into_clickhouse_oracle() {
+    a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle() {
+    a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Oracle)
+}
+
+// @generated end

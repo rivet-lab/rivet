@@ -14,6 +14,8 @@ Seven numbers, each measured over the tracked and untracked, not ignored, files 
   phase_na_cells   `na:` cells of the `batch_crash_*` rows of docs/resilience-matrix.yaml: the runners the product refuses.
   prose_na_cells   `na` cells of a ledger row over three or more columns that holds at most one other cell: a row whose axis is not
                    its columns', written out by hand.
+  hand_cells       `#[test]` fns under tests/ outside a `// @generated` region that a row of a `docs/*-matrix.yaml` keyed
+                   `axis: SourceType` names under two or more engines: the engine cells no generator emits.
 
     python3 dev/pytools/harness_census.py            # the numbers as JSON
     python3 dev/pytools/harness_census.py --detail   # every counted site
@@ -59,6 +61,9 @@ AXIS_GENERIC = re.compile(r"\bfn\s+(\w+)\s*<[^>{(]*?\w+\s*:\s*\w*(?:Engine|Sourc
 LEDGER = "docs/resilience-matrix.yaml"
 PHASE_ROW = re.compile(r"^  - id: batch_crash_\w+$")
 NA_CELL = re.compile(r"^\s+\w+:\s*\{\s*na:")
+MATRIX_GLOB = "docs/*-matrix.yaml"
+GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
+TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
 LEDGERS = "docs/*-matrix.yaml"
 BODY_DIRS = ("src/", "tests/")
 RAW_STRING = re.compile(r'b?r(#*)"')
@@ -463,6 +468,25 @@ def phase_na_cells(text: str) -> list[int]:
     return out
 
 
+def engine_axis_names(matrices: dict[str, str]) -> set[str]:
+    """The `test:` names of every row of an `axis: SourceType` matrix that names two or more engine cells."""
+    names: set[str] = set()
+    for text in matrices.values():
+        doc = yaml.safe_load(text)
+        if doc.get("axis") != "SourceType":
+            continue
+        for row in doc.get("scenarios") or []:
+            tests = {c["test"] for k, c in row.items() if k in doc["engines"] and isinstance(c, dict) and c.get("test")}
+            if len(tests) >= 2:
+                names |= tests
+    return names
+
+
+def hand_cells(rust: dict[str, str], names: set[str]) -> list[str]:
+    """`path::fn` of each `#[test]` fn outside a generated region whose name is in `names`."""
+    return [f"{p}::{n}" for p, text in sorted(rust.items()) for n in TEST_FN.findall(GENERATED.sub("", text)) if n in names]
+
+
 def sibling_families(paths: list[str], table: dict[str, str]) -> list[str]:
     """The family keys (`dir/stem-without-engine`) shared by files of two or more different engines."""
     fam: dict[str, set[str]] = collections.defaultdict(set)
@@ -527,8 +551,14 @@ def in_scope(root: Path = ROOT) -> list[str]:
     return sorted({p for p in out if p and not p.startswith(SKIPPED) and Path(p).suffix in EXT and (root / p).is_file()})
 
 
-def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[str] | None = None, table: dict[str, str] | None = None,
-            ledgers: dict[str, dict] | None = None, bodies: dict[str, list[Tok]] | None = None) -> tuple[dict[str, int], list[str]]:
+def measure(
+    read=lambda p: (ROOT / p).read_text(errors="replace"),
+    paths: list[str] | None = None,
+    table: dict[str, str] | None = None,
+    ledgers: dict[str, dict] | None = None,
+    bodies: dict[str, list[Tok]] | None = None,
+    matrices: list[str] | None = None,
+) -> tuple[dict[str, int], list[str]]:
     """The numbers and the sites behind them."""
     table = table or engines()
     paths = in_scope() if paths is None else paths
@@ -556,6 +586,9 @@ def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[s
     detail += [f"axis-generic fn: {g}" for g in generic]
     na = phase_na_cells(read(LEDGER))
     detail += [f"phase na cell: {LEDGER}:{n}" for n in na]
+    matrices = sorted(str(p.relative_to(ROOT)) for p in ROOT.glob(MATRIX_GLOB)) if matrices is None else matrices
+    hand = hand_cells(rust, engine_axis_names({m: read(m) for m in matrices}))
+    detail += [f"hand cell: {h}" for h in hand]
     return {
         "cell_macros": len(macros),
         "engine_lists": lists + len(branches),
@@ -565,6 +598,7 @@ def measure(read=lambda p: (ROOT / p).read_text(errors="replace"), paths: list[s
         "axis_generic_fns": len(generic),
         "phase_na_cells": len(na),
         "prose_na_cells": prose,
+        "hand_cells": len(hand),
     }, detail
 
 
@@ -638,8 +672,8 @@ def self_test() -> None:
         "dev/m.yaml": yaml_text,
         "dev/m.json": json_text,
     }
-    numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table, ledgers={}, bodies={})
-    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0, "prose_na_cells": 0}
+    numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table, ledgers={}, bodies={}, matrices=[])
+    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0, "prose_na_cells": 0, "hand_cells": 0}
     assert numbers == want, numbers
 
     with tempfile.TemporaryDirectory() as d:
@@ -670,6 +704,15 @@ def self_test() -> None:
     assert axis_generic_fns(generic) == ["cell", "rig"], axis_generic_fns(generic)
     ledger = "scenarios:\n  - id: batch_crash_after_x\n    runners:\n      a: { na: \"refused\" }\n      b: { guarantee: G }\n  - id: other\n    c: { na: \"elsewhere\" }\n"
     assert phase_na_cells(ledger) == [4], phase_na_cells(ledger)
+    matrix = (
+        "axis: SourceType\nengines: [postgres, mysql]\nscenarios:\n  - id: two\n    postgres: { test: two_postgres }\n    mysql: { test: two_mysql }\n"
+        "  - id: one\n    postgres: { test: one_postgres }\n    mysql: { na: x }\n"
+    )
+    names = engine_axis_names({"docs/a-matrix.yaml": matrix, "docs/b-matrix.yaml": matrix.replace("SourceType", "ExportTarget").replace("two_", "t_")})
+    assert names == {"two_postgres", "two_mysql"}, names
+    cells = '#[test]\n#[ignore = "x"]\nfn two_postgres() {}\n#[test]\nfn one_postgres() {}\n'
+    region = "// @generated begin: x\n\n#[test]\nfn two_mysql() {}\n// @generated end\n"
+    assert hand_cells({"tests/live/a.rs": cells + region}, names) == ["tests/live/a.rs::two_postgres"], hand_cells({"tests/live/a.rs": cells + region}, names)
     print("harness_census self-test: ok")
 
 
