@@ -13,6 +13,7 @@
 # via their normal code paths).
 # 2026-12-14: every package of the workspace is mutated (`--workspace` in CI and pr_ready, ADR-0044 step 1), and
 # every mutant runs the tests of every package, as each did when rivet-core was part of the one crate.
+# 2026-12-15: a pull_request's mutants run in the packages its diff affects and test those packages (`--test-package`, ADR-0044 step 8).
 test_workspace = true
 
 exclude_globs = [

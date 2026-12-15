@@ -45,6 +45,10 @@ error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the liv
 crate-timing:  ## Incremental cargo check and cargo test --no-run after a code edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --edit PATH".
 	python3 -m dev.pytools.crate_timing $(ARGS)
 
+.PHONY: affected-crates
+affected-crates:  ## The workspace packages the diff from the merge base with BASE (default origin/main) affects, as CI selects them (ADR-0044 step 8). ARGS="--format nextest --explain".
+	python3 -m dev.pytools.affected_crates --base $(or $(BASE),origin/main) $(ARGS)
+
 STMT_ENGINE ?= mysql
 .PHONY: statement-truth-up statement-truth-down statement-truth-generate statement-truth-check
 statement-truth-up:  ## Start the statement-truth stand of STMT_ENGINE and wait until it is healthy (docs/statement-truth.md).
