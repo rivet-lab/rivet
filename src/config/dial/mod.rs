@@ -51,7 +51,7 @@ pub(crate) fn require_tls_or_loopback(url: &str, tls: Option<&TlsConfig>) -> Res
              private CA; not yet supported for Oracle) to enable transport security, or explicitly opt into remote \
              plaintext with `source.tls: { mode: disable }` if this network path is \
              already trusted.";
-        log::error!("{msg}");
+        log::error!(target: "rivet::connect", "{msg}");
         return Err(anyhow::Error::new(TlsRequiredError).context(msg));
     }
     Ok(())

@@ -142,15 +142,35 @@ impl DestinationConfig {
     }
 }
 
-/// The placeholders a destination path or prefix names and `destination::placeholder::apply` substitutes.
-pub(crate) const PLACEHOLDERS: [&str; 4] = ["{date}", "{export}", "{table}", "{run_id}"];
+crate::engine::enum_with_all! {
+    /// A placeholder a destination path or prefix names, in the order `destination::placeholder::apply` substitutes them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Placeholder {
+        Export,
+        Table,
+        Date,
+        RunId,
+    }
+}
 
-/// The text of `template` around its [`PLACEHOLDERS`], in order; `None` when it holds none.
+impl Placeholder {
+    /// The token as a path or prefix spells it.
+    pub(crate) const fn token(self) -> &'static str {
+        match self {
+            Self::Export => "{export}",
+            Self::Table => "{table}",
+            Self::Date => "{date}",
+            Self::RunId => "{run_id}",
+        }
+    }
+}
+
+/// The text of `template` around its [`Placeholder`] tokens, in order; `None` when it holds none.
 pub(crate) fn literal_parts(template: &str) -> Option<Vec<String>> {
     const CUT: &str = "\u{0}";
-    let cut = PLACEHOLDERS
+    let cut = Placeholder::ALL
         .iter()
-        .fold(template.to_string(), |t, token| t.replace(token, CUT));
+        .fold(template.to_string(), |t, p| t.replace(p.token(), CUT));
     cut.contains(CUT)
         .then(|| cut.split(CUT).map(str::to_string).collect())
 }

@@ -3,6 +3,7 @@
 use chrono::{NaiveDate, Utc};
 
 use crate::config::DestinationConfig;
+use crate::config::destination::Placeholder;
 
 /// Substitution context shared by every command that resolves destination prefixes.
 #[derive(Debug, Clone)]
@@ -56,16 +57,21 @@ impl PlaceholderContext {
 
 /// Apply placeholder substitution to a single string.
 pub fn apply(s: &str, ctx: &PlaceholderContext) -> String {
-    let mut out = s
-        .replace("{export}", &ctx.export_name)
-        .replace("{table}", &ctx.export_name);
-    if let Some(date) = ctx.date {
-        out = out.replace("{date}", &date.format("%Y-%m-%d").to_string());
+    Placeholder::ALL
+        .iter()
+        .fold(s.to_string(), |out, p| match value(*p, ctx) {
+            Some(v) => out.replace(p.token(), &v),
+            None => out,
+        })
+}
+
+/// The text `ctx` gives `placeholder`; `None` leaves the token as written.
+fn value(placeholder: Placeholder, ctx: &PlaceholderContext) -> Option<String> {
+    match placeholder {
+        Placeholder::Export | Placeholder::Table => Some(ctx.export_name.clone()),
+        Placeholder::Date => ctx.date.map(|d| d.format("%Y-%m-%d").to_string()),
+        Placeholder::RunId => ctx.run_id.clone(),
     }
-    if let Some(rid) = &ctx.run_id {
-        out = out.replace("{run_id}", rid);
-    }
-    out
 }
 
 /// Substitute **only** the `{partition}` token in `destination.path` / `destination.prefix` with a Hive-style `col=value` segment.
@@ -116,8 +122,8 @@ mod tests {
     #[test]
     fn apply_substitutes_exactly_the_placeholders_the_state_reads_around() {
         let ctx = ctx_on("2026-05-21", "orders").with_run_id("r1");
-        for token in crate::config::destination::PLACEHOLDERS {
-            assert_ne!(apply(token, &ctx), token, "{token}");
+        for p in Placeholder::ALL {
+            assert_ne!(apply(p.token(), &ctx), p.token(), "{p:?}");
         }
         assert_eq!(apply("{partition}", &ctx), "{partition}");
     }
