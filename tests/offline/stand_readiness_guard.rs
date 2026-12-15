@@ -72,7 +72,7 @@ fn a_port_answering_another_server_is_down_naming_both_identities() {
 }
 
 #[test]
-fn a_port_answering_the_entrys_own_server_is_up() {
+fn a_port_answering_as_the_entry_is_up() {
     let port = fake_server(mysql_greeting("8.0.46"));
     let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
     assert_eq!(mysql_readiness(&stand, port), Readiness::Up);
