@@ -420,6 +420,11 @@ fn crash_runners() -> Vec<BatchRunner> {
         .collect()
 }
 
+/// Whether the crash rows grade `runner` on `kind`: the keyset runner has crash cells only as the column runner of the engine whose default it is.
+fn on_crash_axis(kind: SourceType, runner: BatchRunner) -> bool {
+    runner != BatchRunner::KeysetSequential || runner == leftover::column_runner(kind)
+}
+
 /// The ledger key of a runner on an engine: the engine column for its column runner, else `<engine>_<runner label>` under `runners:`.
 fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
     if runner == leftover::column_runner(kind) {
@@ -436,7 +441,10 @@ fn cells_where_ledger_and_product_disagree(
 ) -> Vec<String> {
     let mut found = Vec::new();
     for runner in crash_runners() {
-        for kind in source_types() {
+        for kind in source_types()
+            .into_iter()
+            .filter(|k| on_crash_axis(*k, runner))
+        {
             let na_by_phase: Vec<(String, Option<bool>)> = UnitPhase::ALL
                 .iter()
                 .map(|phase| {

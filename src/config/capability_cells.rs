@@ -97,3 +97,32 @@ pub fn capability_cells() -> Vec<CapabilityCell> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every engine x capability pair has exactly one cell, carrying its engine's label, the capability's id and the seam's refusal.
+    #[test]
+    fn every_engine_capability_pair_has_exactly_one_cell() {
+        let cells = capability_cells();
+        assert_eq!(
+            cells.len(),
+            SourceType::ALL.len() * Capability::every().len()
+        );
+        for engine in SourceType::ALL {
+            for capability in Capability::every() {
+                let hits: Vec<&CapabilityCell> = cells
+                    .iter()
+                    .filter(|c| c.engine == engine.label() && c.capability == capability.id())
+                    .collect();
+                assert_eq!(hits.len(), 1, "{engine:?} x {capability:?}");
+                assert_eq!(
+                    hits[0].refusal.as_ref().map(|r| r.code),
+                    engine.refusal(capability).map(|r| r.code.id),
+                    "{engine:?} x {capability:?}"
+                );
+            }
+        }
+    }
+}

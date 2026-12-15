@@ -279,6 +279,32 @@ impl SourceType {
 mod tests {
     use super::*;
 
+    /// Each capability's id is its `needs:` spelling in the docs matrices.
+    #[test]
+    fn each_capability_id_is_its_needs_spelling() {
+        let ids: Vec<String> = Capability::every()
+            .into_iter()
+            .map(Capability::id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "mode_full",
+                "mode_incremental",
+                "mode_chunked",
+                "mode_time_window",
+                "mode_cdc",
+                "range_split",
+                "cdc_load",
+                "continuous_cdc",
+                "cdc_resume_without_checkpoint",
+                "baseline_without_checkpoint",
+                "cdc_publication",
+                "cdc_multi_table",
+            ]
+        );
+    }
+
     /// A document store runs only `full` and `cdc`; every other engine runs every mode.
     #[test]
     fn a_document_store_supports_only_full_and_cdc() {
