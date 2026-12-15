@@ -118,6 +118,7 @@ Amended 2026-12-13 (owner), H9 scope. Long form: the rivet-architect design of 2
 2026-12-13: re-measured after merging main at 8f553023 (which includes be129917); +1 from be129917 (`engine_lists` 199 to 200, `dev/release_oracle/typed_seed.py` `ENGINES`); 8f553023 adds no count; the other four counts are unchanged.
 2026-12-13: #1515 derives one engine axis from ALL (`engine_lists` 200 to 199); the other four counts are unchanged.
 2026-12-13 (measured, #1521): the census counts body-renamed copies, test-emitting macros, untracked files and each `macro_rules!` definition per file; re-measured on the merge with main at 045ab2e0 (which includes 7955413b, #1515), #1516 census to this census: `cell_macros` 1 to 1, `engine_lists` 199 to 199, `sibling_families` 14 to 14, `copied_lines` 3528 to 5363, `copied_crash_lines` 1654 to 1946; targets unchanged.
+2026-12-15 (measured, item 9, first matrix): the 54 operator-contract rows that grade two or more engines name a `body:`, a `fn <body>(kind: SourceType)`; `dev/pytools/contract_cells.py` generates their 226 engine cells from the matrix and the `SourceType` key table, and `tests/offline/contract_cells_guard.rs` holds the committed cells equal to its output. New census count `hand_cells` (the `#[test]` fns an engine-axis row of an `axis: SourceType` matrix names outside a generated region) 1464 to 1238; `copied_lines` 5352 to 5344; the other counts are unchanged.
 2026-12-13: #1525 removes the typed-seed ENGINES tuple (`engine_lists` 199 to 198); the other four counts are unchanged.
 
 ### H0 as implemented
