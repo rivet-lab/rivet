@@ -88,6 +88,23 @@ macro_rules! define_batch_runner {
                 }
             }
         }
+
+/// Every engine x runner cell whose runner needs a capability, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
+pub fn runner_cells() -> Vec<(String, crate::config::capability_cells::CapabilityCell)> {
+    SourceType::ALL
+        .into_iter()
+        .flat_map(|engine| {
+            BatchRunner::ALL.iter().filter_map(move |runner| {
+                runner.needs().map(|capability| {
+                    (
+                        format!("{}_{}", engine.label(), runner.label()),
+                        crate::config::capability_cells::cell(engine, capability),
+                    )
+                })
+            })
+        })
+        .collect()
+}
     };
 }
 
@@ -152,17 +169,33 @@ impl BatchRunner {
         }
     }
 
-    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
-    pub fn runs_on(self, source: SourceType) -> bool {
-        let answers = |mode| source.refusal(Capability::Mode(mode)).is_none();
+    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
+    pub(crate) fn needs(self) -> Option<Capability> {
         match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => answers(ExportMode::Full),
+            BatchRunner::Single | BatchRunner::KeysetSequential => {
+                Some(Capability::Mode(ExportMode::Full))
+            }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => answers(ExportMode::Chunked),
+            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
+            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+        }
+    }
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    pub fn runs_on(self, source: SourceType) -> bool {
+        match self {
             BatchRunner::KeysetParallel => source.is_sql(),
             BatchRunner::MongoParallel => !source.is_sql(),
+            BatchRunner::Single
+            | BatchRunner::KeysetSequential
+            | BatchRunner::ChunkedSequential
+            | BatchRunner::ChunkedParallel
+            | BatchRunner::ChunkedSequentialCheckpoint
+            | BatchRunner::ChunkedParallelCheckpoint => self
+                .needs()
+                .is_some_and(|capability| source.refusal(capability).is_none()),
         }
     }
 

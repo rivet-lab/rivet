@@ -33,8 +33,7 @@ macro_rules! capabilities {
 
 standalone_capabilities!(capabilities);
 
-/// Declares `Capability::STANDALONE`, the standalone capabilities in declaration order, for the tests.
-#[cfg(test)]
+/// Declares `Capability::STANDALONE`, the standalone capabilities in declaration order.
 macro_rules! standalone_list {
     ($($variant:ident),+ $(,)?) => {
         impl Capability {
@@ -43,7 +42,6 @@ macro_rules! standalone_list {
     };
 }
 
-#[cfg(test)]
 standalone_capabilities!(standalone_list);
 
 /// An engine's stop for one capability: its code and the engine-specific reason, without the export it is raised on.
@@ -97,8 +95,21 @@ impl Answer {
     }
 }
 
-#[cfg(test)]
 impl Capability {
+    /// The capability's spelling in the docs matrices' `needs:` key and in the cell ledger.
+    pub(crate) fn id(self) -> String {
+        match self {
+            Capability::Mode(mode) => format!("mode_{}", mode.as_str()),
+            Capability::RangeSplit => "range_split".into(),
+            Capability::CdcLoad => "cdc_load".into(),
+            Capability::ContinuousCdc => "continuous_cdc".into(),
+            Capability::CdcResumeWithoutCheckpoint => "cdc_resume_without_checkpoint".into(),
+            Capability::BaselineWithoutCheckpoint => "baseline_without_checkpoint".into(),
+            Capability::CdcPublication => "cdc_publication".into(),
+            Capability::CdcMultiTable => "cdc_multi_table".into(),
+        }
+    }
+
     /// Every capability once: each export mode, then each standalone one.
     pub(crate) fn every() -> Vec<Capability> {
         ExportMode::ALL
@@ -292,6 +303,32 @@ impl EngineCapabilities for SourceType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each capability's id is its `needs:` spelling in the docs matrices.
+    #[test]
+    fn each_capability_id_is_its_needs_spelling() {
+        let ids: Vec<String> = Capability::every()
+            .into_iter()
+            .map(Capability::id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "mode_full",
+                "mode_incremental",
+                "mode_chunked",
+                "mode_time_window",
+                "mode_cdc",
+                "range_split",
+                "cdc_load",
+                "continuous_cdc",
+                "cdc_resume_without_checkpoint",
+                "baseline_without_checkpoint",
+                "cdc_publication",
+                "cdc_multi_table",
+            ]
+        );
+    }
 
     /// A document store runs only `full` and `cdc`; every other engine runs every mode.
     #[test]

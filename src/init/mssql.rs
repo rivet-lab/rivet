@@ -166,6 +166,50 @@ fn catalog_type(data_type: &str) -> String {
     }
 }
 
+/// Read one `--table`, its schema `dbo` when none is named.
+pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+    let mut conn = connect(req.url, req.tls)?;
+    let mut info = super::require_readable(introspect(
+        &mut conn,
+        &super::mssql_table_schema(req.schema.unwrap_or("public")),
+        req.name,
+    )?)?;
+    super::mark_mssql_catalog_exact(&mut info);
+    Ok(info)
+}
+
+/// Read every table of the schema the filter keeps, `dbo` when none is named.
+pub(super) fn scan(
+    req: &super::engine::ScanRequest<'_>,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<TableInfo>> {
+    let sch = super::named_schema(req.schema).unwrap_or("dbo");
+    let mut conn = connect(req.url, req.tls)?;
+    let names = super::retain_filtered(
+        super::catalog_order(list_tables(&mut conn, sch)?),
+        req.filter,
+    );
+    let mut out = Vec::with_capacity(names.len());
+    for n in names {
+        if let Some(mut info) = super::scan_step(introspect(&mut conn, sch, &n), unreadable)? {
+            super::mark_mssql_catalog_exact(&mut info);
+            out.push(info)
+        }
+    }
+    Ok(out)
+}
+
+/// The scope a schema scan reports: the schema, `dbo` when none is named.
+pub(super) fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
+    let sch = super::named_schema(schema).unwrap_or("dbo");
+    Ok(format!("SQL Server schema \"{sch}\""))
+}
+
+/// The scope a single-table discovery reports.
+pub(super) fn table_scope(info: &TableInfo) -> String {
+    format!("table [{}].[{}]", info.schema, info.table)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
