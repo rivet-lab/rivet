@@ -370,11 +370,12 @@ fn needle_offsets(code: &str) -> Vec<usize> {
 
 /// The text needles of the product code of the crate-relative `file`, one id per needle: its function and its number there.
 fn needles_in(file: &str) -> Vec<String> {
-    let found = product_sources("src")
+    let found = ["src", "crates"]
         .into_iter()
+        .flat_map(product_sources)
         .find(|(f, _)| rel(f) == file)
         .unwrap_or_else(|| {
-            panic!("{file} is not a product file under src/: the ratchet reads the wrong path")
+            panic!("{file} is not a product file under src/ or crates/: the ratchet reads the wrong path")
         });
     number(
         needle_offsets(&found.1)
@@ -406,15 +407,15 @@ fn credential_string_fields_are_each_listed() {
 fn redaction_needles_are_each_listed() {
     hold(
         "redaction-text-needles",
-        &needles_in("src/redact.rs"),
+        &needles_in("crates/rivet-core/src/redact.rs"),
         "a new secret shape is masked by its type at the sink, not by one more pattern in the text scanner (ADR 0040 D5)",
     );
 }
 
 #[test]
 fn retry_text_needles_are_each_listed() {
-    let mut needles = needles_in("src/error/retry.rs");
-    needles.extend(needles_in("src/error.rs"));
+    let mut needles = needles_in("crates/rivet-core/src/error/retry.rs");
+    needles.extend(needles_in("crates/rivet-core/src/error.rs"));
     hold(
         "retry-text-needles",
         &needles,

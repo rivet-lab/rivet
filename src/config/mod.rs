@@ -1,5 +1,6 @@
 mod anchor;
 pub(crate) mod capability;
+pub(crate) mod capability_cells;
 mod cdc;
 pub(crate) mod credential_file;
 pub mod cursor;
@@ -18,6 +19,7 @@ pub(crate) mod snowflake_account;
 mod source;
 pub(crate) mod url;
 
+use crate::config::capability::EngineCapabilities as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;

@@ -1,8 +1,7 @@
-# rivet_type_matrix + rivet_type_matrix_full → Parquet (MySQL). Aliases match PG shape on the narrow export.
+# rivet_type_matrix (seeds/generated/mysql.sql, loaded by `python3 -m dev.release_oracle.typed_seed --load mysql`) to Parquet.
 #
-#   mkdir -p dev/workbench/output/type_matrix/mysql dev/workbench/output/type_matrix_full/mysql
+#   mkdir -p dev/workbench/output/type_matrix/mysql
 #   rivet run --config dev/workbench/mysql_type_matrix.yaml --export type_matrix_mysql
-#   rivet run --config dev/workbench/mysql_type_matrix.yaml --export type_matrix_full_mysql
 
 source:
   type: mysql
@@ -10,28 +9,10 @@ source:
 
 exports:
   - name: type_matrix_mysql
-    query: >-
-      SELECT id, label, amount, fee,
-             created_at_dt AS created_at,
-             created_at_ts AS created_at_tz,
-             raw_bytes, uid,
-             extras AS attrs
-      FROM rivet_type_matrix ORDER BY id
+    query: "SELECT * FROM rivet_type_matrix ORDER BY id"
     mode: full
     format: parquet
     compression: zstd
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
     destination:
       type: local
       path: ./output/type_matrix/mysql
-
-  - name: type_matrix_full_mysql
-    query: "SELECT * FROM rivet_type_matrix_full ORDER BY id"
-    mode: full
-    format: parquet
-    compression: zstd
-    destination:
-      type: local
-      path: ./output/type_matrix_full/mysql

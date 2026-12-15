@@ -1463,6 +1463,7 @@ fn build_bigquery_loader(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::load::bq_rest::stand::StandApi as _;
 
     /// The four login env vars win over the config when set and not blank; the config holds otherwise.
     #[test]

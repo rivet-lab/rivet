@@ -11,9 +11,24 @@
 # `cargo test` suite the mutation gate runs — so a body-stub mutant on them is
 # uncatchable HERE by construction (the parsers they call ARE mutation-covered
 # via their normal code paths).
+# 2026-12-14: every package of the workspace is mutated (`--workspace` in CI and pr_ready, ADR-0044 step 1), and
+# every mutant runs the tests of every package, as each did when rivet-core was part of the one crate.
+test_workspace = true
+
 exclude_globs = [
     "src/fuzz.rs",
-    # src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
+    # 2026-12-14: the two files of the scenario harness package, test code that no gate mutated before `--workspace` reached it.
+    "tests/scenarios/src/leftover.rs",
+    "tests/scenarios/src/lib.rs",
+    # 2026-12-14: the rivet-core testkit modules and test-only `types` tables were `#[cfg(test)]` (never mutated); the `testkit` feature only reopens them to tests above rivet-core.
+    "crates/rivet-core/src/skip_log.rs",
+    "crates/rivet-core/src/test_arrow.rs",
+    "crates/rivet-core/src/test_budget.rs",
+    "crates/rivet-core/src/test_num.rs",
+    "crates/rivet-core/src/test_stub.rs",
+    "crates/rivet-core/src/types/characterization.rs",
+    "crates/rivet-core/src/types/kind_doc.rs",
+    # crates/rivet-core/src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
     # (RIVET_TEST_PANIC_AT / _ERROR_AT / _PAUSE_AT) and a no-op in production,
     # and the code that READS the env is exercised only by the LIVE
     # fault-injection suites — not by the `--lib --bins` run this gate does, so
@@ -26,9 +41,9 @@ exclude_globs = [
     # The panic/exit/error primitives are guarded the same way by the whole
     # crash-injection suite: a hook that stops firing leaves those tests unable
     # to construct their crash and they fail on "the run succeeded".
-    "src/test_hook.rs",
-    # 2026-11-12: src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
-    "src/seeded.rs",
+    "crates/rivet-core/src/test_hook.rs",
+    # 2026-11-12: crates/rivet-core/src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
+    "crates/rivet-core/src/seeded.rs",
 ]
 
 exclude_re = [
@@ -291,24 +306,6 @@ exclude_re = [
     # `(Ok(()), Default::default())` is CAUGHT under `--lib --bins` by
     # a_reusable_plan_extracts_on_every_replay_from_the_stored_cursor and
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
-    # 2026-11-05 scan_tables arms open a live connection; witness: init_schema_flag_filters_to_schema.
-    "delete match arm \"postgres\" in scan_tables",
-    # 2026-11-05 witness: init_mysql_schema_wide_discovers_seeded_table.
-    "delete match arm \"mysql\" in scan_tables",
-    # 2026-11-05 witness: init_mssql_schema_wide_discovers_seeded_table.
-    "delete match arm \"mssql\" in scan_tables",
-    # 2026-11-05 witness: init_mongo_schema_wide_lists_collections_in_rivets_order.
-    "delete match arm \"mongo\" in scan_tables",
-    # 2026-11-05 witness: init_oracle_schema_wide_discovers_seeded_table.
-    "delete match arm \"oracle\" in scan_tables",
-    # 2026-11-05 witness: init_discover_names_the_oracle_table_scope.
-    "delete match arm \"oracle\" in init_discovery_json",
-    # 2026-11-05 introspect_single_table arms open a live connection; witness: an_init_generated_config_keysets_a_number_19_key_past_i64.
-    "delete match arm \"oracle\" in introspect_single_table",
-    # 2026-11-05 witness: init_scaffolds_no_keyset_key_for_a_binary16_primary_key_mysql.
-    "delete match arm \"mysql\" in introspect_single_table",
-    # 2026-11-05 witness: init_scaffolds_no_keyset_key_for_a_datetime2_7_primary_key_mssql.
-    "delete match arm \"mssql\" in introspect_single_table",
     # density_probe (init/mysql.rs, init/postgres.rs) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
     # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is
@@ -521,8 +518,8 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace SourceType::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in SourceType::ensure_anchor",
+    "replace <impl CdcPrerequisites for SourceType>::ensure_anchor -> Result<\\(\\)>",
+    "delete match arm .* in <impl CdcPrerequisites for SourceType>::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs
@@ -1087,7 +1084,7 @@ exclude_re = [
     # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
-    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
+    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which crates/rivet-core/src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
     "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",
@@ -1101,4 +1098,16 @@ exclude_re = [
     "replace child_reaper::handle with \\(\\)$",
     # 2026-12-13: child_reaper::install_once installs that handler, unkillable under --lib --bins; its stub is RED by hand on the same live cell
     "replace child_reaper::install_once with \\(\\)$",
+    # 2026-12-14: the rivet-core items behind the `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code.
+    "replace assert_coded with \\(\\)$",
+    "replace AdcCredentials::user_for_test -> Self with ",
+    "replace AdcCredentials::user_at_for_test -> Self with ",
+    "replace isolated_loader_for_test -> AdcUserTokenLoader with ",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
+    "replace assert_engine_only_rows_are_declared with \\(\\)$",
+    "replace assert_rows_are_declared with \\(\\)$",
+    "replace == with != in assert_rows_are_declared$",
+    "in <impl PartialEq<&str> for TargetType>::eq$",
+    "replace <impl PartialEq<&str> for TargetType>::eq -> bool with ",
 ]

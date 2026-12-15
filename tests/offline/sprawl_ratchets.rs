@@ -56,9 +56,15 @@ const LONG_FUNCTION_LINES: usize = 150;
 
 /// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
+    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
+    // ratchet-pin: long-function-count (review 2027-02-01) strings
+    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
     ("src/cli/dispatch.rs::dispatch#1", 195),
-    ("src/error/retry.rs::classify_error#1", 187),
-    ("src/init/yaml_scaffold.rs::export_block_lines#1", 243),
+    (
+        "crates/rivet-core/src/error/retry.rs::classify_error#1",
+        187,
+    ),
+    ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     ("src/load/orchestrate.rs::load_incremental_job#1", 163),
     ("src/load/orchestrate.rs::load_one_cdc_base#1", 155),
     ("src/load/orchestrate.rs::run_loads#1", 159),
@@ -110,7 +116,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
     ("src/source/mysql/cdc.rs::fill#1", 228),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
-];
+]; // ratchet-pin: end
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -312,7 +318,7 @@ fn without_clippy_expects(text: &str) -> String {
 fn src_products() -> Vec<Product> {
     let raw: Vec<(String, String)> = src_files()
         .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), without_clippy_expects(&text)))
+        .map(|(rel, text)| (rel, without_clippy_expects(&text)))
         .collect();
     product_files(&raw)
 }
@@ -348,10 +354,7 @@ fn python_orphans_never_grow() {
 
 #[test]
 fn blanket_dead_code_allows_in_src_never_grow() {
-    let raw: Vec<(String, String)> = src_files()
-        .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
-        .collect();
+    let raw = src_files();
     super::nonvacuity::require_enumerated(raw.len(), 100, "src files", "src/ moved");
     let found = blanket_dead_code_allows(&raw);
     assert!(

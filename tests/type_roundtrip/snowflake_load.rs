@@ -1,6 +1,6 @@
 //! Live Parquet validation via Snowflake (ADR-0014 §4 + §6 — Snowflake resolver row).
 //!
-//! The CI guardian for `ExportTarget::Snowflake` in `src/types/target.rs`. The
+//! The CI guardian for `ExportTarget::Snowflake` in `crates/rivet-core/src/types/target.rs`. The
 //! unit tests there assert the *shape* of the autoload/cast claims; this harness
 //! asserts they are *true* against a real Snowflake — the same role
 //! [`bigquery_load`] plays for BigQuery. The Parquet is the contract; Snowflake

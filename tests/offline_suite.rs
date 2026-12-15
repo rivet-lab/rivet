@@ -14,6 +14,12 @@
 mod attestation_matrix_guard;
 #[path = "offline/audit_validate_warning_label.rs"]
 mod audit_validate_warning_label;
+#[path = "offline/bench_matrix_guard.rs"]
+mod bench_matrix_guard;
+#[path = "offline/capability_cells.rs"]
+mod capability_cells;
+#[path = "offline/capability_matrix_guard.rs"]
+mod capability_matrix_guard;
 #[path = "offline/cargo_manifest_chef.rs"]
 mod cargo_manifest_chef;
 #[path = "offline/cdc_axis_matrix_guard.rs"]
@@ -82,6 +88,8 @@ mod config_knob_counts;
 mod config_parse_errors;
 #[path = "offline/config_secrets.rs"]
 mod config_secrets;
+#[path = "offline/cross_crate_pub_guard.rs"]
+mod cross_crate_pub_guard;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]
@@ -90,6 +98,8 @@ mod error_sites_guard;
 mod examples_parse;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
+#[path = "offline/fail_loud_codes_guard.rs"]
+mod fail_loud_codes_guard;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
@@ -161,6 +171,10 @@ mod scheduler_contract;
 
 #[path = "offline/cli_flag_coverage_guard.rs"]
 mod cli_flag_coverage_guard;
+#[path = "offline/cli_flag_matrix_guard.rs"]
+mod cli_flag_matrix_guard;
+#[path = "offline/cli_reference.rs"]
+mod cli_reference;
 #[path = "offline/compatibility_doc_guard.rs"]
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]

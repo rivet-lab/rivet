@@ -24,9 +24,6 @@ use analysis::{
 };
 #[allow(unused_imports)]
 pub use doctor::{RunPlanProbe, doctor};
-// Reused at the run-time connect seam (src/pipeline/single.rs) so a failed
-// `rivet run` carries the same category + remediation hint `rivet doctor` gives.
-pub(crate) use doctor::{categorize_source_error, source_error_hint};
 #[cfg(test)]
 use postgres::{extract_scan_type, parse_pg_row_estimate};
 
@@ -901,9 +898,8 @@ mod tests {
     }
     use super::*;
     use crate::config::{DestinationConfig, DestinationType, ExportConfig, ExportMode, FormatType};
-    use doctor::{
-        categorize_dest_error, categorize_source_error, destination_error_hint, source_error_hint,
-    };
+    use crate::error::{categorize_source_error, source_error_hint};
+    use doctor::{categorize_dest_error, destination_error_hint};
     use serde_json::Value;
 
     fn make_export(name: &str, mode: ExportMode, cursor: Option<&str>) -> ExportConfig {

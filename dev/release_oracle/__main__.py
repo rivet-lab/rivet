@@ -48,7 +48,7 @@ from pathlib import Path
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
-from . import seed_charset
+from . import seed_charset, typed_seed
 from .halves import LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half
 from . import (
     bigquery,
@@ -71,6 +71,7 @@ from . import (
     property_no_silent_null_cdc,
     property_no_silent_null_load,
     property_no_silent_null_matrix_only,
+    type_legs,
     cloud_legs,
     partner_shape,
     perf,
@@ -1056,6 +1057,7 @@ def _stages_self_test() -> None:
     property_no_silent_null_grants.self_test()
     property_no_silent_null_cdc.self_test()
     property_no_silent_null_load.self_test()
+    type_legs.self_test()
     property_no_silent_null_matrix_only.self_test()
     cloud_legs.self_test()
     gifs.self_test()
@@ -2593,8 +2595,9 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
     name = engine_container(engine, tag)
     seed = ROOT / scenarios.cfg("seed", engine)
     body = seed.read_text(encoding="utf-8") if engine != "mongo" else ""
-    if engine == "oracle":
-        body += "\n" + (ROOT / "dev" / "release-oracle" / "oracle_tz_probe.sql").read_text()
+    if engine in typed_seed.ENGINES:
+        body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
+        body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 

@@ -1,4 +1,4 @@
-"""The stands the release gate needs up (dev/stand/registry.yaml `gate_profiles`): started here, or the gate refuses to start.
+"""The stands the release gate needs up (the stand view's gate-labelled entries): started here, or the gate refuses to start.
 
 A live cell whose stand is down panics `live test requires ... reachable on`; on the previous release that read as a fix
 cell proven red. The gate brings every gate profile up before any cell and names the one that did not come up. A container
@@ -527,7 +527,7 @@ def self_test() -> None:
     hints = {(profile, service) for service, profile in registry.live_services().items() if profile}
     assert len(hints) >= 5, "the stand registry names no profiled live service to compare with the gate profiles"
     missing = sorted(h for h in hints if h not in owned)
-    assert not missing, f"a live cell hints a stand the gate never starts (add it to dev/stand/registry.yaml gate_profiles): {missing}"
+    assert not missing, f"a live cell hints a stand the gate never starts (give its compose entry a `gate:` label): {missing}"
     no_docker.stop()
     work_self_test()
     check_self_test()

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
@@ -419,30 +420,31 @@ fn crash_runners() -> Vec<BatchRunner> {
         .collect()
 }
 
-/// The ledger key of a runner on an engine: the engine column for the single runner, else `<engine>_<runner label>` under `runners:`.
+/// Whether the crash rows grade `runner` on `kind`: the keyset runner has crash cells only as the column runner of the engine whose default it is.
+fn on_crash_axis(kind: SourceType, runner: BatchRunner) -> bool {
+    runner != BatchRunner::KeysetSequential || runner == leftover::column_runner(kind)
+}
+
+/// The ledger key of a runner on an engine: the engine column for its column runner, else `<engine>_<runner label>` under `runners:`.
 fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
-    match runner {
-        BatchRunner::Single => &row[kind.label()],
-        BatchRunner::ChunkedSequential
-        | BatchRunner::ChunkedParallel
-        | BatchRunner::ChunkedSequentialCheckpoint
-        | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => {
-            &row["runners"][format!("{}_{}", kind.label(), runner.label())]
-        }
+    if runner == leftover::column_runner(kind) {
+        &row[kind.label()]
+    } else {
+        &row["runners"][format!("{}_{}", kind.label(), runner.label())]
     }
 }
 
-/// The runner x engine pairs where the ledger and the product's answer part: a phase graded where the product refuses the pair, a pair with no cell at all, or every phase `na:` where it accepts it.
+/// The runner x engine pairs where the ledger and the product's answer part: a cell where the product refuses the pair (the seam derives it, so it is absent), or every phase `na:` or absent where it accepts it.
 fn cells_where_ledger_and_product_disagree(
     ledger: &Value,
     has_runner: impl Fn(SourceType, BatchRunner) -> bool,
 ) -> Vec<String> {
     let mut found = Vec::new();
     for runner in crash_runners() {
-        for kind in source_types() {
+        for kind in source_types()
+            .into_iter()
+            .filter(|k| on_crash_axis(*k, runner))
+        {
             let na_by_phase: Vec<(String, Option<bool>)> = UnitPhase::ALL
                 .iter()
                 .map(|phase| {
@@ -456,16 +458,16 @@ fn cells_where_ledger_and_product_disagree(
                 .collect();
             let pair = format!("{} x {}", runner.label(), kind.label());
             if has_runner(kind, runner) {
-                if na_by_phase.iter().all(|(_, na)| *na == Some(true)) {
+                if na_by_phase.iter().all(|(_, na)| *na != Some(false)) {
                     found.push(format!(
-                        "{pair}: the product accepts it, the ledger marks every phase na"
+                        "{pair}: the product accepts it, the ledger marks every phase na or leaves it absent"
                     ));
                 }
             } else {
                 for (id, na) in &na_by_phase {
-                    if *na != Some(true) {
+                    if na.is_some() {
                         found.push(format!(
-                            "{id} x {pair}: the product refuses it, the ledger does not mark it na"
+                            "{id} x {pair}: the product refuses it, the ledger holds a cell the seam derives"
                         ));
                     }
                 }
@@ -475,16 +477,16 @@ fn cells_where_ledger_and_product_disagree(
     found
 }
 
-/// The ledger marks `na:` exactly the chunked runner x engine pairs the product's config check refuses.
+/// The ledger leaves absent exactly the runner x engine pairs the product's config check refuses.
 #[test]
-fn the_ledger_na_cells_are_exactly_the_runners_the_product_refuses() {
+fn the_ledger_leaves_absent_exactly_the_runners_the_product_refuses() {
     let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
         .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
     let apart =
         cells_where_ledger_and_product_disagree(&ledger, |kind, runner| runner.runs_on(kind));
     assert!(
         apart.is_empty(),
-        "the ledger's na cells and the product's answer part: {apart:?}"
+        "the ledger's cells and the product's answer part: {apart:?}"
     );
     let refused = crash_runners()
         .iter()
@@ -514,7 +516,36 @@ fn a_ledger_and_product_that_part_are_reported() {
     };
     let found = cells_where_ledger_and_product_disagree(&ledger, accepts_mongo_chunked);
     assert!(
-        found.iter().any(|p| p.contains("marks every phase na")),
+        found
+            .iter()
+            .any(|p| p.contains("marks every phase na or leaves it absent")),
         "a refused pair the product would accept is reported: {found:?}"
+    );
+}
+
+/// The Mongo engine column grades the keyset runner its live crash row drives, and `mongo_single` the single runner.
+#[test]
+fn the_mongo_column_is_graded_as_the_keyset_runner_its_crash_row_drives() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let row = &ledger["scenarios"][0];
+    assert!(
+        crash_runners().contains(&BatchRunner::KeysetSequential),
+        "the keyset runner is a crash runner: {:?}",
+        crash_runners()
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::KeysetSequential),
+            &row["mongo"]
+        ),
+        "the mongo column grades the keyset runner"
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::Single),
+            &row["runners"]["mongo_single"]
+        ),
+        "mongo_single grades the single runner"
     );
 }

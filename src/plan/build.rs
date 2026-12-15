@@ -1,5 +1,6 @@
 //! Build a [`ResolvedRunPlan`](super::contract::ResolvedRunPlan) from config and CLI flags.
 
+use crate::config::capability::EngineCapabilities as _;
 use std::collections::HashMap;
 use std::path::Path;
 
