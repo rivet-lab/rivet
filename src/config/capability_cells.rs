@@ -2,6 +2,7 @@
 
 use super::ExportMode;
 use super::capability::Capability;
+use super::capability::EngineCapabilities as _;
 use crate::engine::SourceType;
 
 /// One engine x capability cell: the probe config and the seam's refusal, or `None` for a supported capability.

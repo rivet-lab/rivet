@@ -273,7 +273,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/engine.rs", "SourceType")
+    enum_idents("crates/rivet-core/src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())
@@ -295,7 +295,7 @@ fn modes() -> Vec<ExportMode> {
 
 /// Every warehouse target, read from `ExportTarget` and parsed through its own parser.
 fn targets() -> Vec<ExportTarget> {
-    enum_idents("src/types/target.rs", "ExportTarget")
+    enum_idents("crates/rivet-core/src/types/target.rs", "ExportTarget")
         .iter()
         .map(|v| {
             ExportTarget::parse(&v.to_lowercase()).unwrap_or_else(|| panic!("ExportTarget::{v}"))
@@ -1857,7 +1857,7 @@ fn run_cdc_scenario_cell(
 
 /// Every type rivet maps a source column to, read from `RivetType`.
 fn source_types() -> Vec<String> {
-    enum_idents("src/types/rivet_type.rs", "RivetType")
+    enum_idents("crates/rivet-core/src/types/rivet_type.rs", "RivetType")
 }
 
 type Native = Option<(&'static str, &'static str)>;
@@ -2059,7 +2059,7 @@ fn run_type_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTyp
 /// Every spelling `parse_type_str` accepts by name: the first literal of each arm, and `<name>(12,3)` for each prefix form.
 fn override_spellings() -> Vec<String> {
     let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/override_type.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/override_type.rs"),
     )
     .expect("read override_type.rs");
     let body = &text[text.find("fn parse_type_str").expect("parse_type_str")..];

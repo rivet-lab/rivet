@@ -183,7 +183,11 @@ fn a_sound_cell_cites_where_the_evidence_lives() {
     // name is the defect this file exists to refuse, and checking only for a `.rs`
     // substring could not see it.
     let mut defined: BTreeSet<String> = BTreeSet::new();
-    let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
+    let mut stack = vec![
+        repo_root().join("src"),
+        repo_root().join("crates"),
+        repo_root().join("tests"),
+    ];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;

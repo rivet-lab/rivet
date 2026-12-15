@@ -1,5 +1,6 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
+use crate::config::capability::EngineCapabilities as _;
 use std::path::Path;
 
 use std::collections::HashMap;

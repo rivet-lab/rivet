@@ -1,7 +1,7 @@
 # Type capability ledger (ADR-0038 CP9).
 #
-# forms:   one entry per `TextForm` variant (src/types/delivery.rs), keyed by its label.
-#          renderer: the pure fn in src/types/delivery.rs, or `engine-produced`.
+# forms:   one entry per `TextForm` variant (crates/rivet-core/src/types/delivery.rs), keyed by its label.
+#          renderer: the pure fn in crates/rivet-core/src/types/delivery.rs, or `engine-produced`.
 #          recover:  the expression each warehouse runs on the text column `x` to get a
 #                    native column back; `text` means the column stays text there.
 # engines: every native type of every source engine, one `rows:` list, one row per type:
@@ -56,7 +56,7 @@
 #                       cell) whose delivered value differs from the source today
 #          warehouse legs  no row writes one: the outcome and the column type `rivet load` builds in
 #                       each ExportTarget are derived from `delivery` by TypeMapping::deliver_to
-#                       (src/types/outcome.rs) and written to docs/type-warehouse-legs.json by
+#                       (crates/rivet-core/src/types/outcome.rs) and written to docs/type-warehouse-legs.json by
 #                       tests/offline/type_capability_matrix_guard.rs; a dated defect of one leg is an
 #                       entry of docs/type-known-defects.yaml keyed by (engine, native type, target)
 #                       docs/type-delivery-table.md is generated from these legs (dev/docgen/type_delivery_table.py)

@@ -32,7 +32,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools.engine_keys import source_keys  # noqa: E402
+from dev.pytools.engine_keys import ENGINE_TABLE, source_keys  # noqa: E402
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", "dev/")
@@ -582,13 +582,13 @@ def self_test() -> None:
         git("add", "tests/live/kept.rs", "tests/live/gone.rs")
         (root / "tests/live/gone.rs").unlink()
         assert in_scope(root) == ["tests/live/kept.rs", "tests/live/new.rs"], in_scope(root)
-        (root / "src").mkdir()
-        (root / "src/engine.rs").write_text('impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n            SourceType::My => "mysql",\n        }\n    }\n}\n')
+        (root / ENGINE_TABLE).parent.mkdir(parents=True)
+        (root / ENGINE_TABLE).write_text('impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n            SourceType::My => "mysql",\n        }\n    }\n}\n')
         assert source_keys(root) == ("postgres", "mysql"), source_keys(root)
         assert engines(root) == {"postgres": "postgres", "mysql": "mysql", "postgresql": "postgres", "pg": "postgres"}, engines(root)
         unclosed = 'impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n}\nfn other() -> &\'static str { match x { SourceType::My => "mysql" } }\n'
         for bad in ("pub enum SourceType { Pg }\n", unclosed):
-            (root / "src/engine.rs").write_text(bad)
+            (root / ENGINE_TABLE).write_text(bad)
             try:
                 source_keys(root)
             except ValueError:

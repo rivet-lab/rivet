@@ -1,5 +1,6 @@
 //! **Layer: Execution** - the read-unit driver (ADR-0042 D1): the one order a unit is read, sealed and committed in.
 
+use crate::config::capability::EngineCapabilities as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 

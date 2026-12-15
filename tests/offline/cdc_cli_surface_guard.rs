@@ -155,7 +155,11 @@ fn every_na_states_the_structural_reason() {
 #[test]
 fn every_test_cell_cites_a_test_that_exists() {
     let mut defined = BTreeSet::new();
-    let mut stack = vec![repo_root().join("tests"), repo_root().join("src")];
+    let mut stack = vec![
+        repo_root().join("tests"),
+        repo_root().join("src"),
+        repo_root().join("crates"),
+    ];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;

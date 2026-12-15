@@ -1,12 +1,13 @@
-//! Module layering of `src/`: a top-level module references only the modules below it in `LAYERS`.
+//! Module layering of `src/` and `crates/rivet-core/src/`, read as one module tree: a top-level module references only the modules below it in `LAYERS`.
 //! Today's upward references are `EXCEPTIONS`; that list only shrinks.
 //! The pairs of modules that reference each other are `CYCLES`; that list only shrinks too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Top-level modules of `src/`, bottom layer first: (module, what the layer is for).
+/// Top-level modules of `src/` and `crates/rivet-core/src/`, bottom layer first: (module, what the layer is for).
 const LAYERS: &[(&str, &str)] = &[
+    ("engine", "the engine identity every layer names"),
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
@@ -45,7 +46,6 @@ const LAYERS: &[(&str, &str)] = &[
         "the credential type every formatting prints as REDACTED",
     ),
     ("tuning", "source tuning profiles and adaptive sizing"),
-    ("engine", "the engine identity every layer names"),
     ("types", "the internal type system and delivered text forms"),
     (
         "gcp_auth",
@@ -74,7 +74,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("cli", "the command-line surface and dispatch"),
     ("mcp", "the MCP server"),
     ("fuzz", "fuzz entry points"),
-    ("lib", "the library crate root and its re-export windows"),
+    (
+        "lib",
+        "the crate roots of rivet and rivet-core and their re-export windows",
+    ),
     ("main", "the rivet binary"),
     ("bin", "the side binaries: rivet-mcp, seed"),
 ];
@@ -148,7 +151,7 @@ const CYCLES: &[PinnedCycle] = &[
         a: "error",
         b: "seeded",
         kind: CycleKind::Code,
-        reason: "2026-12-12: error calls the seeded! macros from src/error.rs and src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
+        reason: "2026-12-12: error calls the seeded! macros from crates/rivet-core/src/error.rs and crates/rivet-core/src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
     },
     PinnedCycle {
         a: "init",
@@ -214,7 +217,7 @@ const CYCLES: &[PinnedCycle] = &[
         a: "redact",
         b: "secret",
         kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: redact -> secret in src/redact.rs; closed when the test stops naming the module",
+        reason: "2026-12-12: test code only: redact -> secret in crates/rivet-core/src/redact.rs; closed when the test stops naming the module",
     },
 ]; // ratchet-pin: end
 
@@ -223,7 +226,7 @@ const CORE_OPEN: &[(&str, &str)] = &[
     // ratchet-pin: core-open-edges (review 2027-02-01) strings
 ]; // ratchet-pin: end
 
-/// The `#[cfg(test)]` rivet-core items and modules that modules outside rivet-core use, as (path, dated reason); each moves behind the testkit seam before the extraction. Shrink-only.
+/// The test-only rivet-core items and modules that modules outside rivet-core use, as (path, dated reason); each sits behind the rivet-core `testkit` feature. Shrink-only.
 const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     // ratchet-pin: core-test-items (review 2027-02-01) strings
     (
@@ -504,16 +507,21 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
     t.len()
 }
 
-/// Whether an attribute gates its item on `test`; None for a `cfg` shape this guard does not read.
+/// Whether an attribute gates its item on `test` or on the rivet-core `testkit` feature; None for a `cfg` shape this guard does not read.
 pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
     let words: Vec<&str> = (0..attr.len()).filter_map(|i| name_at(attr, i)).collect();
     if words.first() != Some(&"cfg") || !words.contains(&"test") {
         return Some(false);
     }
     let all = words.get(1) == Some(&"all") && !words.iter().any(|w| matches!(*w, "not" | "any"));
+    let testkit = attr
+        .iter()
+        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()));
     match words.as_slice() {
         ["cfg", "test"] => Some(true),
         ["cfg", "not", "test"] => Some(false),
+        ["cfg", "any", "test", "feature"] if testkit => Some(true),
+        ["cfg", "not", "any", "test", "feature"] if testkit => Some(false),
         _ if all => Some(true),
         _ => None,
     }
@@ -1271,7 +1279,7 @@ impl Reference {
     }
 }
 
-/// One scanned file: its `src/`-relative path, layer, module path, and the path head that names the library root.
+/// One scanned file: its repo-relative path, layer, module path, and the path head that names the library root.
 struct Unit<'a> {
     rel: &'a str,
     layer: String,
@@ -1280,9 +1288,10 @@ struct Unit<'a> {
     found: FileScan,
 }
 
-/// Scans one `src/`-relative file as part of the library or of a binary.
+/// Scans one repo-relative file as part of the library or of a binary.
 fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
-    let mut base: Vec<String> = rel
+    let inner = module_rel(rel);
+    let mut base: Vec<String> = inner
         .trim_end_matches(".rs")
         .split('/')
         .map(str::to_string)
@@ -1291,7 +1300,7 @@ fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
     let binary = layer == "bin" || layer == "main";
     if binary {
         base.clear();
-    } else if base.last().is_some_and(|p| p == "mod") || rel == "lib.rs" {
+    } else if base.last().is_some_and(|p| p == "mod") || inner == "lib.rs" {
         base.pop();
     }
     Unit {
@@ -1360,10 +1369,11 @@ fn all_references_with(
             }
         }
     }
-    let extern_self: Vec<String> = lib
+    let mut extern_self: Vec<String> = lib
         .iter()
         .flat_map(|u| u.found.extern_self.iter().cloned())
         .collect();
+    extern_self.push("rivet_core".to_string());
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
         let aliases = module_aliases(
@@ -1391,7 +1401,7 @@ fn all_references_with(
             u.found.paths.iter().collect()
         };
         let every_path: Vec<&PathRef> = scans.iter().flat_map(|(s, _)| s.paths.iter()).collect();
-        unread.extend(u.found.unread.iter().map(|e| format!("src/{}:{e}", u.rel)));
+        unread.extend(u.found.unread.iter().map(|e| format!("{}:{e}", u.rel)));
         for (scan, test) in scans {
             let aliases = module_aliases(
                 if test { &every_path } else { &product_paths },
@@ -1400,7 +1410,7 @@ fn all_references_with(
                 if library(&u) { &extern_self } else { &[] },
             )
             .unwrap_or_else(|e| {
-                unread.push(format!("src/{}:{e}", u.rel));
+                unread.push(format!("{}:{e}", u.rel));
                 BTreeMap::new()
             });
             let mut push = |target: Vec<String>, line: usize| {
@@ -1412,7 +1422,7 @@ fn all_references_with(
                         from: u.layer.clone(),
                         to: target[0].clone(),
                         item: target.join("::"),
-                        file: format!("src/{}", u.rel),
+                        file: u.rel.to_string(),
                         line,
                         test,
                         test_only,
@@ -1461,7 +1471,13 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     let present: BTreeSet<&str> = files
         .iter()
-        .map(|(rel, _)| rel.split('/').next().unwrap().trim_end_matches(".rs"))
+        .map(|(rel, _)| {
+            module_rel(rel)
+                .split('/')
+                .next()
+                .unwrap()
+                .trim_end_matches(".rs")
+        })
         .collect();
     for module in &present {
         if !rank.contains_key(module) {
@@ -1472,7 +1488,7 @@ fn layer_verdict(files: &[(String, String)], layers: &[&str], exceptions: &[&str
     }
     for module in rank.keys().filter(|m| !present.contains(*m)) {
         errors.push(format!(
-            "LAYERS places `{module}`, which src/ no longer has: delete its line"
+            "LAYERS places `{module}`, which neither src/ nor rivet-core has: delete its line"
         ));
     }
     if exceptions.windows(2).any(|w| w[0] >= w[1]) {
@@ -1768,19 +1784,49 @@ pub(crate) fn read_rust_files(root: &Path, dir: &Path, out: &mut Vec<(String, St
     out.sort();
 }
 
-/// The files of `src/`.
+/// The `src/` directories of the workspace's product crates, repo-relative: the `rivet` package and every crate under `crates/`.
+pub(crate) fn src_roots() -> Vec<String> {
+    let repo = super::nonvacuity::repo_root();
+    let mut roots = vec!["src".to_string()];
+    let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
+        .expect("read crates/")
+        .flatten()
+        .filter(|e| e.path().join("src").is_dir())
+        .map(|e| format!("crates/{}/src", e.file_name().to_string_lossy()))
+        .collect();
+    crates.sort();
+    roots.extend(crates);
+    roots
+}
+
+/// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
-    let root = super::nonvacuity::repo_root().join("src");
+    let repo = super::nonvacuity::repo_root();
     let mut files = Vec::new();
-    read_rust_files(&root, &root, &mut files);
+    read_rust_files(&repo, &repo.join("src"), &mut files);
+    for root in src_roots().iter().skip(1) {
+        read_rust_files(&repo, &repo.join(root), &mut files);
+    }
+    files.sort();
     files
 }
 
-/// An in-memory tree for the scanner's own tests.
+/// The path of a repo-relative source file inside its crate's `src/`: one module tree, since the `rivet` root re-exports each `rivet-core` module under its own name.
+fn module_rel(rel: &str) -> &str {
+    rel.strip_prefix("src/")
+        .or_else(|| {
+            rel.strip_prefix("crates/")
+                .and_then(|r| r.split_once("/src/"))
+                .map(|(_, inner)| inner)
+        })
+        .unwrap_or(rel)
+}
+
+/// An in-memory tree for the scanner's own tests, its `src/`-relative paths made repo-relative.
 fn in_memory_files(files: &[(&str, &str)]) -> Vec<(String, String)> {
     files
         .iter()
-        .map(|(rel, text)| (rel.to_string(), text.to_string()))
+        .map(|(rel, text)| (format!("src/{rel}"), text.to_string()))
         .collect()
 }
 
@@ -1885,6 +1931,44 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
     }
     let errors = core_verdict(&refs, &layers, &core, CORE_OPEN);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+/// The top-level modules whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
+fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<&'a str> {
+    files
+        .iter()
+        .filter_map(|(rel, _)| rel.strip_prefix(root)?.strip_prefix('/'))
+        .filter_map(|inner| inner.split('/').next())
+        .map(|top| top.trim_end_matches(".rs"))
+        .filter(|top| !matches!(*top, "lib" | "main" | "bin"))
+        .collect()
+}
+
+#[test]
+fn the_rivet_core_crate_holds_exactly_the_rivet_core_rows_of_the_placement_table() {
+    let placements = tree_placements();
+    let core: BTreeSet<&str> = core_of(&placements).into_iter().collect();
+    let files = src_files();
+    let in_crate = top_modules_under(&files, "crates/rivet-core/src");
+    super::nonvacuity::require_enumerated(
+        in_crate.len(),
+        10,
+        "top-level modules of crates/rivet-core/src",
+        "src_files no longer reads the rivet-core crate",
+    );
+    assert_eq!(
+        in_crate, core,
+        "crates/rivet-core/src holds a module the placement table does not put in rivet-core, or misses one it does"
+    );
+    let left: Vec<&str> = top_modules_under(&files, "src")
+        .intersection(&core)
+        .copied()
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<&str>::new(),
+        "a rivet-core module is still under src/"
+    );
 }
 
 #[test]

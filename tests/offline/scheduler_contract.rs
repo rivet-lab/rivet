@@ -1121,7 +1121,7 @@ fn the_fixture_texts_are_the_products_own() {
         "aggregate_load_failures changed its text: update json_errors_load.json and folded_text"
     );
     assert!(
-        source("src/error.rs").contains(r#"write!(f, "exit class {}", self.0)"#),
+        source("crates/rivet-core/src/error.rs").contains(r#"write!(f, "exit class {}", self.0)"#),
         "the preclassified-exit context changed its text"
     );
     let children = source("src/pipeline/parallel_children.rs");

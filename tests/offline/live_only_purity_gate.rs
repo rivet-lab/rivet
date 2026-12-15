@@ -749,7 +749,10 @@ fn fn_names(b: &[char]) -> HashSet<String> {
 
 /// Every `<path>::<fn>` site a whole-function exclusion covers, with its decision counts.
 fn graded_sites() -> BTreeMap<String, Decisions> {
-    let files = super::source_tree::files("src", "rs");
+    let files: Vec<&std::path::PathBuf> = super::source_tree::files("src", "rs")
+        .iter()
+        .chain(super::source_tree::files("crates", "rs"))
+        .collect();
     super::nonvacuity::require_enumerated(
         files.len(),
         60,

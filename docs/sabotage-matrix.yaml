@@ -5,7 +5,7 @@
 # an `open_defect_*` cell, acknowledged in dev/release_oracle/known_red.py with its first line.
 #
 # Row families:
-#   refusal_<code>  one row per `refusal` code of the registry (src/error.rs; the guard derives the
+#   refusal_<code>  one row per `refusal` code of the registry (crates/rivet-core/src/error.rs; the guard derives the
 #                   set). A `test:` cell enters through `Rig::refuses_twice_and_walks_out`: refuse,
 #                   refuse again, each remedy the text names, and one WRONG remedy (a plausible
 #                   action the text does not name), which must refuse or deliver, never exit 0 over
@@ -1149,7 +1149,7 @@ scenarios:
 
   - id: kill_state_reset
     what: "the process killed inside `rivet state reset`"
-    postgres: { gap: "not written: `state reset` ends in milliseconds and has no named point (src/test_hook.rs), so a kill between two of its statements cannot be placed from outside rivet; a cell needs a hook point there or a state backend that stalls one statement (a row lock on a scratch Postgres state)" }
+    postgres: { gap: "not written: `state reset` ends in milliseconds and has no named point (crates/rivet-core/src/test_hook.rs), so a kill between two of its statements cannot be placed from outside rivet; a cell needs a hook point there or a state backend that stalls one statement (a row lock on a scratch Postgres state)" }
     mysql:    { na: "`state reset` rewrites the state store, whatever the source engine: the postgres column carries the row" }
     mssql:    { na: "`state reset` rewrites the state store, whatever the source engine: the postgres column carries the row" }
     mongo:    { na: "`state reset` rewrites the state store, whatever the source engine: the postgres column carries the row" }
@@ -1629,10 +1629,10 @@ scenarios:
   - id: signal_at_snapshot_open
     what: "SIGKILL, SIGTERM and SIGINT at the one park point the signal rows do not use: `pg_after_snapshot_open` (RIVET_TEST_PAUSE_AT, a snapshot open and nothing read)"
     postgres: { gap: "not written: the signal primitive (`Rig::stopped`) is not on main yet; with it this is one cell. Every other point a run can be killed at is a panic point (kill_* rows), and a signal there needs a park hook the product does not have" }
-    mysql:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (src/test_hook.rs call sites)" }
-    mssql:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (src/test_hook.rs call sites)" }
-    mongo:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (src/test_hook.rs call sites)" }
-    oracle:   { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (src/test_hook.rs call sites)" }
+    mysql:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (crates/rivet-core/src/test_hook.rs call sites)" }
+    mssql:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (crates/rivet-core/src/test_hook.rs call sites)" }
+    mongo:    { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (crates/rivet-core/src/test_hook.rs call sites)" }
+    oracle:   { na: "the product parks a run at `before_commit_rename` and `after_source_read` (maybe_block_at) and, on PostgreSQL only, at `pg_after_snapshot_open` (maybe_pause_at): no further point on this engine (crates/rivet-core/src/test_hook.rs call sites)" }
   - id: sigkill_full_first_part_staged
     what: "SIGKILL of a `mode: full` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
     postgres: { test: a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres }
@@ -1771,11 +1771,11 @@ scenarios:
 
   - id: stop_after_the_commit
     what: "a stop between a committed part and the manifest, between the manifest and the cursor, and after the last chunk's completion (the after_file_write, after_manifest_update, after_cursor_commit, after_chunk_complete and keyset_after_data_complete points)"
-    postgres: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (src/test_hook.rs), and no hook is added to the product for a test" }
-    mysql:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (src/test_hook.rs), and no hook is added to the product for a test" }
-    mssql:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (src/test_hook.rs), and no hook is added to the product for a test" }
-    mongo:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (src/test_hook.rs), and no hook is added to the product for a test" }
-    oracle:   { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (src/test_hook.rs), and no hook is added to the product for a test" }
+    postgres: { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
+    mysql:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
+    mssql:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
+    mongo:    { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
+    oracle:   { gap: "cannot be written from outside: those are panic points (RIVET_TEST_PANIC_AT), and a signal needs the run parked there; the product parks only at `before_commit_rename` and `after_source_read` (crates/rivet-core/src/test_hook.rs), and no hook is added to the product for a test" }
 
   - id: dead_owner_state_copied_elsewhere
     what: "the SQLite state and destination of a killed run copied to another working directory, then run there"

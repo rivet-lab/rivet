@@ -230,8 +230,8 @@ def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str,
 
 
 def test_fns() -> set[str]:
-    """Every `fn name(` under src/ and tests/."""
-    return {n for d in ("src", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
+    """Every `fn name(` under src/, crates/ and tests/."""
+    return {n for d in ("src", "crates", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
 
 
 def grade_uncelled(missing: list[tuple[str, str]], ledger: dict[str, tuple[str, str]], fns: set[str], tag: str) -> list[tuple[str, str, str]]:

@@ -6,6 +6,7 @@ use super::job::classify_error_message;
 use super::summary::RunSummary;
 use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
+use crate::source::cdc::CdcPrerequisites as _;
 use crate::source::cdc::{CdcConfig, CdcEngineOpts, DrainMode};
 use crate::state::StateStore;
 
