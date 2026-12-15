@@ -91,10 +91,11 @@ fn every_source_engine_has_one_rows_list() {
         let mut sections = keys(&doc["engines"], engine);
         sections.remove("setup");
         sections.remove("renders");
+        sections.remove("seed");
         assert_eq!(
             sections,
             BTreeSet::from(["rows".to_string()]),
-            "engines.{engine} must have exactly `rows:` (plus an optional setup: and renders:)"
+            "engines.{engine} must have exactly `rows:` (plus an optional setup:, renders: and seed:)"
         );
     }
 }
@@ -652,6 +653,8 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mssql UNIQUEIDENTIFIER: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
     "mssql VARBINARY(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mssql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(64): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mssql VARBINARY(MAX): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql BIGINT UNSIGNED: bigquery=declared clickhouse=exact duckdb=exact snowflake=declared",
     "mysql BINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
@@ -687,10 +690,12 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mysql TINYBLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql VARBINARY(255): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql VARBINARY(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle BLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle DATE: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle FLOAT(10): text:decimal_plain",
     "oracle FLOAT: text:decimal_plain",
+    "oracle INTERVAL DAY(0) TO SECOND(6): text:iso8601_duration",
     "oracle INTERVAL DAY(2) TO SECOND(0): text:iso8601_duration",
     "oracle INTERVAL DAY(9) TO SECOND(9): text:iso8601_duration",
     "oracle INTERVAL YEAR(2) TO MONTH: text:iso8601_duration",
@@ -701,6 +706,8 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "oracle NUMBER: text:decimal_plain",
     "oracle RAW(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle RAW(2000): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle RAW(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle RAW(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle TIMESTAMP(0) WITH LOCAL TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle TIMESTAMP(0) WITH TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle TIMESTAMP(0): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
