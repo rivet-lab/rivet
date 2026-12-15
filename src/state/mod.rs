@@ -18,6 +18,7 @@ pub use load_lease::{LoadLease, NOTHING_DONE, lock_wait_s, set_lock_wait};
 mod load_spec_store;
 mod metrics;
 mod migrations;
+pub use migrations::{TABLE_ROLES, TableRole};
 use migrations::{migrate, migrate_pg};
 mod progression;
 mod row;

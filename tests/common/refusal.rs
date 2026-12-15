@@ -1030,7 +1030,7 @@ mod tests {
         assert_eq!(
             unnamed,
             Vec::<String>::new(),
-            "state tables the default oracle has no role for (add them to STATE_TABLES)"
+            "state tables the default oracle has no role for (declare one in rivet::state::TABLE_ROLES)"
         );
     }
 

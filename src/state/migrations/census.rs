@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{MIGRATIONS, PG_MIGRATIONS};
+use super::{
+    MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, created_table_names,
+};
 use crate::state::StateRef;
 
 /// Declares the ladders, one per `StateRef` variant, with `ALL` and each one's variant name read from the declaration.
@@ -622,4 +624,60 @@ fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
     client
         .batch_execute("DROP SCHEMA IF EXISTS rivet_census_test CASCADE;")
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The tables a fresh state holds on either backend: what each ladder leaves, and the version tables.
+fn fresh_state_tables() -> BTreeSet<String> {
+    let mut tables = created_table_names(SQLITE_VERSION_DDL);
+    tables.extend(created_table_names(PG_VERSION_DDL));
+    for ladder in Ladder::ALL {
+        let versions = replay(ladder.steps()).unwrap_or_else(|e| panic!("{}: {e}", ladder.name()));
+        tables.extend(
+            versions
+                .last()
+                .into_iter()
+                .flat_map(|(_, s)| s.keys().cloned()),
+        );
+    }
+    tables
+}
+
+/// The tables `roles` names that are not in `tables`, and the tables of `tables` it names no role for or more than one.
+fn role_drift(tables: &BTreeSet<String>, roles: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = roles
+        .iter()
+        .filter(|t| !tables.contains(**t))
+        .map(|t| format!("`{t}` has a role but no ladder creates it"))
+        .collect();
+    for t in tables {
+        match roles.iter().filter(|r| **r == t.as_str()).count() {
+            1 => {}
+            0 => out.push(format!("`{t}` has no role in TABLE_ROLES")),
+            n => out.push(format!("`{t}` has {n} roles in TABLE_ROLES")),
+        }
+    }
+    out
+}
+
+#[test]
+fn every_table_a_fresh_state_holds_has_exactly_one_role() {
+    let roles: Vec<&str> = TABLE_ROLES.iter().map(|(t, _)| *t).collect();
+    assert_eq!(
+        role_drift(&fresh_state_tables(), &roles),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_table_without_a_role_and_a_role_without_a_table_are_drift() {
+    let tables: BTreeSet<String> = ["a", "b"].map(String::from).into();
+    assert_eq!(role_drift(&tables, &["a", "b"]), Vec::<String>::new());
+    assert_eq!(
+        role_drift(&tables, &["a", "a", "c"]),
+        [
+            "`c` has a role but no ladder creates it",
+            "`a` has 2 roles in TABLE_ROLES",
+            "`b` has no role in TABLE_ROLES",
+        ]
+    );
 }

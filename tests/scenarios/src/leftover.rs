@@ -2,6 +2,7 @@
 
 use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
+use rivet::state::{TABLE_ROLES, TableRole};
 
 macro_rules! define_leftover {
     ($($variant:ident => $slug:literal;)+) => {
@@ -58,33 +59,30 @@ pub enum Role {
     Rows(Leftover),
 }
 
-/// Every table the state schema creates and how its rows are read; a table not named here is a resume point.
-pub const STATE_TABLES: &[(&str, Role)] = &[
-    ("export_metrics", Role::Journal),
-    ("run_status", Role::Journal),
-    ("load_run", Role::Journal),
-    ("run_journal", Role::Telemetry),
-    ("run_aggregate", Role::Telemetry),
-    ("export_harm", Role::Telemetry),
-    ("export_shape", Role::Telemetry),
-    ("strategy_snapshot", Role::Telemetry),
-    ("state_lease", Role::Telemetry),
-    ("schema_version", Role::Telemetry),
-    ("rivet_schema_version", Role::Telemetry),
-    ("file_log", Role::Rows(Leftover::FileLog)),
-    ("export_schema", Role::Rows(Leftover::ObservedSchema)),
-    ("chunk_run", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("chunk_task", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("keyset_range", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("run_shape", Role::Rows(Leftover::ChunkCheckpoint)),
-    ("export_state", Role::Rows(Leftover::ResumePoint)),
-    ("export_progression", Role::Rows(Leftover::ResumePoint)),
-    ("loaded_source_run", Role::Rows(Leftover::ResumePoint)),
-    ("cdc_snapshot", Role::Rows(Leftover::ResumePoint)),
-    ("export_load_spec", Role::Rows(Leftover::ResumePoint)),
-    ("export_load_spec_run", Role::Rows(Leftover::ResumePoint)),
-    ("load_spec_version", Role::Rows(Leftover::ResumePoint)),
-];
+impl Role {
+    /// How the oracle reads the rows of a table the state declares `role`.
+    pub const fn of(role: TableRole) -> Role {
+        match role {
+            TableRole::Telemetry => Role::Telemetry,
+            TableRole::Journal => Role::Journal,
+            TableRole::FileLog => Role::Rows(Leftover::FileLog),
+            TableRole::ObservedSchema => Role::Rows(Leftover::ObservedSchema),
+            TableRole::ChunkCheckpoint => Role::Rows(Leftover::ChunkCheckpoint),
+            TableRole::ResumePoint => Role::Rows(Leftover::ResumePoint),
+        }
+    }
+}
+
+/// Every table the state schema creates and how its rows are read, derived from the roles `rivet::state::TABLE_ROLES` declares.
+pub const STATE_TABLES: [(&str, Role); TABLE_ROLES.len()] = {
+    let mut out = [("", Role::Telemetry); TABLE_ROLES.len()];
+    let mut i = 0;
+    while i < TABLE_ROLES.len() {
+        out[i] = (TABLE_ROLES[i].0, Role::of(TABLE_ROLES[i].1));
+        i += 1;
+    }
+    out
+};
 
 /// How the oracle reads `table`; a table `STATE_TABLES` does not name is a resume point.
 pub fn role_of(table: &str) -> Role {
