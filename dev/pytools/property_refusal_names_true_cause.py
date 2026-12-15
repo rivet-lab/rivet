@@ -17,6 +17,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from dev.pytools.ledger_cells import ledger_axis, row_cells  # noqa: E402
+
 MATRIX = "refusal_names_true_cause"
 VERDICT = re.compile(rf"^{MATRIX} (\S+) (PASS|RED|NOT_GRADED) (.*)$")
 
@@ -59,9 +63,10 @@ def sabotage_cells(doc: dict) -> list[tuple[str, str, dict]]:
     for row in doc["scenarios"]:
         if not str(row["id"]).startswith("refusal_"):
             continue
-        for engine in doc["engines"]:
-            derived = {"na": f"the engine capability seam refuses {row.get('needs')}"}
-            cells.append((row["id"], engine, row[engine] if engine in row or "needs" not in row else derived))
+        got = dict(row_cells(doc["engines"], row, ledger_axis("docs/sabotage-matrix.yaml", doc)))
+        derived = {"na": f"the engine capability seam refuses {row.get('needs')}"}
+        columns = list(got) if row.get("varies") == "none" else doc["engines"]
+        cells += [(row["id"], c, got[c] if c in got or "needs" not in row else derived) for c in columns]
     return cells
 
 

@@ -123,27 +123,18 @@ scenarios:
 
   - id: failed_before_first_write_s3
     what: "RESULTS 8 on MinIO: the same, read back through the store; the run's `running` marker is gone too"
-    postgres: { test: a_run_that_never_connected_keeps_the_export_complete_s3 }
-    mysql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mssql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mongo:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    oracle:   { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
+    varies: none
+    cell: { test: a_run_that_never_connected_keeps_the_export_complete_s3 }
 
   - id: failed_before_first_write_gcs
     what: "RESULTS 8 on fake-gcs: the same, read back through the store; the run's `running` marker is gone too"
-    postgres: { test: a_run_that_never_connected_keeps_the_export_complete_gcs }
-    mysql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mssql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mongo:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    oracle:   { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
+    varies: none
+    cell: { test: a_run_that_never_connected_keeps_the_export_complete_gcs }
 
   - id: failed_before_first_write_azure
     what: "RESULTS 8 on Azurite: the same, read back through the store; the run's `running` marker is gone too"
-    postgres: { test: a_run_that_never_connected_keeps_the_export_complete_azure }
-    mysql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mssql:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    mongo:    { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
-    oracle:   { na: "the marker is written by the destination store whatever the source reads; the engine cells of `failed_before_first_write` export to a local destination" }
+    varies: none
+    cell: { test: a_run_that_never_connected_keeps_the_export_complete_azure }
 
   - id: failed_after_a_part
     what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay"
@@ -235,19 +226,13 @@ scenarios:
 
   - id: mongo_cdc_standalone_code
     what: "2026-10-14 sweep P6: `mode: cdc` over a standalone MongoDB is refused RIVET_SOURCE_CDC_PREREQUISITE (exit 1) twice, naming the standalone, with no raw driver dump"
-    postgres: { na: "change streams are MongoDB's replica-set feature; the SQL engines' CDC prerequisites have their own cells" }
-    mysql:    { na: "change streams are MongoDB's replica-set feature; the SQL engines' CDC prerequisites have their own cells" }
-    mssql:    { na: "change streams are MongoDB's replica-set feature; the SQL engines' CDC prerequisites have their own cells" }
-    mongo:    { test: a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo }
-    oracle:   { na: "change streams are MongoDB's replica-set feature; the SQL engines' CDC prerequisites have their own cells" }
+    varies: none
+    cell: { test: a_cdc_export_on_a_standalone_server_is_refused_by_code_mongo }
 
   - id: check_refuses_what_run_refuses_missing_collection
     what: "`check` and `run` both fail as RIVET_SOURCE_COLLECTION_NOT_FOUND (exit 1) over a MongoDB collection that does not exist (2026-10-14 sweep P6: `run` printed the sentence with no code)"
-    postgres: { na: "a missing SQL table is RIVET_SOURCE_TABLE_NOT_FOUND on `check` and `run` (dropped_source_table_is_coded); the absent-collection guard is MongoDB's" }
-    mysql:    { na: "a missing SQL table is RIVET_SOURCE_TABLE_NOT_FOUND on `check` and `run` (dropped_source_table_is_coded); the absent-collection guard is MongoDB's" }
-    mssql:    { na: "a missing SQL table is RIVET_SOURCE_TABLE_NOT_FOUND on `check` and `run` (dropped_source_table_is_coded); the absent-collection guard is MongoDB's" }
-    mongo:    { test: check_refuses_a_collection_that_does_not_exist_as_run_does_mongo }
-    oracle:   { na: "a missing SQL table is RIVET_SOURCE_TABLE_NOT_FOUND on `check` and `run` (dropped_source_table_is_coded); the absent-collection guard is MongoDB's" }
+    varies: none
+    cell: { test: check_refuses_a_collection_that_does_not_exist_as_run_does_mongo }
 
   - id: dropped_source_table_is_coded
     what: "2026-10-16 (by hand, the pilot's shape): a run whose source table was dropped after a green run stops as RIVET_SOURCE_TABLE_NOT_FOUND (exit 1) on that run and the next, naming the export's `table:` and the remedy, while the sibling export of the same config delivers (`1 success · 1 failed`); 0.30.0 and 0.31.0 printed the raw driver error, uncoded on MySQL and PostgreSQL and RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, and `check` refused the same table as RIVET_SOURCE_QUERY_FAILED"
@@ -331,11 +316,8 @@ scenarios:
 
   - id: refused_cdc_run_leaves_a_slot
     what: "RESULTS 15: a PostgreSQL CDC run refused for a missing table (RIVET_SOURCE_CDC_PREREQUISITE) leaves no replication slot, and creating the table then runs"
-    postgres: { test: a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres }
-    mysql:    { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
-    mssql:    { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
-    mongo:    { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
-    oracle:   { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
+    varies: none
+    cell: { test: a_refused_cdc_run_on_a_missing_table_leaves_no_slot_postgres }
 
   - id: refused_changes_only_cdc_run_leaves_a_slot
     what: "the changes-only twin of RESULTS 15 (no baseline leg, so the capture open itself is the first writer): refused for a missing table, it leaves no replication slot (PostgreSQL) and no checkpoint (MySQL, Oracle), and creating the table then runs"
@@ -387,115 +369,73 @@ scenarios:
 
   - id: mongo_page_size_remedy
     what: "RESULTS 14: removing `page_size` after the heterogeneous-`_id` refusal runs the full scan"
-    postgres: { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }
-    mysql:    { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }
-    mssql:    { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }
-    mongo:    { test: removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo }
-    oracle:   { na: "`page_size` and the heterogeneous-`_id` guard are MongoDB's" }
+    varies: none
+    cell: { test: removing_page_size_runs_after_the_heterogeneous_id_refusal_mongo }
 
   - id: run_missing_bucket_s3
     what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (s3)"
-    postgres: { test: a_run_into_a_missing_bucket_is_refused_by_code_s3 }
-    mysql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mssql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mongo:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    oracle:   { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
+    varies: none
+    cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_s3 }
 
   - id: run_missing_bucket_gcs
     what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (gcs)"
-    postgres: { test: a_run_into_a_missing_bucket_is_refused_by_code_gcs }
-    mysql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mssql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mongo:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    oracle:   { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
+    varies: none
+    cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_gcs }
 
   - id: run_missing_bucket_azure
     what: "2026-10-14 sweep P6: a run into a bucket that does not exist is refused RIVET_DEST_CONTAINER_NOT_FOUND (exit 1) naming the bucket, not the store's raw NotFound (azure)"
-    postgres: { test: a_run_into_a_missing_bucket_is_refused_by_code_azure }
-    mysql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mssql:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    mongo:    { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
-    oracle:   { na: "a run's write reaches the destination after the source is read; the source engine does not take part (MinIO, fake-gcs and Azurite cells under postgres)" }
+    varies: none
+    cell: { test: a_run_into_a_missing_bucket_is_refused_by_code_azure }
 
   - id: validate_missing_bucket_s3
     what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (s3)"
-    postgres: { test: validate_fails_on_a_missing_bucket_s3 }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_s3 }
 
   - id: validate_missing_bucket_gcs
     what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (gcs)"
-    postgres: { test: validate_fails_on_a_missing_bucket_gcs }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_gcs }
 
   - id: validate_missing_bucket_azure
     what: "RESULTS 5: `validate` on a bucket that does not exist cannot verify: exit 1, RIVET_VERIFY_MANIFEST_READ_ERROR naming the bucket (azure)"
-    postgres: { test: validate_fails_on_a_missing_bucket_azure }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_missing_bucket_azure }
 
   - id: validate_empty_prefix_s3
     what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (s3)"
-    postgres: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3 }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_s3 }
 
   - id: validate_empty_prefix_gcs
     what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (gcs)"
-    postgres: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_gcs }
 
   - id: validate_empty_prefix_azure
     what: "the neighbour of RESULTS 5: `validate` on an empty prefix of a bucket that exists is still `legacy_run`, exit 0 (azure)"
-    postgres: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure }
-    mysql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_reads_an_empty_prefix_of_an_existing_bucket_as_legacy_azure }
 
   - id: validate_recorded_delivery_gone_local
     what: "`validate` on a local prefix with no manifest and no `_SUCCESS` where the state records a successful run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT naming the remedy (local)"
-    postgres: { test: a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code }
-    mysql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: a_prefix_of_a_recorded_delivery_that_holds_nothing_exits_3_by_code }
 
   - id: validate_recorded_delivery_gone_s3
     what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (s3)"
-    postgres: { test: validate_fails_on_a_recorded_delivery_that_is_gone_s3 }
-    mysql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_recorded_delivery_that_is_gone_s3 }
 
   - id: validate_recorded_delivery_gone_gcs
     what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (gcs)"
-    postgres: { test: validate_fails_on_a_recorded_delivery_that_is_gone_gcs }
-    mysql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_recorded_delivery_that_is_gone_gcs }
 
   - id: validate_recorded_delivery_gone_azure
     what: "`validate` on a bucket prefix emptied after a real run: exit 3, RIVET_VERIFY_DELIVERY_ABSENT (azure)"
-    postgres: { test: validate_fails_on_a_recorded_delivery_that_is_gone_azure }
-    mysql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mssql:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    mongo:    { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
-    oracle:   { na: "`validate` reads the destination and the state only (MinIO, fake-gcs and Azurite cells under postgres); no source engine is involved" }
+    varies: none
+    cell: { test: validate_fails_on_a_recorded_delivery_that_is_gone_azure }
 
   - id: cdc_stdout_emits_each_change_once
     what: "RESULTS 16: three `rivet cdc --checkpoint` drains to stdout emit each change once"
@@ -555,11 +495,8 @@ scenarios:
 
   - id: init_config_runs_cdc_on_a_standby
     what: "devbox E2: the config `rivet init --mode cdc` writes against a PostgreSQL standby runs"
-    postgres: { test: the_config_init_writes_runs_cdc_on_a_standby_postgres }
-    mysql:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    mssql:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    mongo:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    oracle:   { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
+    varies: none
+    cell: { test: the_config_init_writes_runs_cdc_on_a_standby_postgres }
 
   - id: check_names_the_strategy_run_uses
     what: "RESULTS 20: `check` names the strategy `run` uses for `mode: chunked` with no chunk column"
@@ -571,19 +508,13 @@ scenarios:
 
   - id: standby_refusal_leaves_nothing
     what: "RESULTS 15 (standby twin): a bounded CDC run refused on a PostgreSQL standby leaves no slot, baseline or cdc_snapshot row, and `point at the primary` then runs"
-    postgres: { test: a_bounded_cdc_run_refused_on_a_standby_leaves_nothing_and_its_remedy_runs_postgres }
-    mysql:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    mssql:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    mongo:    { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
-    oracle:   { na: "the standby twin is PostgreSQL's (logical decoding on a hot standby); a MySQL replica is an ordinary binlog source, covered by live_cdc_replica" }
+    varies: none
+    cell: { test: a_bounded_cdc_run_refused_on_a_standby_leaves_nothing_and_its_remedy_runs_postgres }
 
   - id: range_chunking_number_19
     what: "2026-10-06 finding: range chunking takes an Oracle NUMBER(19) integer primary key, and refuses a key value past the 64-bit range instead of slicing it"
-    postgres: { na: "NUMBER(19) is Oracle's; BIGINT keys range-chunk on the other engines (every range cell of this matrix)" }
-    mysql:    { na: "NUMBER(19) is Oracle's; BIGINT keys range-chunk on the other engines (every range cell of this matrix)" }
-    mssql:    { na: "NUMBER(19) is Oracle's; BIGINT keys range-chunk on the other engines (every range cell of this matrix)" }
-    mongo:    { na: "NUMBER(19) is Oracle's; BIGINT keys range-chunk on the other engines (every range cell of this matrix)" }
-    oracle:   { test: range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle }
+    varies: none
+    cell: { test: range_chunking_takes_a_number_19_key_and_refuses_one_past_64_bits_oracle }
 
   - id: decimal_chunk_column_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
@@ -707,27 +638,18 @@ scenarios:
 
   - id: a_destination_host_that_cannot_resolve_is_retryable
     what: "2026-12-08 (seam stop-class): a ClickHouse load whose `url:` host does not resolve exits 2 and names the host, as it did on main by the word `dns` in the client's text; the HTTP client's connect failure is read at the connect seam (describe_http_error), as is a Secret Manager read and a BigQuery tables.patch (unit cells); the failure carries the code of the surface that dialled (RIVET_LOAD_WAREHOUSE_UNAVAILABLE for ClickHouse and BigQuery, RIVET_CONFIG_GCP_SECRET_UNREADABLE for Secret Manager), never the source's RIVET_SOURCE_CONNECT_FAILED, and a refused port, a failed TLS handshake and a good load keep their exits"
-    postgres: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
-    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    varies: none
+    cell: { test: a_clickhouse_load_to_an_unresolvable_host_exits_retryable }
 
   - id: a_destination_connect_that_reaches_no_server_keeps_its_exit
     what: "2026-12-08 (seam stop-class): a ClickHouse load to a port nothing listens on, to an https port that answers plain HTTP, and a good load exit as they did on main, a refused port under RIVET_LOAD_WAREHOUSE_UNAVAILABLE and a failed TLS handshake under RIVET_LOAD_WAREHOUSE_REJECTED naming `load.ca_file` and no `tls.` key"
-    postgres: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
-    mysql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    mssql:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    mongo:    { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
-    oracle:   { na: "the cell loads a PostgreSQL export into ClickHouse; the source engine is not on the path of the HTTP client's connect" }
+    varies: none
+    cell: { test: a_clickhouse_load_that_reaches_no_server_keeps_its_exit }
 
   - id: a_state_host_that_cannot_resolve_is_retryable
     what: "2026-12-08 (seam stop-class): a PostgreSQL state backend whose host does not resolve exits 2 with RIVET_STATE_BACKEND_FAILED naming the host, as a source host that does not resolve does; the state refusal keeps the verdict of the connect seam instead of coding the text flat (on Linux the resolver's temporary failure exited 2 on main and 1 on the first branch)"
-    postgres: { test: an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does }
-    mysql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
-    mssql:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
-    mongo:    { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
-    oracle:   { na: "the state backend is PostgreSQL or SQLite whatever the source; the cell runs a PostgreSQL export" }
+    varies: none
+    cell: { test: an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does }
 
   - id: mssql_lock_timeout_exits_retryable
     what: "2026-11-04 finding MT-F-F (seam stop-class): a SQL Server read that waited past `tuning: lock_timeout_s` on a row lock another session holds ends with error 1222 and exits 2 (retryable), as the same wait on MySQL (1205) does; it exited 1 because the stringified SOURCE_QUERY_FAILED text did not name the lock"
