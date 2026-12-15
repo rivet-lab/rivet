@@ -90,7 +90,7 @@ DESIGN = "design"
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 PERMISSION_MODE = "dontAsk"
 ALLOW = [
-    "Read", "Grep", "Glob", "Skill", "Read(~/.claude/rivet-*.md)", "Read(~/.claude/skills/**)", "mcp__code-review-graph",
+    "Read", "Grep", "Glob", "Skill", "Read(~/.claude/skills/**)", "mcp__code-review-graph",
     "Bash(/usr/bin/grep *)", "Bash(grep *)", "Bash(rg *)", "Bash(sed -n *)", "Bash(head *)", "Bash(tail *)", "Bash(wc *)",
     "Bash(ls *)", "Bash(cat *)", "Bash(/usr/bin/git grep *)", "Bash(/usr/bin/git log *)", "Bash(/usr/bin/git show *)",
     "Bash(/usr/bin/git blame *)", "Bash(git grep *)", "Bash(git log *)", "Bash(git show *)", "Bash(git blame *)",

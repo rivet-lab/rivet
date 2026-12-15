@@ -24,7 +24,7 @@ from dev.pytools.error_sites import TEST_MOD, blank, is_test_file
 from dev.pytools.error_sites import sites as exit_sites
 
 ROOT = Path(__file__).resolve().parents[2]
-RULES = Path.home() / ".claude" / "rivet-process-rules.md"
+RULES = ROOT / "docs" / "dev" / "process-rules.md"
 GIT = "/usr/bin/git"
 SCAN_ROOTS = ("src", "crates", "tests", "dev", "seeds", ".cargo")
 SKIP_DIRS = {"target", ".claude", "node_modules", ".venv", "worktrees", "__pycache__", ".git"}
