@@ -567,8 +567,7 @@ fn refuse_captured_units(
 ) -> Result<()> {
     let mode = crate::plan::load_settings::load_mode_of(config, export);
     for unit in units {
-        let Some(load) =
-            crate::plan::load_settings::effective_load(config, export, unit.table.as_deref())
+        let Some(load) = crate::config::load::effective_load(config, export, unit.table.as_deref())
         else {
             continue;
         };

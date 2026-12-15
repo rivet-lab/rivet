@@ -444,7 +444,7 @@ pub(crate) fn reread_column_checksums(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// The legacy fold is XOR and the current one a wrapping sum.
     #[test]
     fn the_two_folds_combine_as_xor_and_as_a_wrapping_sum() {
@@ -461,7 +461,8 @@ mod tests {
 
     use super::*;
 
-    fn schema3() -> SchemaRef {
+    /// Three nullable Int64 columns `a`, `b`, `c`.
+    pub(crate) fn schema3() -> SchemaRef {
         Arc::new(Schema::new(vec![
             Field::new("a", DataType::Int64, true),
             Field::new("b", DataType::Int64, true),

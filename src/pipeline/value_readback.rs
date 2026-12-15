@@ -241,15 +241,8 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 
     use super::*;
+    use crate::source::value_checksum::tests::schema3;
     use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
-
-    fn schema3() -> SchemaRef {
-        Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Int64, true),
-            Field::new("b", DataType::Int64, true),
-            Field::new("c", DataType::Int64, true),
-        ]))
-    }
 
     fn csv_manifest(parts: Vec<crate::manifest::ManifestPart>) -> crate::manifest::RunManifest {
         use crate::manifest::*;

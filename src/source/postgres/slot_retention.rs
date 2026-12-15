@@ -135,3 +135,26 @@ pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::mib;
+
+    /// `mib` prints the text `bytes as f64 / 2^20` printed, across the whole `i64` range.
+    #[test]
+    fn mib_is_exact_at_and_above_4_gib() {
+        for (bytes, text) in [
+            (0, "0.0 MiB"),
+            (1_048_576, "1.0 MiB"),
+            ((1 << 32) - 1, "4096.0 MiB"),
+            (1 << 32, "4096.0 MiB"),
+            (5 << 30, "5120.0 MiB"),
+            (1 << 40, "1048576.0 MiB"),
+            (i64::MAX, "8796093022208.0 MiB"),
+            (-(5 << 30), "-5120.0 MiB"),
+            (i64::MIN, "-8796093022208.0 MiB"),
+        ] {
+            assert_eq!(mib(bytes), text, "{bytes}");
+        }
+    }
+}

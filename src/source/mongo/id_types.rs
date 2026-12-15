@@ -179,10 +179,7 @@ pub(crate) fn keyed_tables(
     crate::config::cdc_captured_tables(export)
         .into_iter()
         .filter(|t| {
-            config
-                .load
-                .as_ref()
-                .map(|s| s.overlay(export, Some(t)))
+            crate::config::load::effective_load(config, export, Some(t))
                 .is_some_and(|l| pk_keys_the_view(&l.pk))
         })
         .collect()
