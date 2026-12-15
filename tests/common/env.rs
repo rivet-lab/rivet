@@ -7,7 +7,7 @@
 
 #![allow(dead_code)]
 
-use super::stand;
+use super::{need, stand};
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -42,11 +42,7 @@ pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/r
 /// that needs a modern catalog reports SKIPPED instead of failing a developer
 /// who only brought up the main stack.
 pub fn pg_modern_alive() -> bool {
-    tcp_alive(
-        "127.0.0.1",
-        stand_port("pg18-batch"),
-        Duration::from_millis(500),
-    )
+    need::tcp_alive("127.0.0.1", stand_port("pg18-batch"))
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
@@ -442,32 +438,12 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-// ─── Live-gate: fast reachability probe ────────────────────────────────────
-
-/// Attempt a TCP connect with a short timeout.  Returns `true` if reachable.
-fn tcp_alive(host: &str, port: u16, timeout: Duration) -> bool {
-    format!("{host}:{port}")
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-/// Fail fast with an actionable message if the docker-compose stack is not
-/// reachable.  Called at the top of every live test so the failure mode is
-/// "cannot connect to postgres on :5432 — did you run `docker compose up -d`?"
-/// rather than a driver timeout screen-full of noise.
+/// Stop with the down text of `service` unless it answers; the text is the need declaration's, held by `stand_needs_guard`.
 pub fn require_alive(service: LiveService) {
     let (host, port, hint) = service.addr();
-    let Some(port) = port else {
-        require_docker_healthy(&host, &hint);
-        return;
-    };
-    if !tcp_alive(&host, port, Duration::from_millis(500)) {
-        panic!(
-            "live test requires {service:?} reachable on {host}:{port}.\n\
-             hint: {hint}\n\
-             run `docker compose up -d` in the project root first."
-        );
+    match port {
+        Some(port) => need::require_reachable(&format!("{service:?}"), &host, port, &hint),
+        None => need::require_healthy(&host, &hint),
     }
 }
 
@@ -483,26 +459,6 @@ pub fn require_url_reachable(url: &str, service: &str) {
         panic!(
             "live test requires the `{service}` compose service reachable at {hostport} ({url}).\n\
              hint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
-        );
-    }
-}
-
-fn require_docker_healthy(container: &str, hint: &str) {
-    let output = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Health.Status}}", container])
-        .output();
-    let status = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => format!(
-            "docker inspect failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Err(e) => format!("docker not available: {e}"),
-    };
-    if status != "healthy" {
-        panic!(
-            "live test requires `{container}` healthy (got {status:?}).\n\
-             hint: {hint}; wait for the healthcheck."
         );
     }
 }

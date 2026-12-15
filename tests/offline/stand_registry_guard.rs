@@ -4,7 +4,7 @@
 pub(crate) mod env;
 #[path = "../common/registry.rs"]
 mod registry;
-use super::stand;
+use super::{need, stand};
 
 use std::path::Path;
 

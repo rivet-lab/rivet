@@ -1,0 +1,108 @@
+//! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
+
+use super::need::{
+    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, list_line, unhealthy_text, unreachable_text,
+};
+use super::nonvacuity::require_enumerated;
+use super::stand::stand;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// The gate's own verdict of each text: `stand_health.from_text`, the reader of the `PANIC` regex.
+const GATE_VERDICT: &str = "import json, sys\nfrom dev.release_oracle.stand_health import from_text\nprint(json.dumps([from_text(t).kind.value for t in json.load(sys.stdin)]))\n";
+
+/// The verdict `stand_health.from_text` gives each of `texts`.
+fn gate_verdicts(texts: &[String]) -> Vec<String> {
+    let mut child = Command::new("python3")
+        .args(["-c", GATE_VERDICT])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    let input = serde_json::to_vec(texts).expect("texts serialise");
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(&input)
+        .expect("write the texts");
+    let out = child.wait_with_output().expect("the gate reader ran");
+    assert!(
+        out.status.success(),
+        "stand_health.from_text failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("one JSON list of verdicts")
+}
+
+/// Every stand entry has exactly one marker a cell can name, and every marker names an entry.
+#[test]
+fn every_stand_entry_has_one_marker() {
+    let markers: BTreeSet<&str> = ENTRIES.iter().map(|(_, service)| *service).collect();
+    let names: BTreeSet<&str> = ENTRIES.iter().map(|(name, _)| *name).collect();
+    let entries: BTreeSet<&str> = stand()
+        .entries()
+        .iter()
+        .map(|e| e.service.as_str())
+        .collect();
+    require_enumerated(
+        entries.len(),
+        20,
+        "stand entries",
+        "read both compose files",
+    );
+    assert_eq!(markers.len(), ENTRIES.len(), "a service has two markers");
+    assert_eq!(names.len(), ENTRIES.len(), "a marker name is used twice");
+    let unnamed: Vec<_> = entries.difference(&markers).collect();
+    let stale: Vec<_> = markers.difference(&entries).collect();
+    assert!(
+        unnamed.is_empty() && stale.is_empty(),
+        "tests/common/need.rs `stand_entries!` and the x-stand entries differ: no marker for {unnamed:?}; no entry for {stale:?}"
+    );
+}
+
+/// Both down texts the declaration can print, for every entry, are graded DOWN by the gate.
+#[test]
+fn the_down_text_is_what_the_gate_reads_as_stand_down() {
+    let registry = stand();
+    let texts: Vec<String> = ENTRIES
+        .iter()
+        .flat_map(|(name, service)| {
+            let entry = registry
+                .entry(service)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let hint = entry.start_hint();
+            let (host, port) = entry
+                .primary
+                .as_ref()
+                .map_or(("", 0), |p| (p.host_ip.as_str(), p.host_port));
+            [
+                unreachable_text(name, host, port, &hint),
+                unhealthy_text(&entry.container, "unhealthy", &hint),
+            ]
+        })
+        .collect();
+    require_enumerated(texts.len(), 40, "down texts", "every entry gives two");
+    let verdicts = gate_verdicts(&texts);
+    let missed: Vec<&String> = texts
+        .iter()
+        .zip(&verdicts)
+        .filter(|(_, verdict)| verdict.as_str() != "DOWN")
+        .map(|(text, _)| text)
+        .collect();
+    assert_eq!(verdicts.len(), texts.len(), "one verdict per text");
+    assert!(
+        missed.is_empty(),
+        "the gate's PANIC regex (dev/release_oracle/stand_health.py) no longer reads these down texts as STAND-DOWN, so a down stand would grade FAIL:\n{missed:#?}"
+    );
+}
+
+/// A declaration lists the cell and the services it named, in order.
+#[test]
+fn a_declaration_lists_its_cell_and_services() {
+    let line = list_line("module::cell", &<(Mysql, MysqlCdc)>::entries());
+    assert_eq!(line, format!("{LIST_MARK} module::cell mysql,mysql-cdc"));
+}
