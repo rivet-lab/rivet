@@ -77,7 +77,15 @@
 "SQL_VARIANT": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}},
 "HIERARCHYID": {"duckdb":{"outcome":"text:hex_bytes","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_bytes","type":"STRING"},"snowflake":{"outcome":"text:hex_bytes","type":"TEXT"},"clickhouse":{"outcome":"text:hex_bytes","type":"Nullable(String)"}},
 "GEOMETRY": {"duckdb":{"outcome":"text:hex_bytes","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_bytes","type":"STRING"},"snowflake":{"outcome":"text:hex_bytes","type":"TEXT"},"clickhouse":{"outcome":"text:hex_bytes","type":"Nullable(String)"}},
-"GEOGRAPHY": {"duckdb":{"outcome":"text:hex_bytes","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_bytes","type":"STRING"},"snowflake":{"outcome":"text:hex_bytes","type":"TEXT"},"clickhouse":{"outcome":"text:hex_bytes","type":"Nullable(String)"}}
+"GEOGRAPHY": {"duckdb":{"outcome":"text:hex_bytes","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_bytes","type":"STRING"},"snowflake":{"outcome":"text:hex_bytes","type":"TEXT"},"clickhouse":{"outcome":"text:hex_bytes","type":"Nullable(String)"}},
+"DECIMAL(18,2)": {"duckdb":{"outcome":"exact","type":"DECIMAL(18,2)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(18,2)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(18, 2))"}},
+"DECIMAL(20,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(20,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(20,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(20, 6))"}},
+"DECIMAL(10,2)": {"duckdb":{"outcome":"exact","type":"DECIMAL(10,2)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(10,2)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(10, 2))"}},
+"NVARCHAR(100)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"NVARCHAR(200)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"NVARCHAR(500)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARBINARY(8)": {"duckdb":{"outcome":"exact","type":"BLOB"},"bigquery":{"outcome":"exact","type":"BYTES"},"snowflake":{"outcome":"caveat","type":"BINARY"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARBINARY(64)": {"duckdb":{"outcome":"exact","type":"BLOB"},"bigquery":{"outcome":"exact","type":"BYTES"},"snowflake":{"outcome":"caveat","type":"BINARY"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}}
 },
 "mysql": {
 "VARCHAR(200)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
@@ -161,7 +169,14 @@
 "GEOMETRYCOLLECTION": {"duckdb":{"outcome":"text:hex_wkb","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_wkb","type":"STRING"},"snowflake":{"outcome":"text:hex_wkb","type":"TEXT"},"clickhouse":{"outcome":"text:hex_wkb","type":"Nullable(String)"}},
 "MULTIPOINT": {"duckdb":{"outcome":"text:hex_wkb","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_wkb","type":"STRING"},"snowflake":{"outcome":"text:hex_wkb","type":"TEXT"},"clickhouse":{"outcome":"text:hex_wkb","type":"Nullable(String)"}},
 "MULTILINESTRING": {"duckdb":{"outcome":"text:hex_wkb","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_wkb","type":"STRING"},"snowflake":{"outcome":"text:hex_wkb","type":"TEXT"},"clickhouse":{"outcome":"text:hex_wkb","type":"Nullable(String)"}},
-"MULTIPOLYGON": {"duckdb":{"outcome":"text:hex_wkb","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_wkb","type":"STRING"},"snowflake":{"outcome":"text:hex_wkb","type":"TEXT"},"clickhouse":{"outcome":"text:hex_wkb","type":"Nullable(String)"}}
+"MULTIPOLYGON": {"duckdb":{"outcome":"text:hex_wkb","type":"VARCHAR"},"bigquery":{"outcome":"text:hex_wkb","type":"STRING"},"snowflake":{"outcome":"text:hex_wkb","type":"TEXT"},"clickhouse":{"outcome":"text:hex_wkb","type":"Nullable(String)"}},
+"DECIMAL(18,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(18,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(18,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(18, 6))"}},
+"DECIMAL(20,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(20,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(20,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(20, 6))"}},
+"VARCHAR(36)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR(50)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR(500)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARBINARY(8)": {"duckdb":{"outcome":"exact","type":"BLOB"},"bigquery":{"outcome":"exact","type":"BYTES"},"snowflake":{"outcome":"caveat","type":"BINARY"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"TINYINT(1)": {"duckdb":{"outcome":"exact","type":"BOOLEAN"},"bigquery":{"outcome":"exact","type":"BOOL"},"snowflake":{"outcome":"exact","type":"BOOLEAN"},"clickhouse":{"outcome":"exact","type":"Nullable(Bool)"}}
 },
 "oracle": {
 "NUMBER": {"duckdb":{"outcome":"text:decimal_plain","type":"VARCHAR"},"bigquery":{"outcome":"text:decimal_plain","type":"STRING"},"snowflake":{"outcome":"text:decimal_plain","type":"TEXT"},"clickhouse":{"outcome":"text:decimal_plain","type":"Nullable(String)"}},
@@ -220,7 +235,24 @@
 "BOOLEAN": {"duckdb":{"outcome":"exact","type":"BOOLEAN"},"bigquery":{"outcome":"exact","type":"BOOL"},"snowflake":{"outcome":"exact","type":"BOOLEAN"},"clickhouse":{"outcome":"exact","type":"Nullable(Bool)"}},
 "VECTOR(3, FLOAT32)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
 "VECTOR(2, FLOAT64)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
-"VECTOR(2, INT8)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}}
+"VECTOR(2, INT8)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"NUMBER(1)": {"duckdb":{"outcome":"exact","type":"INTEGER"},"bigquery":{"outcome":"exact","type":"INT64"},"snowflake":{"outcome":"exact","type":"NUMBER(38,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Int32)"}},
+"NUMBER(3)": {"duckdb":{"outcome":"exact","type":"INTEGER"},"bigquery":{"outcome":"exact","type":"INT64"},"snowflake":{"outcome":"exact","type":"NUMBER(38,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Int32)"}},
+"NUMBER(4)": {"duckdb":{"outcome":"exact","type":"INTEGER"},"bigquery":{"outcome":"exact","type":"INT64"},"snowflake":{"outcome":"exact","type":"NUMBER(38,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Int32)"}},
+"NUMBER(5)": {"duckdb":{"outcome":"exact","type":"INTEGER"},"bigquery":{"outcome":"exact","type":"INT64"},"snowflake":{"outcome":"exact","type":"NUMBER(38,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Int32)"}},
+"NUMBER(10)": {"duckdb":{"outcome":"exact","type":"BIGINT"},"bigquery":{"outcome":"exact","type":"INT64"},"snowflake":{"outcome":"exact","type":"NUMBER(38,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Int64)"}},
+"NUMBER(20)": {"duckdb":{"outcome":"exact","type":"DECIMAL(20,0)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(20,0)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(20, 0))"}},
+"NUMBER(18,2)": {"duckdb":{"outcome":"exact","type":"DECIMAL(18,2)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(18,2)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(18, 2))"}},
+"NUMBER(20,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(20,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(20,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(20, 6))"}},
+"INTERVAL DAY(0) TO SECOND(6)": {"duckdb":{"outcome":"text:iso8601_duration","type":"VARCHAR"},"bigquery":{"outcome":"text:iso8601_duration","type":"STRING"},"snowflake":{"outcome":"text:iso8601_duration","type":"TEXT"},"clickhouse":{"outcome":"text:iso8601_duration","type":"Nullable(String)"}},
+"VARCHAR2(1)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR2(5)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR2(36)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR2(50)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR2(200)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"VARCHAR2(500)": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"RAW(4)": {"duckdb":{"outcome":"exact","type":"BLOB"},"bigquery":{"outcome":"exact","type":"BYTES"},"snowflake":{"outcome":"caveat","type":"BINARY"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
+"RAW(8)": {"duckdb":{"outcome":"exact","type":"BLOB"},"bigquery":{"outcome":"exact","type":"BYTES"},"snowflake":{"outcome":"caveat","type":"BINARY"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}}
 },
 "postgres": {
 "TEXT": {"duckdb":{"outcome":"exact","type":"VARCHAR"},"bigquery":{"outcome":"exact","type":"STRING"},"snowflake":{"outcome":"exact","type":"TEXT"},"clickhouse":{"outcome":"exact","type":"Nullable(String)"}},
@@ -325,6 +357,9 @@
 "INT4RANGE[]": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}},
 "POINT[]": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}},
 "BIT(5)[]": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}},
-"BIT VARYING[]": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}}
+"BIT VARYING[]": {"duckdb":{"outcome":"text:server_text","type":"VARCHAR"},"bigquery":{"outcome":"text:server_text","type":"STRING"},"snowflake":{"outcome":"text:server_text","type":"TEXT"},"clickhouse":{"outcome":"text:server_text","type":"Nullable(String)"}},
+"NUMERIC(18,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(18,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(18,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(18, 6))"}},
+"NUMERIC(20,6)": {"duckdb":{"outcome":"exact","type":"DECIMAL(20,6)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(20,6)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(20, 6))"}},
+"NUMERIC(10,2)": {"duckdb":{"outcome":"exact","type":"DECIMAL(10,2)"},"bigquery":{"outcome":"exact","type":"NUMERIC"},"snowflake":{"outcome":"exact","type":"NUMBER(10,2)"},"clickhouse":{"outcome":"exact","type":"Nullable(Decimal(10, 2))"}}
 }
 }

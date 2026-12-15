@@ -9,8 +9,7 @@
 //!   MySQL `DATETIME`/ `TIMESTAMP` with Rivet `SET time_zone = '+00:00'`),
 //! - binary round-trip (`BYTEA` / `BLOB`; MySQL `BINARY(n)` + charset 63),
 //! - canonical UUID-ish text (`Uuid` PG / fixed-width UTF-8 char on MySQL),
-//! - combined demo table **`rivet_type_matrix`**: one Parquet covers decimals, µs timestamps,
-//!   binary, Utf8 UUID + JSON/`attrs`.
+//! - a combined table of its own: one Parquet covers decimals, µs timestamps, binary, Utf8 UUID and JSON.
 //!
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
 #![forbid(unsafe_code)]

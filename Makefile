@@ -141,17 +141,25 @@ seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 
 seed-postgres:
 	$(SEED) --source postgres --tier standard
+	$(PY) -m dev.release_oracle.typed_seed --load postgres
 
 # Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
 # (deviations are listed in the script header). Runs as the stand's `rivet` user.
 seed-oracle:
 	docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql
+	$(PY) -m dev.release_oracle.typed_seed --load oracle
 
 seed-mysql:
 	$(SEED) --source mysql --tier standard
+	$(PY) -m dev.release_oracle.typed_seed --load mysql
 
 seed-mssql:
 	$(SEED) --source mssql --tier standard --coalesce-rows 0
+	$(PY) -m dev.release_oracle.typed_seed --load mssql
+
+.PHONY: typed-seed-coverage
+typed-seed-coverage:
+	$(PY) -m dev.release_oracle.typed_seed_coverage
 
 # Mongo has no shared bench fixture (the live suite self-seeds each collection
 # via the Rig), so this seeds a standard `rivet.orders`/`rivet.users` collection
