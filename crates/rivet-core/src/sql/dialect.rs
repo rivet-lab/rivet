@@ -33,13 +33,10 @@ impl TryFrom<SourceType> for SqlEngine {
 
     /// The dialect of `source`, or [`NotSql`] for a source that has none.
     fn try_from(source: SourceType) -> Result<Self, NotSql> {
-        match source {
-            SourceType::Postgres => Ok(Self::Postgres),
-            SourceType::Mysql => Ok(Self::Mysql),
-            SourceType::Mssql => Ok(Self::Mssql),
-            SourceType::Oracle => Ok(Self::Oracle),
-            SourceType::Mongo => Err(NotSql(source)),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|e| e.source_type() == source)
+            .ok_or(NotSql(source))
     }
 }
 
@@ -53,13 +50,6 @@ impl SqlEngine {
             Self::Oracle => SourceType::Oracle,
         }
     }
-
-    /// The dialect whose source type carries `label`, or `None` for a label that names no SQL engine.
-    pub(crate) fn from_label(label: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|e| e.source_type().label() == label)
-    }
 }
 
 /// Quote a SQL identifier (column or table name) for `engine`, doubling the closing quote character inside the name.
@@ -71,10 +61,10 @@ pub fn quote_ident(engine: SqlEngine, name: &str) -> String {
     }
 }
 
-/// Quote `name` for the source labelled `label`; a label naming no SQL engine (MongoDB) quotes as double quotes, the style its scaffolded text has always carried.
-pub fn quote_for_label(label: &str, name: &str) -> String {
+/// Quote `name` for `source`; a source with no SQL dialect (MongoDB) quotes as double quotes, the style its scaffolded text has always carried.
+pub fn quote_for_source(source: SourceType, name: &str) -> String {
     quote_ident(
-        SqlEngine::from_label(label).unwrap_or(SqlEngine::Postgres),
+        SqlEngine::try_from(source).unwrap_or(SqlEngine::Postgres),
         name,
     )
 }
@@ -187,11 +177,11 @@ mod tests {
     }
 
     #[test]
-    fn a_label_quotes_as_its_engine_and_a_non_sql_label_as_double_quotes() {
-        assert_eq!(quote_for_label("mssql", "t]x"), "[t]]x]");
-        assert_eq!(quote_for_label("mysql", "t"), "`t`");
-        assert_eq!(quote_for_label("oracle", "a\"b"), "\"a\"\"b\"");
-        assert_eq!(quote_for_label("mongo", "a\"b"), "\"a\"\"b\"");
+    fn a_source_quotes_as_its_engine_and_a_non_sql_source_as_double_quotes() {
+        assert_eq!(quote_for_source(SourceType::Mssql, "t]x"), "[t]]x]");
+        assert_eq!(quote_for_source(SourceType::Mysql, "t"), "`t`");
+        assert_eq!(quote_for_source(SourceType::Oracle, "a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_for_source(SourceType::Mongo, "a\"b"), "\"a\"\"b\"");
     }
 
     #[test]
@@ -207,10 +197,8 @@ mod tests {
             assert_eq!(engine.is_ok(), source.is_sql(), "{source:?}");
             if let Ok(engine) = engine {
                 assert_eq!(engine.source_type(), source);
-                assert_eq!(SqlEngine::from_label(source.label()), Some(engine));
             }
         }
-        assert_eq!(SqlEngine::from_label("mongo"), None);
         assert_eq!(
             SqlEngine::try_from(SourceType::Mongo)
                 .unwrap_err()
