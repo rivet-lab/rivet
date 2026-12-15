@@ -20,15 +20,15 @@ const COPIED_LINE_CEILING: u64 = 5352; // ratchet-pin: harness-copied-lines (rev
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
 const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
-
-// 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`.
-const PROSE_NA_CEILING: u64 = 713; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
+const PROSE_NA_CEILING: u64 = 707; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
 
 // 17 -> 8 (2026-12-14): `BatchRunner::reaches` answers which phases an accepted runner reaches; the na cells left are the pairs `runs_on` refuses.
-const PHASE_NA_CELL_CEILING: u64 = 8; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+// 8 -> 0 (2026-12-15): a runner the capability seam refuses has no cell; the guard derives it from `BatchRunner::needs`.
+const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

@@ -58,12 +58,15 @@ def run_offline(stand: bool) -> list[str]:
 
 
 def sabotage_cells(doc: dict) -> list[tuple[str, str, dict]]:
-    """Every (row id, engine, cell) of the refusal rows, in file order."""
+    """Every (row id, engine, cell) of the refusal rows, in file order; a column a `needs:` row leaves absent is an `na` the capability seam derives."""
     cells = []
     for row in doc["scenarios"]:
         if not str(row["id"]).startswith("refusal_"):
             continue
-        cells += [(row["id"], column, cell) for column, cell in row_cells(doc["engines"], row, ledger_axis("docs/sabotage-matrix.yaml", doc))]
+        got = dict(row_cells(doc["engines"], row, ledger_axis("docs/sabotage-matrix.yaml", doc)))
+        derived = {"na": f"the engine capability seam refuses {row.get('needs')}"}
+        columns = list(got) if row.get("varies") == "none" else doc["engines"]
+        cells += [(row["id"], c, got[c] if c in got or "needs" not in row else derived) for c in columns]
     return cells
 
 
@@ -148,6 +151,8 @@ def self_test() -> int:
     engines = ["postgres", "oracle"]
     doc = {"engines": engines, "scenarios": [{"id": "refusal_a", **{e: {"na": "x"} for e in engines}}, {"id": "other_b", **{e: {} for e in engines}}]}
     assert [c[:2] for c in sabotage_cells(doc)] == [("refusal_a", e) for e in engines]
+    derived = {"engines": engines, "scenarios": [{"id": "refusal_c", "needs": ["mode_chunked"], "postgres": {"test": "t"}}]}
+    assert [c[2] for c in sabotage_cells(derived)] == [{"test": "t"}, {"na": "the engine capability seam refuses ['mode_chunked']"}], sabotage_cells(derived)
     live = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     assert sabotage_cells(live), "the sabotage ledger has refusal rows"
     listing = "a::b::t_one: test\nc::t_one: test\nd::t_two: test\n2 tests, 0 benchmarks\n"

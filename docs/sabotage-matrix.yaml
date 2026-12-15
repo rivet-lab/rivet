@@ -104,34 +104,34 @@ scenarios:
 
   - id: refusal_state_cursor_owner_mismatch
     what: "RIVET_STATE_CURSOR_OWNER_MISMATCH: `cursor_column` changed with no reset; both named remedies deliver, `state reset-chunks` (the sibling command) leaves the refusal"
+    needs: [mode_incremental]
     postgres: { test: a_changed_cursor_column_is_refused_and_walked_out_postgres }
     mysql:    { test: a_changed_cursor_column_is_refused_and_walked_out_mysql }
     mssql:    { test: a_changed_cursor_column_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_changed_cursor_column_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_cursor_incomparable
     what: "RIVET_STATE_CURSOR_INCOMPARABLE: a stored cursor the source cannot compare with the cursor column; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal"
+    needs: [mode_incremental]
     postgres: { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_postgres }
     mysql:    { na: "MySQL coerces the text cursor to 0 and delivers the table again (a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mysql), so it never refuses" }
     mssql:    { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_stored_cursor_of_another_type_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_cursor_past_manifest
     what: "RIVET_STATE_CURSOR_PAST_MANIFEST: a stored cursor past the `cursor_high` of the destination's success manifest; `rivet state reset` delivers, `state reset-chunks` (the sibling command) leaves the refusal"
+    needs: [mode_incremental]
     postgres: { test: a_cursor_past_the_manifest_is_refused_and_walked_out_postgres }
     mysql:    { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mysql }
     mssql:    { test: a_cursor_past_the_manifest_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_cursor_past_the_manifest_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_cursor_stream_mismatch
     what: "RIVET_STATE_CURSOR_STREAM_MISMATCH: an incremental export repointed at another table; own names and `state reset` deliver, `state reset-chunks` leaves the refusal (`state accept`, the third named remedy, is walked by incremental_query_filter_edited and incremental_query_cosmetic_edit_accepted in docs/mode-transition-matrix.yaml)"
+    needs: [mode_incremental]
     postgres: { test: a_repointed_incremental_export_is_refused_and_walked_out_postgres }
     mysql:    { test: a_repointed_incremental_export_is_refused_and_walked_out_mysql }
     mssql:    { test: a_repointed_incremental_export_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_repointed_incremental_export_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_interrupted_run_owner_mismatch
@@ -144,34 +144,34 @@ scenarios:
 
   - id: refusal_state_chunk_plan_changed
     what: "RIVET_STATE_CHUNK_PLAN_CHANGED: an unfinished range-chunk run and a run under another `chunk_size`; restoring the settings and `state reset-chunks` deliver, `state reset` leaves the refusal"
+    needs: [mode_chunked]
     postgres: { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_postgres }
     mysql:    { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mysql }
     mssql:    { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_changed_chunk_plan_is_refused_on_resume_and_walked_out_oracle }
 
   - id: refusal_state_run_shape_changed
     what: "RIVET_STATE_RUN_SHAPE_CHANGED: an unfinished range-chunk run and a run under another `compression`; restoring the setting and `state reset-chunks` deliver, `state reset` leaves the refusal"
+    needs: [mode_chunked]
     postgres: { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_postgres }
     mysql:    { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mysql }
     mssql:    { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle }
 
   - id: refusal_state_chunk_windows_broken
     what: "RIVET_STATE_CHUNK_WINDOWS_BROKEN: an unfinished range-chunk run whose stored windows overlap, and a run; `state reset-chunks` delivers, `state reset` leaves the refusal"
+    needs: [mode_chunked]
     postgres: { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_postgres }
     mysql:    { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mysql }
     mssql:    { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: broken_chunk_windows_are_refused_on_resume_and_walked_out_oracle }
 
   - id: refusal_state_keyset_sequential_anchor_unfinished
     what: "RIVET_STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED: an unfinished sequential keyset-incremental run and the export now runs with `parallel: 2`; `parallel: 1` delivers, `state reset-chunks` leaves the refusal"
+    needs: [mode_incremental]
     postgres: { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_postgres }
     mysql:    { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mysql }
     mssql:    { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no keyset-incremental run" }
     oracle:   { test: an_unfinished_sequential_keyset_run_under_parallel_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_schema_newer
@@ -264,113 +264,113 @@ scenarios:
 
   - id: corrupt_chunk_task_marked_completed
     what: "an unfinished range-chunk run whose pending task is marked `completed` in chunk_task: the resume delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_task_marked_completed_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_task_marked_completed_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_task_marked_completed_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_task_marked_completed_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_task_bounds
     what: "an unfinished range-chunk run whose pending task has a lowered upper bound (a hole between two tasks): the resume delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_edited_task_bounds_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_edited_task_bounds_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_edited_task_bounds_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_edited_task_bounds_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_tasks_deleted
     what: "an unfinished range-chunk run whose chunk_task rows are deleted, chunk_run kept: the resume delivers the source or refuses (a run that committed no part is planned again over the source's key span)"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_deleted_tasks_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_deleted_tasks_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_deleted_tasks_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_deleted_tasks_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_run_deleted
     what: "an unfinished range-chunk run whose chunk_run row is deleted, tasks kept: the next run delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_deleted_chunk_run_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_deleted_chunk_run_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_deleted_chunk_run_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_run_marked_completed
     what: "an unfinished range-chunk run whose chunk_run row is marked `completed`: the next run delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_chunk_run_marked_completed_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_plan_fingerprint
     what: "an unfinished range-chunk run whose stored plan fingerprint is edited: the resume delivers the source, or is refused by code naming `rivet state reset-chunks`, which then delivers it"
+    needs: [mode_chunked]
     postgres: { test: an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_postgres }
     mysql:    { test: an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mysql }
     mssql:    { test: an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: an_edited_plan_fingerprint_delivers_or_is_refused_by_code_and_led_out_oracle }
 
   - id: corrupt_committed_part_truncated
     what: "a part an unfinished range-chunk run committed, cut in half before the resume: the resume delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_committed_part_removed
     what: "a part an unfinished range-chunk run committed, deleted before the resume: the resume delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_removed_committed_part_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_removed_committed_part_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_removed_committed_part_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_removed_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_declared_chunk_unlogged
     what: "a failed range-chunk run leaves a manifest declaring its committed chunks and the `file_log` row of one is gone before the resume: the resume reads that chunk again, delivers the source and leaves no superseded part in the prefix"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_postgres }
     mysql:    { test: a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mysql }
     mssql:    { test: a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_declared_chunk_missing_from_file_log_delivers_the_source_oracle }
 
   - id: corrupt_committed_part_replaced
     what: "a part an unfinished range-chunk run committed, replaced by its sibling's bytes before the resume: the resume delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: a_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres }
     mysql:    { test: a_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql }
     mssql:    { test: a_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_committed_part_replaced_at_its_size
     what: "under `verify: content`, an unfinished range-chunk run whose first committed part is replaced by its sibling's rows at exactly its own size: `--resume` reads the part back, finds keys outside its chunk and reads the chunk again"
+    needs: [mode_chunked]
     postgres: { test: a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_postgres }
     mysql:    { test: a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mysql }
     mssql:    { test: a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_resume_under_verify_content_over_a_part_replaced_at_its_size_delivers_oracle }
   - id: corrupt_cursor_moved_back
     what: "the stored incremental cursor moved back: the run delivers the source or refuses"
+    needs: [mode_incremental]
     postgres: { test: a_cursor_moved_back_delivers_or_refuses_postgres }
     mysql:    { test: a_cursor_moved_back_delivers_or_refuses_mysql }
     mssql:    { test: a_cursor_moved_back_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_cursor_moved_back_delivers_or_refuses_oracle }
 
   - id: corrupt_cursor_moved_forward
     what: "the stored incremental cursor moved forward past rows the export never delivered: the run delivers the source, or is refused by code naming `rivet state reset`, which then delivers it"
+    needs: [mode_incremental]
     postgres: { test: a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_postgres }
     mysql:    { test: a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mysql }
     mssql:    { test: a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_oracle }
 
   - id: corrupt_cursor_wrong_type
     what: "the stored incremental cursor replaced by a value of another type: the run delivers the source, or is refused by code naming `rivet state reset`, which then delivers it"
+    needs: [mode_incremental]
     postgres: { test: a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_postgres }
     mysql:    { test: a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mysql }
     mssql:    { test: a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle }
 
   - id: refusal_source_cursor_finer_than_microsecond
@@ -449,18 +449,18 @@ scenarios:
 
   - id: refusal_state_chunk_run_owner_unknown
     what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share"
+    needs: [mode_chunked]
     postgres: { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
     mysql:    { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
     mssql:    { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { gap: "needs a state database written by rivet 0.31 or earlier (a `chunk_run` row with no source) holding progress of one export name under two sources: the upgrade stand's fixture, not an edited row" }
 
   - id: refusal_state_chunk_run_superseded
     what: "RIVET_STATE_CHUNK_RUN_SUPERSEDED: an unfinished chunk run of rivet 0.31 or earlier with a finished run after it"
+    needs: [mode_chunked]
     postgres: { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
     mysql:    { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
     mssql:    { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { gap: "needs a state database written by rivet 0.31 or earlier (an unsourced `chunk_run` row and a run that finished after it): since #482 the current binary refuses the run that would create the second half, so the fixture is the upgrade stand's" }
 
   - id: refusal_dest_relative_path_moved
@@ -582,42 +582,42 @@ scenarios:
 
   - id: takeaway_source_session_incremental
     what: "every session of the login a live run (`mode: incremental`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    needs: [mode_incremental]
     postgres: { test: a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_incremental_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_range
     what: "every session of the login a live run (range-chunked, no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_range_checkpoint
     what: "every session of the login a live run (range-chunked, `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_keyset
     what: "every session of the login a live run (keyset (`chunk_by_key`), no checkpoint) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_keyset_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_keyset_checkpoint
     what: "every session of the login a live run (keyset (`chunk_by_key`), `chunk_checkpoint: true`) reads as killed on the server (a login the cell creates: pg_terminate_backend, KILL; Oracle: the stand user's sessions whose statement names the table, ALTER SYSTEM KILL SESSION; MongoDB: killCursors and killOp on the collection of a resumable export): the run delivers or fails loudly, and the next run delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_keyset_checkpoint_run_whose_source_session_is_killed_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_source_session_cdc
@@ -630,10 +630,10 @@ scenarios:
 
   - id: takeaway_destination_read_only_range
     what: "the local destination of a live run (range-chunked, no checkpoint) made read-only after its first part: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_run_whose_destination_turns_read_only_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_destination_read_only_range_checkpoint
@@ -661,18 +661,18 @@ scenarios:
 
   - id: takeaway_state_read_only_incremental
     what: "the SQLite state files of a live run (`mode: incremental`) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
+    needs: [mode_incremental]
     postgres: { test: a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_incremental_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_state_read_only_range
     what: "the SQLite state files of a live run (range-chunked, no checkpoint) made read-only once it has opened them: the run delivers or fails loudly, so does every run while it is away, and with it back a run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_postgres }
     mysql:    { test: a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mysql }
     mssql:    { test: a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_run_whose_state_turns_read_only_delivers_or_fails_loudly_oracle }
 
   - id: takeaway_state_read_only_range_checkpoint
@@ -698,10 +698,10 @@ scenarios:
 
   - id: refusal_state_chunk_checkpoint_gone
     what: "RIVET_STATE_CHUNK_CHECKPOINT_GONE: the checkpoint rows of a chunk run removed while it ran (a trigger in the SQLite state removes them when its second task completes); refused twice while the trigger is there, with it dropped `run the export again` delivers, and `state reset-chunks` with it still there leaves the refusal"
+    needs: [mode_chunked]
     postgres: { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_postgres }
     mysql:    { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mysql }
     mssql:    { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_chunk_checkpoint_removed_under_its_run_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_lease_lost
@@ -724,18 +724,18 @@ scenarios:
 
   - id: reset_chunks_other_source_beside_live_run
     what: "`state reset-chunks` and `--stuck-checkpoints` from a config of the same export name on another source, beside a live checkpointed run: both answer without removing a chunk run or task, and the run delivers every row (RIVET_STATE_CHUNK_CHECKPOINT_GONE is not reached)"
+    needs: [mode_chunked]
     postgres: { test: pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
     mysql:    { test: mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
     mssql:    { test: mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove" }
     oracle:   { test: oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
 
   - id: reset_chunks_unresolved_source_beside_live_run
     what: "`state reset-chunks` and `--stuck-checkpoints` from the run's own config with its `url_env` unset, beside a live checkpointed run: both stop by code (RIVET_CONFIG_SECRET_UNSET) naming the unresolved source, nothing is removed, and the run delivers every row"
+    needs: [mode_chunked]
     postgres: { test: pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
     mysql:    { test: mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
     mssql:    { test: mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove" }
     oracle:   { test: oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
 
   - id: refusal_state_upgrade_beside_live_run
@@ -761,34 +761,34 @@ scenarios:
 
   - id: beside_run_incremental
     what: "a second `rivet run` beside a live one of the same export (`mode: incremental`): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
+    needs: [mode_incremental]
     postgres: { test: a_second_incremental_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql:    { test: a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql:    { test: a_second_incremental_run_beside_a_live_one_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_second_incremental_run_beside_a_live_one_delivers_or_refuses_oracle }
 
   - id: beside_run_range
     what: "a second `rivet run` beside a live one of the same export (range-chunked, no checkpoint): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql:    { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql:    { test: a_second_range_run_beside_a_live_one_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
 
   - id: beside_run_keyset
     what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), no checkpoint): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql:    { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql:    { test: a_second_keyset_run_beside_a_live_one_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
 
   - id: beside_run_keyset_checkpoint
     what: "a second `rivet run` beside a live one of the same export (keyset (`chunk_by_key`), `chunk_checkpoint: true`): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_postgres }
     mysql:    { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mysql }
     mssql:    { test: a_second_keyset_checkpoint_run_beside_a_live_one_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
 
   - id: beside_run_same_instant
@@ -817,10 +817,10 @@ scenarios:
 
   - id: beside_state_reset
     what: "`rivet state reset` and `rivet state reset-chunks` beside a live incremental run that continues a stored cursor (no run lease): each delivers or refuses by code, and a run then delivers the source and `validate` passes"
+    needs: [mode_incremental]
     postgres: { test: a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_postgres }
     mysql:    { test: a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mysql }
     mssql:    { test: a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_state_reset_beside_a_live_incremental_run_delivers_or_refuses_oracle }
 
   - id: beside_lease_file_removed
@@ -840,19 +840,19 @@ scenarios:
     oracle:   { test: validate_beside_a_live_run_delivers_or_fails_loudly_oracle }
 
   - id: beside_reconcile
+    needs: [mode_chunked]
     what: "`rivet reconcile` beside a live range-checkpoint run: it reports or fails loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes"
     postgres: { test: reconcile_beside_a_live_run_delivers_or_fails_loudly_postgres }
     mysql:    { test: reconcile_beside_a_live_run_delivers_or_fails_loudly_mysql }
     mssql:    { test: reconcile_beside_a_live_run_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "`rivet reconcile` and `rivet repair` take a `mode: chunked` export, which MongoDB has not (validate_source_modes)" }
     oracle:   { test: reconcile_beside_a_live_run_delivers_or_fails_loudly_oracle }
 
   - id: beside_repair
+    needs: [mode_chunked]
     what: "`rivet repair --execute` beside a live range-checkpoint run: it repairs or fails loudly, the run delivers or refuses by code, and a run then delivers the source and `validate` passes"
     postgres: { test: repair_beside_a_live_run_delivers_or_fails_loudly_postgres }
     mysql:    { test: repair_beside_a_live_run_delivers_or_fails_loudly_mysql }
     mssql:    { test: repair_beside_a_live_run_delivers_or_fails_loudly_mssql }
-    mongo:    { na: "`rivet reconcile` and `rivet repair` take a `mode: chunked` export, which MongoDB has not (validate_source_modes)" }
     oracle:   { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
 
   - id: beside_load
@@ -862,42 +862,42 @@ scenarios:
 
   - id: corrupt_chunk_task_marked_completed_resume
     what: "an unfinished range-chunk run whose pending task is marked `completed` in chunk_task, continued with `rivet run --resume`: it delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: run_resume_over_a_task_marked_completed_delivers_or_refuses_postgres }
     mysql:    { test: run_resume_over_a_task_marked_completed_delivers_or_refuses_mysql }
     mssql:    { test: run_resume_over_a_task_marked_completed_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: run_resume_over_a_task_marked_completed_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_task_bounds_resume
     what: "an unfinished range-chunk run whose pending task has a lowered upper bound (a hole between two tasks), continued with `rivet run --resume`: it delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: run_resume_over_edited_task_bounds_delivers_or_refuses_postgres }
     mysql:    { test: run_resume_over_edited_task_bounds_delivers_or_refuses_mysql }
     mssql:    { test: run_resume_over_edited_task_bounds_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: run_resume_over_edited_task_bounds_delivers_or_refuses_oracle }
 
   - id: corrupt_chunk_tasks_deleted_resume
     what: "an unfinished range-chunk run whose chunk_task rows are deleted, chunk_run kept, continued with `rivet run --resume`: it delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: run_resume_over_deleted_tasks_delivers_or_refuses_postgres }
     mysql:    { test: run_resume_over_deleted_tasks_delivers_or_refuses_mysql }
     mssql:    { test: run_resume_over_deleted_tasks_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: run_resume_over_deleted_tasks_delivers_or_refuses_oracle }
 
   - id: corrupt_committed_part_truncated_resume
     what: "an unfinished range-chunk run one of whose committed parts is cut in half, continued with `rivet run --resume`: it delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: run_resume_over_a_truncated_committed_part_delivers_or_refuses_postgres }
     mysql:    { test: run_resume_over_a_truncated_committed_part_delivers_or_refuses_mysql }
     mssql:    { test: run_resume_over_a_truncated_committed_part_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: run_resume_over_a_truncated_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_committed_part_replaced_resume
     what: "an unfinished range-chunk run one of whose committed parts is replaced by its sibling's bytes, continued with `rivet run --resume`: it delivers the source or refuses"
+    needs: [mode_chunked]
     postgres: { test: run_resume_over_a_replaced_committed_part_delivers_or_refuses_postgres }
     mysql:    { test: run_resume_over_a_replaced_committed_part_delivers_or_refuses_mysql }
     mssql:    { test: run_resume_over_a_replaced_committed_part_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: run_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_staged_part_snowflake_full_load
@@ -918,58 +918,58 @@ scenarios:
 
   - id: kill_incremental
     what: "the process killed at each named point of a run (`mode: incremental`; points: after_source_read, after_file_write, after_manifest_update, after_cursor_commit): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_incremental]
     postgres: { test: a_incremental_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_incremental_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_incremental_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_incremental_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range
     what: "the process killed at each named point of a run (range-chunked, no checkpoint; points: after_file_write, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_range_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_range_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range_checkpoint
     what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`; points: after_chunk_file:2, after_chunk_complete:2, after_chunk_complete:9, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_range_checkpoint_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_range_checkpoint_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_checkpoint_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_range_checkpoint_parallel
     what: "the process killed at each named point of a run (range-chunked, `chunk_checkpoint: true`, `parallel: 2`; points: after_chunk_file:2, after_chunk_complete:2): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_range_checkpoint_parallel_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset
     what: "the process killed at each named point of a run (keyset, no checkpoint; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_keyset_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_keyset_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_keyset_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_keyset_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset_checkpoint
     what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`; points: keyset_after_open_before_first_page, after_keyset_page:2, keyset_after_data_complete, after_manifest_update): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_keyset_checkpoint_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_keyset_checkpoint_parallel
     what: "the process killed at each named point of a run (keyset, `chunk_checkpoint: true`, `parallel: 2`; points: keyset_parallel_range_committed:0): between the crash and the recovery `state show`, `state chunks` and `state runs` answer and `validate` passes or fails loudly, then a plain run delivers the source and `validate` passes"
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_postgres }
     mysql:    { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mysql }
     mssql:    { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED): its cell of this family is the `mode: full` or the checkpoint row" }
     oracle:   { test: a_keyset_checkpoint_parallel_run_killed_at_each_point_recovers_oracle }
 
   - id: kill_cdc
@@ -979,82 +979,82 @@ scenarios:
 
   - id: kill_then_source_grows_range_checkpoint
     what: "a checkpointed run (range-chunked) killed at `after_chunk_complete:2`, then three more source rows: the next run plans the keys past the stored plan and delivers the source as it is now, every id declared once, and the export validates"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres }
     mysql:    { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql }
     mssql:    { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle }
 
   - id: kill_then_source_grows_range_checkpoint_resume
     what: "the same crash and growth, continued with `rivet run --resume`: it delivers the source as it is now, every id declared once"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres }
     mysql:    { test: a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql }
     mssql:    { test: a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle }
 
   - id: kill_then_source_grows_range_checkpoint_parallel
     what: "a checkpointed run (range-chunked, `parallel: 2`) killed at `after_chunk_complete:2`, then three more source rows: the next run plans the keys past the stored plan and delivers the source as it is now, every id declared once, and the export validates"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres }
     mysql:    { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql }
     mssql:    { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle }
 
   - id: kill_then_source_grows_range_checkpoint_parallel_resume
     what: "the same crash and growth under `parallel: 2`, continued with `rivet run --resume`: it delivers the source as it is now, every id declared once"
+    needs: [mode_chunked]
     postgres: { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_postgres }
     mysql:    { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mysql }
     mssql:    { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_range_checkpoint_parallel_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle }
 
   - id: kill_then_source_grows_keyset_checkpoint
     what: "a checkpointed run (keyset) killed at `after_keyset_page:2`, then three more source rows: the next run delivers the source as it is now, every id declared once, and the export validates"
+    needs: [mode_chunked]
     postgres: { test: a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_postgres }
     mysql:    { test: a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mysql }
     mssql:    { test: a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_keyset_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle }
 
   - id: kill_then_source_grows_keyset_checkpoint_parallel
     what: "a checkpointed run (keyset, `parallel: 2`) killed when its last key range committed (`keyset_parallel_range_committed:1`), then three more source rows: the next run reads past the highest key that range recorded and delivers the source as it is now, every id declared once"
+    needs: [mode_chunked]
     postgres: { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_postgres }
     mysql:    { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mysql }
     mssql:    { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_keyset_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle }
 
   - id: kill_then_source_grows_keyset_checkpoint_parallel_no_recorded_top
     what: "the same crash and growth over ranges that recorded no highest key (`keyset_range.max_key` NULL, as a state written before the key was recorded): the next run reads the committed last range again, declares none of its parts twice, and delivers the source as it is now"
+    needs: [mode_chunked]
     postgres: { test: a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_postgres }
     mysql:    { test: a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mysql }
     mssql:    { test: a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no chunk checkpoint" }
     oracle:   { test: a_keyset_checkpoint_parallel_run_with_no_recorded_top_killed_before_the_source_grows_delivers_the_source_oracle }
 
   - id: kill_then_source_fills_empty_range_checkpoint
     what: "a range-checkpoint run of an empty table killed after its one task completed (`after_chunk_complete:0`), then 40 source rows: the next run, which holds no part, is planned again and delivers the source"
+    needs: [mode_chunked]
     postgres: { test: a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_postgres }
     mysql:    { test: a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mysql }
     mssql:    { test: a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_oracle }
 
   - id: kill_then_source_fills_empty_range_checkpoint_resume
     what: "the same crash over an empty table that then fills, continued with `rivet run --resume`: it delivers the source"
+    needs: [mode_chunked]
     postgres: { test: a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_postgres }
     mysql:    { test: a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mysql }
     mssql:    { test: a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_oracle }
 
   - id: kill_chunk_run_open_fails
     what: "the first `chunk_task` insert of a new chunk run fails (a trigger in the SQLite state; the run and its tasks are one transaction, src/state/checkpoint.rs `open_chunk_run`): the run fails loudly twice and leaves no unfinished chunk run, and with the trigger dropped a run delivers the source"
+    needs: [mode_chunked]
     postgres: { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_postgres }
     mysql:    { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mysql }
     mssql:    { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_oracle }
 
   - id: kill_state_reset
@@ -1102,19 +1102,19 @@ scenarios:
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_plan_cursor_nullable
+    needs: [mode_incremental]
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
     postgres: { test: nullable_cursor_is_refused_postgres }
     mysql:    { test: nullable_cursor_is_refused_mysql }
     mssql:    { test: nullable_cursor_is_refused_mssql }
-    mongo:    { na: "a document store has no incremental `cursor_column`: `mode: full` only" }
     oracle:   { test: nullable_cursor_is_refused_oracle }
 
   - id: refusal_plan_cursor_type_unsupported
+    needs: [mode_incremental]
     what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)"
     postgres: { test: unrenderable_cursor_is_refused_postgres }
     mysql:    { test: unrenderable_cursor_is_refused_mysql }
     mssql:    { test: unrenderable_cursor_is_refused_mssql }
-    mongo:    { na: "a document store has no incremental `cursor_column`: `mode: full` only" }
     oracle:   { test: unrenderable_cursor_is_refused_oracle }
 
   - id: refusal_source_keyset_key_coarse
@@ -1205,11 +1205,11 @@ scenarios:
     oracle:   { test: a_cursor_stored_before_destinations_were_recorded_continues_then_refuses_a_moved_destination_oracle }
 
   - id: edit_destination_path_unfinished_checkpoint
+    needs: [mode_chunked]
     what: "`destination.path` edited between two runs with no reset, an unfinished range-checkpoint run: the run delivers the source, every source id declared once where the config now points, and `validate` passes"
     postgres: { test: an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_postgres }
     mysql:    { test: an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mysql }
     mssql:    { test: an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB export has no range-chunk run to leave unfinished (validate_source_modes allows no chunked mode); its `resume: true` run has no crash point a cell can place" }
     oracle:   { test: an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_oracle }
 
   - id: edit_format_incremental
@@ -1221,27 +1221,27 @@ scenarios:
     oracle:   { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_oracle }
 
   - id: edit_format_unfinished_checkpoint
+    needs: [mode_chunked]
     what: "`format` (parquet to csv) edited between two runs with no reset, an unfinished range-checkpoint run whose parts are parquet: refused twice (RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH); the format restored finishes the run, `state reset-chunks` starts a full pass as csv, `state reset` and `rivet run --resume` leave the refusal"
     postgres: { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_postgres }
     mysql:    { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mysql }
     mssql:    { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_mssql }
-    mongo:    { na: "a MongoDB export has no range-chunk run to leave unfinished (validate_source_modes allows no chunked mode); its `resume: true` run has no crash point a cell can place" }
     oracle:   { test: an_unfinished_run_whose_format_is_edited_is_refused_and_walked_out_oracle }
 
   - id: edit_format_unfinished_checkpoint_refused_twice
+    needs: [mode_chunked]
     what: "the same edit under an unfinished range-checkpoint run, refused twice and nothing walked: the cell a Postgres state grades whole (a walk of more than one remedy applies its first only there)"
     postgres: { test: an_unfinished_run_whose_format_is_edited_is_refused_twice_postgres }
     mysql:    { test: an_unfinished_run_whose_format_is_edited_is_refused_twice_mysql }
     mssql:    { test: an_unfinished_run_whose_format_is_edited_is_refused_twice_mssql }
-    mongo:    { na: "a MongoDB export has no range-chunk run to leave unfinished (validate_source_modes allows no chunked mode); its `resume: true` run has no crash point a cell can place" }
     oracle:   { test: an_unfinished_run_whose_format_is_edited_is_refused_twice_oracle }
 
   - id: edit_compression_incremental
+    needs: [mode_incremental]
     what: "`compression` (the default to gzip) edited between two runs with no reset, an incremental export that ran once and has three new source rows: the run continues, every source id declared once, and `validate` passes"
     postgres: { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_postgres }
     mysql:    { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_mysql }
     mssql:    { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_mssql }
-    mongo:    { na: "a MongoDB `mode: full` export keeps no progress between runs: every run delivers the whole collection wherever the config points (a `resume: true` export does, and its cell is in the RIVET_STATE_CURSOR_DESTINATION_MISMATCH rows)" }
     oracle:   { test: an_incremental_export_whose_compression_is_edited_delivers_the_source_oracle }
 
   - id: edit_destination_store
@@ -1271,11 +1271,11 @@ scenarios:
     oracle:   { test: the_two_releases_taking_turns_deliver_or_refuse_oracle }
 
   - id: versions_new_beside_live_old
+    needs: [mode_incremental]
     what: "this build starts 700 ms into a live incremental run of the previous release, on a state the old binary created: each delivers or refuses by code, and this build then delivers the source"
     postgres: { test: this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_postgres }
     mysql:    { test: this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mysql }
     mssql:    { test: this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or resumable only, and two concurrent runs of either are open defects whatever the binaries (beside_run_full; RESULTS 11 of docs/operator-contract-matrix.yaml): measured here, the pair doubled the prefix (source 300000, delivered 600000)" }
     oracle:   { test: this_build_beside_a_live_run_of_the_previous_release_delivers_or_refuses_oracle }
 
   - id: versions_old_again_after_new_refused_beside_it
@@ -1434,18 +1434,18 @@ scenarios:
 
   - id: clock_state_ahead_incremental
     what: "an incremental export ran once and every run its state records (run_status, export_metrics) is dated 2099, as after the host clock stepped back or a run on a host whose clock ran fast; three more source rows: the run delivers the source or refuses by code, and a delivered export validates"
+    needs: [mode_incremental]
     postgres: { test: an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_postgres }
     mysql:    { test: an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mysql }
     mssql:    { test: an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it keeps no cursor between runs" }
     oracle:   { test: an_incremental_export_whose_state_is_dated_ahead_delivers_or_refuses_oracle }
 
   - id: clock_state_ahead_unfinished
     what: "an unfinished range-checkpoint run whose `running` rows and chunk_run row are dated 2099: the next run delivers the source or refuses by code, and a delivered export validates"
+    needs: [mode_chunked]
     postgres: { test: an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_postgres }
     mysql:    { test: an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mysql }
     mssql:    { test: an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: an_unfinished_run_whose_state_is_dated_ahead_delivers_or_refuses_oracle }
 
   - id: clock_process_under_a_stepped_clock
@@ -1475,42 +1475,42 @@ scenarios:
 
   - id: sigkill_incremental_first_part_staged
     what: "SIGKILL of a `mode: incremental` run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
+    needs: [mode_incremental]
     postgres: { test: a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres }
     mysql:    { test: a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql }
     mssql:    { test: a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle }
 
   - id: sigkill_range_first_part_staged
     what: "SIGKILL of a checkpointed range-chunk run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
+    needs: [mode_chunked]
     postgres: { test: a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres }
     mysql:    { test: a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql }
     mssql:    { test: a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle }
 
   - id: sigkill_range_a_part_committed
     what: "SIGKILL of a checkpointed range-chunk run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
+    needs: [mode_chunked]
     postgres: { test: a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres }
     mysql:    { test: a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql }
     mssql:    { test: a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle }
 
   - id: sigkill_keyset_first_part_staged
     what: "SIGKILL of a checkpointed keyset run parked with its first part staged and none committed: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
+    needs: [mode_incremental]
     postgres: { test: a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres }
     mysql:    { test: a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql }
     mssql:    { test: a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no keyset checkpoint" }
     oracle:   { test: a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle }
 
   - id: sigkill_keyset_a_part_committed
     what: "SIGKILL of a checkpointed keyset run parked with one part committed and the next staged: the stop is not a success and the next plain run delivers the source (a 600 s lease on a Postgres state, so the takeover is the dead owner's)"
+    needs: [mode_incremental]
     postgres: { test: a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres }
     mysql:    { test: a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql }
     mssql:    { test: a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no keyset checkpoint" }
     oracle:   { test: a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle }
 
   - id: graceful_full_first_part_staged
@@ -1523,42 +1523,42 @@ scenarios:
 
   - id: graceful_incremental_first_part_staged
     what: "SIGTERM and SIGINT of a `mode: incremental` run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave"
+    needs: [mode_incremental]
     postgres: { test: a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_postgres }
     mysql:    { test: a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_mysql }
     mssql:    { test: a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no incremental cursor" }
     oracle:   { test: a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_oracle }
 
   - id: graceful_range_first_part_staged
     what: "SIGTERM and SIGINT of a checkpointed range-chunk run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave"
+    needs: [mode_chunked]
     postgres: { test: a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_postgres }
     mysql:    { test: a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_mysql }
     mssql:    { test: a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_oracle }
 
   - id: graceful_range_a_part_committed
     what: "SIGTERM and SIGINT of a checkpointed range-chunk run parked with one part committed and the next staged: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave"
+    needs: [mode_chunked]
     postgres: { test: a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_postgres }
     mysql:    { test: a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_mysql }
     mssql:    { test: a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint" }
     oracle:   { test: a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_oracle }
 
   - id: graceful_keyset_first_part_staged
     what: "SIGTERM and SIGINT of a checkpointed keyset run parked with its first part staged and none committed: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave"
+    needs: [mode_incremental]
     postgres: { test: a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_postgres }
     mysql:    { test: a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_mysql }
     mssql:    { test: a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no keyset checkpoint" }
     oracle:   { test: a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_oracle }
 
   - id: graceful_keyset_a_part_committed
     what: "SIGTERM and SIGINT of a checkpointed keyset run parked with one part committed and the next staged: each ends in the signal or an exit of the class table, leaves no `_SUCCESS`, the next run delivers, and nothing is left that the SIGKILL of the same point does not leave"
+    needs: [mode_incremental]
     postgres: { test: a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_postgres }
     mysql:    { test: a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_mysql }
     mssql:    { test: a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_mssql }
-    mongo:    { na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no keyset checkpoint" }
     oracle:   { test: a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_oracle }
 
   - id: dead_owner_on_another_host

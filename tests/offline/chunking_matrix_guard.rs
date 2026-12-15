@@ -464,6 +464,9 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
+    #[serde(default)]
+    needs: Vec<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
@@ -540,7 +543,7 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present.
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
         if self.varies == Some(RowAxis::None) {
             let columns: BTreeSet<&String> = self.cells.keys().collect();
@@ -564,11 +567,10 @@ impl Scenario {
         );
         engines
             .iter()
-            .map(|eng| {
-                let cell = self.cells.get(eng).unwrap_or_else(|| {
-                    panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
-                });
-                (eng.as_str(), cell)
+            .filter_map(|eng| match self.cells.get(eng) {
+                Some(cell) => Some((eng.as_str(), cell)),
+                None if !self.needs.is_empty() => None,
+                None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
     }
