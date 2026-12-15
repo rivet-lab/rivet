@@ -164,6 +164,8 @@ mod release_oracle_entrypoint_guard;
 mod resource_smoke;
 #[path = "offline/retry_integration.rs"]
 mod retry_integration;
+#[path = "offline/retry_pause_cell.rs"]
+mod retry_pause_cell;
 #[path = "offline/run_summary_contract.rs"]
 mod run_summary_contract;
 #[path = "offline/scheduler_contract.rs"]
