@@ -4,6 +4,8 @@
 # cell fails today and is acknowledged in dev/release_oracle/known_red.py with the symptom it shows.
 # Patterns: (a) exit 0 over a wrong destination, (b) a failure before the first write, (c) refusal
 # then remedy (Rig::refuses_twice_then), (d) the exit-code contract, (e) advice parity, (f) single rows.
+# A row that grades two or more engines names its `body:`, a `fn <body>(kind: SourceType)`; dev/pytools/contract_cells.py
+# generates the cell `<body>_<engine>` of each engine whose cell is a test (python3 -m dev.pytools.contract_cells --write).
 
 axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
@@ -11,6 +13,7 @@ engines: [postgres, mysql, mssql, mongo, oracle]
 scenarios:
   - id: stale_chunk_checkpoint
     what: "RESULTS 1: a run without the checkpoint beside an unfinished checkpointed run is refused by code, and both named remedies deliver"
+    body: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused
     needs: [mode_chunked]
     postgres: { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_postgres }
     mysql:    { test: a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mysql }
@@ -19,6 +22,7 @@ scenarios:
 
   - id: run_validate_exit
     what: "RESULTS 2: `run --validate` over a failed verification exits 3 (RIVET_VALIDATE_FAILED) on every run, as `rivet validate` does on that prefix"
+    body: run_validate_fails_the_run_over_a_failed_validation
     postgres: { test: run_validate_fails_the_run_over_a_failed_validation_postgres }
     mysql:    { test: run_validate_fails_the_run_over_a_failed_validation_mysql }
     mssql:    { test: run_validate_fails_the_run_over_a_failed_validation_mssql }
@@ -27,6 +31,7 @@ scenarios:
 
   - id: unmeetable_content_verify
     what: "`verify: content` on a destination with no part MD5 is refused by code before extraction on `run --validate` / `--reconcile` and before verification on `rivet validate`; `check` warns; a plain run is unchanged"
+    body: an_unmeetable_content_verify_is_refused_before_the_run
     postgres: { test: an_unmeetable_content_verify_is_refused_before_the_run_postgres }
     mysql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mysql }
     mssql:    { test: an_unmeetable_content_verify_is_refused_before_the_run_mssql }
@@ -35,6 +40,7 @@ scenarios:
 
   - id: unmeetable_content_verify_baseline
     what: "the same for a CDC stream whose first snapshot is pending: refused before the stream anchors, and delivers once `verify: size` is set"
+    body: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor
     postgres: { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres }
     mysql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql }
     mssql:    { test: an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql }
@@ -43,14 +49,16 @@ scenarios:
 
   - id: run_validate_holds_the_incremental_cursor
     what: "a run that does not pass `--validate` leaves the incremental cursor (MongoDB: the resume position) where it was, so the next run delivers its window"
+    body: run_validate_failure_holds_the_incremental_cursor
     postgres: { test: run_validate_failure_holds_the_incremental_cursor_postgres }
     mysql:    { test: run_validate_failure_holds_the_incremental_cursor_mysql }
     mssql:    { test: run_validate_failure_holds_the_incremental_cursor_mssql }
-    mongo:    { test: run_validate_failure_holds_the_resume_cursor_mongo }
+    mongo:    { test: run_validate_failure_holds_the_incremental_cursor_mongo }
     oracle:   { test: run_validate_failure_holds_the_incremental_cursor_oracle }
 
   - id: run_validate_holds_the_keyset_cursor
     what: "the same for sequential keyset_incremental"
+    body: run_validate_failure_holds_the_keyset_cursor
     needs: [mode_incremental]
     postgres: { test: run_validate_failure_holds_the_keyset_cursor_postgres }
     mysql:    { test: run_validate_failure_holds_the_keyset_cursor_mysql }
@@ -59,6 +67,7 @@ scenarios:
 
   - id: run_validate_holds_the_parallel_keyset_cursor
     what: "the same for parallel keyset_incremental"
+    body: run_validate_failure_holds_the_parallel_keyset_cursor
     needs: [mode_incremental]
     postgres: { test: run_validate_failure_holds_the_parallel_keyset_cursor_postgres }
     mysql:    { test: run_validate_failure_holds_the_parallel_keyset_cursor_mysql }
@@ -67,6 +76,7 @@ scenarios:
 
   - id: read_only_state
     what: "RESULTS 3: a run over a state it cannot write is refused before it exports (RIVET_STATE_NOT_WRITABLE, exit 1), and runs once the state is writable"
+    body: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable
     postgres: { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres }
     mysql:    { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mysql }
     mssql:    { test: a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mssql }
@@ -75,6 +85,7 @@ scenarios:
 
   - id: cdc_run_ledger_row
     what: "RESULTS 3 (HDW-1): a CDC run over a state that refuses its run-status row is refused before it reads its stream (RIVET_STATE_NOT_WRITABLE, exit 1, nothing written), and delivers every change once the state is writable"
+    body: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused
     postgres: { test: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_postgres }
     mysql:    { test: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mysql }
     mssql:    { test: a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mssql }
@@ -83,6 +94,7 @@ scenarios:
 
   - id: cursor_write_fails
     what: "RESULTS 3 (the write after the manifest): a run whose cursor write fails delivers its rows once, keeps the stored cursor and exits 1 (RIVET_STATE_CURSOR_NOT_STORED)"
+    body: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0
     needs: [mode_incremental]
     postgres: { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres }
     mysql:    { test: a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql }
@@ -91,6 +103,7 @@ scenarios:
 
   - id: cursor_column_case_code
     what: "2026-10-14 sweep P6: an incremental `cursor_column` spelled in another case than the column is refused RIVET_CONFIG_CURSOR_COLUMN_CASE (exit 1) twice, on engines whose quoted identifier fails the query as on those where it runs, and `cursor_column: v` delivers"
+    body: a_cursor_column_in_another_case_is_refused_by_code
     needs: [mode_incremental]
     postgres: { test: a_cursor_column_in_another_case_is_refused_by_code_postgres }
     mysql:    { test: a_cursor_column_in_another_case_is_refused_by_code_mysql }
@@ -107,6 +120,7 @@ scenarios:
 
   - id: concurrent_full_runs
     what: "RESULTS 4: a second concurrent `full` run is refused, or the prefix holds each key once"
+    body: a_second_concurrent_full_run_does_not_double_the_prefix
     postgres: { test: a_second_concurrent_full_run_does_not_double_the_prefix_postgres }
     mysql:    { test: a_second_concurrent_full_run_does_not_double_the_prefix_mysql }
     mssql:    { test: a_second_concurrent_full_run_does_not_double_the_prefix_mssql }
@@ -115,6 +129,7 @@ scenarios:
 
   - id: failed_before_first_write
     what: "RESULTS 8: a run that never connected writes nothing over an earlier run's record, twice: before the first export it leaves its failed manifest (the only record there; `validate` exits 1) and the next one leaves that byte for byte; after a complete export it leaves the whole export (`_SUCCESS`, manifest), which `validate` still passes"
+    body: a_run_that_never_connected_keeps_the_export_complete
     postgres: { test: a_run_that_never_connected_keeps_the_export_complete_postgres }
     mysql:    { test: a_run_that_never_connected_keeps_the_export_complete_mysql }
     mssql:    { test: a_run_that_never_connected_keeps_the_export_complete_mssql }
@@ -147,6 +162,7 @@ scenarios:
 
   - id: failed_after_a_part
     what: "RESULTS 8, the other side: a run that wrote a part and then failed withdraws `_SUCCESS` and leaves a failed manifest naming the part; the complete export's parts stay"
+    body: a_run_that_failed_after_a_part_withdraws_the_marker
     needs: [mode_chunked]
     postgres: { test: a_run_that_failed_after_a_part_withdraws_the_marker_postgres }
     mysql:    { test: a_run_that_failed_after_a_part_withdraws_the_marker_mysql }
@@ -155,6 +171,7 @@ scenarios:
 
   - id: resume_failed_before_first_write
     what: "RESULTS 8 on a resume: a `--resume` that never connected leaves the prefix of the run that failed after its first chunk byte for byte: its parts and the failed manifest that names them"
+    body: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was
     needs: [mode_chunked]
     postgres: { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_postgres }
     mysql:    { test: a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mysql }
@@ -163,6 +180,7 @@ scenarios:
 
   - id: forced_resume_beside
     what: "RESULTS 12, the refusal's own words: `--resume --force` over a complete prefix runs as a plain run does (the table again, or on MongoDB `resume` the delta past the stored `_id`), the old parts stay byte for byte, and manifest.json names only the new ones"
+    body: a_forced_resume_over_a_complete_prefix_lands_beside_it
     postgres: { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_postgres }
     mysql:    { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_mysql }
     mssql:    { test: a_forced_resume_over_a_complete_prefix_lands_beside_it_mssql }
@@ -171,6 +189,7 @@ scenarios:
 
   - id: forced_resume_over_a_marker
     what: "docs/cloud-destinations.md, Resume: over a prefix that holds `_SUCCESS`, a `--resume --force` that never connected leaves the marker and manifest byte for byte; one that wrote a part and then failed withdraws the marker and leaves a failed manifest"
+    body: a_forced_resume_keeps_the_marker_until_it_writes
     needs: [mode_chunked]
     postgres: { test: a_forced_resume_keeps_the_marker_until_it_writes_postgres }
     mysql:    { test: a_forced_resume_keeps_the_marker_until_it_writes_mysql }
@@ -179,6 +198,7 @@ scenarios:
 
   - id: wave_retry_after_failed_before_first_write
     what: "RESULTS 8 and `apply --resume`: the wave retry runs again the export whose last run never connected (the marker at its prefix is an earlier run's; the journal says the last run failed)"
+    body: a_wave_retry_reruns_the_export_whose_last_run_never_connected
     postgres: { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_postgres }
     mysql:    { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mysql }
     mssql:    { test: a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql }
@@ -187,6 +207,7 @@ scenarios:
 
   - id: resume_force_remedy
     what: "RESULTS 12: `--resume` over a complete prefix is refused as RIVET_DEST_ALREADY_COMPLETE (exit 5); `--resume --force` then runs as a plain run does, beside the complete export, as the refusal says, and `state reset-chunks` leaves the refusal"
+    body: resume_force_runs_over_a_complete_prefix
     postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
     mysql:    { test: resume_force_runs_over_a_complete_prefix_mysql }
     mssql:    { test: resume_force_runs_over_a_complete_prefix_mssql }
@@ -195,14 +216,16 @@ scenarios:
 
   - id: run_in_progress_code
     what: "RESULTS 11: a second run beside a live checkpointed run is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), and the refused command run again delivers"
+    body: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code
     postgres: { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_postgres }
     mysql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mysql }
     mssql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mssql }
-    mongo:    { test: a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo }
+    mongo:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo }
     oracle:   { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle }
 
   - id: cdc_run_in_progress_code
     what: "a second run of a `mode: cdc` export while the first holds its stream open (paused at `cdc_after_open`) is refused as RIVET_STATE_RUN_IN_PROGRESS (exit 2, retryable), the first delivers, and the refused command run again delivers"
+    body: a_second_cdc_run_beside_a_live_one_is_refused_by_code
     postgres: { test: a_second_cdc_run_beside_a_live_one_is_refused_by_code_postgres }
     mysql:    { test: a_second_cdc_run_beside_a_live_one_is_refused_by_code_mysql }
     mssql:    { test: a_second_cdc_run_beside_a_live_one_is_refused_by_code_mssql }
@@ -219,18 +242,20 @@ scenarios:
 
   - id: plan_unreadable_source
     what: "RESULTS 10: `plan` over a table that does not exist fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact"
+    body: plan_refuses_a_table_that_does_not_exist
     postgres: { test: plan_refuses_a_table_that_does_not_exist_postgres }
     mysql:    { test: plan_refuses_a_table_that_does_not_exist_mysql }
     mssql:    { test: plan_refuses_a_table_that_does_not_exist_mssql }
-    mongo:    { test: plan_refuses_a_collection_that_does_not_exist_mongo }
+    mongo:    { test: plan_refuses_a_table_that_does_not_exist_mongo }
     oracle:   { test: plan_refuses_a_table_that_does_not_exist_oracle }
 
   - id: plan_wrong_password
     what: "RESULTS 10 (hand sweep): `plan` with a password the source rejects fails as RIVET_PLAN_SOURCE_UNREADABLE (exit 1) and seals no artifact"
+    body: plan_refuses_a_password_the_source_rejects
     postgres: { test: plan_refuses_a_password_the_source_rejects_postgres }
     mysql:    { test: plan_refuses_a_password_the_source_rejects_mysql }
     mssql:    { test: plan_refuses_a_password_the_source_rejects_mssql }
-    mongo:    { na: "the stand's MongoDB runs without access control, so it has no password to reject; the code path is the one plan_refuses_a_collection_that_does_not_exist_mongo takes (the preflight's error)" }
+    mongo:    { na: "the stand's MongoDB runs without access control, so it has no password to reject; the code path is the one plan_refuses_a_table_that_does_not_exist_mongo takes (the preflight's error)" }
     oracle:   { test: plan_refuses_a_password_the_source_rejects_oracle }
 
   - id: mongo_cdc_standalone_code
@@ -251,6 +276,7 @@ scenarios:
 
   - id: dropped_source_table_is_coded
     what: "2026-10-16 (by hand, the pilot's shape): a run whose source table was dropped after a green run stops as RIVET_SOURCE_TABLE_NOT_FOUND (exit 1) on that run and the next, naming the export's `table:` and the remedy, while the sibling export of the same config delivers (`1 success · 1 failed`); 0.30.0 and 0.31.0 printed the raw driver error, uncoded on MySQL and PostgreSQL and RIVET_SOURCE_QUERY_FAILED on SQL Server and Oracle, and `check` refused the same table as RIVET_SOURCE_QUERY_FAILED"
+    body: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers
     postgres: { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres }
     mysql:    { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql }
     mssql:    { test: a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql }
@@ -259,6 +285,7 @@ scenarios:
 
   - id: unusable_state_url
     what: "RESULTS 9: a `RIVET_STATE_URL` rivet cannot use is refused (RIVET_STATE_URL_SCHEME_UNSUPPORTED, exit 1); unsetting it runs on SQLite, and the corrected URL runs on PostgreSQL state (the postgres cell, which has the state server)"
+    body: an_unusable_state_url_is_refused_and_each_remedy_runs
     postgres: { test: an_unusable_state_url_is_refused_and_each_remedy_runs_postgres }
     mysql:    { test: an_unusable_state_url_is_refused_and_each_remedy_runs_mysql }
     mssql:    { test: an_unusable_state_url_is_refused_and_each_remedy_runs_mssql }
@@ -267,6 +294,7 @@ scenarios:
 
   - id: corrupt_checkpoint_code
     what: "RESULTS 13: a corrupt CDC checkpoint is refused as RIVET_SOURCE_CDC_CHECKPOINT_INVALID (exit 5); restoring the file or the re-baseline delivers the source, and deleting the file alone is refused again under the same code (PostgreSQL: it runs, the slot is the anchor)"
+    body: a_corrupt_cdc_checkpoint_is_refused_by_code
     postgres: { test: a_corrupt_cdc_checkpoint_is_refused_by_code_postgres }
     mysql:    { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mysql }
     mssql:    { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mssql }
@@ -275,6 +303,7 @@ scenarios:
 
   - id: rivet_cdc_command_on_an_export_checkpoint
     what: "`rivet cdc --checkpoint` over the checkpoint a `mode: cdc` export owns is refused as RIVET_SOURCE_CDC_CHECKPOINT_SHARED (exit 5) before it reads or acks a change, the file present or lost; the export's own run then delivers every change"
+    body: rivet_cdc_is_refused_the_checkpoint_an_export_owns
     postgres: { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_postgres }
     mysql:    { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mysql }
     mssql:    { test: rivet_cdc_is_refused_the_checkpoint_an_export_owns_mssql }
@@ -307,26 +336,29 @@ scenarios:
 
   - id: cdc_truncate_code
     what: "a TRUNCATE inside the stream is refused as RIVET_SOURCE_CDC_TRUNCATED (exit 5), and the re-baseline delivers the source"
+    body: a_cdc_truncate_is_refused_by_code
     postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }
     mysql:    { test: a_cdc_truncate_is_refused_by_code_mysql }
     mssql:    { na: "SQL Server rejects TRUNCATE on a captured table (Msg 4711)" }
-    mongo:    { test: a_cdc_collection_drop_is_refused_by_code_mongo }
+    mongo:    { test: a_cdc_truncate_is_refused_by_code_mongo }
     oracle:   { test: a_cdc_truncate_is_refused_by_code_oracle }
 
   - id: log_gone_before_the_first_changes_run
     what: "RESULTS 6, 17: retained changes removed past a checkpoint no changes run has advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
-    postgres: { test: a_dropped_slot_is_refused_by_code_postgres }
-    mysql:    { test: binlogs_purged_past_the_checkpoint_before_the_first_changes_run_are_refused_by_code_mysql }
-    mssql:    { test: a_change_table_cleaned_past_the_checkpoint_before_the_first_changes_run_is_refused_by_code_mssql }
-    mongo:    { test: an_oplog_rolled_past_the_checkpoint_before_the_first_changes_run_is_refused_by_code_mongo }
+    body: retained_changes_removed_before_the_first_changes_run_are_refused_by_code
+    postgres: { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_postgres }
+    mysql:    { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mysql, ignore: "live: requires docker compose --profile replica" }
+    mssql:    { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mssql }
+    mongo:    { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo, ignore: "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)" }
     oracle:   { gap: "attempted again 2026-10-08 with a throwaway container of the cell's own (the image is on the machine): gvenzl/oracle-free:23-slim-faststart with dev/oracle/init/01-grants.sql and 02-logminer.sh mounted is ready in 26 s, and against it rivet init --mode cdc, the anchor run and one changes run exit 0, a further change is pending, and three log switches leave 4 archived logs, 4 present (V$ARCHIVED_LOG). The last step was not run: the image ships no rman, so the redo can only be lost by deleting the files under /opt/oracle/oradata/archive inside the container, and the agent session's safety check denied that removal (Permission for this command was denied by a built-in Claude Code safety check); it was not routed around. Needs a person to run the removal step once, or an image with rman. The fabricated-low-water twin is live_cdc_oracledb::oracle_cdc_resume_past_log_retention_fails_loudly" }
 
   - id: log_gone_after_a_changes_run
     what: "RESULTS 17: retained changes removed past a checkpoint a changes run advanced are refused as RIVET_SOURCE_CDC_LOG_GAP (exit 5)"
-    postgres: { test: a_dropped_slot_after_a_changes_run_is_refused_by_code_postgres }
-    mysql:    { test: binlogs_purged_past_the_checkpoint_after_a_changes_run_are_refused_by_code_mysql }
-    mssql:    { test: a_change_table_cleaned_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mssql }
-    mongo:    { test: an_oplog_rolled_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mongo }
+    body: retained_changes_removed_after_a_changes_run_are_refused_by_code
+    postgres: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres }
+    mysql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql, ignore: "live: requires docker compose --profile replica" }
+    mssql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql }
+    mongo:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo, ignore: "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)" }
     oracle:   { gap: "attempted again 2026-10-08 with a throwaway container of the cell's own (the image is on the machine): gvenzl/oracle-free:23-slim-faststart with dev/oracle/init/01-grants.sql and 02-logminer.sh mounted is ready in 26 s, and against it rivet init --mode cdc, the anchor run and one changes run exit 0, a further change is pending, and three log switches leave 4 archived logs, 4 present (V$ARCHIVED_LOG). The last step was not run: the image ships no rman, so the redo can only be lost by deleting the files under /opt/oracle/oradata/archive inside the container, and the agent session's safety check denied that removal (Permission for this command was denied by a built-in Claude Code safety check); it was not routed around. Needs a person to run the removal step once, or an image with rman. The fabricated-low-water twin is live_cdc_oracledb::oracle_cdc_resume_past_log_retention_fails_loudly" }
 
   - id: refused_cdc_run_leaves_a_slot
@@ -339,14 +371,16 @@ scenarios:
 
   - id: refused_changes_only_cdc_run_leaves_a_slot
     what: "the changes-only twin of RESULTS 15 (no baseline leg, so the capture open itself is the first writer): refused for a missing table, it leaves no replication slot (PostgreSQL) and no checkpoint (MySQL, Oracle), and creating the table then runs"
-    postgres: { test: a_refused_changes_only_cdc_run_on_a_missing_table_leaves_no_slot_postgres }
-    mysql:    { test: a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql }
+    body: a_refused_cdc_run_leaves_no_checkpoint
+    postgres: { test: a_refused_cdc_run_leaves_no_checkpoint_postgres }
+    mysql:    { test: a_refused_cdc_run_leaves_no_checkpoint_mysql }
     mssql:    { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
     mongo:    { na: "a replication slot is PostgreSQL's server-side anchor; this engine's anchor is its checkpoint file, and a refused run that writes one fails the default refusal grade (tests/common/refusal.rs) of every CDC refusal cell, as on doctor_cdc_prerequisite below" }
-    oracle:   { test: a_refused_cdc_run_on_a_table_without_all_column_logging_leaves_no_checkpoint_oracle }
+    oracle:   { test: a_refused_cdc_run_leaves_no_checkpoint_oracle }
 
   - id: first_cdc_run_refused_after_its_anchor
     what: "RESULTS 16: a first CDC run (initial: snapshot) refused after its anchor was created (a `columns:` override its baseline leg cannot honour) releases what it created: no replication slot (PostgreSQL), no checkpoint file (the others), no captured-tables record; the corrected config then delivers the source"
+    body: a_first_cdc_run_refused_after_its_anchor_releases_it
     postgres: { test: a_first_cdc_run_refused_after_its_anchor_releases_it_postgres }
     mysql:    { test: a_first_cdc_run_refused_after_its_anchor_releases_it_mysql }
     mssql:    { test: a_first_cdc_run_refused_after_its_anchor_releases_it_mssql }
@@ -355,17 +389,19 @@ scenarios:
 
   - id: doctor_cdc_prerequisite
     what: "`doctor` is not green for a CDC export whose prerequisite the run refuses (wal_level, a replica that does not relog, no capture instance, a standalone, no all-column logging)"
-    postgres: { test: doctor_is_not_green_where_the_cdc_run_refuses_wal_level_postgres }
-    mysql:    { test: doctor_is_not_green_where_the_cdc_run_refuses_a_replica_that_does_not_relog_mysql }
-    mssql:    { test: doctor_is_not_green_where_the_cdc_run_refuses_a_table_with_no_capture_instance_mssql }
-    mongo:    { test: doctor_is_not_green_where_the_cdc_run_refuses_a_standalone_mongo }
-    oracle:   { test: doctor_is_not_green_where_the_cdc_run_refuses_a_table_without_all_column_logging_oracle }
+    body: doctor_is_not_green_where_the_cdc_run_refuses
+    postgres: { test: doctor_is_not_green_where_the_cdc_run_refuses_postgres }
+    mysql:    { test: doctor_is_not_green_where_the_cdc_run_refuses_mysql, ignore: "live+gate-only: docker compose --profile replica, with replication wired to mysql-replica-nolog :3310 (the stand does it; CI's E2E job does not)" }
+    mssql:    { test: doctor_is_not_green_where_the_cdc_run_refuses_mssql }
+    mongo:    { test: doctor_is_not_green_where_the_cdc_run_refuses_mongo }
+    oracle:   { test: doctor_is_not_green_where_the_cdc_run_refuses_oracle }
 
   - id: check_doctor_run_refuse_a_partial_cdc_row_image
     what: "`check`, `doctor` and `run` refuse a CDC export whose source writes a partial row image, with RIVET_SOURCE_CDC_PREREQUISITE (exit 1) and the same text, before the first write: a server at `binlog_row_image` MINIMAL or NOBLOB (MySQL), a capture instance that does not carry every column of the table (SQL Server); one function (SourceType::refuse_unmet_prerequisites) asked by plan_run for check and doctor and by the run before its baseline"
+    body: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run
     postgres: { na: "logical decoding sends the whole row; the prerequisites it asks (wal_level, a standby drain) are graded by doctor_cdc_prerequisite" }
-    mysql:    { test: a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql }
-    mssql:    { test: a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql }
+    mysql:    { test: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql }
+    mssql:    { test: a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql }
     mongo:    { na: "a MongoDB change event has no row-image setting" }
     oracle:   { na: "the redo image is decided by supplemental logging, asked by oracle::cdc::prerequisites and graded by doctor_cdc_prerequisite" }
 
@@ -499,6 +535,7 @@ scenarios:
 
   - id: cdc_stdout_emits_each_change_once
     what: "RESULTS 16: three `rivet cdc --checkpoint` drains to stdout emit each change once"
+    body: cdc_to_stdout_emits_each_change_once
     postgres: { test: cdc_to_stdout_emits_each_change_once_postgres }
     mysql:    { test: cdc_to_stdout_emits_each_change_once_mysql }
     mssql:    { test: cdc_to_stdout_emits_each_change_once_mssql }
@@ -507,6 +544,7 @@ scenarios:
 
   - id: cdc_stdout_refuses_a_partial_image
     what: "`rivet cdc` without `--output` refuses a change whose row image carries fewer values than its column names in its after or its before image (MySQL binlog_row_image MINIMAL/NOBLOB, an MSSQL capture instance with fewer columns than the table, with or without --table) by RIVET_SOURCE_CDC_PREREQUISITE, prints no line for it and leaves the checkpoint short of it, so a repeat is refused the same way"
+    body: cdc_to_stdout_refuses_a_partial_image
     postgres: { na: "a PostgreSQL image is whole or key-only on deletes, never partial: the stdout loop prints key-only deletes as before (the_ndjson_driver_still_prints_whole_unlisted_and_key_only_images)" }
     mysql:    { test: cdc_to_stdout_refuses_a_partial_image_mysql }
     mssql:    { test: cdc_to_stdout_refuses_a_partial_image_mssql }
@@ -523,6 +561,7 @@ scenarios:
 
   - id: init_config_runs_full
     what: "the config `rivet init --mode full` writes runs as written"
+    body: the_config_init_writes_runs_full
     postgres: { test: the_config_init_writes_runs_full_postgres }
     mysql:    { test: the_config_init_writes_runs_full_mysql }
     mssql:    { test: the_config_init_writes_runs_full_mssql }
@@ -531,6 +570,7 @@ scenarios:
 
   - id: init_config_runs_incremental
     what: "the config `rivet init --mode incremental` writes runs as written"
+    body: the_config_init_writes_runs_incremental
     needs: [mode_incremental]
     postgres: { test: the_config_init_writes_runs_incremental_postgres }
     mysql:    { test: the_config_init_writes_runs_incremental_mysql }
@@ -539,6 +579,7 @@ scenarios:
 
   - id: init_config_runs_chunked
     what: "the config `rivet init --mode chunked` writes runs as written"
+    body: the_config_init_writes_runs_chunked
     needs: [mode_chunked]
     postgres: { test: the_config_init_writes_runs_chunked_postgres }
     mysql:    { test: the_config_init_writes_runs_chunked_mysql }
@@ -547,11 +588,12 @@ scenarios:
 
   - id: init_config_runs_cdc
     what: "RESULTS 19: the config `rivet init --mode cdc` writes runs as written (SQL Server: with the capture instance the catalog holds)"
+    body: the_config_init_writes_runs_cdc
     postgres: { test: the_config_init_writes_runs_cdc_postgres }
     mysql:    { test: the_config_init_writes_runs_cdc_mysql }
-    mssql:    { test: init_cdc_writes_the_capture_instance_the_catalog_holds_mssql }
+    mssql:    { test: the_config_init_writes_runs_cdc_mssql }
     mongo:    { test: the_config_init_writes_runs_cdc_mongo }
-    oracle:   { test: a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet }
+    oracle:   { test: the_config_init_writes_runs_cdc_oracle }
 
   - id: init_config_runs_cdc_on_a_standby
     what: "devbox E2: the config `rivet init --mode cdc` writes against a PostgreSQL standby runs"
@@ -563,6 +605,7 @@ scenarios:
 
   - id: check_names_the_strategy_run_uses
     what: "RESULTS 20: `check` names the strategy `run` uses for `mode: chunked` with no chunk column"
+    body: check_names_the_strategy_run_uses_for_chunked_with_no_column
     needs: [mode_incremental, mode_chunked, mode_time_window]
     postgres: { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_postgres }
     mysql:    { test: check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql }
@@ -587,6 +630,7 @@ scenarios:
 
   - id: decimal_chunk_column_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with a DECIMAL `chunk_column` is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
+    body: a_decimal_chunk_column_is_refused_whatever_the_row_estimate
     needs: [mode_chunked]
     postgres: { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_postgres }
     mysql:    { test: a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mysql }
@@ -595,6 +639,7 @@ scenarios:
 
   - id: keyless_table_verdict_follows_the_estimate
     what: "2026-10-09 finding: a `mode: chunked` config with no `chunk_column` over a table with no key is refused over 10 rows (chunk_size 4) and over 3: the shape is validated before the small-table escape"
+    body: a_keyless_table_is_refused_whatever_the_row_estimate
     needs: [mode_chunked]
     postgres: { test: a_keyless_table_is_refused_whatever_the_row_estimate_postgres }
     mysql:    { test: a_keyless_table_is_refused_whatever_the_row_estimate_mysql }
@@ -604,6 +649,7 @@ scenarios:
   - id: reserved_source_column_clickhouse
     needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into ClickHouse is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
+    body: reserved_column_is_refused_into_clickhouse
     postgres: { test: reserved_column_is_refused_into_clickhouse_postgres }
     mysql:    { test: reserved_column_is_refused_into_clickhouse_mysql }
     mssql:    { test: reserved_column_is_refused_into_clickhouse_mssql }
@@ -612,6 +658,7 @@ scenarios:
   - id: reserved_source_column_bigquery
     needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into BigQuery is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
+    body: reserved_column_is_refused_into_bigquery
     postgres: { test: reserved_column_is_refused_into_bigquery_postgres }
     mysql:    { test: reserved_column_is_refused_into_bigquery_mysql }
     mssql:    { test: reserved_column_is_refused_into_bigquery_mssql }
@@ -620,6 +667,7 @@ scenarios:
   - id: reserved_source_column_snowflake
     needs: [mode_incremental]
     what: "2026-10-29 finding: `rivet load` of a delta export whose source column is named like one rivet owns (`__op`, `__pos`, `__seq`, `__is_deleted`) into Snowflake is refused by RIVET_LOAD_RESERVED_COLUMN on every attempt, after a run that pinned the plan to its spec and before any warehouse statement; the named remedy `mode: full` then delivers the rows"
+    body: reserved_column_is_refused_into_snowflake
     postgres: { test: reserved_column_is_refused_into_snowflake_postgres }
     mysql:    { test: reserved_column_is_refused_into_snowflake_mysql }
     mssql:    { test: reserved_column_is_refused_into_snowflake_mssql }
@@ -636,10 +684,11 @@ scenarios:
   - id: load_primary_key_landing_finer_than_microsecond
     needs: [mode_incremental]
     what: "2026-11-10 finding: an incremental load whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` (landed at microseconds) is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) on every attempt and by `rivet check`, before any warehouse statement; declaring the column `timestamp_ns` and running the export again then keeps both rows that differ below a microsecond"
+    body: a_sub_microsecond_key_is_refused_into_clickhouse
     postgres: { na: "a PostgreSQL timestamp holds at most microseconds, so the landing loses nothing" }
     mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
-    mssql:    { test: an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse }
-    oracle:   { test: an_oracle_sub_microsecond_key_is_refused_into_clickhouse }
+    mssql:    { test: a_sub_microsecond_key_is_refused_into_clickhouse_mssql }
+    oracle:   { test: a_sub_microsecond_key_is_refused_into_clickhouse_oracle }
 
   - id: load_key_landing_check_agrees_with_load_on_cdc
     what: "2026-11-18 issue 964: `rivet check` of a CDC export keyed on a column the source declares finer than a microsecond and the export declares as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5), the code and exit `rivet load` refuses it by, through one shared mode predicate (key_admission::admits_keys); undeclared it lands at nanoseconds and both admit it"
@@ -651,14 +700,16 @@ scenarios:
 
   - id: load_key_landing_of_a_query_export
     what: "2026-11-18 issue 964: a `query:` export whose primary-key column is a SQL Server datetime2(7) or an Oracle TIMESTAMP(7..9) declared as `timestamp` is refused by RIVET_LOAD_KEY_COLUMN_LANDS_INEXACT (exit 5) by `rivet check` and by the load, the sub-microsecond fact read from the query's own cursor description when the export names no table"
+    body: a_sub_microsecond_query_key_is_refused_into_clickhouse
     postgres: { na: "a PostgreSQL timestamp holds at most microseconds, so the landing loses nothing" }
     mysql:    { na: "a MySQL datetime/timestamp holds at most microseconds, so the landing loses nothing" }
-    mssql:    { test: an_mssql_sub_microsecond_query_key_declared_timestamp_is_refused_into_clickhouse }
+    mssql:    { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql }
     mongo:    { na: "a MongoDB timestamp holds at most milliseconds and its key is the document _id" }
-    oracle:   { test: an_oracle_sub_microsecond_query_key_is_refused_into_clickhouse }
+    oracle:   { test: a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle }
 
   - id: missing_relation_exits_by_its_code
     what: "2026-11-04 finding VP-8 (seam stop-class): a source table or collection the source does not hold is refused by its code (RIVET_SOURCE_TABLE_NOT_FOUND, RIVET_SOURCE_COLLECTION_NOT_FOUND) with exit 1 whatever words its name holds; a name with a transient word (login_timeouts, dns_zones, deadlock_log) exited 2 on SQL Server, Oracle and MongoDB because the exit was read from the message text that holds the name, and 1 on PostgreSQL and MySQL; the plain-named neighbours (users, orders_archive) exit 1 everywhere"
+    body: a_missing_relation_exits_by_its_code_whatever_its_name_holds
     postgres: { test: a_missing_relation_exits_by_its_code_whatever_its_name_holds_postgres }
     mysql:    { test: a_missing_relation_exits_by_its_code_whatever_its_name_holds_mysql }
     mssql:    { test: a_missing_relation_exits_by_its_code_whatever_its_name_holds_mssql }
@@ -667,6 +718,7 @@ scenarios:
 
   - id: missing_column_exits_by_its_code
     what: "2026-11-05 finding D1 of the stop-class verification (VP-8 class): a column the table does not hold fails the read with exit 1 whatever words its name holds (SQL Server and Oracle carry RIVET_SOURCE_QUERY_FAILED; PostgreSQL and MySQL raise the driver error uncoded today, so their cells assert the exit alone); the driver numbers that name a missing or forbidden object or column (SQL Server 207/208/229/230, MySQL 1054/1142/1143, ORA-00904/00942/01031) are typed permanent, where a column named login_timeout, dns_cache or deadlock_flag exited 2 on SQL Server, MySQL and Oracle because the exit was read from the words of the message that holds the name; the plain-named neighbours (amount, region_code) exit 1 everywhere"
+    body: a_missing_column_exits_by_its_code_whatever_its_name_holds
     postgres: { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres }
     mysql:    { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql }
     mssql:    { test: a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql }
@@ -675,6 +727,7 @@ scenarios:
 
   - id: unknown_function_named_for_a_resolver_is_not_retried
     what: "2026-12-08 (seam stop-class): a read that fails on a function the catalog does not hold, whose name holds the letters dns (dns_log, addns, dnsrecords), exits 1 with no retry; the retry text arm matched the bare token dns over the whole error chain, so MySQL 1305 and SQL Server 195 were retried with reconnects and exited 2; a PostgreSQL function is a typed permanent verdict already"
+    body: an_unknown_function_named_for_a_resolver_is_not_retried
     postgres: { test: an_unknown_function_named_for_a_resolver_is_not_retried_postgres }
     mysql:    { test: an_unknown_function_named_for_a_resolver_is_not_retried_mysql }
     mssql:    { test: an_unknown_function_named_for_a_resolver_is_not_retried_mssql }
@@ -683,6 +736,7 @@ scenarios:
 
   - id: an_error_quoting_a_resolver_phrase_is_not_retried
     what: "2026-12-08 (seam stop-class): a read that fails on a function or a value whose name or text holds a resolver's phrase (no such host, failed to lookup address, name or service not known) exits 1 with no retry; the phrase is read only at the connect seam, never out of a query error's text; SQL Server 245 and MySQL 1305 quoted the phrase and were retried with reconnects when the shared text arm read it"
+    body: an_error_quoting_a_resolver_phrase_is_not_retried
     postgres: { test: an_error_quoting_a_resolver_phrase_is_not_retried_postgres }
     mysql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mysql }
     mssql:    { test: an_error_quoting_a_resolver_phrase_is_not_retried_mssql }
@@ -691,6 +745,7 @@ scenarios:
 
   - id: a_server_refusal_quoting_a_resolver_phrase_exits_final
     what: "2026-12-08 (seam stop-class): a server that answers the connect with a refusal whose text quotes a resolver's phrase (a database named no such host) exits 1, no cannot resolve host hint; only a connect that never reached a server is marked unreachable"
+    body: a_server_refusal_quoting_a_resolver_phrase_exits_final
     postgres: { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres }
     mysql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql }
     mssql:    { test: a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql }
@@ -699,6 +754,7 @@ scenarios:
 
   - id: unresolvable_host_is_retryable
     what: "2026-12-08 (seam stop-class): a source host that does not resolve ends the run exit 2 with RIVET_SOURCE_CONNECT_FAILED naming the host; the connect seam marks the failed connect with UnreachableTarget of kind Unresolvable and classify_error reads that marker, never the words of an arbitrary error; SQL Server, MySQL, PostgreSQL and Oracle exited 1 on main for a host that does not resolve, MongoDB exited 2 by its typed DnsResolve"
+    body: an_unresolvable_source_host_exits_retryable
     postgres: { test: an_unresolvable_source_host_exits_retryable_postgres }
     mysql:    { test: an_unresolvable_source_host_exits_retryable_mysql }
     mssql:    { test: an_unresolvable_source_host_exits_retryable_mssql }

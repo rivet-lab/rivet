@@ -461,6 +461,9 @@ struct Scenario {
     /// The registered codes of a fail-loud row; `fail_loud_codes_guard` grades them.
     #[serde(default, rename = "code")]
     _code: Option<serde::de::IgnoredAny>,
+    /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
+    #[serde(default, rename = "body")]
+    _body: Option<String>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
