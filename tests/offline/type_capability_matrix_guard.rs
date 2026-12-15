@@ -12,7 +12,7 @@ use serde_yaml_ng::Value;
 use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
-const DELIVERY_RS: &str = "src/types/delivery.rs";
+const DELIVERY_RS: &str = "crates/rivet-core/src/types/delivery.rs";
 /// The SQL Server types the DuckDB scanner cannot read: the oracle's source read closes the connection unless the row renders them server-side.
 const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY", "GEOGRAPHY"];
 /// The `render.canon` values the parity driver implements, read from the driver's own canon module.

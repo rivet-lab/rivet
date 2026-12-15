@@ -171,7 +171,7 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 /// `decimal_str_to_scaled_i128` refuses a lossy down-scale by returning `None`
 /// so the caller fails loudly — its own comment says the guard exists "rather
 /// than silently truncating financial digits". But the scale-0 arm
-/// short-circuits before ever reaching it (src/types/decimal.rs:95, and the
+/// short-circuits before ever reaching it (crates/rivet-core/src/types/decimal.rs:95, and the
 /// i256 twin at :161 identically):
 ///
 ///   ("123.45",   0) -> Some(123)    the cents are gone
@@ -245,7 +245,7 @@ fn audit_scale_zero_override_must_not_silently_truncate() {
          and the run exited 0 with no warning: {:?}\n\n\
          The same override one scale over refuses: `numeric(18,6)` -> `decimal(20,2)` fails the \
          run with `cannot parse DECIMAL \"1.234567\" as decimal(scale=2)`. The loss is identical \
-         in kind; only the target scale differs. src/types/decimal.rs short-circuits scale 0 \
+         in kind; only the target scale differs. crates/rivet-core/src/types/decimal.rs short-circuits scale 0 \
          (line 95, and the i256 twin at 161) before the lossy-down-scale guard whose own comment \
          says it exists \"rather than silently truncating financial digits\".",
         truncated.len(),

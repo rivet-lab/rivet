@@ -18,6 +18,7 @@ pub(crate) mod snowflake_account;
 mod source;
 pub(crate) mod url;
 
+use crate::config::capability::EngineCapabilities as _;
 pub use cdc::*;
 pub use cursor::IncrementalCursorMode;
 pub use destination::*;

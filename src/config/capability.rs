@@ -109,9 +109,44 @@ impl Capability {
     }
 }
 
-impl SourceType {
+/// The answers an engine gives to each capability.
+pub(crate) trait EngineCapabilities {
     /// This engine's answer for `capability`.
-    pub(crate) fn answer(self, capability: Capability) -> Answer {
+    fn answer(self, capability: Capability) -> Answer;
+
+    /// This engine's refusal of `capability`, or `None` when it supports it.
+    fn refusal(self, capability: Capability) -> Option<Refusal>;
+
+    /// The refusal for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
+    fn mode_label_refusal(self, label: &str) -> Option<Refusal>;
+
+    /// A mode asked for as `got`: `mode` is the known mode, `None` for a spelling no mode has.
+    fn mode_answer(self, got: &str, mode: Option<ExportMode>) -> Answer;
+
+    /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
+    fn range_split(self) -> Answer;
+
+    /// Whether a CDC stream from this engine can load into a warehouse.
+    fn cdc_load(self) -> Answer;
+
+    /// Whether the CDC stream may run until stopped (`until_current: false`).
+    fn continuous_cdc(self) -> Answer;
+
+    /// Whether a `mode: cdc` export may omit `cdc.checkpoint:` (the engine keeps a resume anchor of its own).
+    fn cdc_resume_without_checkpoint(self) -> Answer;
+
+    /// Whether a CDC baseline (`cdc.initial` / `cdc.backfill`) may omit `cdc.checkpoint:`.
+    fn baseline_without_checkpoint(self) -> Answer;
+
+    /// Whether `cdc.publication` means anything on this engine.
+    fn cdc_publication(self) -> Answer;
+
+    /// Whether one `mode: cdc` export may list several `tables:`.
+    fn cdc_multi_table(self) -> Answer;
+}
+
+impl EngineCapabilities for SourceType {
+    fn answer(self, capability: Capability) -> Answer {
         match capability {
             Capability::Mode(mode) => self.mode_answer(mode.as_str(), Some(mode)),
             Capability::RangeSplit => self.range_split(),
@@ -124,20 +159,17 @@ impl SourceType {
         }
     }
 
-    /// This engine's refusal of `capability`, or `None` when it supports it.
-    pub(crate) fn refusal(self, capability: Capability) -> Option<Refusal> {
+    fn refusal(self, capability: Capability) -> Option<Refusal> {
         self.answer(capability).refusal()
     }
 
-    /// The refusal for a `mode:` spelling read from text: a spelling no mode has is refused by a non-SQL engine, left to later checks on a SQL one.
-    pub(crate) fn mode_label_refusal(self, label: &str) -> Option<Refusal> {
+    fn mode_label_refusal(self, label: &str) -> Option<Refusal> {
         match ExportMode::from_label(label) {
             Some(mode) => self.refusal(Capability::Mode(mode)),
             None => self.mode_answer(label, None).refusal(),
         }
     }
 
-    /// A mode asked for as `got`: `mode` is the known mode, `None` for a spelling no mode has.
     fn mode_answer(self, got: &str, mode: Option<ExportMode>) -> Answer {
         let document_store_refuses = || {
             Answer::Refused(Refusal::new(
@@ -162,7 +194,6 @@ impl SourceType {
         }
     }
 
-    /// Whether an export can be range-split into `WHERE key > lo AND key <= hi` sub-exports.
     fn range_split(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Oracle => {
@@ -175,7 +206,6 @@ impl SourceType {
         }
     }
 
-    /// Whether a CDC stream from this engine can load into a warehouse.
     fn cdc_load(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
@@ -189,7 +219,6 @@ impl SourceType {
         }
     }
 
-    /// Whether the CDC stream may run until stopped (`until_current: false`).
     fn continuous_cdc(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
@@ -204,7 +233,6 @@ impl SourceType {
         }
     }
 
-    /// Whether a `mode: cdc` export may omit `cdc.checkpoint:` (the engine keeps a resume anchor of its own).
     fn cdc_resume_without_checkpoint(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mssql => Answer::Supported,
@@ -219,7 +247,6 @@ impl SourceType {
         }
     }
 
-    /// Whether a CDC baseline (`cdc.initial` / `cdc.backfill`) may omit `cdc.checkpoint:`.
     fn baseline_without_checkpoint(self) -> Answer {
         match self {
             SourceType::Postgres => Answer::Supported,
@@ -235,7 +262,6 @@ impl SourceType {
         }
     }
 
-    /// Whether `cdc.publication` means anything on this engine.
     fn cdc_publication(self) -> Answer {
         match self {
             SourceType::Postgres => Answer::Supported,
@@ -249,7 +275,6 @@ impl SourceType {
         }
     }
 
-    /// Whether one `mode: cdc` export may list several `tables:`.
     fn cdc_multi_table(self) -> Answer {
         match self {
             SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo => {

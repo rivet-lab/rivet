@@ -191,7 +191,7 @@ def catalog_duck(native: str | None) -> str | None:
 
 
 def override_duck(declared: str) -> str | None:
-    """The DuckDB type a parquet column of a `columns:` override type (src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
+    """The DuckDB type a parquet column of a `columns:` override type (crates/rivet-core/src/types/override_type.rs) reads as; `None` when the oracle has no exact mapping."""
     t = " ".join(declared.lower().split())
     m = re.fullmatch(r"(?:decimal|numeric)\((\d+), ?(\d+)\)", t)
     if m:
