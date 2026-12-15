@@ -1371,7 +1371,7 @@ impl ChangeStream for PgChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        crate::source::cdc::pg_retention_warnings_on(&mut self.client, &self.slot)
+        super::slot_retention::pg_retention_warnings_on(&mut self.client, &self.slot)
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {

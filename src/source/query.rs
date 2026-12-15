@@ -1,7 +1,7 @@
 //! Shared SQL builder for incremental extraction (ADR-0007 / Epic D).
 
 use crate::config::IncrementalCursorMode;
-use crate::plan::IncrementalCursorPlan;
+use crate::source::cursor_plan::IncrementalCursorPlan;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{alias, bind_marker, derived, page_limit, quote_ident};
 use crate::types::CursorState;
@@ -701,7 +701,7 @@ mod tests {
     }
 
     fn settled(mut plan: IncrementalCursorPlan, column: Option<&str>) -> IncrementalCursorPlan {
-        plan.settle = Some(crate::plan::SettlePlan {
+        plan.settle = Some(crate::source::cursor_plan::SettlePlan {
             column: column.map(str::to_string),
             after_secs: 3600,
         });
@@ -759,7 +759,7 @@ mod tests {
     #[test]
     fn a_page_limit_with_a_key_plan_builds_a_keyset_page() {
         use crate::config::IncrementalCursorMode;
-        let plan = crate::plan::IncrementalCursorPlan {
+        let plan = crate::source::cursor_plan::IncrementalCursorPlan {
             primary_column: "id".into(),
             fallback_column: None,
             mode: IncrementalCursorMode::SingleColumn,

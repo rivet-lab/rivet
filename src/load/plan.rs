@@ -2541,7 +2541,7 @@ load:
     /// An incremental table whose cursor lands as text, or whose primary key collapses below a microsecond, is refused alone on every load target.
     #[test]
     fn a_key_column_landing_inexactly_refuses_its_own_table_on_every_target() {
-        use crate::preflight::key_admission::KeyLanding;
+        use crate::source::key_landing::KeyLanding;
         let loads = [
             "{ target: bigquery, project: p, dataset: d, pk: [id], cluster_by: none }",
             "{ target: snowflake, account: a, user: u, private_key_path: /k.p8, storage_integration: i, database: d, schema: s, warehouse: w, pk: [id], cluster_by: none }",
