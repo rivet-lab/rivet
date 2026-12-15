@@ -9,6 +9,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[path = "readiness.rs"]
+pub mod readiness;
+
 const LIVE_HEALTH: &str = "health";
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -565,6 +568,9 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
+    pub image: Option<String>,
+    pub healthcheck: bool,
+    pub restart: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -682,6 +688,9 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
+        image: svc.get("image").and_then(Value::as_str).map(str::to_string),
+        healthcheck: svc.get("healthcheck").is_some(),
+        restart: svc.get("restart").and_then(scalar),
     })
 }
 
@@ -775,6 +784,7 @@ pub struct Entry {
     pub half: Option<String>,
     pub seed_sql: Option<String>,
     pub live: Vec<(String, Probe)>,
+    pub image: Option<String>,
 }
 
 impl Entry {
@@ -1172,6 +1182,11 @@ fn entry_of(
         half: f.word("half", is_token)?.map(str::to_string),
         seed_sql: f.text("seed_sql")?.map(str::to_string),
         live: live_of(service, &f)?,
+        image: service
+            .image
+            .as_deref()
+            .map(|spec| expand(&format!("{name}.image"), spec, lookup))
+            .transpose()?,
     })
 }
 
@@ -1393,6 +1408,7 @@ impl Stand {
                         "half": e.half,
                         "seed_sql": e.seed_sql,
                         "live": e.live.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
+                        "version": e.version().map(|v| v.to_string()),
                     }),
                 )
             })

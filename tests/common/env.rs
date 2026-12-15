@@ -8,8 +8,6 @@
 #![allow(dead_code)]
 
 use super::stand;
-use std::net::TcpStream;
-use std::time::Duration;
 
 // ─── Live service endpoints (match docker-compose.yaml) ────────────────────
 
@@ -42,11 +40,9 @@ pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/r
 /// that needs a modern catalog reports SKIPPED instead of failing a developer
 /// who only brought up the main stack.
 pub fn pg_modern_alive() -> bool {
-    tcp_alive(
-        "127.0.0.1",
-        stand_port("pg18-batch"),
-        Duration::from_millis(500),
-    )
+    stand::stand()
+        .entry("pg18-batch")
+        .is_ok_and(|e| e.readiness() == stand::readiness::Readiness::Up)
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
@@ -442,67 +438,39 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-// ─── Live-gate: fast reachability probe ────────────────────────────────────
-
-/// Attempt a TCP connect with a short timeout.  Returns `true` if reachable.
-fn tcp_alive(host: &str, port: u16, timeout: Duration) -> bool {
-    format!("{host}:{port}")
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-/// Fail fast with an actionable message if the docker-compose stack is not
-/// reachable.  Called at the top of every live test so the failure mode is
-/// "cannot connect to postgres on :5432 — did you run `docker compose up -d`?"
-/// rather than a driver timeout screen-full of noise.
+/// Stop the test naming the entry and what answered in its place unless the stand entry behind `service` is ready.
 pub fn require_alive(service: LiveService) {
-    let (host, port, hint) = service.addr();
-    let Some(port) = port else {
-        require_docker_healthy(&host, &hint);
-        return;
+    let (entry, at) = service.reach();
+    let readiness = match at {
+        Some((host, port)) => entry.readiness_at(&host, port),
+        None => entry.health(),
     };
-    if !tcp_alive(&host, port, Duration::from_millis(500)) {
+    if let stand::readiness::Readiness::Down(down) = readiness {
         panic!(
-            "live test requires {service:?} reachable on {host}:{port}.\n\
-             hint: {hint}\n\
-             run `docker compose up -d` in the project root first."
+            "live test requires {service:?}: {down}.\nhint: {}",
+            entry.start_hint()
         );
     }
 }
 
-/// Fail naming the compose `service` when nothing listens where `url` points.
+/// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
+    let entry = stand::stand().entry(service).ok();
     let target = url.rsplit_once('@').map_or(url, |(_, t)| t);
     let hostport = target.split(['/', '?']).next().unwrap_or_default();
-    let alive = std::net::ToSocketAddrs::to_socket_addrs(hostport)
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok());
-    if !alive {
-        panic!(
-            "live test requires the `{service}` compose service reachable at {hostport} ({url}).\n\
-             hint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
-        );
-    }
-}
-
-fn require_docker_healthy(container: &str, hint: &str) {
-    let output = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Health.Status}}", container])
-        .output();
-    let status = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => format!(
-            "docker inspect failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Err(e) => format!("docker not available: {e}"),
+    let Some((host, port)) = hostport
+        .rsplit_once(':')
+        .and_then(|(h, p)| Some((h, p.parse().ok()?)))
+    else {
+        panic!("{url} names no host:port for the `{service}` stand entry");
     };
-    if status != "healthy" {
+    let readiness = match entry {
+        Some(entry) => entry.readiness_at(host, port),
+        None => stand::readiness::outside_registry(service, host, port),
+    };
+    if let stand::readiness::Readiness::Down(down) = readiness {
         panic!(
-            "live test requires `{container}` healthy (got {status:?}).\n\
-             hint: {hint}; wait for the healthcheck."
+            "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
     }
 }
@@ -621,25 +589,23 @@ impl LiveService {
         all
     };
 
-    /// The host, port and start hint the stand registry gives this service; `None` port when it is probed by container health.
-    fn addr(self) -> (String, Option<u16>, String) {
+    /// The stand entry behind this service and the host and port it is reached at; `None` when it is probed by container health.
+    fn reach(self) -> (&'static stand::Entry, Option<(String, u16)>) {
         let name = format!("{self:?}");
         let registry = stand::stand();
         let (entry, _) = match registry.live(&name) {
             Ok(found) => found,
             Err(e) => panic!("{name}: {e}"),
         };
-        let hint = entry.start_hint();
         if let LiveService::ClickHouse = self {
-            let (host, port) = clickhouse_http_addr()
+            let at = clickhouse_http_addr()
                 .rsplit_once(':')
                 .and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?)))
                 .unwrap_or_else(|| panic!("RIVET_TEST_CLICKHOUSE_URL names host:port"));
-            return (host, Some(port), hint);
+            return (entry, Some(at));
         }
         match registry.live_addr(&name) {
-            Ok(Some((host, port))) => (host, Some(port), hint),
-            Ok(None) => (entry.container.clone(), None, hint),
+            Ok(at) => (entry, at),
             Err(e) => panic!("{name}: {e}"),
         }
     }

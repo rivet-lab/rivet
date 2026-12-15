@@ -21,7 +21,8 @@
       "seed_sql": null,
       "live": [
         "Postgres"
-      ]
+      ],
+      "version": "16.14"
     },
     "mysql": {
       "project": "rivet",
@@ -44,7 +45,8 @@
       "seed_sql": null,
       "live": [
         "Mysql"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "mssql": {
       "project": "rivet",
@@ -67,7 +69,8 @@
       "seed_sql": null,
       "live": [
         "Mssql"
-      ]
+      ],
+      "version": null
     },
     "oracle": {
       "project": "rivet",
@@ -90,7 +93,8 @@
       "seed_sql": null,
       "live": [
         "Oracle"
-      ]
+      ],
+      "version": null
     },
     "postgres-cdc": {
       "project": "rivet",
@@ -111,7 +115,8 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "live": []
+      "live": [],
+      "version": "16.14"
     },
     "mysql-cdc": {
       "project": "rivet",
@@ -132,7 +137,8 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-reset": {
       "project": "rivet",
@@ -155,7 +161,8 @@
       "seed_sql": null,
       "live": [
         "MysqlReset"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "mssql-cdc": {
       "project": "rivet",
@@ -176,7 +183,8 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql-governor": {
       "project": "rivet",
@@ -199,7 +207,8 @@
       "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet",
       "live": [
         "MssqlGovernor"
-      ]
+      ],
+      "version": null
     },
     "minio": {
       "project": "rivet",
@@ -222,7 +231,8 @@
       "seed_sql": null,
       "live": [
         "Minio"
-      ]
+      ],
+      "version": null
     },
     "fake-gcs": {
       "project": "rivet",
@@ -245,7 +255,8 @@
       "seed_sql": null,
       "live": [
         "FakeGcs"
-      ]
+      ],
+      "version": "1.55.0"
     },
     "azurite": {
       "project": "rivet",
@@ -268,7 +279,8 @@
       "seed_sql": null,
       "live": [
         "Azurite"
-      ]
+      ],
+      "version": null
     },
     "pgbouncer": {
       "project": "rivet",
@@ -291,7 +303,8 @@
       "seed_sql": null,
       "live": [
         "PgBouncer"
-      ]
+      ],
+      "version": null
     },
     "proxysql": {
       "project": "rivet",
@@ -314,7 +327,8 @@
       "seed_sql": null,
       "live": [
         "ProxySql"
-      ]
+      ],
+      "version": null
     },
     "mysql-tz": {
       "project": "rivet",
@@ -337,7 +351,8 @@
       "seed_sql": null,
       "live": [
         "MysqlTz"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "proxysql-tz": {
       "project": "rivet",
@@ -360,7 +375,8 @@
       "seed_sql": null,
       "live": [
         "ProxySqlTz"
-      ]
+      ],
+      "version": null
     },
     "toxiproxy": {
       "project": "rivet",
@@ -386,7 +402,8 @@
         "PostgresToxi",
         "PostgresStateToxi",
         "MysqlToxi"
-      ]
+      ],
+      "version": null
     },
     "duckdb": {
       "project": "rivet",
@@ -409,7 +426,8 @@
       "seed_sql": null,
       "live": [
         "DuckDb"
-      ]
+      ],
+      "version": "3.12.13"
     },
     "clickhouse": {
       "project": "rivet",
@@ -432,7 +450,8 @@
       "seed_sql": null,
       "live": [
         "ClickHouse"
-      ]
+      ],
+      "version": "24.8.14.39"
     },
     "clickhouse-tz": {
       "project": "rivet",
@@ -455,7 +474,8 @@
       "seed_sql": null,
       "live": [
         "ClickHouseTz"
-      ]
+      ],
+      "version": "24.8.14.39"
     },
     "mongo": {
       "project": "rivet",
@@ -478,7 +498,8 @@
       "seed_sql": null,
       "live": [
         "Mongo"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-rs": {
       "project": "rivet",
@@ -505,7 +526,8 @@
       "seed_sql": null,
       "live": [
         "MongoRs"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-auth": {
       "project": "rivet",
@@ -532,7 +554,8 @@
       "seed_sql": null,
       "live": [
         "MongoAuth"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-auth-rs": {
       "project": "rivet",
@@ -559,7 +582,8 @@
       "seed_sql": null,
       "live": [
         "MongoAuthRs"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongos": {
       "project": "rivet",
@@ -585,7 +609,8 @@
       "seed_sql": null,
       "live": [
         "MongoShard"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mysql-stmt-84-lctn1": {
       "project": "rivet",
@@ -606,7 +631,8 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "live": []
+      "live": [],
+      "version": "8.4.13"
     },
     "pg18-batch": {
       "project": "stand",
@@ -627,7 +653,8 @@
       "stacks": [],
       "half": "devbox",
       "seed_sql": null,
-      "live": []
+      "live": [],
+      "version": "18.4"
     }
   }
 }
