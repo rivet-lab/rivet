@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The waits `rivet` must spend before retries 1, 2 and 3 of one request in a release build.
@@ -65,6 +65,25 @@ fn answer(mut stream: TcpStream, seen: &Seen) {
     .unwrap();
 }
 
+/// The `rivet` binary built from the normal dependencies only, so `rivet-core/testkit` (a dev-dependency a test build unifies in) is off and the 1 ms wait cap is not compiled.
+fn release_rivet() -> &'static Path {
+    static BIN: OnceLock<std::path::PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = root.join("target/retry-pause-cell");
+        let built = std::process::Command::new(env!("CARGO"))
+            .args(["build", "--quiet", "-p", "rivet-cli", "--bin", "rivet"])
+            .arg("--target-dir")
+            .arg(&target)
+            .current_dir(root)
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .status()
+            .unwrap();
+        assert!(built.success(), "building rivet without dev-dependencies");
+        target.join("debug/rivet")
+    })
+}
+
 /// A stub on 127.0.0.1 that answers every connection in turn; its port and what it saw.
 fn stub() -> (u16, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -120,7 +139,7 @@ fn a_release_rivet_waits_the_production_schedule_between_token_retries() {
     let dir = tempfile::tempdir().unwrap();
     let (port, seen) = stub();
     write_project(dir.path(), port);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rivet"))
+    let out = std::process::Command::new(release_rivet())
         .args(["load", "-c", "c.yaml"])
         .current_dir(dir.path())
         .env_clear()
