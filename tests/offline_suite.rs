@@ -28,6 +28,8 @@ mod cdc_axis_matrix_guard;
 mod ci_gate_steps_guard;
 #[path = "offline/connect_error_hints.rs"]
 mod connect_error_hints;
+#[path = "offline/contract_cells_guard.rs"]
+mod contract_cells_guard;
 #[path = "offline/dead_upstream.rs"]
 mod dead_upstream;
 #[path = "offline/field_state_guard.rs"]
