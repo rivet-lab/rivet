@@ -138,6 +138,7 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
+	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(SEED) --source postgres --tier standard

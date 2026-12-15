@@ -427,6 +427,24 @@ def read_back(service: str, rows: Rows, entries: dict[str, dict] | None = None, 
     return problems
 
 
+def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None) -> tuple[list[str], list[str]]:
+    """The read-back of every seeded entry the registry holds: (problems, entries read back); an entry whose server holds none of its tables is not loaded here and is skipped."""
+    entries = registry.stand_entries() if entries is None else entries
+    problems, held = [], []
+    for service in sorted(entries):
+        seed = entries[service].get("seed")
+        if not isinstance(seed, dict):
+            continue
+        engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
+        names = [n for n, _ in expected_rows(seed["files"], engine).values()]
+        if all(not rows(engine, url, n) for n in names):
+            print(f"{service}: not loaded on this stand, skipped")
+            continue
+        held.append(service)
+        problems += read_back(service, rows, entries)
+    return problems, held
+
+
 def check(entries: dict[str, dict] | None = None) -> list[str]:
     """Every entry that names seed files: the files exist, the read-back is known and every table's rows derive."""
     entries = registry.stand_entries() if entries is None else entries
@@ -528,13 +546,25 @@ def self_test() -> None:
     assert seed_of("pg", {"pg": {**entries["pg"], "seed": CELLS}}) is None
     assert any("does not exist" in p for p in check(_fixture_entries(["seeds/never.sql"]))), "a seed file that does not exist passes the check"
     assert any("read-back" in p for p in check({"pg": {**entries["pg"], "seed": {"files": files, "read_back": "hash"}}})), "an unknown read-back passes the check"
+    two = {"a": entries["pg"], "b": {**entries["pg"], "url": "fixture://b"}, "c": {**entries["pg"], "seed": CELLS}}
+    calls = []
+
+    def seen(engine: str, url: str, table: str) -> int:
+        """A server holding every row, recording which urls were read."""
+        calls.append(url)
+        return want
+
+    assert read_back_seeded(seen, two) == ([], ["a", "b"]) and "fixture://b" in calls, "an entry added with a seed is not read back"
+    short = lambda e, u, t: want - 1 if u == "fixture://b" else want
+    assert read_back_seeded(short, two)[0], "a seeded entry missing one row passes read_back_seeded"
+    assert read_back_seeded(lambda e, u, t: 0, two) == ([], []), "an entry whose server holds none of its tables is not skipped"
     mongo = seed_module(ROOT / "seeds" / "mongo_seed.py").plan()
     assert mongo and all(isinstance(n, int) and n > 0 for n in mongo.values()), f"the Mongo seed's plan is empty: {mongo}"
     print("stand_seed self-test ok")
 
 
 def main(argv: list[str]) -> int:
-    """`--read-back SERVICE...`, `--expect SERVICE`, `--url SERVICE`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
+    """`--read-back SERVICE...`, `--read-back-seeded`, `--expect SERVICE`, `--url SERVICE`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
     if "--self-test" in argv:
         self_test()
         return 0
@@ -547,6 +577,15 @@ def main(argv: list[str]) -> int:
         for _, (name, n) in sorted(expected_rows(seed["files"], registry.engine_of(service)).items() if seed else []):
             print(f"{service}: {name} {n}")
         return 0
+    if "--read-back-seeded" in argv:
+        from dev.release_oracle import engines
+
+        problems, held = read_back_seeded(engines.rows)
+        if not held:
+            problems.append("no seeded entry is loaded on this stand")
+        for p in problems:
+            print(f"SEED NOT HELD: {p}")
+        return 1 if problems else 0
     if "--read-back" in argv:
         from dev.release_oracle import engines
 
