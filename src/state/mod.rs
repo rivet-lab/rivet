@@ -146,11 +146,13 @@ pub(super) enum StateConn {
     Postgres(Box<std::cell::RefCell<postgres::Client>>),
 }
 
-/// Serialisable reference that identifies a state database without holding a live connection.
-#[derive(Clone)]
-pub enum StateRef {
-    Sqlite(std::path::PathBuf),
-    Postgres(crate::secret::Secret),
+crate::engine::enum_with_variant_names! {
+    /// Serialisable reference that identifies a state database without holding a live connection.
+    #[derive(Clone)]
+    pub enum StateRef {
+        Sqlite(std::path::PathBuf),
+        Postgres(crate::secret::Secret),
+    }
 }
 
 /// An error with its cause appended: `postgres::Error` displays only "db error", the server's message is its source.

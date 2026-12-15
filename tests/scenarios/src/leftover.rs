@@ -1,5 +1,6 @@
 //! What a run that did not exit 0 may leave: the leftover kinds, the env a raw run declares them by, the role of each state table, and the stand facts the crash bodies read.
 
+use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
 
 macro_rules! define_leftover {
@@ -141,14 +142,24 @@ pub fn rows_in_first_parts(page_size: Option<i64>, parts: usize, rows: i64) -> i
     }
 }
 
-/// Manifest files a run that dies before its first write leaves, per runner; `None` for a runner without crash cells.
+/// The runner a crash row's engine column grades: the single runner on a SQL engine, the keyset runner on MongoDB; `runners:` holds the others.
+pub const fn column_runner(kind: SourceType) -> BatchRunner {
+    if kind.is_sql() {
+        BatchRunner::Single
+    } else {
+        BatchRunner::KeysetSequential
+    }
+}
+
+/// Manifest files a run that dies before its first write leaves, per runner a crash cell drives; `None` for the others.
 pub const fn failed_run_manifest_files(runner: BatchRunner) -> Option<usize> {
     match runner {
-        BatchRunner::Single | BatchRunner::ChunkedSequential => Some(0),
+        BatchRunner::Single | BatchRunner::ChunkedSequential | BatchRunner::KeysetSequential => {
+            Some(0)
+        }
         BatchRunner::ChunkedParallel => Some(2),
         BatchRunner::ChunkedSequentialCheckpoint
         | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::KeysetSequential
         | BatchRunner::KeysetParallel
         | BatchRunner::MongoParallel => None,
     }
