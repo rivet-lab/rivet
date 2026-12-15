@@ -58,38 +58,22 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 impl Ladder {
-    /// The migration steps of this ladder.
-    fn steps(self) -> &'static [(i64, &'static str)] {
-        match self {
-            Ladder::Sqlite => MIGRATIONS,
-            Ladder::Postgres => PG_MIGRATIONS,
-        }
-    }
-
     /// The storage and width a column's declared type states on this backend; `None` is a type the census cannot read.
     fn storage(self, declared: &str) -> Option<Storage> {
         match (self, declared) {
             (Ladder::Sqlite | Ladder::Postgres, "TEXT") => Some(Storage::Text),
-            (Ladder::Sqlite, "INTEGER" | "BIGINT" | "INT8") => Some(Storage::Int64),
-            (Ladder::Sqlite, "SMALLINT" | "INT2") => Some(Storage::Int16),
-            (Ladder::Sqlite, "INT" | "INT4" | "MEDIUMINT") => Some(Storage::Int32),
+            (Ladder::Sqlite, "INTEGER" | "BIGINT") => Some(Storage::Int64),
             (Ladder::Sqlite, "REAL") | (Ladder::Postgres, "DOUBLE PRECISION" | "FLOAT8") => {
                 Some(Storage::Float64)
             }
-            (Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
-            (Ladder::Postgres, "INTEGER" | "INT" | "INT4" | "SERIAL") => Some(Storage::Int32),
-            (Ladder::Postgres, "BIGINT" | "INT8" | "BIGSERIAL") => Some(Storage::Int64),
+            (Ladder::Sqlite | Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
+            (Ladder::Sqlite | Ladder::Postgres, "INT" | "INT4") => Some(Storage::Int32),
+            (Ladder::Postgres, "INTEGER" | "SERIAL") => Some(Storage::Int32),
+            (Ladder::Sqlite | Ladder::Postgres, "INT8") => Some(Storage::Int64),
+            (Ladder::Postgres, "BIGINT" | "BIGSERIAL") => Some(Storage::Int64),
             (Ladder::Postgres, "BOOLEAN" | "BOOL") => Some(Storage::Bool),
             (Ladder::Postgres, "TIMESTAMPTZ") => Some(Storage::Timestamp),
             (Ladder::Sqlite | Ladder::Postgres, _) => None,
-        }
-    }
-
-    /// The word a census line names this ladder by.
-    const fn label(self) -> &'static str {
-        match self {
-            Ladder::Sqlite => "sqlite",
-            Ladder::Postgres => "postgres",
         }
     }
 }
@@ -456,10 +440,17 @@ fn census_of(sqlite: &[(i64, Schema)], pg: &[(i64, Schema)]) -> Result<Vec<Findi
     Ok(out)
 }
 
+/// The schema after every version of the shipped ladders: SQLite read from the catalog of a migrated database, Postgres from its ladder text.
+fn shipped_catalogs() -> (Vec<(i64, Schema)>, Vec<(i64, Schema)>) {
+    let pg =
+        replay(PG_MIGRATIONS).unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"));
+    (sqlite_catalog(MIGRATIONS), pg)
+}
+
 /// The census of the ladders this build ships.
 fn shipped_census() -> Vec<Finding> {
-    census(Ladder::Sqlite.steps(), Ladder::Postgres.steps())
-        .unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
+    let (sqlite, pg) = shipped_catalogs();
+    census_of(&sqlite, &pg).unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
 }
 
 /// One column of one table at one version of one ladder, with its declared type and the width that type states.
@@ -481,7 +472,7 @@ impl std::fmt::Display for Entry {
         write!(
             f,
             "{} v{} {}.{} {} {width}",
-            self.ladder.label(),
+            self.ladder.name().to_lowercase(),
             self.version,
             self.table,
             self.column,
@@ -490,28 +481,32 @@ impl std::fmt::Display for Entry {
     }
 }
 
-/// Every (ladder, version, table, column, declared type, width) the shipped ladders produce, in `Ladder::ALL` order.
-fn listing() -> Vec<Entry> {
-    Ladder::ALL
+/// Every (version, table, column, declared type, width) of one ladder's catalog.
+fn entries(ladder: Ladder, catalog: Vec<(i64, Schema)>) -> Vec<Entry> {
+    catalog
         .into_iter()
-        .flat_map(|ladder| {
-            replay(ladder.steps())
-                .unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
-                .into_iter()
-                .flat_map(move |(version, schema)| {
-                    schema.into_iter().flat_map(move |(table, columns)| {
-                        columns.into_iter().map(move |(column, declared)| Entry {
-                            ladder,
-                            version,
-                            storage: ladder.storage(&declared),
-                            table: table.clone(),
-                            column,
-                            declared,
-                        })
-                    })
+        .flat_map(move |(version, schema)| {
+            schema.into_iter().flat_map(move |(table, columns)| {
+                columns.into_iter().map(move |(column, declared)| Entry {
+                    ladder,
+                    version,
+                    storage: ladder.storage(&declared),
+                    table: table.clone(),
+                    column,
+                    declared,
                 })
+            })
         })
         .collect()
+}
+
+/// Every (ladder, version, table, column, declared type, width) of the shipped catalogs, SQLite first.
+fn listing() -> (Vec<Entry>, Vec<Entry>) {
+    let (sqlite, pg) = shipped_catalogs();
+    (
+        entries(Ladder::Sqlite, sqlite),
+        entries(Ladder::Postgres, pg),
+    )
 }
 
 /// The schema a fresh SQLite database holds after each version of `steps`, read from its catalog.
@@ -685,38 +680,40 @@ fn the_census_model_agrees_with_the_sqlite_catalog_at_every_version() {
 }
 
 #[test]
+fn the_sqlite_catalog_is_read_from_sqlite_not_from_the_census_parser() {
+    let steps = [(1, "CREATE TABLE t (a TEXT); ALTER TABLE t ADD b INTEGER")];
+    assert!(
+        replay(&steps).is_err(),
+        "the census parser reads only ADD COLUMN, so this step tells the two readers apart"
+    );
+    let catalog = sqlite_catalog(&steps);
+    let columns: Vec<(&str, &str)> = catalog
+        .iter()
+        .flat_map(|(_, schema)| schema.get("t").into_iter().flatten())
+        .map(|(c, d)| (c.as_str(), d.as_str()))
+        .collect();
+    assert_eq!(
+        columns,
+        [("a", "TEXT"), ("b", "INTEGER")],
+        "the SQLite side must be what a migrated SQLite database declares"
+    );
+}
+
+#[test]
 fn the_census_lists_every_column_of_both_ladders_at_every_version_with_its_width() {
-    let entries = listing();
-    for ladder in Ladder::ALL {
-        let model = replay(ladder.steps()).unwrap_or_else(|e| panic!("{e}"));
-        let listed: BTreeSet<(i64, &str, &str, &str)> = entries
+    let (sqlite, pg) = listing();
+    let columns = |listed: &[Entry]| -> BTreeSet<(i64, String, String)> {
+        listed
             .iter()
-            .filter(|e| e.ladder == ladder)
-            .map(|e| {
-                (
-                    e.version,
-                    e.table.as_str(),
-                    e.column.as_str(),
-                    e.declared.as_str(),
-                )
-            })
-            .collect();
-        let expected: BTreeSet<(i64, &str, &str, &str)> = model
-            .iter()
-            .flat_map(|(v, schema)| {
-                schema.iter().flat_map(move |(t, cols)| {
-                    cols.iter()
-                        .map(move |(c, d)| (*v, t.as_str(), c.as_str(), d.as_str()))
-                })
-            })
-            .collect();
-        assert_eq!(
-            listed,
-            expected,
-            "{} lists a column its ladder does not hold",
-            ladder.label()
-        );
-    }
+            .map(|e| (e.version, e.table.clone(), e.column.clone()))
+            .collect()
+    };
+    assert_eq!(
+        columns(&sqlite),
+        columns(&pg),
+        "the SQLite catalog and the Postgres ladder list different columns"
+    );
+    let entries: Vec<Entry> = sqlite.into_iter().chain(pg).collect();
     let unread: Vec<String> = entries
         .iter()
         .filter(|e| e.storage.is_none())
