@@ -14,7 +14,7 @@ mod load_lease;
 pub(crate) use cdc_snapshot_store::joins_capture;
 pub(crate) use cursor::population_of;
 pub use cursor::{Accepted, Landing, ProgressClaim, ProgressKey};
-pub use load_lease::{LoadLease, NOTHING_DONE, lock_wait_s, set_lock_wait};
+pub use load_lease::{LoadLease, NOTHING_DONE, file_token, lock_wait_s, set_lock_wait};
 mod load_spec_store;
 mod metrics;
 mod migrations;
@@ -77,7 +77,7 @@ pub(super) fn pg_sql(sql: &str) -> String {
 /// Open a Postgres client for the state backend, honoring the URL's `sslmode`.
 pub(super) fn connect_pg(url: &str) -> Result<postgres::Client> {
     let tls = state_url_tls(url)?;
-    crate::connect::postgres::connect_client(url, tls.as_ref())
+    crate::config::dial::postgres::connect_client(url, tls.as_ref())
         .map_err(|e| state_connect_failed(url, &e))
 }
 
@@ -796,7 +796,8 @@ mod tests {
             "error connecting to server: failed to lookup address information: Temporary failure in name resolution",
             "error connecting to server: failed to lookup address information: Name or service not known",
         ] {
-            let source = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let source =
+                crate::config::dial::describe_connect_error(url, anyhow::anyhow!("{driver}"));
             let state = state_connect_failed(url, &source);
             assert_eq!(crate::error::classify_exit(&source), 2, "{driver}");
             assert_eq!(crate::error::classify_exit(&state), 2, "{driver}");
@@ -818,7 +819,8 @@ mod tests {
             "db error: FATAL: password authentication failed for user \"u\"",
             "db error: FATAL: database \"d\" does not exist",
         ] {
-            let source = crate::connect::describe_connect_error(url, anyhow::anyhow!("{driver}"));
+            let source =
+                crate::config::dial::describe_connect_error(url, anyhow::anyhow!("{driver}"));
             let state = state_connect_failed(url, &source);
             assert_eq!(
                 crate::error::classify_exit(&state),
@@ -1018,7 +1020,7 @@ mod state_url_tls_tests {
         ] {
             let tls = state_url_tls(url).unwrap().expect("an explicit plaintext");
             assert_eq!(tls.mode, TlsMode::Disable, "{url}");
-            crate::connect::require_tls_or_loopback(url, Some(&tls)).unwrap();
+            crate::config::dial::require_tls_or_loopback(url, Some(&tls)).unwrap();
         }
     }
 

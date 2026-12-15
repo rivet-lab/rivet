@@ -1517,6 +1517,27 @@ mod tls_posture_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A password holding every URL delimiter survives fields -> URL -> `parse_mssql_url`.
+    #[test]
+    fn mssql_url_from_fields_roundtrips_through_parse_mssql_url() {
+        let src: crate::config::SourceConfig = serde_yaml_ng::from_str(
+            "type: mssql\nhost: db.internal\nuser: 'dom\\svc'\npassword: 'p:a/s@s?w#d!%x'\ndatabase: rivet\n",
+        )
+        .unwrap();
+        let url = src
+            .resolve_url()
+            .expect("mssql url built from fields")
+            .expose()
+            .to_string();
+        let parsed = super::parse_mssql_url(&url).expect("built mssql url must parse back");
+        assert_eq!(parsed.user, r"dom\svc", "user round-trips");
+        assert_eq!(
+            parsed.password, "p:a/s@s?w#d!%x",
+            "every URL-delimiter char must survive the encode→decode round-trip"
+        );
+        assert_eq!(parsed.database, "rivet");
+    }
+
     /// No emitted rows leaves the cap open; the first batch caps once, at the SQL Server floor.
     #[test]
     fn the_first_batch_caps_once_and_an_empty_one_leaves_the_cap_open() {

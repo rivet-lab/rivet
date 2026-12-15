@@ -162,7 +162,7 @@ fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::load::bq_rest::stand::{Stand, json};
+    use crate::test_stub::http::{Stand, json};
 
     #[test]
     fn a_secret_name_resolves_to_its_version_and_anything_else_is_refused() {

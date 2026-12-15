@@ -1246,7 +1246,80 @@ pub fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine
 
 #[cfg(test)]
 mod tests {
+    use super::resolved_deleted_flag;
     use crate::types::target::TargetStatus;
+
+    /// `deleted_flag` decides whether the base carries `__is_deleted`.
+    #[test]
+    fn deleted_flag_derives_from_the_mode_and_is_overridable_at_every_layer() {
+        let cfg = |export_body: &str, section: &str| {
+            crate::config::Config::from_yaml(&format!(
+                "source:\n  type: mysql\n  url: \"mysql://localhost/test\"\nexports:\n{export_body}\
+                 load:\n  target: bigquery\n  project: p\n  dataset: d{section}\n"
+            ))
+            .unwrap_or_else(|e| panic!("fixture must load: {e:#}"))
+        };
+        let full = |load: &str| {
+            format!(
+                "  - name: t\n    table: t\n    mode: full\n    format: parquet\n    \
+                 destination: {{ type: gcs, bucket: b, prefix: t/ }}\n{load}"
+            )
+        };
+        let stream = |load: &str| {
+            format!(
+                "  - name: cdc\n    tables: [orders, customers]\n    mode: cdc\n    format: parquet\n    \
+                 cdc: {{ checkpoint: ./c.ckpt }}\n    destination: {{ type: gcs, bucket: b, prefix: cdc/ }}\n{load}"
+            )
+        };
+        let flag = |c: &crate::config::Config, table: Option<&str>| {
+            resolved_deleted_flag(c, &c.exports[0], table)
+        };
+
+        assert!(
+            !flag(&cfg(&full(""), ""), None),
+            "a query-based export cannot express a delete, so it must not pay a column for one"
+        );
+        assert!(
+            flag(&cfg(&stream(""), ""), None),
+            "a CDC stream expresses deletes, so its base carries the flag by default"
+        );
+
+        assert!(
+            !flag(&cfg(&stream(""), "\n  deleted_flag: false"), None),
+            "`deleted_flag: false` must suppress the flag the CDC mode would have derived"
+        );
+        assert!(
+            flag(&cfg(&full(""), "\n  deleted_flag: true"), None),
+            "`deleted_flag: true` must reach a non-CDC export the derivation would have left bare"
+        );
+
+        assert!(
+            flag(
+                &cfg(
+                    &full("    load: { deleted_flag: true }\n"),
+                    "\n  deleted_flag: false"
+                ),
+                None
+            ),
+            "an export's `load:` must win over the shared section"
+        );
+
+        let per_table = cfg(
+            &stream(
+                "    load: { deleted_flag: false, tables: { customers: { deleted_flag: true } } }\n",
+            ),
+            "",
+        );
+        assert!(
+            !flag(&per_table, Some("orders")),
+            "a captured table with no block of its own inherits the export's value"
+        );
+        assert!(
+            flag(&per_table, Some("customers")),
+            "`load.tables.customers.deleted_flag` must be the third and last layer applied — \
+             the layer a reader that stops at the export's block silently drops"
+        );
+    }
 
     /// A schema-qualified source table must not leak its dot into the warehouse address, and two schemas that share a table name must stay apart.
     #[test]

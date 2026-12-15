@@ -6,6 +6,7 @@ pub(crate) mod credential_file;
 pub mod cursor;
 pub(crate) mod destination;
 pub(crate) mod destination_credential;
+pub(crate) mod dial;
 mod export;
 mod format;
 mod gcp_secret;
