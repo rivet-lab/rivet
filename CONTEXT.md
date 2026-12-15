@@ -219,6 +219,16 @@ healthcheck is the definition, and each entry adds what a TCP accept does not
 show (standby replay, shard routers, pool backends, the identity of the server
 behind the port). _Avoid_: liveness, reachable, up.
 
+**Seed**:
+What an entry holds before a cell runs, named by the entry: seed files (native SQL, or
+`seeds/mongo_seed.py` for Mongo) and a read-back, or `cells` when every object a cell
+reads is created by the cell. _Avoid_: fixture (a fixture is a cell's own object), init script.
+
+**Read-back**:
+The grade of a seed: the rows each seeded table holds on the server, counted by the
+engine's client, against the rows derived from the seed files. A loader's exit status
+is not a grade. _Avoid_: verify, smoke check.
+
 **Preflight**:
 The gate's check, before the first cell, of the entries the selected cells need.
 A down entry refuses the run naming the entry and its cells; no cell discovers

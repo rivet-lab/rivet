@@ -6,6 +6,7 @@
 
 use crate::common::*;
 use crate::live_mssql_incremental_isolation::{server_wait, wait_visible};
+use rivet::config::SourceType;
 
 const MONGO_PORT: u16 = 27017;
 const NAMED_FOR_A_FAILURE: [&str; 3] = ["login_timeouts", "dns_zones", "deadlock_log"];
@@ -160,7 +161,8 @@ fn statement_quoting_data(engine: SqlEngine, table: &str, phrase: &str) -> Optio
 }
 
 /// A server error that quotes a resolver's phrase as an operator name or as data fails the read with exit 1 and no retry.
-fn an_error_quoting_a_resolver_phrase_is_not_retried(engine: SqlEngine) {
+fn an_error_quoting_a_resolver_phrase_is_not_retried(kind: SourceType) {
+    let engine = sql(kind);
     engine.alive();
     let (table, _guard) = engine.table("sc_quote");
     let id = engine.col("id");
@@ -194,7 +196,8 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried(engine: SqlEngine) {
 }
 
 /// A server that answers the connect with a refusal naming a resolver's phrase is no host that failed to resolve: exit 1.
-fn a_server_refusal_quoting_a_resolver_phrase_exits_final(engine: SqlEngine) {
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final(kind: SourceType) {
+    let engine = sql(kind);
     engine.alive();
     let (server, _) = engine.url().rsplit_once('/').expect("a database path");
     let mut gaps = Vec::new();
@@ -242,35 +245,16 @@ fn an_unresolvable_host_exits_retryable(rig: Rig) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_postgres() {
-    missing_relation_exits_by_its_code(SqlEngine::Pg, &NAMED_FOR_A_FAILURE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mysql() {
-    missing_relation_exits_by_its_code(SqlEngine::Mysql, &NAMED_FOR_A_FAILURE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mssql() {
-    missing_relation_exits_by_its_code(SqlEngine::Mssql, &NAMED_FOR_A_FAILURE);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_oracle() {
-    missing_relation_exits_by_its_code(SqlEngine::Oracle, &NAMED_FOR_A_FAILURE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mongo() {
-    missing_collection_exits_by_its_code(&NAMED_FOR_A_FAILURE);
+/// The operator-contract row `missing_relation_exits_by_its_code` on the source `kind`.
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            missing_relation_exits_by_its_code(engine, &NAMED_FOR_A_FAILURE);
+        }
+        LiveSource::Mongo => {
+            missing_collection_exits_by_its_code(&NAMED_FOR_A_FAILURE);
+        }
+    }
 }
 
 #[test]
@@ -304,10 +288,9 @@ fn a_missing_collection_named_plainly_exits_by_its_code_mongo() {
     missing_collection_exits_by_its_code(&NAMED_PLAINLY);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres() {
-    missing_column_exits_by_its_code(SqlEngine::Pg, &COLUMNS_NAMED_FOR_A_FAILURE);
+/// The operator-contract row `missing_column_exits_by_its_code` on the source `kind`.
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds(kind: SourceType) {
+    missing_column_exits_by_its_code(sql(kind), &COLUMNS_NAMED_FOR_A_FAILURE);
 }
 
 #[test]
@@ -318,33 +301,14 @@ fn a_missing_column_named_plainly_exits_by_its_code_postgres() {
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
-fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql() {
-    missing_column_exits_by_its_code(SqlEngine::Mysql, &COLUMNS_NAMED_FOR_A_FAILURE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
 fn a_missing_column_named_plainly_exits_by_its_code_mysql() {
     missing_column_exits_by_its_code(SqlEngine::Mysql, &COLUMNS_NAMED_PLAINLY);
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql() {
-    missing_column_exits_by_its_code(SqlEngine::Mssql, &COLUMNS_NAMED_FOR_A_FAILURE);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
 fn a_missing_column_named_plainly_exits_by_its_code_mssql() {
     missing_column_exits_by_its_code(SqlEngine::Mssql, &COLUMNS_NAMED_PLAINLY);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle() {
-    missing_column_exits_by_its_code(SqlEngine::Oracle, &COLUMNS_NAMED_FOR_A_FAILURE);
 }
 
 #[cfg(feature = "oracle")]
@@ -405,110 +369,28 @@ fn an_mssql_read_blocked_past_its_lock_timeout_exits_retryable() {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
-    an_unknown_function_is_not_retried(SqlEngine::Pg, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
+/// The operator-contract row `unknown_function_named_for_a_resolver_is_not_retried` on the source `kind`.
+fn an_unknown_function_named_for_a_resolver_is_not_retried(kind: SourceType) {
+    an_unknown_function_is_not_retried(sql(kind), &FUNCTIONS_NAMED_FOR_A_RESOLVER);
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_unresolvable_source_host_exits_retryable_postgres() {
-    an_unresolvable_sql_host_exits_retryable(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
-    an_unknown_function_is_not_retried(SqlEngine::Mysql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_unresolvable_source_host_exits_retryable_mysql() {
-    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
-    an_unknown_function_is_not_retried(SqlEngine::Mssql, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_unresolvable_source_host_exits_retryable_mssql() {
-    an_unresolvable_sql_host_exits_retryable(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
-    an_unknown_function_is_not_retried(SqlEngine::Oracle, &FUNCTIONS_NAMED_FOR_A_RESOLVER);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_unresolvable_source_host_exits_retryable_oracle() {
-    an_unresolvable_sql_host_exits_retryable(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn an_unresolvable_source_host_exits_retryable_mongo() {
-    require_alive(LiveService::Mongo);
-    an_unresolvable_host_exits_retryable(
-        Rig::mongo_batch("sc_dns")
-            .source_url(&format!(
-                "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
-            ))
-            .source_line("tls: { mode: disable }"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn an_error_quoting_a_resolver_phrase_is_not_retried_postgres() {
-    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn an_error_quoting_a_resolver_phrase_is_not_retried_mysql() {
-    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn an_error_quoting_a_resolver_phrase_is_not_retried_mssql() {
-    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn an_error_quoting_a_resolver_phrase_is_not_retried_oracle() {
-    an_error_quoting_a_resolver_phrase_is_not_retried(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres() {
-    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
-    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
-    a_server_refusal_quoting_a_resolver_phrase_exits_final(SqlEngine::Mssql);
+/// The operator-contract row `unresolvable_host_is_retryable` on the source `kind`.
+fn an_unresolvable_source_host_exits_retryable(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            an_unresolvable_sql_host_exits_retryable(engine);
+        }
+        LiveSource::Mongo => {
+            require_alive(LiveService::Mongo);
+            an_unresolvable_host_exits_retryable(
+                Rig::mongo_batch("sc_dns")
+                    .source_url(&format!(
+                        "mongodb://{UNRESOLVABLE_HOST}:27017/rivet?serverSelectionTimeoutMS=2000"
+                    ))
+                    .source_line("tls: { mode: disable }"),
+            );
+        }
+    }
 }
 
 /// A good ClickHouse load of one Postgres row, then the `load:` url swapped for `url`: the exit and text of the next `rivet load`.
@@ -613,3 +495,162 @@ fn an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does() {
         "{said}"
     );
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_postgres() {
+    a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mysql() {
+    a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mssql() {
+    a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_oracle() {
+    a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mongo() {
+    a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres() {
+    a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql() {
+    a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql() {
+    a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle() {
+    a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
+    an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
+    an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
+    an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
+    an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_postgres() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_mysql() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_mssql() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_error_quoting_a_resolver_phrase_is_not_retried_oracle() {
+    an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
+    a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mssql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unresolvable_source_host_exits_retryable_postgres() {
+    an_unresolvable_source_host_exits_retryable(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unresolvable_source_host_exits_retryable_mysql() {
+    an_unresolvable_source_host_exits_retryable(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unresolvable_source_host_exits_retryable_mssql() {
+    an_unresolvable_source_host_exits_retryable(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unresolvable_source_host_exits_retryable_oracle() {
+    an_unresolvable_source_host_exits_retryable(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn an_unresolvable_source_host_exits_retryable_mongo() {
+    an_unresolvable_source_host_exits_retryable(SourceType::Mongo)
+}
+
+// @generated end
