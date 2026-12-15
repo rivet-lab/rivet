@@ -61,10 +61,10 @@ seams:
       - "RetryLayer :: new ("
     exceptions: []
   - id: http-retry-wait
-    owner: src/error/retry.rs::wait_before
+    owner: crates/rivet-core/src/error/retry.rs::wait_before
     reads: "the wait before each retry or poll of a warehouse or token request"
     bypass:
-      - "sleep ( poll_interval ("
+      - "poll_interval ("
     exceptions: []
   - id: cdc-captured-tables
     owner: src/config/cdc.rs::cdc_captured_tables

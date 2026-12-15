@@ -36,13 +36,8 @@ const OBJECT_RETRY_MIN_DELAY: Duration = Duration::from_millis(200);
 /// The longest wait of the object-store retry layer, before jitter.
 const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
 
-/// The production retry layer every object-store operator carries; `max_times == 0` makes a single attempt.
-pub(crate) fn retry_layer(max_times: usize) -> RetryLayer<RivetRetryNotify> {
-    retry_layer_spending(max_times, &crate::error::retry::spent)
-}
-
-/// [`retry_layer`] with every delay it passes to the layer taken from `wait`.
-fn retry_layer_spending(
+/// The retry layer every object-store operator carries, each delay it takes from `wait`; `max_times == 0` makes a single attempt.
+pub(crate) fn retry_layer(
     max_times: usize,
     wait: &dyn Fn(Duration) -> Duration,
 ) -> RetryLayer<RivetRetryNotify> {
@@ -215,7 +210,8 @@ impl<B: CloudBackend> CloudDestination<B> {
         let runtime = io_runtime()?;
         let _guard = runtime.enter();
 
-        let async_op = B::build_operator(config)?.layer(retry_layer(max_times));
+        let async_op =
+            B::build_operator(config)?.layer(retry_layer(max_times, &crate::error::retry::spent));
         let op = blocking::Operator::new(async_op)?;
 
         let prefix = normalize_prefix(config.prefix.clone().unwrap_or_default());
@@ -424,7 +420,7 @@ mod tests {
     fn the_production_object_store_retry_schedule_is_these_delays() {
         use std::time::Duration;
         let passed = std::cell::RefCell::new(Vec::new());
-        let _layer = super::retry_layer_spending(3, &|d| {
+        let _layer = super::retry_layer(3, &|d| {
             passed.borrow_mut().push(d);
             d
         });
