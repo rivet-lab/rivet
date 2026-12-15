@@ -38,13 +38,16 @@ const NOT_STAND: [&str; 5] = [
 const NEXTEST: &str = ".config/nextest.toml";
 
 // 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
-const PORT_LITERAL_PIN: usize = 785; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 785 -> 782 (2026-12-15): ADR-0043 H7 PR 1, dev/mongo/seed.js and the dev/stand Mongo seed fold into seeds/mongo_seed.py, which takes its URL from the stand.
+const PORT_LITERAL_PIN: usize = 782; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
-const CONTAINER_LITERAL_PIN: usize = 229; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
+const CONTAINER_LITERAL_PIN: usize = 228; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
-const DSN_LITERAL_PIN: usize = 445; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
+const DSN_LITERAL_PIN: usize = 442; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 const REQUIRE_ALIVE_PIN: usize = 1225; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)

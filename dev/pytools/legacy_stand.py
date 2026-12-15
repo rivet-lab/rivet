@@ -822,7 +822,7 @@ def _mongoimport(container: str, collection: str, count: int, user_mod: int) -> 
     stage — a generator that died half-way would otherwise import a truncated
     collection and report success.
     """
-    gen = [sys.executable, str(STAND_DIR / "seeds" / "mongo_seed.py"),
+    gen = [sys.executable, str(ROOT / "seeds" / "mongo_seed.py"),
            collection, str(count), str(user_mod)]
     imp = ["docker", "exec", "-i", container, "mongoimport", "--quiet",
            "-d", "rivet", "-c", collection, "--drop"]
