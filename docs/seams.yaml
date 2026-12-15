@@ -47,7 +47,7 @@ seams:
       - "for export in & config . exports"
     exceptions: []
   - id: url-authority
-    owner: src/url_text.rs::host_port_span
+    owner: crates/rivet-core/src/url_text.rs::host_port_span
     reads: "the userinfo and the host span of a connection URL"
     bypass:
       - "'@'"
@@ -126,9 +126,9 @@ seams:
       - "config . allow_anonymous"
     exceptions: []
   - id: credential-masking
-    owner: src/redact.rs::redact_secrets
+    owner: crates/rivet-core/src/redact.rs::redact_secrets
     reads: "the text of a connection URL or error with its userinfo, keyword/value and query-pair passwords masked"
-    also_in: [src/url_text.rs, src/secret.rs]
+    also_in: [crates/rivet-core/src/url_text.rs, crates/rivet-core/src/secret.rs]
     bypass:
       - "credential_span ("
       - "\"REDACTED\""

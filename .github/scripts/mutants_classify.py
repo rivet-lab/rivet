@@ -50,7 +50,7 @@ Usage:
         unrecognised report must not arrive as "nothing is covered", which
         would move the whole diff into P2.
 
-  mutants_classify.py partition <mutant-list> [--extents <tsv> [--src <dir>]]
+  mutants_classify.py partition <mutant-list> [--extents <tsv> [--src <dir>[,<dir>...]]]
                       --p1 <f> --p2 <f> --drop-p1 <f> --drop-p2 <f>
         <mutant-list> is `cargo mutants --in-diff pr.diff --list`. Writes the
         two classes, plus the `--exclude-re` regexes that remove each class
@@ -656,7 +656,7 @@ def main(argv: list[str]) -> int:
             if src:
                 # A test that reads a file's text kills a stub without executing
                 # it, so coverage zero is no evidence there: its mutants stay P1.
-                for f in sorted(source_read_files(Path(src))):
+                for f in sorted(set().union(*(source_read_files(Path(root)) for root in src.split(",")))):
                     if extents.pop(f, None) is not None:
                         print(f"  graded (its source is read as text by a test): {f}")
         p1, p2 = partition(mutants, extents)

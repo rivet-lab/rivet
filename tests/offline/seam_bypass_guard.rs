@@ -155,13 +155,9 @@ pub(crate) fn product_files(raw: &[(String, String)]) -> Vec<Product> {
         .collect()
 }
 
-/// The product files of `src/`, with `src/`-prefixed repo-relative paths.
+/// The product files of every crate's `src/`, with repo-relative paths.
 pub(crate) fn src_product() -> Vec<Product> {
-    let raw: Vec<(String, String)> = src_files()
-        .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
-        .collect();
-    product_files(&raw)
+    product_files(&src_files())
 }
 
 /// (name, body open index, body close index) of every `fn` with a body, outermost and nested.

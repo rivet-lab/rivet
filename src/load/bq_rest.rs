@@ -1137,7 +1137,9 @@ mod tests {
         );
     }
 
-    use super::stand::{SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within};
+    use super::stand::{
+        SECRET_ECHO, Stand, StandApi as _, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
     use super::*;
     use crate::error::retry::{POLL_MAX, POLL_MIN, poll_interval};
     use crate::gcp_auth::AdcCredentials;
@@ -2458,9 +2460,14 @@ pub(crate) mod stand {
         SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
     };
 
-    impl Stand {
+    /// The BigQuery client a stand answers.
+    pub(crate) trait StandApi {
         /// A client of project `p` that talks to this stand with a fixed token.
-        pub(crate) fn api(&self) -> BigQueryApi {
+        fn api(&self) -> BigQueryApi;
+    }
+
+    impl StandApi for Stand {
+        fn api(&self) -> BigQueryApi {
             BigQueryApi {
                 project: "p".into(),
                 location: None,
