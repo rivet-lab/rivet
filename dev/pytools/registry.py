@@ -183,14 +183,14 @@ _MINTED = itertools.count()
 
 
 def mint(prefix: str) -> str:
-    """A test object name in the one object-name grammar, owned by this process: `<prefix>_<pid>_<n>`."""
-    return f"{prefix}_{os.getpid()}_{next(_MINTED)}"
+    """A test object name in the one object-name grammar, owned by this process: `<prefix>_<pid>r<n>`, as `unique_name` mints."""
+    return f"{prefix}_{os.getpid()}r{next(_MINTED)}"
 
 
 def owner(name: str) -> Owner | None:
     """The owner the object-name grammar reads from `name`, or None for a name the grammar did not mint."""
     m = re.search(load()["object_name"], name)
-    return Owner(int(m["pid"]), m["host"]) if m else None
+    return Owner(int(m["pid"]), m["host"] and m["host"].lower()) if m else None
 
 
 def host_tag_of(host: bytes) -> str:
@@ -269,18 +269,23 @@ def _self_test() -> None:
     assert all(warehouse()), "the registry names a project, a bucket and a location"
     assert set(snowflake()) == {"connection", "warehouse", "database", "schema", "storage_integration"}
     assert owner(mint("perf_pg")) == Owner(os.getpid(), None), "a minted name is recognised as this process's"
+    assert owner(mint("perf_pg").upper()) == Owner(os.getpid(), None), "a minted name an engine folded to upper case keeps its owner"
     assert owner("perf_pg") is None and owner("rivet_matrix_soak") is None, "a name the grammar did not mint has no owner"
-    assert not orphaned("users"), "a persistent fixture is never an orphan"
-    assert not orphaned(f"t_{os.getpid()}_3"), "a live process's object is spared"
     dead = 2**22 + 12345
-    assert orphaned(f"t_{dead}_1"), "a dead pid's object is swept"
+    for foreign in (f"perf_pg_{dead}", f"perf_pg_{dead}r", f"perf_pg_{dead}_0", "app_2024_1", f"{mint('perf_pg')}_other"):
+        assert owner(foreign) is None and not orphaned(foreign), f"`{foreign}` has no counter, an unmarked one or a suffix: not minted"
+    assert not orphaned("users"), "a persistent fixture is never an orphan"
+    assert not orphaned(f"t_{os.getpid()}r3"), "a live process's object is spared"
+    assert orphaned(f"t_{dead}r1"), "a dead pid's object is swept"
     assert host_tag_of(b"rivet-host") == "a715c858", "the host tag is the FNV-1a tests/common computes"
     here = host_tag_of(socket.gethostname().encode())
-    assert orphaned_here(f"hints_xe_h{here}_{dead}_1"), "this machine's dead pid is swept"
-    assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}_1"), "this machine's live pid is spared"
-    assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's pid is not judged here"
-    assert not orphaned_here(f"hints_xe_{dead}_1"), "an untagged name has no machine to judge it"
-    assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's object is never judged by pid here"
+    assert judged_here(Owner(dead, here)) and judged_here(Owner(dead, None)), "this machine judges its own tag and an untagged name"
+    assert orphaned(f"hints_xe_h{here}_{dead}r1"), "a dead pid under this machine's own tag is swept"
+    assert orphaned_here(f"hints_xe_h{here}_{dead}r1"), "this machine's dead pid is swept"
+    assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}r1"), "this machine's live pid is spared"
+    assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's pid is not judged here"
+    assert not orphaned_here(f"hints_xe_{dead}r1"), "an untagged name has no machine to judge it"
+    assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's object is never judged by pid here"
     print("registry self-test ok")
 
 

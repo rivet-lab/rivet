@@ -2,8 +2,6 @@
 
 #![allow(dead_code, unused_imports)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 mod bigquery;
 mod canon;
 mod cells;
@@ -73,8 +71,6 @@ pub use tls_stub::*;
 pub use toxi::*;
 pub(crate) use verify::oracle_python;
 pub use warehouse::*;
-
-static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// What a live test needs that a hosted runner does not hold; the gate routes a test needing any of these to the devbox half.
 #[derive(Clone, Copy, Debug)]
@@ -430,12 +426,7 @@ pub fn says_text_remedy(said: &str, column: &str) -> bool {
     flat(said).contains(&flat(&text_remedy(column)))
 }
 
-/// A test object name in the stand registry's object-name grammar, `<prefix>_<pid>_<n>`, owned by this process.
-pub fn unique_name(prefix: &str) -> String {
-    let c = NAME_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    format!("{prefix}_{pid}_{c}")
-}
+pub use rivet_core::object_name::unique_name;
 
 /// Whether the stand registry's object-name grammar reads `name` as minted by this process, the owner a stand sweep can judge.
 pub fn minted_here(name: &str) -> bool {
@@ -459,7 +450,7 @@ pub fn i64_trunc(f: f64) -> i64 {
     format!("{:.0}", f.trunc()).parse().unwrap()
 }
 
-/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
+/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>r<n>`, so only a sweep on this machine may judge its pid dead.
 pub fn host_unique_name(prefix: &str) -> String {
     let nodename = rustix::system::uname();
     unique_name(&format!(
@@ -587,7 +578,7 @@ mod unique_name_tests {
         )
     }
 
-    /// A name is `<prefix>_<pid>_<n>` in the registry's grammar and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
+    /// A name is `<prefix>_<pid>r<n>` in the registry's grammar and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
     #[test]
     fn a_name_is_the_prefix_plus_pid_and_counter_only() {
         let prefix = "pm_check_equals_run_u";
@@ -596,7 +587,28 @@ mod unique_name_tests {
         assert_eq!(&name[..start], prefix, "{name}");
         assert_eq!(pid, std::process::id().to_string(), "{name}");
         assert_eq!(host, None, "{name}");
-        assert!(prefix.len() + "_99999_999".len() <= 32, "{name}");
+        assert!(prefix.len() + "_99999r999".len() <= 32, "{name}");
+    }
+
+    /// The grammar reads no owner from a name it did not mint: no counter, an unmarked counter, a fixed name or a suffix after the counter.
+    #[test]
+    fn the_grammar_reads_no_owner_from_a_name_it_did_not_mint() {
+        let grammar = regex::Regex::new(registry::stand_object_name()).unwrap();
+        let pid = std::process::id();
+        for name in [
+            format!("perf_pg_{pid}"),
+            format!("perf_pg_{pid}r"),
+            format!("rivet_x_{pid}_0"),
+            "app_2024_1".to_string(),
+            "perf_pg".to_string(),
+            format!("{}_other", unique_name("oc_ckshare_slot")),
+        ] {
+            assert!(!grammar.is_match(&name), "`{name}` was read as minted");
+        }
+        assert!(
+            grammar.is_match(&unique_name("perf_pg").to_uppercase()),
+            "a name an engine folded to upper case is still minted"
+        );
     }
 
     /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes, and the grammar reads it back.

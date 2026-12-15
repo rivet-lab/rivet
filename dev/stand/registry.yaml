@@ -1,4 +1,4 @@
-object_name: '_(?:h(?P<host>[0-9a-f]{8})_)?(?P<pid>[0-9]+)_[0-9]+$'
+object_name: '(?i)_(?:h(?P<host>[0-9a-f]{8})_)?(?P<pid>[0-9]+)r[0-9]+$'
 
 stacks: [core, lean, full, mongo]
 

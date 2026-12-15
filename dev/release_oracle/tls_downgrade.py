@@ -109,7 +109,7 @@ def verify_tls_downgrade_refused(led: Ledger) -> None:
     led.phase("TLS downgrade refused (verify-full over the loopback stand)")
     work = work_dir() / f"tls_downgrade_{os.getpid()}"
     work.mkdir(parents=True, exist_ok=True)
-    for n, (label, src, cmd, cdc) in enumerate(CASES):
+    for label, src, cmd, cdc in CASES:
         scen = "tls_downgrade_refused"
         url = registry.stand_source(src)["url"]
         port = port_of(url) or 0
@@ -117,7 +117,7 @@ def verify_tls_downgrade_refused(led: Ledger) -> None:
             _skipped(led, "infra", src, scen, "-", f"tls-downgrade[{label}]: {src} :{port} down", "down", cause=SkipCause.ENV,
                      target=stand_health.tcp_target("127.0.0.1", port))
             continue
-        table = f"tls_{os.getpid()}_{n}"
+        table = registry.mint("tls")
         out = work / table
         try:
             if not _seed(src, url, table):

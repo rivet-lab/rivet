@@ -46,6 +46,7 @@ between flush and ack. Configs for batch come from the previous release's `rivet
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -953,10 +954,16 @@ def _failed(why: str) -> Sample:
     return Sample(False, 0.0, 0.0, 0, {}, why=why)
 
 
+@functools.cache
+def _cdc20_tables() -> tuple[str, ...]:
+    """The CDC_TABLES tables both sides of this process's multiplex sample read, minted once."""
+    return tuple(registry.mint("pc20t") for _ in range(CDC_TABLES))
+
+
 def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sample | None:
     """One multiplex stream over CDC_TABLES tables from the previous init: anchor + baseline, then
     the minimum of REPS timed drains of CDC_PER_TABLE changes per table (warm-up first)."""
-    tables = [f"pc20_{os.getpid()}_{i}" for i in range(1, CDC_TABLES + 1)]
+    tables = _cdc20_tables()
     _sql("postgres", url, "".join(f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, "
                                   "v TEXT);" for t in tables))
     d = root / f"cdc20_{tag}"
@@ -964,7 +971,7 @@ def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sam
     env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
     slot = registry.mint("pc20")
     try:
-        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", f"pc20_{os.getpid()}_*",
+        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", *tables,
                  "--mode", "cdc", "-o", "c.yaml"], env=env, cwd=d)
         if not p.ok:
             return _failed(f"init {p.why}")

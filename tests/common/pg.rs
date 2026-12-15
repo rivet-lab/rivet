@@ -452,14 +452,16 @@ mod slot_name_tests {
     /// A URL that does not parse, so a guard's drop connects nowhere and does nothing.
     const NOWHERE: &str = "";
 
-    /// A slot guard takes only a name minted in this process: a scaffold's fixed slot, a minted name with a suffix and another process's name are refused.
+    /// A slot guard takes only a name minted in this process: a fixed slot, a suffixed, counterless or unmarked name and another process's name are refused.
     #[test]
     fn a_slot_guard_refuses_a_name_no_sweep_can_judge() {
         let other_pid = std::process::id() + 1;
         for name in [
             "rivet_rivet_public_cdc".to_string(),
             format!("{}_other", unique_name("oc_ckshare_slot")),
-            format!("rivet_x_slot_{other_pid}_0"),
+            format!("rivet_x_slot_{other_pid}r0"),
+            format!("rivet_plugin_{}", std::process::id()),
+            format!("rivet_plugin_{}_0", std::process::id()),
         ] {
             let built = std::panic::catch_unwind(|| drop(Slot::on(NOWHERE, name.clone())));
             assert!(built.is_err(), "`{name}` was guarded");
