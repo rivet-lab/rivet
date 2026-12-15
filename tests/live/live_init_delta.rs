@@ -66,6 +66,23 @@ fn scaffolded_slot(generated: &str) -> String {
         .to_string()
 }
 
+/// Rewrite the stream slot of the scaffold at `cfg` (one fixed name per schema, shared by every run) to a minted one, and guard it.
+fn remint_slot(cfg: &std::path::Path) -> Slot {
+    let generated = std::fs::read_to_string(cfg).expect("generated config");
+    let slot = unique_name("rivet_init_delta_slot");
+    let rewritten = generated.replacen(
+        &format!("slot: {} ", scaffolded_slot(&generated)),
+        &format!("slot: {slot} "),
+        1,
+    );
+    assert_ne!(
+        rewritten, generated,
+        "the scaffold names its slot:\n{generated}"
+    );
+    std::fs::write(cfg, rewritten).expect("rewrite the generated config");
+    Slot::new(slot)
+}
+
 fn init_ok(args: &[&str]) {
     let out = run_rivet(args);
     assert!(
@@ -811,8 +828,8 @@ fn a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta()
         "--output",
         cfg.to_str().unwrap(),
     ]);
+    let _slot = remint_slot(&cfg);
     let generated = std::fs::read_to_string(&cfg).expect("generated config");
-    let _slot = Slot::new(scaffolded_slot(&generated));
     assert!(
         generated.contains("backfill: auto"),
         "over two tables the scaffold must carry the baseline recipe — that is the \

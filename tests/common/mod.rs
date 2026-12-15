@@ -436,6 +436,15 @@ pub fn unique_name(prefix: &str) -> String {
     format!("{prefix}_{pid}_{c}")
 }
 
+/// Whether the stand registry's object-name grammar reads `name` as minted by this process, the owner a stand sweep can judge.
+pub fn minted_here(name: &str) -> bool {
+    static GRAMMAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    GRAMMAR
+        .get_or_init(|| regex::Regex::new(registry::stand_object_name()).unwrap())
+        .captures(name)
+        .is_some_and(|c| c["pid"] == std::process::id().to_string())
+}
+
 /// The 8-hex FNV-1a tag of `host`, the value `dev/pytools/registry.py::host_tag` computes for this machine.
 fn host_tag_of(host: &[u8]) -> String {
     let hash = host.iter().fold(0x811c_9dc5_u32, |h, &b| {
