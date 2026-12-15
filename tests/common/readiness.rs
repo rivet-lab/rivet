@@ -144,6 +144,19 @@ pub enum Readiness {
     Down(Down),
 }
 
+impl Readiness {
+    /// Whether an opt-in entry is up: nothing on its port means it was not brought up; any other DOWN panics naming it.
+    pub fn of_opt_in(self) -> bool {
+        match self {
+            Readiness::Up => true,
+            Readiness::Down(Down::Closed { .. }) => false,
+            Readiness::Down(
+                down @ (Down::Unanswered { .. } | Down::Stranger { .. } | Down::Unhealthy { .. }),
+            ) => panic!("{down}"),
+        }
+    }
+}
+
 impl Role {
     /// Whether a server in this role answers with its own version, not the version of the server behind it.
     pub const fn answers_as_itself(self) -> bool {
@@ -196,6 +209,13 @@ impl Entry {
         )
     }
 
+    /// The DSN at `host:port` a login reader needs; an entry without one cannot be asked who it is.
+    fn dsn_at(&self, host: &str, port: u16) -> Result<String, String> {
+        self.url_at(host, port).ok_or_else(|| {
+            "the entry carries no dsn, so its server cannot be asked who it is".to_string()
+        })
+    }
+
     /// Ready at the published primary port (with its `port_env` override), or by container health when it publishes none.
     pub fn readiness(&self) -> Readiness {
         match (self.primary.as_ref(), self.host_port()) {
@@ -217,13 +237,13 @@ impl Entry {
             Subject::Engine(engine) => match engine {
                 SourceType::Mysql => mysql_greeting(socket).map(Some),
                 SourceType::Postgres => self
-                    .url_at(host, port)
-                    .map(|url| postgres_version(&url))
-                    .transpose(),
+                    .dsn_at(host, port)
+                    .and_then(|url| postgres_version(&url))
+                    .map(Some),
                 SourceType::Mongo => self
-                    .url_at(host, port)
-                    .map(|url| mongo_version(&url))
-                    .transpose(),
+                    .dsn_at(host, port)
+                    .and_then(|url| mongo_version(&url))
+                    .map(Some),
                 SourceType::Mssql | SourceType::Oracle => Ok(None),
             },
             Subject::Destination(_) | Subject::Warehouse(_) | Subject::Infra => Ok(None),
@@ -332,10 +352,19 @@ fn postgres_version(url: &str) -> Result<String, String> {
     let mut client = config
         .connect(postgres::NoTls)
         .map_err(|e| format!("login refused: {e}"))?;
-    let row = client
-        .query_one("SHOW server_version", &[])
+    let answer = client
+        .simple_query("SHOW server_version")
         .map_err(|e| e.to_string())?;
-    row.try_get(0).map_err(|e| e.to_string())
+    answer
+        .iter()
+        .find_map(|message| {
+            if let postgres::SimpleQueryMessage::Row(row) = message {
+                row.get(0).map(str::to_string)
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "SHOW server_version returned no row".to_string())
 }
 
 /// The version a MongoDB server reports to `buildInfo`, asked of the server on this port alone.

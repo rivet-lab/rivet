@@ -720,8 +720,23 @@ fn read_service(
         project,
         file: file.to_string(),
         image: svc.get("image").and_then(Value::as_str).map(str::to_string),
-        healthcheck: svc.get("healthcheck").is_some(),
+        healthcheck: declares_health(svc.get("healthcheck")),
     })
+}
+
+/// Whether a compose `healthcheck:` block defines a check: `disable: true` or a `NONE` test defines none.
+fn declares_health(block: Option<&Value>) -> bool {
+    let Some(block) = block else {
+        return false;
+    };
+    let disabled = block.get("disable").and_then(Value::as_bool) == Some(true);
+    let none = block
+        .get("test")
+        .and_then(Value::as_sequence)
+        .and_then(|test| test.first())
+        .and_then(Value::as_str)
+        == Some("NONE");
+    !(disabled || none)
 }
 
 /// A compose file read: its services and its `x-stand` block, if it has one.

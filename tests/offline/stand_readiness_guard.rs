@@ -1,10 +1,14 @@
-//! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities, and every stand container declares its health and its restart policy.
+//! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
 use super::stand::readiness::{Down, Readiness, Version, outside_registry};
 use super::stand::{self, Stand};
-use std::io::Write;
-use std::net::TcpListener;
+use mongodb::bson::{self, Document, doc};
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+
+const PG_SSL_REQUEST: [u8; 4] = 80_877_103_i32.to_be_bytes();
+const MONGO_OP_MSG: i32 = 2013;
 
 /// A server on a free loopback port that greets every connection with `greeting` and closes.
 fn fake_server(greeting: Vec<u8>) -> u16 {
@@ -16,6 +20,149 @@ fn fake_server(greeting: Vec<u8>) -> u16 {
         }
     });
     port
+}
+
+/// A server on a free loopback port that runs `session` on every connection, each on its own thread.
+fn fake_session(
+    session: fn(&mut TcpStream, &'static str) -> io::Result<()>,
+    version: &'static str,
+) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let port = listener.local_addr().expect("local addr").port();
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            std::thread::spawn(move || session(&mut client, version));
+        }
+    });
+    port
+}
+
+/// A body of `len` bytes, where `len` counts the 4-byte length word before it.
+fn read_after_length(
+    socket: &mut TcpStream,
+    len: [u8; 4],
+    big_endian: bool,
+) -> io::Result<Vec<u8>> {
+    let len = if big_endian {
+        u32::from_be_bytes(len)
+    } else {
+        u32::from_le_bytes(len)
+    };
+    let len = usize::try_from(len).map_err(io::Error::other)?;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    socket.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// One PostgreSQL backend message: its tag, its length and its body.
+fn pg_message(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
+    out.push(tag);
+    let len = u32::try_from(body.len() + 4).expect("a short message");
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(body);
+}
+
+/// A PostgreSQL server that trusts every login and answers `SHOW server_version` with `version`.
+fn postgres_session(socket: &mut TcpStream, version: &'static str) -> io::Result<()> {
+    loop {
+        let mut len = [0u8; 4];
+        socket.read_exact(&mut len)?;
+        let startup = read_after_length(socket, len, true)?;
+        if startup.get(..4) != Some(&PG_SSL_REQUEST[..]) {
+            break;
+        }
+        socket.write_all(b"N")?;
+    }
+    let mut out = Vec::new();
+    pg_message(&mut out, b'R', &0u32.to_be_bytes());
+    pg_message(
+        &mut out,
+        b'S',
+        &[b"server_version\0", version.as_bytes(), b"\0"].concat(),
+    );
+    pg_message(&mut out, b'K', &[0u8; 8]);
+    pg_message(&mut out, b'Z', b"I");
+    socket.write_all(&out)?;
+    loop {
+        let mut head = [0u8; 5];
+        socket.read_exact(&mut head)?;
+        let [tag, a, b, c, d] = head;
+        read_after_length(socket, [a, b, c, d], true)?;
+        match tag {
+            b'Q' => {
+                let mut out = Vec::new();
+                let mut field = b"server_version\0".to_vec();
+                field.extend_from_slice(&0u32.to_be_bytes());
+                field.extend_from_slice(&0u16.to_be_bytes());
+                field.extend_from_slice(&25u32.to_be_bytes());
+                field.extend_from_slice(&(-1i16).to_be_bytes());
+                field.extend_from_slice(&(-1i32).to_be_bytes());
+                field.extend_from_slice(&0u16.to_be_bytes());
+                pg_message(&mut out, b'T', &[&1u16.to_be_bytes()[..], &field].concat());
+                let text = version.as_bytes();
+                let width = u32::try_from(text.len()).expect("a short version");
+                pg_message(
+                    &mut out,
+                    b'D',
+                    &[&1u16.to_be_bytes()[..], &width.to_be_bytes(), text].concat(),
+                );
+                pg_message(&mut out, b'C', b"SHOW\0");
+                pg_message(&mut out, b'Z', b"I");
+                socket.write_all(&out)?;
+            }
+            b'X' => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// The reply of a standalone MongoDB server running `version` to `command`.
+fn mongo_reply(command: &Document, version: &str) -> Document {
+    match command.keys().next().map(String::as_str) {
+        Some("buildInfo" | "buildinfo") => doc! { "version": version, "ok": 1.0 },
+        Some("hello" | "isMaster" | "ismaster") => doc! {
+            "isWritablePrimary": true,
+            "ismaster": true,
+            "helloOk": true,
+            "maxBsonObjectSize": 16_777_216,
+            "maxMessageSizeBytes": 48_000_000,
+            "maxWriteBatchSize": 100_000,
+            "localTime": bson::DateTime::now(),
+            "minWireVersion": 0,
+            "maxWireVersion": 21,
+            "ok": 1.0,
+        },
+        _ => doc! { "ok": 1.0 },
+    }
+}
+
+/// A MongoDB server that speaks OP_MSG and answers `buildInfo` with `version`.
+fn mongo_session(socket: &mut TcpStream, version: &'static str) -> io::Result<()> {
+    loop {
+        let mut len = [0u8; 4];
+        socket.read_exact(&mut len)?;
+        let rest = read_after_length(socket, len, false)?;
+        let (Some(request_id), Some(op_code), Some(sections)) =
+            (rest.get(..4), rest.get(8..12), rest.get(17..))
+        else {
+            return Err(io::Error::other("a short MongoDB message"));
+        };
+        if op_code != MONGO_OP_MSG.to_le_bytes() {
+            return Err(io::Error::other(format!("not OP_MSG: {op_code:?}")));
+        }
+        let command = Document::from_reader(sections).map_err(io::Error::other)?;
+        let mut body = vec![0u8; 5];
+        mongo_reply(&command, version)
+            .to_writer(&mut body)
+            .map_err(io::Error::other)?;
+        let total = u32::try_from(body.len() + 16).expect("a short reply");
+        let mut out = total.to_le_bytes().to_vec();
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(request_id);
+        out.extend_from_slice(&MONGO_OP_MSG.to_le_bytes());
+        out.extend_from_slice(&body);
+        socket.write_all(&out)?;
+    }
 }
 
 /// A MySQL protocol v10 greeting announcing `version`.
@@ -31,15 +178,68 @@ fn mysql_greeting(version: &str) -> Vec<u8> {
     packet
 }
 
-/// A stand of one MySQL entry running `image`, published on `port`.
-fn mysql_stand(image: &str, port: u16) -> Stand {
+/// A stand of one `engine` entry named `engine`, running `image`, published on `port`, with `dsn` when given.
+fn entry_stand(engine: &str, image: &str, dsn: Option<&str>, port: u16) -> Stand {
+    let dsn = dsn
+        .map(|d| format!("      dsn: \"{d}\"\n"))
+        .unwrap_or_default();
     let text = format!(
-        "x-stand:\n  project: fixture\n  services:\n    mysql:\n      role: batch\n      engine: mysql\n      dsn: \"mysql://rivet:rivet@{{addr}}/rivet\"\nservices:\n  mysql:\n    image: {image}\n    ports:\n      - \"127.0.0.1:{port}:3306\"\n"
+        "x-stand:\n  project: fixture\n  services:\n    {engine}:\n      role: batch\n      seed: cells\n      engine: {engine}\n{dsn}services:\n  {engine}:\n    image: {image}\n    ports:\n      - \"127.0.0.1:{port}:1\"\n"
     );
     match Stand::parse(&[("fixture/docker-compose.yaml", &text)]) {
         Ok(stand) => stand,
         Err(e) => panic!("{e}"),
     }
+}
+
+/// A stand of one MySQL entry running `image`, published on `port`.
+fn mysql_stand(image: &str, port: u16) -> Stand {
+    entry_stand(
+        "mysql",
+        image,
+        Some("mysql://rivet:rivet@{addr}/rivet"),
+        port,
+    )
+}
+
+/// A wire the entry logs in to before it can ask who answers: the engine label, the fixture DSN, a fake server, a running image and a stale answer.
+struct LoginWire {
+    engine: &'static str,
+    dsn: &'static str,
+    session: fn(&mut TcpStream, &'static str) -> io::Result<()>,
+    image: &'static str,
+    own: &'static str,
+    stale: &'static str,
+}
+
+const LOGIN_WIRES: [LoginWire; 2] = [
+    LoginWire {
+        engine: "postgres",
+        dsn: "postgresql://rivet:rivet@{addr}/rivet",
+        session: postgres_session,
+        image: "postgres:16.14@sha256:00",
+        own: "16.14 (Debian 16.14-1.pgdg120+1)",
+        stale: "12.22 (Debian 12.22-1.pgdg120+1)",
+    },
+    LoginWire {
+        engine: "mongo",
+        dsn: "mongodb://{addr}",
+        session: mongo_session,
+        image: "mongo:7.0.37@sha256:00",
+        own: "7.0.37",
+        stale: "5.0.31",
+    },
+];
+
+/// The fake server of `wire` answering as `version`, and the readiness of a fixture entry on its port, with the wire's DSN when `dsn`.
+fn login_readiness(wire: &LoginWire, version: &'static str, dsn: bool) -> (u16, Readiness) {
+    let port = fake_session(wire.session, version);
+    let stand = entry_stand(wire.engine, wire.image, dsn.then_some(wire.dsn), port);
+    let readiness = stand
+        .entry(wire.engine)
+        .expect("the fixture entry")
+        .readiness_at("127.0.0.1", port);
+    (port, readiness)
 }
 
 /// The readiness of the fixture's MySQL entry at its published port.
@@ -69,6 +269,112 @@ fn a_port_answering_another_server_is_down_naming_both_identities() {
         text.contains("mysql 8.0.46") && text.contains("mysql 5.7.44"),
         "the refusal does not name both identities: {text}"
     );
+}
+
+#[test]
+fn a_login_reader_names_a_stale_server_on_every_engine_it_reads() {
+    for wire in &LOGIN_WIRES {
+        let (port, readiness) = login_readiness(wire, wire.stale, true);
+        println!(
+            "{} entry readiness on 127.0.0.1:{port}: {readiness:?}",
+            wire.engine
+        );
+        let Readiness::Down(down) = readiness else {
+            panic!(
+                "{}: a port answering {} for an entry running {} was ready",
+                wire.engine, wire.stale, wire.image
+            );
+        };
+        let text = down.to_string();
+        println!("{text}");
+        let stale = wire.stale.split(' ').next().unwrap_or(wire.stale);
+        let own = Version::of_image(wire.image).expect("a versioned fixture image");
+        assert!(
+            matches!(down, Down::Stranger { .. }),
+            "{}: {text}",
+            wire.engine
+        );
+        assert!(
+            text.contains(&format!("{} {own}", wire.engine)) && text.contains(stale),
+            "{}: {text}",
+            wire.engine
+        );
+    }
+}
+
+#[test]
+fn a_login_reader_finds_the_entry_on_every_engine_it_reads() {
+    for wire in &LOGIN_WIRES {
+        let (port, readiness) = login_readiness(wire, wire.own, true);
+        assert_eq!(
+            readiness,
+            Readiness::Up,
+            "{} on 127.0.0.1:{port}",
+            wire.engine
+        );
+    }
+}
+
+#[test]
+fn every_engine_whose_entry_logs_in_has_a_login_wire_and_none_without_a_dsn_is_up() {
+    let mut logs_in = Vec::new();
+    for engine in rivet::config::SourceType::ALL {
+        let port = fake_server(Vec::new());
+        let stand = entry_stand(
+            engine.label(),
+            &format!("{}:1.0", engine.label()),
+            None,
+            port,
+        );
+        let readiness = stand
+            .entry(engine.label())
+            .expect("the fixture entry")
+            .readiness_at("127.0.0.1", port);
+        if let Readiness::Down(down @ Down::Unanswered { .. }) = &readiness
+            && down.to_string().contains("no dsn")
+        {
+            logs_in.push(engine.label());
+        }
+    }
+    let wires: Vec<&str> = LOGIN_WIRES.iter().map(|w| w.engine).collect();
+    assert_eq!(
+        logs_in, wires,
+        "an engine whose entry logs in has no fake server here, or a wire here names an engine that does not log in"
+    );
+}
+
+#[test]
+fn an_opt_in_entry_skips_only_when_its_port_is_closed() {
+    let closed = Down::Closed {
+        service: "s".into(),
+        addr: "a".into(),
+    };
+    assert!(Readiness::Up.of_opt_in());
+    assert!(!Readiness::Down(closed).of_opt_in());
+    let stranger = Down::Stranger {
+        service: "s".into(),
+        addr: "a".into(),
+        want: "w".into(),
+        answered: "x".into(),
+    };
+    let unanswered = Down::Unanswered {
+        service: "s".into(),
+        addr: "a".into(),
+        error: "e".into(),
+    };
+    let unhealthy = Down::Unhealthy {
+        service: "s".into(),
+        container: "c".into(),
+        status: "unhealthy".into(),
+    };
+    for down in [stranger, unanswered, unhealthy] {
+        let text = down.to_string();
+        let caught = std::panic::catch_unwind(|| Readiness::Down(down).of_opt_in());
+        assert!(
+            caught.is_err(),
+            "an opt-in entry that is {text} was skipped as not brought up"
+        );
+    }
 }
 
 #[test]

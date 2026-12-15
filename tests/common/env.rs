@@ -35,14 +35,11 @@ pub fn remote_spelling_of_loopback(url: &str) -> String {
 /// Optional: tests using it SKIP when the stand is down (see `pg_modern_alive`).
 pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/rivet";
 
-/// Is the optional PG 17+ stand reachable? Unlike [`require_alive`], a missing
-/// stand is not a failure — `dev/stand` is opt-in (`make stand-up`), so a test
-/// that needs a modern catalog reports SKIPPED instead of failing a developer
-/// who only brought up the main stack.
+/// Whether the opt-in PG 18 stand is up: a closed port skips, a stranger or an unanswered port panics naming it.
 pub fn pg_modern_alive() -> bool {
     stand::stand()
         .entry("pg18-batch")
-        .is_ok_and(|e| e.readiness() == stand::readiness::Readiness::Up)
+        .is_ok_and(|e| e.readiness().of_opt_in())
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.

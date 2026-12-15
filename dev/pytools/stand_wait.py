@@ -27,6 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILES = ("docker-compose.yaml", "dev/stand/docker-compose.yaml")
 BASH_C = re.compile(r"\bbash\s+-[a-z]*c\b")
+REQUEST_LINE = re.compile(r"\b[A-Z]+ /\S* (HTTP/\d\.\d)")
+PRINTF_EOL = re.compile(r"\\r\\n|\\n")
 POLL_S = 2
 MARGIN_S = 60
 LOG_TAIL = 40
@@ -67,11 +69,20 @@ def inspect_services(runner: Callable[[Sequence[str]], str], names: Sequence[str
     return sorted(out, key=lambda s: s.name)
 
 
+def declares_health(svc: dict) -> bool:
+    """Whether a compose service's `healthcheck:` defines a check: `disable: true` or a `NONE` test defines none."""
+    hc = svc.get("healthcheck")
+    if not isinstance(hc, dict) or hc.get("disable") is True:
+        return False
+    test = hc.get("test")
+    return not (isinstance(test, list) and test[:1] == ["NONE"])
+
+
 def without_healthcheck(compose_text: str) -> list[str]:
     """Every service of a compose text that declares no healthcheck."""
     import yaml
 
-    return sorted(name for name, svc in (yaml.safe_load(compose_text).get("services") or {}).items() if "healthcheck" not in svc)
+    return sorted(name for name, svc in (yaml.safe_load(compose_text).get("services") or {}).items() if not declares_health(svc))
 
 
 def tcp_healthchecks(compose_text: str) -> dict[str, bool]:
@@ -87,15 +98,27 @@ def tcp_healthchecks(compose_text: str) -> dict[str, bool]:
     return found
 
 
+def request_has_host(words: str) -> bool:
+    """Whether the printf'd HTTP request in `words` is HTTP/1.1 with a Host header before the blank line that ends its headers."""
+    line = REQUEST_LINE.search(words)
+    if line is None or line.group(1) != "HTTP/1.1":
+        return False
+    lines = PRINTF_EOL.split(words[line.end():])
+    if lines[0] != "" or "" not in lines[1:]:
+        return False
+    headers = lines[1:lines.index("", 1)]
+    return any(h.lower().startswith("host:") for h in headers)
+
+
 def http_without_host(compose_text: str) -> list[str]:
-    """Every service whose healthcheck sends an HTTP request line that is not HTTP/1.1 with a Host header."""
+    """Every service whose /dev/tcp healthcheck sends an HTTP request that is not HTTP/1.1 with a Host header inside its headers."""
     import yaml
 
     bad = []
     for name, svc in (yaml.safe_load(compose_text).get("services") or {}).items():
         test = (svc.get("healthcheck") or {}).get("test") or []
         words = " ".join([test] if isinstance(test, str) else map(str, test))
-        if "/dev/tcp" in words and "HTTP/" in words and not ("HTTP/1.1" in words and "Host:" in words):
+        if "/dev/tcp" in words and "HTTP/" in words and not request_has_host(words):
             bad.append(name)
     return sorted(bad)
 
@@ -226,9 +249,14 @@ def self_test() -> int:
     assert tcp_healthchecks(shell % "(echo > /dev/tcp/127.0.0.1/6033) || exit 1") == {"p": False}, "a /dev/tcp healthcheck under CMD-SHELL was accepted"
     assert tcp_healthchecks(shell % "bash -c '(echo > /dev/tcp/127.0.0.1/6033)' || exit 1") == {"p": True}, "a /dev/tcp healthcheck under bash -c was refused"
     http = {rel: http_without_host((ROOT / rel).read_text()) for rel in COMPOSE_FILES}
-    assert not any(http.values()), f"a /dev/tcp HTTP healthcheck without HTTP/1.1 and a Host header gets 400 from the server: {http}"
+    assert not any(http.values()), f"a /dev/tcp HTTP healthcheck that is not HTTP/1.1 with a Host header inside its headers gets 400 from the server: {http}"
     assert http_without_host(shell % "printf 'GET / HTTP/1.0' >&3; exec 3<>/dev/tcp/h/1") == ["p"], "an HTTP/1.0 request without Host was accepted"
-    assert http_without_host(shell % "printf 'GET / HTTP/1.1 Host: x' >&3; exec 3<>/dev/tcp/h/1") == [], "an HTTP/1.1 request with Host was refused"
+    assert http_without_host(shell % r"printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' >&3; exec 3<>/dev/tcp/h/1") == [], "an HTTP/1.1 request with Host was refused"
+    assert http_without_host(shell % r"printf 'GET /minio/health/live HTTP/1.1\\r\\n\\r\\nHost: localhost\\r\\n' >&3; exec 3<>/dev/tcp/h/1") == ["p"], "a Host after the blank line that ends the headers was accepted"
+    assert http_without_host(shell % r"printf 'GET / HTTP/1.1 Host: x' >&3; exec 3<>/dev/tcp/h/1") == ["p"], "a Host on the request line, with no header block, was accepted"
+    assert http_without_host(shell % r"printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n' >&3; exec 3<>/dev/tcp/h/1") == ["p"], "a request whose headers never end was accepted"
+    assert without_healthcheck("services:\n  p:\n    healthcheck:\n      disable: true\n") == ["p"], "a disabled healthcheck counted as declared"
+    assert without_healthcheck('services:\n  p:\n    healthcheck:\n      test: ["NONE"]\n') == ["p"], "a NONE healthcheck counted as declared"
     print(f"stand_wait compose guard: {len(checked)} /dev/tcp healthcheck(s) all under bash -c: {', '.join(sorted(checked))}")
     print("stand_wait self-test ok: healthy, late-healthy, unhealthy, crashed, finished one-shot, never-ready, no healthcheck, every compose service declares one")
     return 0
