@@ -4802,7 +4802,7 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_open_refuses_a_pgoutput_slot_and_reuses_a_test_decoding_one() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let slot = format!("rivet_plugin_{}", std::process::id());
+        let slot = format!("rivet_plugin_{}_0", std::process::id());
         let drop = |c: &mut Client| {
             c.execute(
                 "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1",
@@ -4864,7 +4864,7 @@ mod tests {
     fn live_pg_catalog_rows_are_the_servers_text_cells() {
         let mut c = Client::connect(CONN, NoTls).unwrap();
         let id = std::process::id();
-        let slot = format!("rivet_catrows_slot_{id}");
+        let slot = format!("rivet_catrows_slot_{id}_0");
         let schema = format!("rivet_catrows_s_{id}");
         let table = format!("Rivet_Catrows_T_{id}");
         let cleanup = |c: &mut Client| {
@@ -4927,7 +4927,7 @@ mod tests {
     ) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_scan_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5102,7 +5102,7 @@ mod tests {
     fn ddl_before_the_read_matches_the_whole_map(tag: &str, ddl: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_ddl_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5271,7 +5271,7 @@ mod tests {
     fn a_shadowed_cast_target_leaves_the_open_and_the_read_unchanged(tag: &str, ddl: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_cast_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5339,7 +5339,7 @@ mod tests {
     fn arrays_met_after_open_match_the_whole_map(configured: &[String], tag: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_arr_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5426,7 +5426,7 @@ mod tests {
     ) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_sc_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5668,7 +5668,7 @@ mod tests {
     fn events_after(tag: &str, db_set: &str, setup: &str, after: &str) -> Vec<ChangeEvent> {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_ev_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -6242,7 +6242,7 @@ mod tests {
     fn live_a_label_the_catalog_does_not_hold_is_asked_once_per_session() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_neg_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -6340,7 +6340,7 @@ mod tests {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
         let db = format!("rivet_pgd_role_{}", std::process::id());
         let role = format!("rvt_pgd_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let slot = format!("{db}_0");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();

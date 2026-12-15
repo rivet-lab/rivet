@@ -212,10 +212,15 @@ def _gone(pid: int) -> bool:
     return False
 
 
+def judged_here(o: Owner) -> bool:
+    """Whether this machine can judge the owner's pid: the name carries no machine tag or this machine's."""
+    return o.host in (None, host_tag_of(socket.gethostname().encode()))
+
+
 def orphaned(name: str) -> bool:
     """Is `name` a grammar-minted test object whose owner, judgeable on this machine, is gone?"""
     o = owner(name)
-    return o is not None and o.host in (None, host_tag_of(socket.gethostname().encode())) and _gone(o.pid)
+    return o is not None and judged_here(o) and _gone(o.pid)
 
 
 def orphaned_here(name: str) -> bool:

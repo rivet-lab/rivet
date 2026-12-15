@@ -1504,8 +1504,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
                 .next()
                 .unwrap()
                 .to_string();
-            b = b.replace(&format!("slot: {slot}"), &format!("slot: {slot}_b"));
-            vec![Slot::new(slot.clone()), Slot::new(format!("{slot}_b"))]
+            let other = unique_name("init_delta_b");
+            b = b.replace(&format!("slot: {slot}"), &format!("slot: {other}"));
+            vec![Slot::new(slot.clone()), Slot::new(other)]
         }
         None => Vec::new(),
     };
