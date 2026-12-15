@@ -361,7 +361,7 @@ exclude_re = [
     # a live MongoDB, so its whole-fn `Ok(())` stub is unkillable under `--lib
     # --bins`. Its DECISION is unit-tested (missing_collection_refusal). Stub
     # proven live-killed 2026-10-08 (stub applied, cells run, source restored):
-    # it fails plan_refuses_a_collection_that_does_not_exist_mongo and
+    # it fails plan_refuses_a_table_that_does_not_exist_mongo and
     # check_refuses_a_collection_that_does_not_exist_as_run_does_mongo.
     "replace MongoSession::require_collection -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # NOTE the `$`: cargo-mutants names a mutant `<path>:<line>:<col>: <what> in
@@ -672,7 +672,7 @@ exclude_re = [
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar -> ",
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar_within -> ",
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$",
-    # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::an_oracle_sub_microsecond_key_is_refused_into_clickhouse; closes never.
+    # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::a_sub_microsecond_key_is_refused_into_clickhouse_oracle; closes never.
     "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$",
     # 2026-12-12: the Catalog adapters' live reads (primary_key, readable_columns, column_nullable, finer_than_microsecond_columns, finer_than_microsecond_in_query, native_column_types) read the live server; each stub run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{postgres,mysql,mssql,oracle,mongo}; the stubs equal to the shipped body (Ok(vec![]) for Ok(Vec::new()) in finer_than_microsecond_* of postgres, mysql and mongo, and in native_column_types of postgres, mongo, oracle and mssql) are equivalent; closes never.
     "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::primary_key -> ",
@@ -732,7 +732,7 @@ exclude_re = [
     # `MysqlChangeStream::refuse_absent_tables_on` prepares the schema probe's statement for
     # each table on a live connection before a first run's anchor; the verdict is
     # `table_probe_refusal` (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
-    # live_operator_contract::a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql,
+    # live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mysql,
     # RED against the stub (2026-10-08: "cdc-checkpoint: .../cdc.ckpt added", the refusal grade).
     "replace MysqlChangeStream::refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `PgChangeStream::refuse_unmet_prerequisites_on` is the same glue on PostgreSQL: it
