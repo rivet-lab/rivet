@@ -164,6 +164,8 @@ mod release_oracle_entrypoint_guard;
 mod resource_smoke;
 #[path = "offline/retry_integration.rs"]
 mod retry_integration;
+#[path = "offline/retry_pause_cell.rs"]
+mod retry_pause_cell;
 #[path = "offline/run_summary_contract.rs"]
 mod run_summary_contract;
 #[path = "offline/scheduler_contract.rs"]
@@ -201,6 +203,9 @@ mod live_skip_policy_guard;
 mod load_allow_source_drift;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
+#[allow(dead_code)]
+#[path = "common/need.rs"]
+mod need;
 #[path = "offline/nextest_groups_guard.rs"]
 mod nextest_groups_guard;
 #[path = "offline/property_refusal_names_true_cause.rs"]
@@ -235,6 +240,8 @@ mod sprawl_ratchets;
 mod stand;
 #[path = "offline/stand_census_ratchet.rs"]
 mod stand_census_ratchet;
+#[path = "offline/stand_needs_guard.rs"]
+mod stand_needs_guard;
 #[path = "offline/stand_refusal_guard.rs"]
 mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]

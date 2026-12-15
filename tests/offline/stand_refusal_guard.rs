@@ -2,7 +2,7 @@
 
 use super::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
 
-const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\nservices:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
+const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: cells\nservices:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
 
 type Expect = Box<dyn Fn(&E) -> bool>;
 
@@ -154,7 +154,7 @@ fn text_keys_and_flags_refuse_what_is_not_theirs() {
         (
             "entry not a map",
             with(
-                "    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n",
+                "    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: cells\n",
                 "    pg: batch\n",
             ),
             is(|e| matches!(e, E::BadValue { key, .. } if key == "(entry)")),
@@ -380,7 +380,7 @@ fn entries_that_collide_are_refused_across_the_stand() {
     assert!(matches!(twice, Err(E::Duplicate { .. })), "{twice:?}");
     let live = |name: &str, variant: &str| {
         format!(
-            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
+            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      seed: cells\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
             name.to_uppercase()
         )
     };
@@ -420,6 +420,91 @@ fn entries_that_collide_are_refused_across_the_stand() {
                 .replace("engine: postgres", "destination: s3")
                 .replace("postgresql://rivet@{addr}/rivet", "http://{addr}"),
             is(|e| matches!(e, E::Source { .. })),
+        ),
+    ]);
+}
+
+/// An engine entry that holds rows names its seed files and a read-back, or `seed: cells`; one that holds none names no seed.
+#[test]
+fn an_entry_with_no_seed_or_no_read_back_is_refused() {
+    let seed = |text: &str| with("      seed: cells\n", text);
+    let files = "      seed: {files: [seeds/generated/postgres.sql], read_back: rows}\n";
+    let stand = parse(&seed(files)).expect("an entry with seed files and a read-back parses");
+    assert_eq!(
+        stand.entry("pg").expect("entry").seed,
+        stand::Seed::Files {
+            files: vec!["seeds/generated/postgres.sql".to_string()],
+            read_back: stand::ReadBack::Rows,
+        }
+    );
+    assert_eq!(
+        parse(GOOD).expect("good").entry("pg").expect("entry").seed,
+        stand::Seed::Cells
+    );
+    let no_rows = seed("")
+        .replace("role: batch", "role: pooler")
+        .replace("      seed: cells\n", "");
+    assert_eq!(
+        parse(&no_rows)
+            .expect("a pooler parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::NoRows
+    );
+    let seed_err: fn(&E) -> bool = |e| matches!(e, E::Seed { service, .. } if service == "pg");
+    refused(vec![
+        ("no seed", seed(""), is(seed_err)),
+        (
+            "no read-back",
+            seed("      seed: {files: [seeds/generated/postgres.sql]}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("read_back"))),
+        ),
+        (
+            "no files",
+            seed("      seed: {read_back: rows}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("files"))),
+        ),
+        (
+            "empty files",
+            seed("      seed: {files: [], read_back: rows}\n"),
+            is(seed_err),
+        ),
+        (
+            "unknown read-back",
+            seed("      seed: {files: [a.sql], read_back: hash}\n"),
+            bad("seed.read_back"),
+        ),
+        (
+            "a path out of the repo",
+            seed("      seed: {files: [../a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "an absolute path",
+            seed("      seed: {files: [/a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "not a seed file",
+            seed("      seed: {files: [a.txt], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "a file named twice",
+            seed("      seed: {files: [a.sql, a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "an unknown seed key",
+            seed("      seed: {files: [a.sql], read_back: rows, hash: x}\n"),
+            is(|e| matches!(e, E::UnknownKey { key, .. } if key.starts_with("seed."))),
+        ),
+        ("a seed word", seed("      seed: generated\n"), bad("seed")),
+        (
+            "a seed on an entry that holds no rows",
+            GOOD.replace("role: batch", "role: pooler"),
+            is(seed_err),
         ),
     ]);
 }

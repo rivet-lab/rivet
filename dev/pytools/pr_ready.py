@@ -53,6 +53,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import named_cells
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import named_cells  # type: ignore[no-redef]
+
+if __package__:
     from . import md_visible
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1061,6 +1067,15 @@ def dev_reach_verdict() -> tuple[str, str]:
     return ("FAIL", "; ".join(bad[:5])) if bad else ("PASS", counted)
 
 
+def named_cells_verdict() -> tuple[str, str]:
+    """(verdict, line) of every test a ledger, seed, gate list or nextest filter names against the nextest listing."""
+    try:
+        bad, counted = named_cells.check(ROOT, named_cells.listing_doc(ROOT))
+    except RuntimeError as e:
+        return "FAIL", str(e)[:200]
+    return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1082,6 +1097,7 @@ def run_local(args: argparse.Namespace) -> int:
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
     rows.append(("secrets scan", *secrets_tree()))
     rows.append(("dev reachability", *dev_reach_verdict()))
+    rows.append(("named cells", *named_cells_verdict()))
     rows += branch_rows(args.base, body, expiry=True)
     sha = git("rev-parse", "--short", "HEAD").strip()
     print_rows(f"make pr-ready @ {sha} (base {args.base}){' --fast' if args.fast else ''}; logs {out}", rows)
@@ -1716,7 +1732,7 @@ def self_test() -> int:
     me = sys.modules[__name__]
     graded = []
     stubs = dict(
-        offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        offline_suite=lambda out: ("PASS", "stub"), named_cells_verdict=lambda: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )

@@ -122,6 +122,9 @@ jobs:
             -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
           uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
 
+      - name: Read back every seeded stand entry
+        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
+
       - name: Seed heavy fixture (content_items)
         # tests/live_content_load.rs asserts count >= 50_000 for the
         # `pg_content_export_under_update_pressure` test. Use a leaner
@@ -616,6 +619,9 @@ jobs:
           docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
             -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
           uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
+
+      - name: Read back every seeded stand entry
+        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
       - name: Seed MSSQL-governor database
         run: |
