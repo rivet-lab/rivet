@@ -954,6 +954,17 @@ mod tests {
         assert_eq!(parsed.run_id, "r1");
         assert_eq!(parsed.validate_self_consistency(), Ok(()));
     }
+
+    #[test]
+    fn manifest_inconsistency_classifies_to_3() {
+        use crate::error::classify_exit;
+        let err: anyhow::Error = super::ManifestInconsistency::DuplicatePartId(1).into();
+        assert_eq!(
+            classify_exit(&err),
+            3,
+            "manifest self-consistency failure is a data-integrity stop"
+        );
+    }
 }
 
 fn default_manifest_mode() -> String {

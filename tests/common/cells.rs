@@ -1,7 +1,9 @@
-//! The generator of live cells: one `#[test]` per state backend a body is graded over.
+//! The one generator of live cells: a module per body and a `#[test]` per value of the axis the body is graded over.
 //!
-//! `state_cells!(fn body);` expands a plain `fn(&StateCell)` into the module `body` with one cell per
-//! state backend, `body::<backend>`; a cell owns the state it runs on and reads it back through the same [`StateDb`].
+//! `cells!(fn body);` expands a plain `fn(&StateCell)` into the module `body` with one cell per state backend,
+//! `body::<backend>`; a cell owns the state it runs on and reads it back through the same [`StateDb`].
+//! `cells!(body: f; rows..)` expands the runner axis: a module per `UnitPhase` with a cell per runner row of each engine,
+//! each running `f(&ROW, phase, kind)` on the row by value; a `SourceType` or `StateBackend` without a row stops the build.
 
 #![allow(unused_macros)]
 
@@ -94,15 +96,16 @@ pub const fn same(a: &str, b: &str) -> bool {
     true
 }
 
-/// Applies `$emit!($label, $Variant, args..)` once per state backend; a variant of `StateBackend` without a row stops the build.
-macro_rules! backend_axis {
-    ($emit:ident $args:tt) => {
-        backend_axis!(@each $emit $args;
-            sqlite: Sqlite;
-            postgres: Postgres;
-        );
+/// The one generator: the state axis (`fn body`), the engine table with its runner rows, and the cells of each phase.
+macro_rules! cells {
+    (fn $body:ident) => {
+        pub mod $body {
+            use super::*;
+
+            cells!(@backends $body; sqlite: Sqlite; postgres: Postgres;);
+        }
     };
-    (@each $emit:ident $args:tt; $($label:ident: $variant:ident;)+) => {
+    (@backends $body:ident; $($label:ident: $variant:ident;)+) => {
         const _: fn($crate::common::StateBackend) = |b| match b {
             $($crate::common::StateBackend::$variant => {})+
         };
@@ -111,35 +114,95 @@ macro_rules! backend_axis {
                 $crate::common::same(stringify!($label), $crate::common::StateBackend::$variant.label()),
                 "a cell's name is its backend's label"
             );
-            $emit!($label, $variant, $args);
+            cells!(@leaf $label, "live: requires docker compose stand", {
+                $body(&$crate::common::StateCell::new($crate::common::StateBackend::$variant))
+            });
+        )+
+    };
+    (@leaf $name:ident, $why:literal, $call:block) => {
+        #[test]
+        #[ignore = $why]
+        fn $name() $call
+    };
+    (body: $body:ident; $($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $row:ident),+ $(,)?];)+) => {
+        /// The engines of the runner axis.
+        const KINDS: &[::rivet::config::SourceType] = &[$(::rivet::config::SourceType::$kind),+];
+
+        /// The runners that drive `kind`.
+        fn runners_of(kind: ::rivet::config::SourceType) -> &'static [&'static str] {
+            match kind {
+                $(::rivet::config::SourceType::$kind => &[$(stringify!($test)),+],)+
+            }
+        }
+
+        /// The product runners the engine's adapters drive.
+        fn kinds_of(kind: ::rivet::config::SourceType) -> Vec<::rivet::pipeline::BatchRunner> {
+            match kind {
+                $(::rivet::config::SourceType::$kind => {
+                    #[allow(unused_mut)]
+                    let mut out = Vec::new();
+                    $(#[cfg($($gate)*)])?
+                    out.extend([$($row.kind),+]);
+                    out
+                })+
+            }
+        }
+
+        /// Whether this build compiles the engine's runners.
+        fn is_built(kind: ::rivet::config::SourceType) -> bool {
+            match kind {
+                $(::rivet::config::SourceType::$kind => $(cfg!($($gate)*) &&)? true,)+
+            }
+        }
+
+        ::rivet::for_each_unit_phase!(cells, $body, {
+            $($(#[cfg($($gate)*)])? $kind => $why [$($test: $row),+];)+
+        });
+    };
+    ([$body:ident $runners:tt] $($(#[doc = $doc:literal])* $variant:ident => $hook:ident, parks: $parks:literal;)+) => {
+        $(
+            pub mod $hook {
+                use super::*;
+                cells!(@runners $body $variant $runners);
+            }
+        )+
+
+        /// Every `(phase, runner)` cell the unfolding generated.
+        fn all_cells() -> Vec<(::rivet_scenarios::UnitPhase, &'static str)> {
+            let mut out = Vec::new();
+            $( out.extend($hook::cells().into_iter().map(|r| (::rivet_scenarios::UnitPhase::$variant, r))); )+
+            out
+        }
+    };
+    (@runners $body:ident $variant:ident {$($(#[cfg($($gate:tt)*)])? $kind:ident => $why:literal [$($test:ident: $row:ident),+ $(,)?];)+}) => {
+        /// The runners of this phase's built cells.
+        pub fn cells() -> Vec<&'static str> {
+            let mut out = Vec::new();
+            $(
+                $(#[cfg($($gate)*)])?
+                out.extend([$(stringify!($test)),+]);
+            )+
+            out
+        }
+
+        $(
+            $(#[cfg($($gate)*)])?
+            cells!(@tests $body $variant, $kind, $why [$($test: $row),+]);
+        )+
+    };
+    (@tests $body:ident $variant:ident, $kind:ident, $why:literal [$($test:ident: $row:ident),+]) => {
+        $(
+            const _: () = assert!(
+                $crate::common::same(stringify!($test), $row.name),
+                "a cell's test name is its runner's ledger key"
+            );
+
+            cells!(@leaf $test, $why, {
+                $body(&$row, ::rivet_scenarios::UnitPhase::$variant, ::rivet::config::SourceType::$kind)
+            });
         )+
     };
 }
 
-/// One live `#[test]` named by its backend, running the plain `fn(&StateCell)` body on that backend.
-macro_rules! backend_fn_cell {
-    ($label:ident, $variant:ident, ($body:ident)) => {
-        #[test]
-        #[ignore = "live: requires docker compose stand"]
-        fn $label() {
-            $body(&$crate::common::StateCell::new(
-                $crate::common::StateBackend::$variant,
-            ))
-        }
-    };
-}
-
-/// The generated cells of one body: a module named after it with a `#[test]` per state backend.
-macro_rules! state_cells {
-    (fn $body:ident) => {
-        pub mod $body {
-            use super::*;
-
-            backend_axis!(backend_fn_cell($body));
-        }
-    };
-}
-
-pub(crate) use backend_axis;
-pub(crate) use backend_fn_cell;
-pub(crate) use state_cells;
+pub(crate) use cells;
+pub(crate) use cells as state_cells;

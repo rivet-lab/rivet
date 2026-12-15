@@ -41,6 +41,9 @@ pub(crate) struct GcsStore {
     async_op: Operator,
 }
 
+/// Retries the object-store retry layer gives one load-store request.
+pub(crate) const LOAD_STORE_RETRIES: usize = 3;
+
 /// Storage requests a load may have in flight at once, over every store of the process.
 pub(crate) const LOAD_REQUESTS_IN_FLIGHT: usize = 16;
 
@@ -65,7 +68,7 @@ impl GcsStore {
     fn wrap(async_op: Operator) -> Result<Self> {
         let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
-        let async_op = async_op.layer(super::cloud::retry_layer(3));
+        let async_op = async_op.layer(super::cloud::retry_layer(LOAD_STORE_RETRIES));
         let op = opendal::blocking::Operator::new(async_op.clone())?;
         Ok(Self {
             _runtime: runtime,
@@ -259,7 +262,7 @@ mod tests {
             bucket: Some("b".into()),
             ..extra
         };
-        crate::test_env::set("RIVET_OP_TEST_KEY", "a2V5");
+        crate::host_env::set("RIVET_OP_TEST_KEY", "a2V5");
         let s3 = dest(
             DestinationType::S3,
             DestinationConfig {

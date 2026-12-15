@@ -206,6 +206,13 @@ fn port_rules(compose: &Compose) -> PortRules {
 
 /// The stand-port literals of `line`; `prev` is the last non-blank line before it.
 fn port_hits(line: &str, prev: &str, rules: &PortRules, ports: &BTreeSet<u16>) -> usize {
+    if !line
+        .as_bytes()
+        .windows(4)
+        .any(|w| w.iter().all(u8::is_ascii_digit))
+    {
+        return 0;
+    }
     let line_cued = rules.cue.is_match(line);
     let alone = rules.bare.is_match(line);
     let assigned = rules.assign.is_match(line);

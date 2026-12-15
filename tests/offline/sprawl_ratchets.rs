@@ -56,6 +56,9 @@ const LONG_FUNCTION_LINES: usize = 150;
 
 /// Product functions over `LONG_FUNCTION_LINES`, as (`file::fn#occurrence`, ceiling). Every row: 2026-11-13, first measurement; closes when the function is split and the row is deleted.
 const LONG_FUNCTIONS: &[(&str, usize)] = &[
+    // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
+    // ratchet-pin: long-function-count (review 2027-02-01) strings
+    // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
     ("src/cli/dispatch.rs::dispatch#1", 195),
     ("src/error/retry.rs::classify_error#1", 187),
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
@@ -110,7 +113,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/source/mysql/arrow_convert.rs::build_array#1", 290),
     ("src/source/mysql/cdc.rs::fill#1", 228),
     ("src/source/oracle/arrow_convert.rs::build_column#1", 155),
-];
+]; // ratchet-pin: end
 
 /// Every text file under `dir` that may hold a reference, as (repo-relative path, text).
 fn corpus(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -200,11 +203,12 @@ fn python_orphans(files: &[(String, String)]) -> Vec<String> {
         let path_ref = format!("{parent}/{name}.py");
         let dotted_ref = format!("{parent}.{name}");
         let by_import = Regex::new(&format!(r"\b{}\b", regex::escape(name))).unwrap();
-        let referenced = files.iter().any(|(other, other_text)| {
-            other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
-        }) || import_lines
+        let referenced = import_lines
             .iter()
-            .any(|(other, lines)| *other != rel && by_import.is_match(lines));
+            .any(|(other, lines)| *other != rel && by_import.is_match(lines))
+            || files.iter().any(|(other, other_text)| {
+                other != rel && (other_text.contains(&path_ref) || other_text.contains(&dotted_ref))
+            });
         if !referenced {
             orphans.push(rel.clone());
         }

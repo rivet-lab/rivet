@@ -1,0 +1,55 @@
+source:
+  type: postgres
+  url: postgresql://127.0.0.1:5432/rivet_state_identity
+exports:
+  - name: e_full
+    query: "SELECT id, note FROM orders"
+    mode: full
+    format: parquet
+    destination: {type: local, path: ./out/e_full}
+  - name: e_inc
+    query: "SELECT id, note, updated_at FROM orders"
+    mode: incremental
+    cursor_column: updated_at
+    format: parquet
+    destination: {type: local, path: ./out/e_inc}
+  - name: e_chunk
+    query: "SELECT id, note FROM orders"
+    mode: chunked
+    chunk_column: id
+    chunk_size: 10
+    chunk_checkpoint: true
+    format: parquet
+    destination: {type: local, path: ./out/e_chunk}
+  - name: e_part
+    query: "SELECT id, note, created_on FROM orders"
+    mode: full
+    partition_by: created_on
+    format: parquet
+    destination: {type: local, path: "./out/e_part/{partition}"}
+  - name: e_cdc
+    table: orders
+    mode: cdc
+    format: parquet
+    cdc:
+      slot: rivet_state_identity
+      until_current: true
+    destination: {type: local, path: ./out/e_cdc}
+  - name: e_keyset
+    table: orders
+    mode: chunked
+    chunk_by_key: id
+    chunk_size: 10
+    parallel: 1
+    chunk_checkpoint: true
+    format: parquet
+    destination: {type: local, path: ./out/e_keyset}
+  - name: e_snap
+    table: orders
+    mode: cdc
+    format: parquet
+    cdc:
+      slot: rivet_state_identity_snap
+      initial: snapshot
+      until_current: true
+    destination: {type: local, path: ./out/e_snap}

@@ -4,6 +4,7 @@
 //! one `#[test] fn` here that calls the black-box [`harness`]. The live cells are
 //! `#[ignore]` (they need the devbox seeded stack + BigQuery creds); a future
 //! ratchet guard asserts every mapped id exists and declares a real oracle.
+#![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod harness;

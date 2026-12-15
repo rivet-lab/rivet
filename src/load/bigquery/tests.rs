@@ -1201,7 +1201,10 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
 #[test]
 fn an_unpartitioned_target_packs_into_one_job_without_reading_footers() {
     let dest: crate::config::DestinationConfig =
-        serde_yaml_ng::from_str("type: gcs\nbucket: nonexistent-bughunt\nprefix: x").unwrap();
+        serde_yaml_ng::from_str(
+            "type: gcs\nbucket: nonexistent-bughunt\nprefix: x\nendpoint: http://127.0.0.1:1\nallow_anonymous: true",
+        )
+        .unwrap();
     let partition = partition_at(time_key(Some("ts"), Granularity::Day), None, false);
     let loader = BigQueryLoader::new("p", "d")
         .partition(partition.clone())
@@ -1721,7 +1724,7 @@ fn row_count_as(
         ("RIVET_BQ_ACCESS_TOKEN", static_token),
     ];
     for (k, v) in set {
-        crate::test_env::set(k, v);
+        crate::host_env::set(k, v);
     }
     let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
@@ -1733,7 +1736,7 @@ fn row_count_as(
     let loader = crate::load::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
-        crate::test_env::remove(k);
+        crate::host_env::remove(k);
     }
     counted
 }

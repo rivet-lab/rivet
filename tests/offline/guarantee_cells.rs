@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rivet::config::SourceType;
 use rivet::pipeline::BatchRunner;
+use rivet_scenarios::leftover;
 use rivet_scenarios::{UnitPhase, guarantees};
 use serde_yaml_ng::Value;
 
-use super::chunking_matrix_guard::enum_variants_in;
 use super::nonvacuity::{repo_root, require_enumerated, subject_text};
 
 const BODIES: &str = "tests/scenarios/src/lib.rs";
@@ -50,12 +50,36 @@ fn row_of(phase: UnitPhase) -> String {
     format!("{ROW_PREFIX}{}", phase.hook())
 }
 
+/// The variant idents of `enum {enum_name} {` in `text`, or `None` when it is not declared there.
+fn enum_variants_in(text: &str, enum_name: &str) -> Option<BTreeSet<String>> {
+    let needle = format!("enum {enum_name} {{");
+    let body = &text[text.find(&needle)? + needle.len()..];
+    let mut out = BTreeSet::new();
+    let mut depth = 1usize;
+    for line in body.lines() {
+        let t = line.trim_start();
+        let opens = t.matches('{').count();
+        let closes = t.matches('}').count();
+        if depth == 1 && !t.starts_with("//") && !t.starts_with('#') {
+            let ident: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                out.insert(ident);
+            }
+        }
+        depth = depth + opens - closes.min(depth);
+        if depth == 0 {
+            break;
+        }
+    }
+    Some(out)
+}
+
 /// The ids the enum declares.
 pub fn declared(text: &str) -> BTreeSet<String> {
-    enum_variants_in(text, ENUM)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+    enum_variants_in(text, ENUM).unwrap_or_default()
 }
 
 /// The ids each phase's body declares, keyed by the ledger row that pins them.
@@ -396,19 +420,12 @@ fn crash_runners() -> Vec<BatchRunner> {
         .collect()
 }
 
-/// The ledger key of a runner on an engine: the engine column for the single runner, else `<engine>_<runner label>` under `runners:`.
+/// The ledger key of a runner on an engine: the engine column for its column runner, else `<engine>_<runner label>` under `runners:`.
 fn ledger_cell(row: &Value, kind: SourceType, runner: BatchRunner) -> &Value {
-    match runner {
-        BatchRunner::Single => &row[kind.label()],
-        BatchRunner::ChunkedSequential
-        | BatchRunner::ChunkedParallel
-        | BatchRunner::ChunkedSequentialCheckpoint
-        | BatchRunner::ChunkedParallelCheckpoint
-        | BatchRunner::KeysetSequential
-        | BatchRunner::KeysetParallel
-        | BatchRunner::MongoParallel => {
-            &row["runners"][format!("{}_{}", kind.label(), runner.label())]
-        }
+    if runner == leftover::column_runner(kind) {
+        &row[kind.label()]
+    } else {
+        &row["runners"][format!("{}_{}", kind.label(), runner.label())]
     }
 }
 
@@ -493,5 +510,32 @@ fn a_ledger_and_product_that_part_are_reported() {
     assert!(
         found.iter().any(|p| p.contains("marks every phase na")),
         "a refused pair the product would accept is reported: {found:?}"
+    );
+}
+
+/// The Mongo engine column grades the keyset runner its live crash row drives, and `mongo_single` the single runner.
+#[test]
+fn the_mongo_column_is_graded_as_the_keyset_runner_its_crash_row_drives() {
+    let ledger: Value = serde_yaml_ng::from_str(&subject_text(LEDGER))
+        .unwrap_or_else(|e| panic!("{LEDGER} does not parse: {e}"));
+    let row = &ledger["scenarios"][0];
+    assert!(
+        crash_runners().contains(&BatchRunner::KeysetSequential),
+        "the keyset runner is a crash runner: {:?}",
+        crash_runners()
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::KeysetSequential),
+            &row["mongo"]
+        ),
+        "the mongo column grades the keyset runner"
+    );
+    assert!(
+        std::ptr::eq(
+            ledger_cell(row, SourceType::Mongo, BatchRunner::Single),
+            &row["runners"]["mongo_single"]
+        ),
+        "mongo_single grades the single runner"
     );
 }

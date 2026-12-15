@@ -1,15 +1,19 @@
 //! The dialect facts the four SQL engines share, keyed by [`SqlEngine`]: identifier quoting, derived-table aliases, the "first N rows" spellings and the cursor bind marker, and the floors of the memory cap.
 
-use crate::config::SourceType;
-use crate::tuning::memory::PROBE_BATCH_SIZE;
+use crate::engine::SourceType;
 
-/// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SqlEngine {
-    Postgres,
-    Mysql,
-    Mssql,
-    Oracle,
+/// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
+pub(crate) const PROBE_BATCH_SIZE: usize = 500;
+
+crate::engine::enum_with_all! {
+    /// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum SqlEngine {
+        Postgres,
+        Mysql,
+        Mssql,
+        Oracle,
+    }
 }
 
 /// The source is not a SQL engine, so it has no dialect.
@@ -40,12 +44,6 @@ impl TryFrom<SourceType> for SqlEngine {
 }
 
 impl SqlEngine {
-    /// Every SQL engine, in the order [`SourceType`] declares them.
-    #[cfg(test)]
-    pub(crate) fn all() -> [SqlEngine; 4] {
-        [Self::Postgres, Self::Mysql, Self::Mssql, Self::Oracle]
-    }
-
     /// The source type this dialect belongs to.
     pub(crate) fn source_type(self) -> SourceType {
         match self {
@@ -214,7 +212,7 @@ mod tests {
 
     #[test]
     fn the_row_clauses_are_per_dialect() {
-        let all = SqlEngine::all();
+        let all = SqlEngine::ALL;
         let first = all.map(|e| first_rows(e, 7));
         assert_eq!(
             first,
@@ -249,7 +247,7 @@ mod tests {
 
     #[test]
     fn only_mysql_and_oracle_bind_the_cursor() {
-        let markers = SqlEngine::all().map(bind_marker);
+        let markers = SqlEngine::ALL.map(bind_marker);
         assert_eq!(markers, [None, Some("?"), None, Some(":1")]);
     }
 

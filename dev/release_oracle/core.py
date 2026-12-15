@@ -378,8 +378,7 @@ class Ledger:
     def close_matrix_rows(self, doc: dict | None = None, owned: Callable[[str], bool] = lambda fn: True) -> None:
         """After a FULL run: every `test` row of docs/release-gate-matrix.yaml whose stage this run `owned` ran it, and the stage recorded a row."""
         if doc is None:
-            import yaml
-            doc = yaml.safe_load((ROOT / "docs/release-gate-matrix.yaml").read_text())
+            doc = read_yaml(ROOT / "docs/release-gate-matrix.yaml")
         for fn, row in sorted(matrix_test_stages(doc, STAGES_DEFINED).items()):
             if not owned(fn):
                 continue
@@ -574,6 +573,12 @@ class Ledger:
             return 0
         print(self._c("1;32", "  RELEASE-READY — every non-skipped cell is green, and no skip is an env skip the gate has not excused."))
         return 0
+
+
+def read_yaml(path: Path) -> object:
+    """`yaml.safe_load` of the file at `path`, parsed by libyaml when the install has it."""
+    import yaml
+    return yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 
 def sum_line(counts: dict[str, int]) -> str:
