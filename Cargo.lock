@@ -3876,7 +3876,6 @@ dependencies = [
 name = "rivet-cli"
 version = "0.34.0"
 dependencies = [
- "aho-corasick",
  "anyhow",
  "arrow",
  "arrow-schema",
@@ -3899,7 +3898,6 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "log",
- "mach2",
  "md-5 0.11.0",
  "mongodb",
  "mysql",
@@ -3919,6 +3917,7 @@ dependencies = [
  "regex",
  "reqsign",
  "reqwest",
+ "rivet-core",
  "rivet-scenarios",
  "rsa",
  "rusqlite",
@@ -3937,6 +3936,43 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "xxhash-rust",
+ "zeroize",
+]
+
+[[package]]
+name = "rivet-core"
+version = "0.34.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "arrow",
+ "arrow-schema",
+ "atoi 3.1.1",
+ "base64 0.22.1",
+ "chrono",
+ "env_logger",
+ "jsonwebtoken",
+ "libc",
+ "log",
+ "mach2",
+ "mongodb",
+ "mysql",
+ "mysql_common",
+ "opendal",
+ "percent-encoding",
+ "postgres",
+ "proptest",
+ "reqsign",
+ "reqwest",
+ "rsa",
+ "rustix",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tiberius",
+ "tokio",
  "xxhash-rust",
  "zeroize",
 ]

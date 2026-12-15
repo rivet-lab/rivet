@@ -33,6 +33,9 @@ REASONS = {
     "unchecked": "checks nothing; listed 2026-10-08 as work: give it an assertion or delete it",
 }
 
+#: The gates that start test code in a product file, as `scrub` leaves them: `cfg(test)`, and the rivet-core `testkit` feature.
+TEST_GATES = ("#[cfg(test)]", '#[cfg(any(test, feature = ""))]')
+
 #: `file::test` → reason. Shrink-only.
 NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-02-01) strings
     "src/config/mod.rs::absolute_local_path_is_allowed": "must not error",
@@ -56,7 +59,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "src/config/tests/validation.rs::query_file_relative_path_accepted_at_load": "must not error",
     "src/connect/mod.rs::hostless_socket_url_with_explicit_tls_disable_is_allowed": "must not error",
     "src/destination/cloud.rs::new_with_retries_zero_builds_no_retry_probe_destination": "must not error",
-    "src/gcp_auth.rs::roast_gcs_adc_loader_plugs_into_opendal_refresh_hook_not_static_token": "compile-time",
+    "crates/rivet-core/src/gcp_auth.rs::roast_gcs_adc_loader_plugs_into_opendal_refresh_hook_not_static_token": "compile-time",
     "src/format/mod.rs::create_format_parquet_uncompressed_finish_ok": "must not error",
     "src/format/parquet.rs::create_writer_gzip_succeeds": "must not error",
     "src/format/parquet.rs::create_writer_lz4_succeeds": "must not error",
@@ -94,8 +97,8 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "src/pipeline/validate.rs::csv_trailing_newline_does_not_count_as_row": "must not error",
     "src/plan/artifact.rs::integrity_checksum_is_not_tamper_protection": "must not error",
     "src/plan/artifact.rs::integrity_seal_legacy_empty_is_accepted_with_warning": "must not error",
-    "src/resource.rs::rss_peak_sampler_stop_returns_value": "unchecked",
-    "src/resource.rs::semaphore_admits_up_to_max_without_blocking": "unchecked",
+    "crates/rivet-core/src/resource.rs::rss_peak_sampler_stop_returns_value": "unchecked",
+    "crates/rivet-core/src/resource.rs::semaphore_admits_up_to_max_without_blocking": "unchecked",
     "src/source/cdc/mod.rs::max_events_zero_is_a_true_no_op_never_polls_the_stream": "must not error",
     "src/source/cdc/mod.rs::ndjson_run_drops_poison_for_an_uncaptured_table": "must not error",
     "src/source/cdc/spill.rs::how_much_disk_does_a_spilled_row_take": "unchecked",
@@ -123,6 +126,8 @@ SCRUB = re.compile(
 )
 FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
+GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
+GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
@@ -196,18 +201,30 @@ def only_weak(body: str) -> bool:
     return seen
 
 
+def first_test_gate(text: str) -> int:
+    """The offset of the first `#[cfg(test)]` or rivet-core `testkit` gate in `text`, -1 when it has none."""
+    found = [i for i in (text.find(g) for g in TEST_GATES) if i >= 0]
+    return min(found, default=-1)
+
+
+def tree_of(path: str) -> str:
+    """The tree whose test helpers a file's tests may call: `tests`, or `src` for every product crate."""
+    return "tests" if path.startswith("tests/") else "src"
+
+
 def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
     """(every fn per file, test-code helper bodies per (file, name), the same per tree and name) of `path → source`."""
     per_file, local, shared = {}, {}, {"src": {}, "tests": {}}
     for path, src in sorted(files.items()):
         text = scrub(src)
-        test_from = 0 if path.startswith("tests/") or "/tests/" in path else text.find("#[cfg(test)]")
-        cells = set(CELL_BODY.findall(text))
-        fns = per_file[path] = [(n, a + "#[test]" if n in cells else a, b, at) for n, a, b, at in functions(text)]
+        test_from = 0 if path.startswith("tests/") or "/tests/" in path else first_test_gate(text)
+        generated = dict(GENERATED_CELL.findall("".join(GENERATED.findall(src))))
+        cells = set(CELL_BODY.findall(text)) | set(generated.values())
+        fns = per_file[path] = [(n, a + "#[test]" if n in cells else a, b, at) for n, a, b, at in functions(text) if n not in generated]
         for name, attrs, body, at in fns:
             if not is_test(attrs) and 0 <= test_from <= at:
                 local.setdefault((path, name), []).append(body)
-                shared[path.split("/")[0]].setdefault(name, []).append(body)
+                shared[tree_of(path)].setdefault(name, []).append(body)
     return per_file, local, shared
 
 
@@ -223,7 +240,7 @@ def scan(files: dict[str, str]) -> dict:
     @functools.cache
     def helper_checks(path: str, name: str, seen: tuple = ()) -> bool:
         """A test-code fn of that name (this file first, else its tree) checks, two levels deep."""
-        for body in local.get((path, name)) or shared[path.split("/")[0]].get(name, []):
+        for body in local.get((path, name)) or shared[tree_of(path)].get(name, []):
             if CHECK.search(body):
                 return True
             if len(seen) < 2 and any(helper_checks(path, c, seen + (name,)) for c in calls(body) - {name, *seen}):
@@ -248,8 +265,8 @@ def scan(files: dict[str, str]) -> dict:
 
 
 def tree(root: Path) -> dict[str, str]:
-    """Every Rust file under `src/` and `tests/`."""
-    return {p.relative_to(root).as_posix(): p.read_text() for d in ("src", "tests") for p in sorted((root / d).rglob("*.rs"))}
+    """Every Rust file under `src/`, `crates/` and `tests/`."""
+    return {p.relative_to(root).as_posix(): p.read_text() for d in ("src", "crates", "tests") for p in sorted((root / d).rglob("*.rs"))}
 
 
 def grade(found: dict, allowed: dict[str, str], weak_ceiling: int, floor: int) -> list[str]:
@@ -296,15 +313,18 @@ mod tests {
 ''',
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
+        "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
+        "// @generated begin: x\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
+        "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }
     got = scan(fixture)
-    assert got["tests"] == 16, got["tests"]
-    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")} | {"tests/c.rs::cell_nothing"}
+    assert got["tests"] == 18, got["tests"]
+    want_none = {"src/a.rs::" + n for n in ("calls_product_only", "nothing", "total", "text_is_not_a_check", "asynchronous")} | {"tests/c.rs::cell_nothing", "tests/d.rs::body_nothing"}
     assert got["no_check"] == want_none, got["no_check"] ^ want_none
     assert got["weak_only"] == {"src/a.rs::weak", "tests/b.rs::weak_but_delegates"}, got["weak_only"]
     allowed = dict.fromkeys(want_none, "totality")
-    assert grade(got, allowed, 2, 16) == []
-    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 17))
+    assert grade(got, allowed, 2, 18) == []
+    assert any(s.startswith("SCAN") for s in grade(got, allowed, 2, 19))
     assert any("nothing has no assertion" in s for s in grade(got, {k: v for k, v in allowed.items() if "nothing" not in k}, 2, 1))
     assert any(s.startswith("STALE: src/a.rs::own") for s in grade(got, {**allowed, "src/a.rs::own": "totality"}, 2, 1))
     assert any(s.startswith("REASON") for s in grade(got, {**allowed, "src/a.rs::nothing": "listed"}, 2, 1))

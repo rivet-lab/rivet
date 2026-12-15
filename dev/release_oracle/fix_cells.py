@@ -71,7 +71,7 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "a94c9b19",
         "2026-11-25: control: every id once under the budget, green before and after the fix by design; the cancel cells of #1073 are red on 0.33.0; closes when the baseline moves past 0.33.0",
     ),
-    "an_oracle_sub_microsecond_key_is_refused_into_clickhouse": (
+    "a_sub_microsecond_key_is_refused_into_clickhouse_oracle": (
         "f6c8d093",
         "2026-11-25: the fix edits only the helper's argument; the table export already refused on 0.33.0 and the query export cell of #1081 is red there; closes when the baseline moves past 0.33.0",
     ),
@@ -99,7 +99,7 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "7bdbad7d",
         "2026-12-04: control: 0.33.0 already delivered this key at nanoseconds under the timestamp_ns override; the default-precision cells of #1083 are red there; closes when the baseline moves past 0.33.0",
     ),
-    "an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse": (
+    "a_sub_microsecond_key_is_refused_into_clickhouse_mssql": (
         "7bdbad7d",
         "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave by default; the undeclared cells of #1083 are red there; closes when the baseline moves past 0.33.0",
     ),
@@ -230,8 +230,8 @@ def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str,
 
 
 def test_fns() -> set[str]:
-    """Every `fn name(` under src/ and tests/."""
-    return {n for d in ("src", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
+    """Every `fn name(` under src/, crates/ and tests/."""
+    return {n for d in ("src", "crates", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
 
 
 def grade_uncelled(missing: list[tuple[str, str]], ledger: dict[str, tuple[str, str]], fns: set[str], tag: str) -> list[tuple[str, str, str]]:

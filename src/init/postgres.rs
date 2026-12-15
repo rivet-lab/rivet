@@ -240,6 +240,45 @@ pub(super) fn density_probe(client: &mut Client, info: &mut super::TableInfo) {
     });
 }
 
+/// Read one `--table` and probe its density.
+pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+    let mut client = connect(req.url, req.tls)?;
+    let mut info = super::require_readable(introspect(
+        &mut client,
+        req.schema.unwrap_or("public"),
+        req.name,
+    )?)?;
+    density_probe(&mut client, &mut info);
+    Ok(info)
+}
+
+/// Read every table of the schema the filter keeps, probing each one's density.
+pub(super) fn scan(
+    req: &super::engine::ScanRequest<'_>,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<TableInfo>> {
+    let sch = super::named_schema(req.schema).unwrap_or("public");
+    let mut client = connect(req.url, req.tls)?;
+    let names = super::retain_filtered(
+        super::catalog_order(list_tables(&mut client, sch)?),
+        req.filter,
+    );
+    let mut out = Vec::with_capacity(names.len());
+    for n in names {
+        if let Some(mut info) = super::scan_step(introspect(&mut client, sch, &n), unreadable)? {
+            density_probe(&mut client, &mut info);
+            out.push(info)
+        }
+    }
+    Ok(out)
+}
+
+/// The scope a schema scan reports: the schema, `public` when none is named.
+pub(super) fn schema_scope(_url: &str, schema: Option<&str>) -> Result<String> {
+    let sch = super::named_schema(schema).unwrap_or("public");
+    Ok(format!("PostgreSQL schema \"{sch}\""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::LEADING_BTREE_KEY_SQL;

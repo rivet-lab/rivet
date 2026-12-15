@@ -4,10 +4,8 @@
 //! The sparse-key footgun shipped because a whole guard had ZERO engine-level
 //! tests and nobody noticed. This guard makes the ledgers self-protecting:
 //!
-//! 1. Every scenario MUST carry a cell for every column the matrix declares in
-//!    its `engines:` list — no silently-missing column. Columns are dynamic
-//!    (engine names like `postgres`, or warehouse targets like `bigquery`), so
-//!    one guard covers ledgers keyed on either axis.
+//! 1. Every scenario carries a cell for every column the matrix declares in its
+//!    `engines:` list, or declares `varies: none` and carries its one `cell:`.
 //! 2. Every cell is EXACTLY one of `test:` / `guarantee:` / `gap:` / `na:`.
 //! 3. Every `test:` fn named in the ledger MUST exist in the repo — a renamed or
 //!    deleted test can't silently orphan a matrix cell.
@@ -434,12 +432,29 @@ struct Matrix {
     scenarios: Vec<Scenario>,
 }
 
-/// `id` + `what:` (docs) are named fields; every other key flattens into
-/// `cells` as one Cell per column. A missing column is caught at validation
-/// (against `Matrix::engines`), a malformed cell at deserialization.
+/// What a ledger row varies over: its ledger's column axis, or nothing.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum RowAxis {
+    Engine,
+    Runner,
+    Target,
+    None,
+}
+
+/// The column label of the one cell a row that varies over nothing carries.
+const NO_AXIS: &str = "none";
+
+/// A ledger row: `id`, `what`, what it varies over, and its cells; every other key flattens into `cells`, one per column.
 #[derive(Deserialize)]
 struct Scenario {
     id: String,
+    /// The axis the row varies over; absent is the ledger's own column axis.
+    #[serde(default)]
+    varies: Option<RowAxis>,
+    /// The one cell of a row that varies over nothing.
+    #[serde(default)]
+    cell: Option<Cell>,
     /// The row's prose. Read by guard #8, which derives the rows whose `na`
     /// cells REST on the ADR-0028 seam from the ledger itself rather than from
     /// a hand-kept list here.
@@ -449,9 +464,21 @@ struct Scenario {
     #[serde(default)]
     #[allow(dead_code)]
     holds: Vec<String>,
+    /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
+    #[serde(default)]
+    needs: Vec<String>,
     /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
     #[serde(default)]
     runners: HashMap<String, Cell>,
+    /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
+    #[serde(default, rename = "kind")]
+    _kind: Option<String>,
+    /// The registered codes of a fail-loud row; `fail_loud_codes_guard` grades them.
+    #[serde(default, rename = "code")]
+    _code: Option<serde::de::IgnoredAny>,
+    /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
+    #[serde(default, rename = "body")]
+    _body: Option<String>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
@@ -519,17 +546,34 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// `(column, cell)` for every column the matrix declares; panics if a
-    /// column is absent (a silently-missing column is exactly the hole the
-    /// guard exists to catch).
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
+        if self.varies == Some(RowAxis::None) {
+            let columns: BTreeSet<&String> = self.cells.keys().collect();
+            assert!(
+                columns.is_empty(),
+                "{path} scenario '{}' declares `varies: none` and also carries the column cells {columns:?}: its one `cell:` stands for every column",
+                self.id
+            );
+            let cell = self.cell.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "{path} scenario '{}' declares `varies: none` and carries no `cell:`",
+                    self.id
+                )
+            });
+            return vec![(NO_AXIS, cell)];
+        }
+        assert!(
+            self.cell.is_none(),
+            "{path} scenario '{}' carries a `cell:` but varies over its columns: declare `varies: none` or write the column cells",
+            self.id
+        );
         engines
             .iter()
-            .map(|eng| {
-                let cell = self.cells.get(eng).unwrap_or_else(|| {
-                    panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
-                });
-                (eng.as_str(), cell)
+            .filter_map(|eng| match self.cells.get(eng) {
+                Some(cell) => Some((eng.as_str(), cell)),
+                None if !self.needs.is_empty() => None,
+                None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
             })
             .collect()
     }
@@ -550,7 +594,7 @@ fn load_matrix(rel: &str) -> Matrix {
 /// per-cell existence check is a set lookup, not a re-scan.
 fn all_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_fn_names(&repo_root().join(dir), &mut names);
     }
     names
@@ -567,7 +611,7 @@ fn all_fn_names() -> HashSet<String> {
 /// the test runner will execute.
 pub(super) fn all_test_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_test_fn_names(&repo_root().join(dir), &mut names);
     }
     names
@@ -865,46 +909,81 @@ fn every_fuzz_matrix_target_is_fully_wired() {
     }
 }
 
-/// The engine-agnostic `na`-shared-seam scenarios in pool-split-matrix.yaml name their RED-proven
-/// regression test in `what` (not a `test:` cell, so [`matrix_every_mapped_test_exists`] does not
-/// reach them). Those tests ARE the regression barrier — the matrix only maps each split bug this
-/// session found to the guard that keeps it fixed. Assert every named test still EXISTS, so a
-/// renamed/deleted guard fails loud here instead of silently unmapping a bug's coverage.
-#[test]
-fn pool_split_shared_seam_scenarios_name_existing_regression_tests() {
-    let fns = all_fn_names();
-    // The regression tests the pool-split-matrix na-shared-seam `what` fields cite, one per split
-    // bug found in the post-0.24.3 review + the #217/#218 bughunts. Keep in sync with the matrix.
-    const NAMED: &[&str] = &[
-        "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
-        "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
-        "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
-        "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
-        "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
-        "split_unit_manifests_folds_every_same_family_split_sibling",
-        "latest_full_over_a_split_family_selects_every_unit_not_just_the_last",
-        "latest_full_over_a_split_family_takes_the_newest_run_per_unit",
-        "select_runs_full_refuses_a_mixed_generation_split_prefix",
-        "select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
-        "incremental_and_cdc_exports_are_not_splittable",
-        "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
-        "mongo_source_is_not_range_split_capable",
-    ];
-    // Cross-check the list against the matrix text so a `what` that stops naming a test (or names a
-    // new one) is caught — the list must not drift from the ledger it guards.
-    let matrix_text = std::fs::read_to_string("docs/pool-split-matrix.yaml").unwrap();
-    for name in NAMED {
-        assert!(
-            fns.contains(*name),
-            "pool-split-matrix names regression test `{name}` in a `what` field, but no `fn {name}` \
-             exists under src/ or tests/ — a renamed/deleted split-bug guard unmapped its coverage"
-        );
-        assert!(
-            matrix_text.contains(name),
-            "regression test `{name}` is in the guard list but no longer cited by any \
-             pool-split-matrix `what` — drop it here or re-cite it there"
-        );
+/// The axis a row of the ledger at `path` varies over when it states none: the axis of its columns.
+fn ledger_axis(path: &str, matrix: &Matrix) -> Option<RowAxis> {
+    if RUNNER_LEDGERS.contains(&path) {
+        return Some(RowAxis::Runner);
     }
+    let name = matrix.axis.as_deref()?;
+    column_axes()
+        .into_iter()
+        .find(|(axis, _, _)| *axis == name)
+        .and_then(|(_, row, _)| row)
+}
+
+/// A row states the axis its ledger's columns are, or none; never another ledger's axis.
+#[test]
+fn every_row_varies_over_its_ledger_axis_or_nothing() {
+    let mut nothing = 0;
+    for (path, _) in MATRICES {
+        let matrix = load_matrix(path);
+        let own = ledger_axis(path, &matrix);
+        for sc in &matrix.scenarios {
+            match sc.varies {
+                None => {}
+                Some(RowAxis::None) => nothing += 1,
+                Some(axis) => assert_eq!(
+                    Some(axis),
+                    own,
+                    "{path} scenario '{}' declares `varies: {axis:?}`, but the ledger's columns are {own:?}",
+                    sc.id
+                ),
+            }
+        }
+    }
+    super::nonvacuity::require_enumerated(
+        nothing,
+        80,
+        "ledger rows that declare `varies: none`",
+        "The rows that vary over nothing moved or the field was renamed: re-point the reader.",
+    );
+}
+
+/// A ledger of one row over `engines`, parsed as the guard parses a docs ledger.
+fn fixture(row: &str) -> Matrix {
+    let text =
+        format!("axis: SourceType\nengines: [postgres, mysql]\nscenarios:\n  - id: r\n{row}");
+    serde_yaml_ng::from_str(&text).expect("the fixture parses")
+}
+
+/// A row that declares `varies: none` resolves to its one cell under the no-axis label.
+#[test]
+fn a_row_that_varies_over_nothing_resolves_to_its_one_cell() {
+    let m = fixture("    varies: none\n    cell: { test: t }\n");
+    let cells = m.scenarios[0].resolved_cells(&m.engines, "fixture");
+    let got: Vec<(&str, Option<&str>)> = cells
+        .iter()
+        .map(|(c, cell)| (*c, cell.test.as_deref()))
+        .collect();
+    assert_eq!(got, vec![(NO_AXIS, Some("t"))]);
+}
+
+/// A per-engine prose `na` cell re-added beside a row's one cell is refused.
+#[test]
+#[should_panic(expected = "declares `varies: none` and also carries the column cells")]
+fn a_row_that_varies_over_nothing_and_keeps_a_prose_na_column_is_refused() {
+    let m = fixture(
+        "    varies: none\n    cell: { test: t }\n    mysql: { na: \"does not depend on the source engine\" }\n",
+    );
+    m.scenarios[0].resolved_cells(&m.engines, "fixture");
+}
+
+/// A lone `cell:` on a row that varies over its columns is refused.
+#[test]
+#[should_panic(expected = "carries a `cell:` but varies over its columns")]
+fn a_column_row_with_a_lone_cell_is_refused() {
+    let m = fixture("    cell: { test: t }\n    postgres: { test: t }\n    mysql: { test: t }\n");
+    m.scenarios[0].resolved_cells(&m.engines, "fixture");
 }
 
 #[test]
@@ -945,13 +1024,22 @@ pub(crate) fn export_target_labels() -> BTreeSet<String> {
         .collect()
 }
 
-/// Every column axis a ledger can name in `axis:`, each read from the `ALL` of the enum that declares it, spelled by that enum's own label.
-fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
+/// Every column axis a ledger can name in `axis:`, the axis its rows vary over, and its columns read from the `ALL` of the enum that declares it, spelled by that enum's own label.
+fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
     vec![
-        ("SourceType", source_engine_variants().into_iter().collect()),
-        ("ExportTarget", export_target_labels()),
+        (
+            "SourceType",
+            Some(RowAxis::Engine),
+            source_engine_variants().into_iter().collect(),
+        ),
+        (
+            "ExportTarget",
+            Some(RowAxis::Target),
+            export_target_labels(),
+        ),
         (
             "DestinationType",
+            Some(RowAxis::Target),
             DestinationType::ALL
                 .iter()
                 .map(|d| d.label().to_string())
@@ -959,6 +1047,7 @@ fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
         ),
         (
             "LoadTargetKind",
+            Some(RowAxis::Target),
             LoadTargetKind::ALL
                 .iter()
                 .map(|k| k.label().to_string())
@@ -966,6 +1055,7 @@ fn column_axes() -> Vec<(&'static str, BTreeSet<String>)> {
         ),
         (
             "LoadMode",
+            None,
             LoadMode::ALL
                 .iter()
                 .map(|m| m.ledger_str().to_string())
@@ -1039,8 +1129,8 @@ fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
             !unkeyed,
             "{path} is listed in NOT_ENUM_KEYED and also declares `axis: {name}`: drop one"
         );
-        let Some((_, want)) = axes.iter().find(|(axis, _)| *axis == name) else {
-            let known: Vec<&str> = axes.iter().map(|(axis, _)| *axis).collect();
+        let Some((_, _, want)) = axes.iter().find(|(axis, _, _)| *axis == name) else {
+            let known: Vec<&str> = axes.iter().map(|(axis, _, _)| *axis).collect();
             panic!(
                 "{path} declares `axis: {name}`, an enum this guard does not know; known: {known:?}"
             );
@@ -1275,6 +1365,8 @@ const CDC_ROOT: &str = "src/pipeline/cdc";
 
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
 const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
+/// The ledgers whose columns are the batch runners and cdc.
+const RUNNER_LEDGERS: [&str; 2] = [RUNNER_MATRIX, DURABILITY_MATRIX];
 
 /// The seam ADR-0028 funnels the export TAIL through, and the one function
 /// allowed to call it. An allowlist rather than a count, so the exception a
@@ -1450,7 +1542,7 @@ fn runner_matrix_columns_are_derived_from_the_batch_runners() {
         "the cdc column names no live drain: `roll_all` no longer calls {CDC_DRAIN}"
     );
     let expected = runner_columns();
-    for ledger in [RUNNER_MATRIX, DURABILITY_MATRIX] {
+    for ledger in RUNNER_LEDGERS {
         let matrix = load_matrix(ledger);
         let declared: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
         for column in &expected {
@@ -1736,7 +1828,11 @@ fn tree_items() -> &'static [HashMap<String, Item>] {
     static FILES: std::sync::OnceLock<Vec<HashMap<String, Item>>> = std::sync::OnceLock::new();
     FILES.get_or_init(|| {
         let mut out = Vec::new();
-        let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
+        let mut stack = vec![
+            repo_root().join("src"),
+            repo_root().join("crates"),
+            repo_root().join("tests"),
+        ];
         while let Some(dir) = stack.pop() {
             for p in std::fs::read_dir(&dir)
                 .into_iter()
@@ -1781,6 +1877,15 @@ fn refusal_row_code(id: &str) -> Option<String> {
         .map(|c| format!("RIVET_{}", c.to_uppercase()))
 }
 
+/// The registry codes the `refusal_*` rows of the sabotage matrix name.
+pub(super) fn sabotage_refusal_row_codes() -> std::collections::BTreeSet<String> {
+    load_matrix(SABOTAGE_MATRIX)
+        .scenarios
+        .iter()
+        .filter_map(|s| refusal_row_code(&s.id))
+        .collect()
+}
+
 /// Why the `refusal_*` rows and the registry's refusal codes are not one to one, else empty.
 fn refusal_rows_vs_registry(
     rows: &std::collections::BTreeSet<String>,
@@ -1804,12 +1909,7 @@ fn sabotage_matrix_has_one_refusal_row_per_registry_refusal_code() {
         "read only {} refusal codes from docs/reference/errors.md — the parse is broken",
         codes.len()
     );
-    let rows = load_matrix(SABOTAGE_MATRIX)
-        .scenarios
-        .iter()
-        .filter_map(|s| refusal_row_code(&s.id))
-        .collect();
-    let off = refusal_rows_vs_registry(&rows, &codes);
+    let off = refusal_rows_vs_registry(&sabotage_refusal_row_codes(), &codes);
     assert!(off.is_empty(), "{SABOTAGE_MATRIX}:\n  {}", off.join("\n  "));
 }
 

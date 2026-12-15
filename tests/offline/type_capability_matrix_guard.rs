@@ -12,7 +12,7 @@ use serde_yaml_ng::Value;
 use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
 
 const LEDGER: &str = "docs/type-capability-matrix.yaml";
-const DELIVERY_RS: &str = "src/types/delivery.rs";
+const DELIVERY_RS: &str = "crates/rivet-core/src/types/delivery.rs";
 /// The SQL Server types the DuckDB scanner cannot read: the oracle's source read closes the connection unless the row renders them server-side.
 const SCANNER_BLIND_MSSQL: [&str; 4] = ["SQL_VARIANT", "HIERARCHYID", "GEOMETRY", "GEOGRAPHY"];
 /// The `render.canon` values the parity driver implements, read from the driver's own canon module.
@@ -91,10 +91,11 @@ fn every_source_engine_has_one_rows_list() {
         let mut sections = keys(&doc["engines"], engine);
         sections.remove("setup");
         sections.remove("renders");
+        sections.remove("seed");
         assert_eq!(
             sections,
             BTreeSet::from(["rows".to_string()]),
-            "engines.{engine} must have exactly `rows:` (plus an optional setup: and renders:)"
+            "engines.{engine} must have exactly `rows:` (plus an optional setup:, renders: and seed:)"
         );
     }
 }
@@ -652,6 +653,8 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mssql UNIQUEIDENTIFIER: bigquery=caveat clickhouse=declared duckdb=exact snowflake=declared",
     "mssql VARBINARY(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mssql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(64): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mssql VARBINARY(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mssql VARBINARY(MAX): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql BIGINT UNSIGNED: bigquery=declared clickhouse=exact duckdb=exact snowflake=declared",
     "mysql BINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
@@ -687,10 +690,12 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "mysql TINYBLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql VARBINARY(255): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "mysql VARBINARY(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "mysql VARBINARY(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle BLOB: bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle DATE: bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle FLOAT(10): text:decimal_plain",
     "oracle FLOAT: text:decimal_plain",
+    "oracle INTERVAL DAY(0) TO SECOND(6): text:iso8601_duration",
     "oracle INTERVAL DAY(2) TO SECOND(0): text:iso8601_duration",
     "oracle INTERVAL DAY(9) TO SECOND(9): text:iso8601_duration",
     "oracle INTERVAL YEAR(2) TO MONTH: text:iso8601_duration",
@@ -701,6 +706,8 @@ const REVIEWED_OUTCOMES: &[&str] = &[
     "oracle NUMBER: text:decimal_plain",
     "oracle RAW(16): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle RAW(2000): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle RAW(4): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
+    "oracle RAW(8): bigquery=exact clickhouse=exact duckdb=exact snowflake=caveat",
     "oracle TIMESTAMP(0) WITH LOCAL TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle TIMESTAMP(0) WITH TIME ZONE: bigquery=exact clickhouse=caveat duckdb=exact snowflake=declared",
     "oracle TIMESTAMP(0): bigquery=declared clickhouse=caveat duckdb=exact snowflake=declared",

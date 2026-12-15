@@ -1,4 +1,5 @@
 use super::*;
+use crate::load::bq_rest::stand::StandApi as _;
 use crate::types::target::TargetStatus;
 
 fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpec {

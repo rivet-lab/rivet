@@ -215,11 +215,11 @@ seeds:
         switch: oracle-cdc-log-gap-uncoded
         cells: ["lib:a_start_before_the_oldest_log_or_a_sequence_hole_is_a_data_loss_refusal", "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle"]
       postgres:
-        na: "its log-gap refusal (a dropped slot) goes through checkpoint_identity::log_gap already (a_dropped_slot_after_a_changes_run_is_refused_by_code_postgres)"
+        na: "its log-gap refusal (a dropped slot) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres)"
       mysql:
-        na: "its log-gap refusal (purged binlogs) goes through checkpoint_identity::log_gap already (binlogs_purged_past_the_checkpoint_after_a_changes_run_are_refused_by_code_mysql)"
+        na: "its log-gap refusal (purged binlogs) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql)"
       mssql:
-        na: "its log-gap refusal (a cleaned change table) goes through checkpoint_identity::log_gap already (a_change_table_cleaned_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mssql)"
+        na: "its log-gap refusal (a cleaned change table) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql)"
       mongo:
         na: "a rolled oplog is refused by the server's resume-token check, through checkpoint_identity::log_gap"
   - name: keyset-key-by-catalog-order
@@ -935,7 +935,7 @@ seeds:
           - a_second_cdc_run_beside_a_live_one_is_refused_by_code_oracle
       mongo:
         cells:
-          - a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo
+          - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo
           - a_second_cdc_run_beside_a_live_one_is_refused_by_code_mongo
       lib:
         cells:
@@ -964,7 +964,7 @@ seeds:
           - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle
       mongo:
         cells:
-          - a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo
+          - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo
       lib:
         cells:
           - "lib:a_run_of_any_mode_holds_its_exports_lease_until_it_ends"
@@ -1633,7 +1633,7 @@ seeds:
           - run_validate_failure_holds_the_keyset_cursor_mssql
           - run_validate_failure_holds_the_parallel_keyset_cursor_mssql
       mongo:
-        cells: [run_validate_failure_holds_the_resume_cursor_mongo]
+        cells: [run_validate_failure_holds_the_incremental_cursor_mongo]
       oracle:
         cells:
           - run_validate_failure_holds_the_incremental_cursor_oracle
@@ -1815,7 +1815,7 @@ seeds:
       mongo:
         switch: plan-sealed-over-unreadable-source
         cells:
-          - plan_refuses_a_collection_that_does_not_exist_mongo
+          - plan_refuses_a_table_that_does_not_exist_mongo
           - check_refuses_a_collection_that_does_not_exist_as_run_does_mongo
       oracle:
         cells:
@@ -2481,16 +2481,16 @@ seeds:
     engines:
       postgres:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_changes_only_cdc_run_on_a_missing_table_leaves_no_slot_postgres]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
       mysql:
         switch: cdc-anchor-written-before-the-refusal
         cells:
           - roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table
           - cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing
-          - a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql
+          - a_refused_cdc_run_leaves_no_checkpoint_mysql
       oracle:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_cdc_run_on_a_table_without_all_column_logging_leaves_no_checkpoint_oracle]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_oracle]
       mssql:
         na: "the SQL Server open writes no anchor: the stream floors at fn_cdc_get_min_lsn and the checkpoint is the sink's, written at the first ack"
       mongo:
@@ -2557,11 +2557,11 @@ seeds:
     switch: doctor-green-where-the-run-refuses
     engines:
       postgres:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_wal_level_postgres]
+        cells: [doctor_is_not_green_where_the_cdc_run_refuses_postgres]
       mysql:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_a_replica_that_does_not_relog_mysql, a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql]
+        cells: [doctor_is_not_green_where_the_cdc_run_refuses_mysql, a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql]
       mssql:
-        cells: [a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql]
+        cells: [a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql]
       mongo:
         na: "SourceType::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
       oracle:
@@ -3459,7 +3459,7 @@ seeds:
       mysql:
         na: "the capture instance is SQL Server's CDC object; the other engines' init writes a slot, a server id or nothing it reads from a catalog"
       mssql:
-        cells: [init_cdc_writes_the_capture_instance_the_catalog_holds_mssql]
+        cells: [the_config_init_writes_runs_cdc_mssql]
       mongo:
         na: "the capture instance is SQL Server's CDC object; the other engines' init writes a slot, a server id or nothing it reads from a catalog"
       oracle:
@@ -5939,7 +5939,7 @@ seeds:
       oracle:
         cells: ["lib:a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling", "lib:split_unit_manifests_skips_a_failed_sibling_attempt"]
       mongo:
-        na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
+        na: "a MongoDB giant is never range-split (the_range_split_is_declined_exactly_where_the_seam_refuses), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
 
   - name: named-profile-falls-back
     class: a named AWS profile is resolved with the ambient environment layered over it, so an ambient AWS_PROFILE or AWS keys select another identity and a missing profile falls through to environment keys or instance metadata
@@ -7231,11 +7231,11 @@ seeds:
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
-        cells: [an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse, "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
+        cells: [a_sub_microsecond_key_is_refused_into_clickhouse_mssql, "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
       mongo:
         na: "MongoDB has no cursor_column type landing as text and its timestamps are at most a millisecond"
       oracle:
-        cells: [an_oracle_number_cursor_is_refused_into_clickhouse, an_oracle_sub_microsecond_key_is_refused_into_clickhouse, "lib:an_oracle_number_landing_as_text_is_not_admitted_as_an_order_column"]
+        cells: [an_oracle_number_cursor_is_refused_into_clickhouse, a_sub_microsecond_key_is_refused_into_clickhouse_oracle, "lib:an_oracle_number_landing_as_text_is_not_admitted_as_an_order_column"]
       lib:
         cells: ["lib:a_text_number_with_its_plain_decimal_form_is_a_text_landing", "lib:a_numeric_source_type_landing_as_text_is_told_from_native_text", "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
 
@@ -7269,11 +7269,11 @@ seeds:
       mysql:
         na: "DATETIME(6) is at most a microsecond, so no key column lands finer-collapsed"
       mssql:
-        cells: [an_mssql_sub_microsecond_query_key_declared_timestamp_is_refused_into_clickhouse, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
+        cells: [a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
       mongo:
         na: "MongoDB timestamps are at most a millisecond"
       oracle:
-        cells: [an_oracle_sub_microsecond_query_key_is_refused_into_clickhouse, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
+        cells: [a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
       lib:
         cells: ["lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
 
@@ -8027,9 +8027,9 @@ seeds:
         cells:
           - "lib:bq_nanosecond_zoned_timestamp_lands_as_int64_like_the_naive_one"
       snowflake:
-        na: "the seed edits the BigQuery arm of src/types/target.rs, which only a BigQuery load resolves; Snowflake resolves its own column types"
+        na: "the seed edits the BigQuery arm of crates/rivet-core/src/types/target.rs, which only a BigQuery load resolves; Snowflake resolves its own column types"
       clickhouse:
-        na: "the seed edits the BigQuery arm of src/types/target.rs, which only a BigQuery load resolves; ClickHouse resolves its own column types (DateTime64(9, UTC) holds the nanosecond zoned timestamp)"
+        na: "the seed edits the BigQuery arm of crates/rivet-core/src/types/target.rs, which only a BigQuery load resolves; ClickHouse resolves its own column types (DateTime64(9, UTC) holds the nanosecond zoned timestamp)"
 
   - name: snowflake-decimal-scale-past-37-built
     class: "a decimal whose scale is past 37 (decimal(38,38) from PostgreSQL numeric(38,38), SQL Server decimal(38,38), Oracle NUMBER(38,38)) is resolved to NUMBER(38,38) for Snowflake, whose scale tops at 37, so the load fails in the warehouse with RIVET_LOAD_WAREHOUSE_REJECTED instead of being refused before any write as RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"
@@ -8042,9 +8042,9 @@ seeds:
           - "lib:snowflake_decimal_scale_past_37_fails"
           - "lib:a_snowflake_decimal_past_scale_37_is_refused_before_any_write"
       bigquery:
-        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; BigQuery resolves its own decimals (BIGNUMERIC holds scale 38)"
+        na: "the seed edits the Snowflake arm of crates/rivet-core/src/types/target.rs, which only a Snowflake load resolves; BigQuery resolves its own decimals (BIGNUMERIC holds scale 38)"
       clickhouse:
-        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; ClickHouse Decimal(38, 38) is valid"
+        na: "the seed edits the Snowflake arm of crates/rivet-core/src/types/target.rs, which only a Snowflake load resolves; ClickHouse Decimal(38, 38) is valid"
 
   - name: mssql-time7-lands-at-microseconds
     class: "a SQL Server time(7) (the bare `time` default) is delivered as Time64(µs) and its 100ns digit is dropped, on batch and CDC, exit 0"
@@ -9210,7 +9210,7 @@ seeds:
 
   - name: retry-dns-bare-substring
     class: "an error whose text holds the letters `dns` anywhere (an operator's function, table, column, schema or export name, or a server message quoting one) and carries no typed verdict is classified a reconnect retry by the shared text arm, so a permanent failure is retried to exhaustion and exits 2 instead of 1"
-    history: "2026-12-08 - found reading src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
+    history: "2026-12-08 - found reading crates/rivet-core/src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
     scope: source
     switch: retry-dns-bare-substring
     engines:

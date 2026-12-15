@@ -122,7 +122,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
           components: rustfmt
@@ -145,7 +145,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
           components: clippy
@@ -198,14 +198,13 @@ jobs:
           persist-credentials: false
       - name: Any non-docs changes?
         id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # A SHA, not a branch name, because merge_group carries no base_ref.
-          # It is therefore used as a REVISION directly: `origin/<sha>` is not a
-          # thing, and asking for it is how the first version of this change
-          # failed — the guard below caught it and refused to guess, which is
-          # what it is for.
-          base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
              && ! git fetch --no-tags origin "$base"; then
             echo "::error::could not obtain the base commit '$base' — refusing to guess this PR's scope. A failed fetch used to read as a docs-only PR and skip every check in this job."
@@ -225,7 +224,7 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Docs-only PR — skipping mutation testing."
           fi
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: steps.scope.outputs.code == 'true'
         with:
           toolchain: "1.94"
@@ -247,7 +246,7 @@ jobs:
           key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
       # Prebuilt binaries: `cargo install` compiled cargo-mutants from source
       # on every cold cache (68s on PR #314).
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.code == 'true'
         with:
           tool: cargo-mutants,cargo-llvm-cov
@@ -288,17 +287,13 @@ jobs:
         run: |
           set -euo pipefail
           rustup component add llvm-tools-preview
-          cargo llvm-cov --lib --bins --json --output-path cov.json
+          cargo llvm-cov --workspace --lib --bins --json --output-path cov.json
           python3 .github/scripts/mutants_classify.py reach cov.json fn-extents.tsv
       - name: Plan the graded set
         id: plan
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
           READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
         run: |
           set -euo pipefail
@@ -321,7 +316,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               say state tool-error
               say result tool-error
@@ -358,7 +353,7 @@ jobs:
           if [ -s fn-extents.tsv ]; then
             REACH=measured
             python3 "$CLASSIFY" partition diff-list.txt --extents fn-extents.tsv \
-              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src
+              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src,crates
           else
             REACH=unmeasured
             python3 "$CLASSIFY" partition diff-list.txt \
@@ -481,13 +476,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: mutants
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-mutants,cargo-nextest@0.9.138
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -496,14 +491,19 @@ jobs:
       # cargo-mutants builds in a COPY of the tree; `--copy-target` hands that
       # copy these cached dependencies, so the baseline compiles only rivet
       # (the cold 294s baseline build on PR #314 was mostly dependencies).
-      - name: Build the dependencies the mutants reuse
-        run: cargo test --lib --bins --no-run
       - name: Mutate shard ${{ matrix.shard }}
         env:
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          SUITE=(--lib --bins)
+          cargo nextest run --workspace "${SUITE[@]}" --no-run
+          start=$(date +%s)
+          cargo nextest run --workspace "${SUITE[@]}"
+          took=$(( $(date +%s) - start ))
+          TIMEOUT=$(( took * 5 > 20 ? took * 5 : 20 ))
+          echo "the unmutated workspace suite every mutant runs took ${took}s: test timeout ${TIMEOUT}s"
           DROP_P2=()
           while IFS= read -r pat; do DROP_P2+=(--exclude-re "$pat"); done < drop-p2.txt
           # --lib AND --bins: src/cli and src/init once lived only in the binary
@@ -511,8 +511,8 @@ jobs:
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
           rc=0
-          cargo mutants --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest -- --lib --bins || rc=$?
+          cargo mutants --workspace --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout "$TIMEOUT" -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
@@ -707,14 +707,13 @@ jobs:
       # notice. Fail-open on the scope question disables the gate silently.
       - name: Any non-docs changes?
         id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          # A SHA, not a branch name, because merge_group carries no base_ref.
-          # It is therefore used as a REVISION directly: `origin/<sha>` is not a
-          # thing, and asking for it is how the first version of this change
-          # failed — the guard below caught it and refused to guess, which is
-          # what it is for.
-          base="${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           if ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
              && ! git fetch --no-tags origin "$base"; then
             echo "::error::could not obtain the base commit '$base' — refusing to guess this PR's scope. A failed fetch used to read as a docs-only PR and skip every check in this job."
@@ -736,7 +735,7 @@ jobs:
             echo "expected_state=docs-only" >> "$GITHUB_OUTPUT"
             echo "::notice::Docs-only PR — nothing to grade."
           fi
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: steps.scope.outputs.code == 'true'
         with:
           toolchain: "1.94"
@@ -744,7 +743,7 @@ jobs:
         if: steps.scope.outputs.code == 'true'
         with:
           key: mutants
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.code == 'true'
         with:
           tool: cargo-mutants
@@ -770,7 +769,7 @@ jobs:
           # plain-text exclusion patterns match nothing. That failed this job
           # on 2026-08-14 with all 18 entries reported dead. The checker also
           # strips ANSI defensively; this is the belt.
-          cargo mutants --list --no-config --colors=never > mutants-corpus.txt
+          cargo mutants --workspace --list --no-config --colors=never > mutants-corpus.txt
           python3 .github/scripts/mutants_exclusions.py mutants-corpus.txt
       # Did the exclusions eat this PR's own diff? The UNFILTERED list is the
       # discriminator: zero mutants is the CORRECT answer for a diff that
@@ -785,11 +784,7 @@ jobs:
         id: graded
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
         run: |
           set -euo pipefail
           git diff "$BASE_SHA"...HEAD > pr.diff
@@ -797,8 +792,8 @@ jobs:
           # failure ends the step, which is the whole difference between "the
           # tool found nothing" and "the tool broke". The counting below runs on
           # files that a SUCCESSFUL invocation wrote.
-          cargo mutants --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
-          cargo mutants --in-diff pr.diff --list --colors=never > diff-graded.txt
+          cargo mutants --workspace --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
+          cargo mutants --workspace --in-diff pr.diff --list --colors=never > diff-graded.txt
           all=$(grep -c . diff-all.txt || true)
           graded=$(grep -c . diff-graded.txt || true)
           echo "graded=$graded" >> "$GITHUB_OUTPUT"
@@ -864,11 +859,7 @@ jobs:
         id: coverage
         if: steps.scope.outputs.code == 'true'
         env:
-          # merge_group carries no `base_ref`; it carries the base SHA the queue
-          # built this group on. A three-dot diff against either is the same
-          # set — merge-base(base, HEAD)..HEAD — so one expression serves both
-          # events, and the gate grades the PR's own changes in the queue too.
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ steps.scope.outputs.base }}
           STEPS_GRADED_OUTPUTS_GRADED: ${{ steps.graded.outputs.graded }}
         run: |
           set -euo pipefail
@@ -882,7 +873,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               state tool-error
               echo "::error::cargo mutants --list failed (exit $rc) while auditing the untiered subset ($*) — this gate cannot tell 'no mutants' from 'the tool broke', and refuses to report the reassuring one."
@@ -1202,7 +1193,7 @@ jobs:
       - name: The release oracle's env-flag grammar is one grammar
         run: python3 -m dev.release_oracle --self-test
       # uv: the rig oracle's self-test writes and reads parquet through the pinned duckdb/pyarrow.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: uv
       - name: The value canon and the rig oracle's graders self-test
@@ -1248,12 +1239,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/free-disk
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
@@ -1272,7 +1263,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1281,9 +1272,9 @@ jobs:
       - name: Cargo.lock is in sync with Cargo.toml (release uses --locked)
         run: cargo metadata --locked --format-version 1 > /dev/null
       - uses: ./.github/actions/free-disk
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: uv
+          tool: cargo-nextest@0.9.138,uv
       - name: Invariant tests (semantic gate)
         if: ${{ !cancelled() }}
         run: cargo test --test invariants --test journal_invariants
@@ -1307,6 +1298,9 @@ jobs:
         run: |
           cargo build --bin rivet
           python3 -m dev.pytools.docgen --check
+      - name: Every test a ledger, seed, gate list or nextest filter names is in the nextest listing
+        if: ${{ !cancelled() }}
+        run: python3 dev/pytools/named_cells.py
 
   tests-verdict:
     name: Tests
@@ -1347,7 +1341,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1375,7 +1369,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: zizmor@1.31.1
       - name: Install actionlint

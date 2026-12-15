@@ -53,6 +53,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import named_cells
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import named_cells  # type: ignore[no-redef]
+
+if __package__:
     from . import md_visible
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -75,6 +81,7 @@ if not Path(CARGO).exists():
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
 TRAILER = re.compile(r"^\s*(co-authored-by|claude-session):", re.I)
+FOOTER = re.compile(r"Generated (with|by) \[?Claude", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
 SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
@@ -105,7 +112,7 @@ SEAMS = (
     ("src/cli/", "a command"),
     ("src/config/", "a config field"),
     ("src/source/", "a source or a type converter"),
-    ("src/types/", "a type converter"),
+    ("crates/rivet-core/src/types/", "a type converter"),
     ("src/destination/", "a destination or an output sink"),
     ("src/format/", "an output sink"),
     ("src/load/", "a write leg"),
@@ -120,11 +127,29 @@ def git(*args: str, check: bool = True, cwd: Path | str | None = None) -> str:
     return p.stdout.decode("utf-8", "replace")
 
 
+def product_moves(revs: str, run=git) -> list[tuple[str, str]]:
+    """(old, new) of every file `revs` moves from one product `src/` root to another (ADR-0044 crate moves); a move from any other root is not one."""
+    out = []
+    for line in run("-c", "core.quotePath=false", "diff", "--name-status", "--find-renames", "--diff-filter=R", revs).splitlines():
+        _, old, new = line.split("\t")
+        if PRODUCT_SRC.match(old) and PRODUCT_SRC.match(new):
+            out.append((old, new))
+    return out
+
+
+def graded_diff(revs: str, run=git) -> str:
+    """The diff whose `+` lines a PR adds: `DIFF`, except that a file moved between product `src/` roots shows only its edits, so a moved line is not an added one."""
+    moves = product_moves(revs, run)
+    plain = run(*DIFF, revs, "--", ".", *(f":(exclude){new}" for _, new in moves))
+    renamed = tuple(a if a != "--no-renames" else "--find-renames" for a in DIFF)
+    return plain + "".join(run(*renamed, revs, "--", old, new) for old, new in moves)
+
+
 # ── text hygiene ────────────────────────────────────────────────────────────
 
 
 def text_violations(text: str, where: str, *, message: bool = False) -> list[str]:
-    """Cyrillic, a closing keyword before `#N`, or an attribution trailer in commit or PR text."""
+    """Cyrillic, a closing keyword before `#N`, an attribution trailer, or an attribution footer in commit or PR text."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         if message and line.startswith("#"):
@@ -136,6 +161,8 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
             out.append(f"{where}:{i}: closing keyword `{m.group(0)}` (write `see #N`): {line.strip()[:100]}")
         if TRAILER.match(line):
             out.append(f"{where}:{i}: attribution trailer: {line.strip()[:100]}")
+        if FOOTER.search(line):
+            out.append(f"{where}:{i}: attribution footer (no Generated-with/by-Claude line)")
     return out
 
 
@@ -167,15 +194,16 @@ HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
 DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
+PRODUCT_SRC = re.compile(r"^(?:src/|crates/[^/]+/src/)")
 C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
      "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
     (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
@@ -789,7 +817,7 @@ def unreleased(text: str) -> str:
 
 def changelog_verdict(changed: list[str], base_log: str, head_log: str, body: str | None) -> tuple[str, str]:
     """(verdict, line): a src/ change needs a changelog.d/ fragment (or an Unreleased entry) or an explicit "No user-visible change"."""
-    src = [p for p in changed if p.startswith("src/")]
+    src = [p for p in changed if p.startswith(("src/", "crates/"))]
     if not src:
         return "N/A", "no change under src/"
     fragments = [p for p in changed if p.startswith("changelog.d/") and p.endswith(".md") and p != "changelog.d/README.md"]
@@ -819,11 +847,11 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
     n = len(git("rev-list", "--no-merges", f"{mb}..HEAD").split())
-    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword or trailer"))
+    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword, trailer or footer"))
     if body is not None:
         bad = text_violations(body, "PR text")
-        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
-    diff = git(*DIFF, f"{mb}...HEAD")
+        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword, trailer or footer"))
+    diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
     rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
@@ -1008,7 +1036,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     listing = out / "mutants-list.log"
     with listing.open("w") as fh, (out / "mutants-list.err").open("w") as err:
-        rc = subprocess.run([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
+        rc = subprocess.run([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
                             cwd=ROOT, env=env, stdout=fh, stderr=err).returncode
     if rc != 0:
         return "FAIL", f"cargo mutants --list exited {rc}: cannot tell 'no mutants' from a broken tool; log {listing}"
@@ -1019,7 +1047,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     if count > budget:
         return "NOT RUN", f"{count} mutants > CI budget {budget}: CI does not grade this diff either; split the PR"
     log = out / "mutants.log"
-    rc = run_logged([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
+    rc = run_logged([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
                      "--colors=never", "--", "--lib", "--bins"], log, env=env)
     verdict, line = mutant_verdict(out / "mutants.out", rc, log.read_text(errors="ignore"))
     return verdict, f"{line} (whole diff; CI may excuse a miss in a function the offline suite never executes)"
@@ -1037,6 +1065,15 @@ def dev_reach_verdict() -> tuple[str, str]:
     """(verdict, line) of the dev/ reachability check over the working tree."""
     bad, counted = dev_reach.problems(ROOT, dt.date.today())
     return ("FAIL", "; ".join(bad[:5])) if bad else ("PASS", counted)
+
+
+def named_cells_verdict() -> tuple[str, str]:
+    """(verdict, line) of every test a ledger, seed, gate list or nextest filter names against the nextest listing."""
+    try:
+        bad, counted = named_cells.check(ROOT, named_cells.listing_doc(ROOT))
+    except RuntimeError as e:
+        return "FAIL", str(e)[:200]
+    return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
 
 
 def run_local(args: argparse.Namespace) -> int:
@@ -1060,6 +1097,7 @@ def run_local(args: argparse.Namespace) -> int:
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
     rows.append(("secrets scan", *secrets_tree()))
     rows.append(("dev reachability", *dev_reach_verdict()))
+    rows.append(("named cells", *named_cells_verdict()))
     rows += branch_rows(args.base, body, expiry=True)
     sha = git("rev-parse", "--short", "HEAD").strip()
     print_rows(f"make pr-ready @ {sha} (base {args.base}){' --fast' if args.fast else ''}; logs {out}", rows)
@@ -1099,7 +1137,7 @@ def run_text(args: argparse.Namespace) -> int:
     for b in bad:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
-        print("Commits and PR text are English, carry no attribution trailer, and say `see #N`, never `fixes #N`."
+        print("Commits and PR text are English, carry no attribution trailer or footer, and say `see #N`, never `fixes #N`."
               " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
               " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
@@ -1129,6 +1167,16 @@ def self_test() -> int:
     assert text_violations("x\n\nClaude-Session: https://x\n", "m"), "trailer must fail"
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
     assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
+    assert text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text") == [
+        "PR text:6: attribution footer (no Generated-with/by-Claude line)"], "a PR body with the footer must fail"
+    assert text_violations("t\n\n_generated BY claude code_\n", "PR text"), "the footer in any case must fail"
+    assert not text_violations("t\n\n## Why\nGenerated with the Claude-free codegen.\n", "PR text"), "a PR body without the footer must pass"
+    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nCo-Authored-By: A <a@b>\n"
+    try:
+        refused = commit_violations("base..HEAD")
+    finally:
+        globals()["git"] = real_git
+    assert refused == ["commit abc1234567:3: attribution trailer: Co-Authored-By: A <a@b>"], f"a commit with the trailer must fail: {refused}"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
     def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
         """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
@@ -1324,6 +1372,24 @@ def self_test() -> int:
 
     repo, diff = real({"tests/x.rs": allow, "src/lib.rs": "fn a() {}\n"}, moved)
     assert added_line_violations(diff, denied, lambda p: (Path(repo) / p).read_text()), "a file moved into src/ is graded as added"
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text()), \
+        "a file moved from tests/ into src/ is graded as added by graded_diff too"
+    shutil.rmtree(repo)
+
+    kept = "#[expect(clippy::as_conversions)]\nfn f() -> u8 { 1u16 as u8 }\n" + "".join(f"fn g{i}() {{}}\n" for i in range(20))
+
+    def crate_move(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git_in("mv", "src/core.rs", "crates/c/src/core.rs")
+        p = Path(repo, "crates/c/src/core.rs")
+        p.write_text(p.read_text() + "#[expect(clippy::as_conversions)]\nfn h() -> u8 { 2u16 as u8 }\n")
+
+    repo, _ = real({"src/core.rs": kept, "src/lib.rs": "fn a() {}\n"}, crate_move)
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert product_moves("main...HEAD", in_repo) == [("src/core.rs", "crates/c/src/core.rs")]
+    found = added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text())
+    assert [v.split(": ")[0] for v in found] == ["crates/c/src/core.rs:23"], f"a crate move grades only the lines it adds: {found}"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:
@@ -1666,7 +1732,7 @@ def self_test() -> int:
     me = sys.modules[__name__]
     graded = []
     stubs = dict(
-        offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        offline_suite=lambda out: ("PASS", "stub"), named_cells_verdict=lambda: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )

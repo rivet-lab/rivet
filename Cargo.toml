@@ -24,6 +24,7 @@ path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
 anyhow = "1"
+rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
 # integrity can be verified against the object's listing metadata with no
 # download (both already in the tree transitively).
@@ -48,7 +49,6 @@ clap = { version = "4", features = ["derive", "env"] }
 clap-markdown = "0.1"
 csv = "1"
 env_logger = "0.11"
-aho-corasick = "1"
 libc = "0.2"
 log = "0.4"
 # Percent-encode the user/password when building a connection URL from structured
@@ -155,7 +155,6 @@ bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 indicatif = "0.18"
 console = "0.16"
-atoi = "3"
 simdutf8 = "0.1"
 zeroize = "1"
 # Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
@@ -164,14 +163,13 @@ zeroize = "1"
 rsa = { version = "0.9", features = ["pem"] }
 sha2 = { version = "0.10", features = ["oid"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.6"
-
 [workspace]
-members = [".", "tests/scenarios"]
-default-members = [".", "tests/scenarios"]
+members = [".", "crates/rivet-core", "tests/scenarios"]
+default-members = [".", "crates/rivet-core", "tests/scenarios"]
 
 [dev-dependencies]
+atoi = "3"
+rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
 # Used by tests/offline/mutation_gate_config.rs to compile the mutation gate's own
 # exclusion patterns and prove none of them is over-broad. Already in the tree
@@ -218,9 +216,9 @@ harness = false
 default = ["jemalloc", "oracle"]
 jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
-oracle = ["dep:oracledb", "dep:rustls"]
+oracle = ["dep:oracledb", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = []
+seeded = ["rivet-core/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

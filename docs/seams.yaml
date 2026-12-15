@@ -47,7 +47,7 @@ seams:
       - "for export in & config . exports"
     exceptions: []
   - id: url-authority
-    owner: src/url_text.rs::host_port_span
+    owner: crates/rivet-core/src/url_text.rs::host_port_span
     reads: "the userinfo and the host span of a connection URL"
     bypass:
       - "'@'"
@@ -59,6 +59,12 @@ seams:
     reads: "the retry policy every object-store operator is wrapped in"
     bypass:
       - "RetryLayer :: new ("
+    exceptions: []
+  - id: http-retry-wait
+    owner: crates/rivet-core/src/error/retry.rs::wait_before
+    reads: "the wait before each retry or poll of a warehouse or token request"
+    bypass:
+      - "poll_interval ("
     exceptions: []
   - id: cdc-captured-tables
     owner: src/config/cdc.rs::cdc_captured_tables
@@ -126,9 +132,9 @@ seams:
       - "config . allow_anonymous"
     exceptions: []
   - id: credential-masking
-    owner: src/redact.rs::redact_secrets
+    owner: crates/rivet-core/src/redact.rs::redact_secrets
     reads: "the text of a connection URL or error with its userinfo, keyword/value and query-pair passwords masked"
-    also_in: [src/url_text.rs, src/secret.rs]
+    also_in: [crates/rivet-core/src/url_text.rs, crates/rivet-core/src/secret.rs]
     bypass:
       - "credential_span ("
       - "\"REDACTED\""

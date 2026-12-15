@@ -28,7 +28,7 @@
 //!
 //! The parallel checkpoint path injects panic hooks at the same fault-point
 //! names as the sequential one (`after_chunk_file:N`, `after_chunk_complete:N`,
-//! see `src/pipeline/chunked/mod.rs` and `src/test_hook.rs`), so C3 exercises
+//! see `src/pipeline/chunked/mod.rs` and `crates/rivet-core/src/test_hook.rs`), so C3 exercises
 //! recovery semantics across both paths with a single matrix.
 
 use crate::common::*;

@@ -18,8 +18,8 @@ mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
-#[path = "../../src/test_num.rs"]
-mod num;
+pub mod need;
+use rivet_core::test_num as num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;

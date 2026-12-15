@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
 use crate::error::retry::MAX_TRANSIENT_RETRIES;
-pub(super) use crate::error::retry::{is_transient_status, should_back_off, wait_before};
+use crate::error::retry::{is_transient_status, should_back_off, wait_before};
 use crate::gcp_auth::{self, BlockingAdcTokenSource};
 
 /// BigQuery's JSON API root.
@@ -1137,9 +1137,10 @@ mod tests {
         );
     }
 
-    use super::stand::{SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within};
+    use super::stand::{
+        SECRET_ECHO, Stand, StandApi as _, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
     use super::*;
-    use crate::error::retry::{POLL_MAX, POLL_MIN, poll_interval};
     use crate::gcp_auth::AdcCredentials;
     use anyhow::Result;
 
@@ -1479,19 +1480,6 @@ mod tests {
         assert_eq!(choose_token_source(None, true), Adc);
         assert_eq!(choose_token_source(None, false), GcloudCli);
         assert_eq!(choose_token_source(Some(""), false), GcloudCli);
-    }
-
-    #[test]
-    fn poll_interval_grows_from_the_floor_to_the_ceiling() {
-        assert_eq!(poll_interval(0), POLL_MIN);
-        assert_eq!(poll_interval(1), POLL_MIN * 2);
-        assert_eq!(poll_interval(3), POLL_MIN * 8);
-        assert_eq!(poll_interval(9), POLL_MAX);
-        assert_eq!(poll_interval(1_000), POLL_MAX);
-        assert!(
-            poll_interval(0) < poll_interval(2),
-            "must actually back off"
-        );
     }
 
     /// The first try is immediate; every retry waits.
@@ -2354,10 +2342,9 @@ mod tests {
                 .endpoint(&endpoint)
                 .disable_vm_metadata()
                 .customized_token_loader(Box::new(loader));
-            let op = opendal::Operator::new(builder)
-                .unwrap()
-                .finish()
-                .layer(crate::destination::retry_layer(max_times));
+            let op = opendal::Operator::new(builder).unwrap().finish().layer(
+                crate::destination::retry_layer(max_times, &crate::error::retry::spent),
+            );
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .start_paused(true)
@@ -2458,9 +2445,14 @@ pub(crate) mod stand {
         SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
     };
 
-    impl Stand {
+    /// The BigQuery client a stand answers.
+    pub(crate) trait StandApi {
         /// A client of project `p` that talks to this stand with a fixed token.
-        pub(crate) fn api(&self) -> BigQueryApi {
+        fn api(&self) -> BigQueryApi;
+    }
+
+    impl StandApi for Stand {
+        fn api(&self) -> BigQueryApi {
             BigQueryApi {
                 project: "p".into(),
                 location: None,
