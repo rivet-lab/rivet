@@ -199,6 +199,7 @@ fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result
     }
     Ok(syn::File {
         shebang: None,
+        frontmatter: None,
         attrs,
         items,
     })
@@ -552,6 +553,15 @@ fn unique_join(labels: &[String]) -> String {
     seen.join("|")
 }
 
+/// The pattern of a match arm beneath its guard, and the guard.
+fn arm_pat(a: &syn::Arm) -> (&Pat, Option<&Expr>) {
+    if let Pat::Guard(g) = &a.pat {
+        (&g.pat, Some(&g.guard))
+    } else {
+        (&a.pat, None)
+    }
+}
+
 /// The tuple patterns an arm pattern is or holds at its top.
 fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
     {
@@ -691,7 +701,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     /// The tuple positions at which any arm names an engine variant.
     fn engine_positions(&self, arms: &[syn::Arm]) -> Vec<usize> {
         let mut at: Vec<usize> = Vec::new();
-        for t in arms.iter().flat_map(|a| tuple_cases(&a.pat)) {
+        for t in arms.iter().flat_map(|a| tuple_cases(arm_pat(a).0)) {
             for (k, e) in t.elems.iter().enumerate() {
                 if !self.pat_hits(e).is_empty() && !at.contains(&k) {
                     at.push(k);
@@ -792,7 +802,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
         };
         let ty = type_name(&i.self_ty);
         let label = match &i.trait_ {
-            Some((_, path, _)) => format!("{ty} as {}", trait_label(path)),
+            Some((path, _)) => format!("{ty} as {}", trait_label(path)),
             None => ty,
         };
         self.self_enums.push(owner);
@@ -802,7 +812,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
 
     fn visit_expr_match(&mut self, i: &'ast ExprMatch) {
         self.visit_expr(&i.expr);
-        let hits: Vec<Vec<String>> = i.arms.iter().map(|a| self.pat_hits(&a.pat)).collect();
+        let hits: Vec<Vec<String>> = i.arms.iter().map(|a| self.pat_hits(arm_pat(a).0)).collect();
         let positions = self.engine_positions(&i.arms);
         let mut enums: Vec<String> = hits
             .iter()
@@ -815,10 +825,11 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
             if !h.is_empty() {
                 self.push("arm", &unique_join(h));
             }
-            if !enums.is_empty() && self.engine_wild(&arm.pat, &positions) {
+            let (pat, guard) = arm_pat(arm);
+            if !enums.is_empty() && self.engine_wild(pat, &positions) {
                 self.push("wildcard", &enums.join("|"));
             }
-            if let Some((_, g)) = &arm.guard {
+            if let Some(g) = guard {
                 self.visit_expr(g);
             }
             self.visit_expr(&arm.body);
@@ -1167,7 +1178,7 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 implements: i
                     .trait_
                     .as_ref()
-                    .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string())),
+                    .and_then(|(p, _)| p.segments.last().map(|s| s.ident.to_string())),
                 methods: i
                     .items
                     .iter()
@@ -1770,6 +1781,7 @@ fn bare(t: SourceType) -> u8 { match t { Mysql => 1, _ => 2 } }
 fn tup(t: SourceType, n: u8) -> u8 { match (t, n) { (SourceType::Mysql, _) => 1, (_, _) => 2 } }
 fn tail(t: SourceType, n: u8) -> u8 { match (n, t) { (1, SourceType::Mysql) => 1, (2, _) => 2, _ => 3 } }
 fn orw(t: SourceType) -> u8 { match t { SourceType::Mongo | _ => 1 } }
+fn grd(t: SourceType, c: bool) -> u8 { match t { SourceType::Mysql if c => 1, x if x == SourceType::Mongo => 2, _ => 3 } }
 fn cfg_arm(t: SourceType) -> u8 { match t { #[cfg(test)] SourceType::Mysql => 1, _ => 2 } }
 fn le(o: SourceType) -> u8 { let SourceType::Postgres = o else { return 0; }; 1 }
 mod inner { fn deep(t: SourceType) -> bool { t == SourceType::Mysql } }
@@ -1813,6 +1825,10 @@ fn the_reader_counts_engine_branches_and_not_comments_strings_or_test_code() {
         "tail: wildcard SourceType",
         "orw: arm SourceType::Mongo",
         "orw: wildcard SourceType",
+        "grd: arm SourceType::Mysql",
+        "grd: wildcard SourceType",
+        "grd: compare SourceType::Mongo",
+        "grd: wildcard SourceType",
         "le: compare SourceType::Postgres",
         "inner::deep: compare SourceType::Mysql",
         "mac: arg SourceType::Mysql",

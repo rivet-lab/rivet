@@ -17,7 +17,8 @@ const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families
 // 0 -> 3528 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); each family folded into one parametrised body lowers it.
 // 3528 -> 5352 (2026-12-14): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
 // 5352 -> 5344 (2026-12-15): the operator-contract engine cells call one body per row; the mysql and mssql corrupt-checkpoint copies are its arms.
-const COPIED_LINE_CEILING: u64 = 5344; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 5344 -> 5227 (2026-12-15): ADR-0043 H3 PR 1, the MySQL edge cells declare their needs and no longer read as copies of the Postgres ones.
+const COPIED_LINE_CEILING: u64 = 5227; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
