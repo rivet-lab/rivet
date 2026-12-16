@@ -806,19 +806,19 @@ def _drift_in_numbers_and_paths_stays_known() -> None:
 def _blanket_renewal_is_refused() -> None:
     """An expiry extended past the horizon needs a Renewal of the entry's own: a missing one, an undated one, a multi-line one and one reason shared by many entries are each refused."""
     keys = [RedKey(Stage.LIVE, None, f"m::open_defect_{n}", "RIVET_X") for n in "abc"]
-    plain = [_entry(k, "2026-11-01: why", "2027-01-31") for k in keys]
+    plain = [_entry(k, "2026-05-01: why", "2026-07-31") for k in keys]
     assert problems(tuple(plain)) == [], "an expiry inside the horizon of its written date needs no renewal"
-    far = [_entry(k, "2026-11-01: why; renewed 2026-12-16 by owner decision", "2027-06-30") for k in keys]
+    far = [_entry(k, "2026-05-01: why; renewed 2026-06-16 by owner decision", "2026-12-30") for k in keys]
     assert len([p for p in problems(tuple(far)) if "Renewal(reviewed, why)" in p]) == 3, "an expiry pushed out with no Renewal of the entry's own is refused"
-    shared = Renewal("2026-12-16", "renewed by owner decision")
-    blanket = [_entry(k, "2026-11-01: why", "2027-03-01", renewed=shared) for k in keys]
+    shared = Renewal("2026-06-16", "renewed by owner decision")
+    blanket = [_entry(k, "2026-05-01: why", "2026-08-31", renewed=shared) for k in keys]
     assert len([p for p in problems(tuple(blanket)) if "blanket renewal" in p]) == 3, "one renewal reason shared by many entries is refused"
-    own = [_entry(k, "2026-11-01: why", "2027-03-01", renewed=Renewal("2026-12-16", f"re-run on the stand, {k.cell} still red")) for k in keys]
+    own = [_entry(k, "2026-05-01: why", "2026-08-31", renewed=Renewal("2026-06-16", f"re-run on the stand, {k.cell} still red")) for k in keys]
     assert problems(tuple(own)) == [], problems(tuple(own))
-    for bad, why in ((Renewal("soon", "x"), "an undated renewal"), (Renewal("2026-12-16", ""), "a renewal with no reason"),
-                     (Renewal("2026-12-16", "one\ntwo"), "a renewal of two lines"), (Renewal("2026-10-01", "x"), "a renewal reviewed before the entry was written")):
-        assert problems((_entry(keys[0], "2026-11-01: why", "2027-01-31", renewed=bad),)), f"{why} is refused"
-    assert problems((_entry(keys[0], "2026-11-01: why", "2027-04-30", renewed=Renewal("2026-12-16", "x")),)), "a renewal reaches the horizon of its own review only"
+    for bad, why in ((Renewal("soon", "x"), "an undated renewal"), (Renewal("2026-06-16", ""), "a renewal with no reason"),
+                     (Renewal("2026-06-16", "one\ntwo"), "a renewal of two lines"), (Renewal("2026-04-01", "x"), "a renewal reviewed before the entry was written")):
+        assert problems((_entry(keys[0], "2026-05-01: why", "2026-07-31", renewed=bad),)), f"{why} is refused"
+    assert problems((_entry(keys[0], "2026-05-01: why", "2026-10-30", renewed=Renewal("2026-06-16", "x")),)), "a renewal reaches the horizon of its own review only"
 
 
 def _red_without_entry_blocks(accepts=None) -> None:
