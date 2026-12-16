@@ -52,20 +52,23 @@ const LAYERS: &[(&str, &str)] = &[
         "gcp_auth",
         "Google credentials and the access tokens minted from them",
     ),
-    ("config", "the YAML config model and its validation"),
     (
-        "connect",
-        "the dial every connection shares: TLS gate, connector, PostgreSQL client",
+        "config",
+        "the YAML config model, its validation and the dial every connection shares",
     ),
-    ("sql", "dialect SQL text sent to a source"),
     ("enrich", "meta columns added to a batch"),
     ("quality", "quality rules and their streaming tracker"),
     ("journal", "the in-memory record of one run"),
+    ("state", "the state store: cursors, checkpoints, ledgers"),
+    (
+        "connect",
+        "the source side of the dial: pinned PostgreSQL reads",
+    ),
+    ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
     ("format", "Parquet and CSV writers"),
     ("destination", "file destinations: local, S3, GCS, stdout"),
     ("manifest", "the public run manifest"),
-    ("state", "the state store: cursors, checkpoints, ledgers"),
     ("plan", "the resolved plan of a run and its artifacts"),
     ("preflight", "check and doctor diagnostics"),
     ("init", "config scaffolding from a live source"),
@@ -113,28 +116,10 @@ struct PinnedCycle {
 const CYCLES: &[PinnedCycle] = &[
     // ratchet-pin: module-cycles (review 2027-02-01) strings
     PinnedCycle {
-        a: "config",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: config -> load in src/config/gcp_secret.rs; closed by ADR-0044 step 2",
-    },
-    PinnedCycle {
-        a: "config",
-        b: "source",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
-    },
-    PinnedCycle {
         a: "destination",
         b: "pipeline",
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: destination -> pipeline in src/destination/local.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
-        a: "enrich",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: enrich -> load in src/enrich.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "error",

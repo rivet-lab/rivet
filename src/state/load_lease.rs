@@ -339,18 +339,28 @@ fn holder_is_dead_here(holder: &str, host: &str) -> bool {
     probe_failed && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// `s` as one safe file-name segment, anything outside `[A-Za-z0-9._-]` as `-`: the one sanitizer of the manifest copy, the SQLite load lease and the CDC part names.
+pub fn file_token(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 /// The longest readable part of a lease file name; the hash after it keeps the name one per key.
 const LEASE_TOKEN_CHARS: usize = 64;
 
 /// A file-name token of the lease `key`: a readable part and a hash of the raw key, so two keys never share one lease file.
 fn lease_file_token(key: &str) -> String {
     if seeded!("lease-file-named-by-a-lossy-token", true, false) {
-        return crate::manifest::file_token(key);
+        return file_token(key);
     }
-    let readable: String = crate::manifest::file_token(key)
-        .chars()
-        .take(LEASE_TOKEN_CHARS)
-        .collect();
+    let readable: String = file_token(key).chars().take(LEASE_TOKEN_CHARS).collect();
     format!(
         "{readable}-{:016x}",
         xxhash_rust::xxh3::xxh3_64(key.as_bytes())
@@ -399,7 +409,7 @@ fn legacy_lease_path(db: &std::path::Path, key: &str) -> Option<std::path::PathB
         return None;
     }
     let mut name = db.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-    name.push(format!(".lease-{}", crate::manifest::file_token(key)));
+    name.push(format!(".lease-{}", file_token(key)));
     Some(db.with_file_name(name))
 }
 
@@ -986,8 +996,8 @@ mod lease_file_tests {
         let db = std::path::Path::new("/tmp/rivet-x/.rivet_state.db");
         for (a, b) in pairs {
             assert_eq!(
-                crate::manifest::file_token(a),
-                crate::manifest::file_token(b),
+                file_token(a),
+                file_token(b),
                 "the pair collides under the lossy token: {a} / {b}"
             );
             assert_ne!(lease_path(db, a), lease_path(db, b), "{a} / {b}");

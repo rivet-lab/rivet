@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{MIGRATIONS, PG_MIGRATIONS};
+use super::{
+    MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, TableRole,
+    created_table_names,
+};
 use crate::state::StateRef;
 
 /// Declares the ladders, one per `StateRef` variant, with `ALL` and each one's variant name read from the declaration.
@@ -58,6 +61,14 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 impl Ladder {
+    /// The migration steps of this ladder.
+    fn steps(self) -> &'static [(i64, &'static str)] {
+        match self {
+            Ladder::Sqlite => MIGRATIONS,
+            Ladder::Postgres => PG_MIGRATIONS,
+        }
+    }
+
     /// The storage and width a column's declared type states on this backend; `None` is a type the census cannot read.
     fn storage(self, declared: &str) -> Option<Storage> {
         match (self, declared) {
@@ -831,4 +842,111 @@ fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
     client
         .batch_execute("DROP SCHEMA IF EXISTS rivet_census_test CASCADE;")
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The tables a fresh state holds on either backend: what each ladder leaves, and the version tables.
+fn fresh_state_tables() -> BTreeSet<String> {
+    let mut tables = created_table_names(SQLITE_VERSION_DDL);
+    tables.extend(created_table_names(PG_VERSION_DDL));
+    for ladder in Ladder::ALL {
+        let versions = replay(ladder.steps()).unwrap_or_else(|e| panic!("{}: {e}", ladder.name()));
+        tables.extend(
+            versions
+                .last()
+                .into_iter()
+                .flat_map(|(_, s)| s.keys().cloned()),
+        );
+    }
+    tables
+}
+
+/// The tables `roles` names that are not in `tables`, and the tables of `tables` it names no role for or more than one.
+fn role_drift(tables: &BTreeSet<String>, roles: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = roles
+        .iter()
+        .filter(|t| !tables.contains(**t))
+        .map(|t| format!("`{t}` has a role but no ladder creates it"))
+        .collect();
+    for t in tables {
+        match roles.iter().filter(|r| **r == t.as_str()).count() {
+            1 => {}
+            0 => out.push(format!("`{t}` has no role in TABLE_ROLES")),
+            n => out.push(format!("`{t}` has {n} roles in TABLE_ROLES")),
+        }
+    }
+    out
+}
+
+#[test]
+fn every_table_a_fresh_state_holds_has_exactly_one_role() {
+    let roles: Vec<&str> = TABLE_ROLES.iter().map(|(t, _)| *t).collect();
+    assert_eq!(
+        role_drift(&fresh_state_tables(), &roles),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_table_without_a_role_and_a_role_without_a_table_are_drift() {
+    let tables: BTreeSet<String> = ["a", "b"].map(String::from).into();
+    assert_eq!(role_drift(&tables, &["a", "b"]), Vec::<String>::new());
+    assert_eq!(
+        role_drift(&tables, &["a", "a", "c"]),
+        [
+            "`c` has a role but no ladder creates it",
+            "`a` has 2 roles in TABLE_ROLES",
+            "`b` has no role in TABLE_ROLES",
+        ]
+    );
+}
+
+/// The role each table must carry, stated by how its rows are written: the run record, observations a failed run may add, the delivered files, the observed schema, the chunk plan, and the next run's start.
+const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
+    (
+        TableRole::Journal,
+        &["export_metrics", "run_status", "load_run"],
+    ),
+    (
+        TableRole::Telemetry,
+        &[
+            "run_journal",
+            "run_aggregate",
+            "export_harm",
+            "export_shape",
+            "strategy_snapshot",
+            "state_lease",
+            "schema_version",
+            "rivet_schema_version",
+        ],
+    ),
+    (TableRole::FileLog, &["file_log"]),
+    (TableRole::ObservedSchema, &["export_schema"]),
+    (
+        TableRole::ChunkCheckpoint,
+        &["chunk_run", "chunk_task", "keyset_range", "run_shape"],
+    ),
+    (
+        TableRole::ResumePoint,
+        &[
+            "export_state",
+            "export_progression",
+            "loaded_source_run",
+            "cdc_snapshot",
+            "export_load_spec",
+            "export_load_spec_run",
+            "load_spec_version",
+        ],
+    ),
+];
+
+#[test]
+fn every_table_carries_the_role_its_rows_are_written_for() {
+    let mut declared: Vec<(&str, TableRole)> = TABLE_ROLES.to_vec();
+    declared.sort_by_key(|(t, _)| *t);
+    let mut expected: Vec<(&str, TableRole)> = ROLE_BY_HOW_ROWS_ARE_WRITTEN
+        .iter()
+        .flat_map(|(role, tables)| tables.iter().map(move |t| (*t, *role)))
+        .collect();
+    expected.sort_by_key(|(t, _)| *t);
+    assert_eq!(declared, expected);
 }
