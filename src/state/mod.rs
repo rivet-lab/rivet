@@ -19,6 +19,11 @@ mod load_spec_store;
 mod metrics;
 mod migrations;
 use migrations::{migrate, migrate_pg};
+/// The role of each state table, read by the failed-run oracle of the scenario harness (not an API).
+#[doc(hidden)]
+pub mod for_tests {
+    pub use super::migrations::{TABLE_ROLES, TableRole};
+}
 mod progression;
 mod row;
 mod run_aggregate;
