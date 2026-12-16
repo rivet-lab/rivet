@@ -25,7 +25,6 @@ if [ -n "$_base" ]; then
   fi
 fi
 
-# Every commit leaving the machine: English, no closing keyword before #N.
 if git rev-parse --verify --quiet origin/main > /dev/null; then
   echo "pre-push: commit message rules"
   python3 dev/pytools/pr_ready.py text --commits "HEAD --not --remotes"
