@@ -1079,7 +1079,7 @@ mod tests {
         );
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         assert!(
-            crate::source::value_checksum::validate_manifest_checksums(&*dest, "")
+            crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "")
                 .unwrap()
                 .is_none()
         );
