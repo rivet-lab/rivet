@@ -5,8 +5,8 @@ on that server fails on "inactive slot(s) are pinning WAL" — a red with no pro
 stale when it is inactive, the one object-name grammar (`dev/pytools/registry.py::owner`) names its
 owner, and that owner is gone or the slot has been seen inactive for `MAX_AGE_H` hours: a live pid may
 be a reused one (PostgreSQL 16 keeps no slot age, so the age is the sweep's own record). Until
-`legacy_object_names.until`, `registry.legacy` also reads the `rivet_`/`upg_` names main minted and its
-fixed slots, by the same two rules. Any other name is never dropped.
+`legacy_object_names.until`, `registry.legacy_gate` also judges every other name by main's gate rule: an
+inactive `upg_`/`rivet_` slot goes when its trailing pid is gone, or after its age. Any other name is never dropped.
 
     python3 -m dev.release_oracle.stand_sweep --self-test
 """
@@ -30,11 +30,10 @@ URLS = ("RIVET_CDC_POSTGRES_URL", "RIVET_ORACLE_POSTGRES_URL")
 
 
 def _judged(name: str, orphaned) -> bool | None:
-    """Whether the gate sweep drops `name` at once, waits for its age, or (None) never judges it: the grammar, then main's transition arm."""
+    """Whether the gate sweep drops `name` at once, waits for its age, or (None) never judges it: the grammar, then main's gate rule."""
     if registry.owner(name) is not None:
         return orphaned(name)
-    lg = registry.legacy(name)
-    return registry.legacy_orphaned(name) if lg is not None and lg.aged else None
+    return registry.legacy_gate(name)
 
 
 def stale_slots(slots: list[tuple[str, bool]], seen: dict[str, float], now: float,
@@ -90,12 +89,11 @@ def self_test() -> None:
     mine = f"hints_h{registry.host_tag_of(socket.gethostname().encode())}_{dead}r6"
     rows = [(f"upg_po_{dead}r0", False), (f"upg_po_{live}r1", False), (f"upg_po_{dead}r2", True),
             (f"rivet_cdc_{live}r3", False), (away, False), (f"soak_pg_{live}r5", False), (mine, False),
-            ("rivet_rivet_public_cdc", False), ("perf_pg", False), ("rivet_matrix_soak", False), ("app_slot", False),
-            ("app_2024_1", False), (f"app_{dead}", False), (f"rivet_x_{dead}_0", False)]
+            ("perf_pg", False), ("app_slot", False), ("app_2024_1", False), (f"app_{dead}", False)]
     seen = {away: now - day, f"rivet_cdc_{live}r3": now - 3600, f"soak_pg_{live}r5": now - day,
-            "rivet_rivet_public_cdc": now - day, "app_2024_1": now - day, f"app_{dead}": now - day}
+            "app_2024_1": now - day, f"app_{dead}": now - day}
     drop, keep = stale_slots(rows, seen, now)
-    assert drop == [f"upg_po_{dead}r0", away, f"soak_pg_{live}r5", mine, "rivet_matrix_soak", f"rivet_x_{dead}_0"], drop
+    assert drop == [f"upg_po_{dead}r0", away, f"soak_pg_{live}r5", mine], drop
     assert keep == {f"upg_po_{live}r1": now, f"rivet_cdc_{live}r3": now - 3600}, keep
     assert stale_slots([("rivet_x_1r0", False)], {}, now)[0] == [], "a live owner's slot first seen now is kept"
     assert stale_slots([("rivet_x_1r0", False)], {"rivet_x_1r0": now - day}, now)[0] == ["rivet_x_1r0"], \
@@ -105,18 +103,31 @@ def self_test() -> None:
 
 
 def _legacy_self_test(now: float, dead: int, live: int, day: int) -> None:
-    """Main-era rivet_/upg_ slots go by dead pid at once or by age, the fixed main-era slots by age; a foreign or untagged-prefix name stays."""
-    here = registry.host_tag_of(socket.gethostname().encode())
-    rows = [(f"rivet_x_slot_{dead}_0", False), (f"rivet_matrix_soak_{dead}_0", False), ("rivet_matrix_soak", False),
-            (f"upg_po_{dead}_1", False), (f"rivet_x_h{here}_{dead}_3".upper(), False), (f"rivet_pgd_{live}_2", False),
-            ("rivet_state_identity", False), ("rivet_state_identity_snap", False), (f"upg_po_{dead}_4", True),
-            ("app_2024_1", False), (f"app_{dead}_0", False), (f"chmcdc_{dead}_2", False)]
-    seen = {"rivet_state_identity_snap": now - day, f"rivet_pgd_{live}_2": now - day, "app_2024_1": now - day,
-            f"app_{dead}_0": now - day, f"chmcdc_{dead}_2": now - day}
-    drop, keep = stale_slots(rows, seen, now)
-    assert drop == [f"rivet_x_slot_{dead}_0", f"rivet_matrix_soak_{dead}_0", "rivet_matrix_soak", f"upg_po_{dead}_1",
-                    f"rivet_x_h{here}_{dead}_3".upper(), f"rivet_pgd_{live}_2", "rivet_state_identity_snap"], drop
-    assert keep == {"rivet_state_identity": now}, keep
+    """Each slot name main minted gets main's verdict from the gate sweep and the slot sweep: now, after 24 h, or kept."""
+    from unittest import mock
+
+    from ..pytools import sweep as slot_sweep
+
+    rows = [  # name, active, main's gate sweep, main's slot sweep (sweep.py `_pg_slots`)
+        (f"upg_po_{dead}", False, "now", "kept"), (f"upg_po_{live}", False, "24h", "kept"),
+        (f"upg_potzn_{dead}", False, "now", "kept"), (f"upg_pone_{dead}", False, "now", "kept"),
+        (f"upg_poabaspo{dead}", False, "24h", "kept"), (f"upg_po_{dead}", True, "kept", "kept"),
+        (f"rivet_pgd_scan_x_{dead}_slot", False, "24h", "kept"), ("rivet_rivet_public_cdc", False, "24h", "kept"),
+        ("rivet_state_identity", False, "24h", "kept"), ("rivet_state_identity_snap", False, "24h", "kept"),
+        ("rivet_matrix_soak", False, "24h", "now"), (f"rivet_matrix_soak_{dead}_0", False, "24h", "now"),
+        (f"rivet_x_slot_{dead}_0", False, "24h", "now"), (f"rivet_x_slot_{live}_0", False, "24h", "kept"),
+        ("app_2024_1", False, "kept", "now"), ("app_slot", False, "kept", "kept"), ("pg_extra_11", False, "kept", "kept"),
+    ]
+
+    def gate(name: str, active: bool) -> str:
+        """The gate sweep's verdict on one slot: dropped at first sight, after its age, or kept."""
+        if stale_slots([(name, active)], {}, now)[0]:
+            return "now"
+        return "24h" if stale_slots([(name, active)], {name: now - day}, now)[0] else "kept"
+
+    with mock.patch.object(registry, "_gone", lambda pid: pid != live):
+        got = [(n, a, gate(n, a), "now" if not a and slot_sweep._orphaned(n) else "kept") for n, a, _, _ in rows]
+    assert got == rows, [(g, r) for g, r in zip(got, rows) if g != r]
 
 
 if __name__ == "__main__":

@@ -234,34 +234,30 @@ def orphaned_here(name: str) -> bool:
     return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
 
 
-class Legacy(NamedTuple):
-    """How the transition arm reads a main-era name: its owner (None for a fixed slot) and whether the gate's age rule reaches it."""
-
-    owner: Owner | None
-    aged: bool
-
-
-def legacy(name: str) -> Legacy | None:
-    """The transition arm's reading of a name main's old grammar minted or a fixed main-era slot; None for any other name."""
-    t = load()["legacy_object_names"]
-    m = re.search(t["grammar"], name)
-    if m is None and name not in (*t["ownerless"], *t["fixed"]):
-        return None
-    return Legacy(_owner_of(m), re.match(t["aged"], name) is not None)
+def legacy(name: str) -> Owner | None:
+    """The owner main's old grammar `<prefix>[_h<tag>]_<pid>_<n>` reads from `name`, or None."""
+    return _owner_of(re.search(load()["legacy_object_names"]["grammar"], name))
 
 
 def legacy_orphaned(name: str) -> bool:
     """Is `name` a main-era leftover a sweep drops at once: an ownerless main-era slot, or an old-grammar owner judged here and gone?"""
-    t = load()["legacy_object_names"]
-    lg = legacy(name)
-    return lg is not None and (name in t["ownerless"] or (lg.owner is not None and judged_here(lg.owner) and _gone(lg.owner.pid)))
+    o = legacy(name)
+    return name in load()["legacy_object_names"]["ownerless"] or (o is not None and judged_here(o) and _gone(o.pid))
 
 
 def legacy_orphaned_here(name: str) -> bool:
     """Is `name` a main-era `<prefix>_h<tag>_<pid>_<n>` object minted with THIS machine's tag whose creating process is gone?"""
-    lg = legacy(name)
-    return lg is not None and lg.owner is not None and lg.owner.host == host_tag_of(socket.gethostname().encode()) \
-        and _gone(lg.owner.pid)
+    o = legacy(name)
+    return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
+
+
+def legacy_gate(name: str) -> bool | None:
+    """Main's gate rule for a slot: None off its prefixes, True when its trailing pid is gone, else False (dropped by age)."""
+    t = load()["legacy_object_names"]
+    if not re.match(t["gate_slot"], name):
+        return None
+    m = re.search(t["gate_pid"], name)
+    return m is not None and _gone(int(m["pid"]))
 
 
 def legacy_until() -> datetime.date:
@@ -293,9 +289,7 @@ def _legacy_self_test(dead: int, here: str) -> None:
     assert legacy_orphaned_here(f"hints_xe_h{here}_{dead}_2") and not legacy_orphaned_here(f"hints_xe_{dead}_2"), \
         "a main-era server object is judged here only under this machine's tag"
     assert not legacy_orphaned_here(f"hints_xe_h{here}_{os.getpid()}_2"), "this machine's live main-era owner is spared"
-    assert legacy("rivet_state_identity") == Legacy(None, True) and legacy("rivet_state_identity_snap") == Legacy(None, True)
-    assert legacy(f"rivet_x_slot_{dead}_0") == Legacy(Owner(dead, None), True), "a rivet_ main-era slot is aged"
-    assert legacy(f"chmcdc_{dead}_2") == Legacy(Owner(dead, None), False), "an old name outside rivet_/upg_ is not aged"
+    assert legacy(f"rivet_x_slot_{dead}_0") == Owner(dead, None) and legacy("rivet_matrix_soak") is None
     assert legacy("app_slot") is None and legacy(f"perf_pg_{dead}r1") is None, "a foreign or a grammar name is not main-era"
     assert not orphaned("app_2024_1") and not orphaned(f"chmcdc_{dead}_2"), "the one grammar reads no main-era name"
 
