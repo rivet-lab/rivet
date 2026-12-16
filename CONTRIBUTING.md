@@ -38,8 +38,7 @@ make fix-dry ARGS="--hunt target/hunt/<dir> --classes C1"   # plan a fix round (
 branch, and the PR rules (`dev/pytools/pr_ready.py`), which the `PR rules`
 workflow enforces on the PR itself:
 
-- commit messages and the PR title/body are English, carry no `Co-Authored-By` /
-  `Claude-Session` trailer, and never put fix/close/resolve before `#N` (write `see #N`);
+- commit messages and the PR title/body are English, and never put fix/close/resolve before `#N` (write `see #N`);
 - a raised ratchet pin (any line or block marked `ratchet-pin:`) is named in a
   `## Ratchets raised` section of the PR body, on a line that carries the pin name, its step right after the name
   (`name +N` or `name old -> new` with `old` the base value), a date `YYYY-MM-DD` and a short reason; the PR rules
@@ -77,7 +76,7 @@ With the hooks enabled:
   regenerates the JSON schema + reference docs and stages them into your commit
   (`git add -u schemas docs`), and runs cargo deny check when installed — bypass with
   `git commit --no-verify`.
-- **`commit-msg`** strips attribution trailers and refuses Cyrillic or a closing
+- **`commit-msg`** refuses Cyrillic or a closing
   keyword before `#N` in the message.
 - **`post-merge`** trims the worktree's own `target/` after a merge (also after a
   conflicted merge finished with `git commit`, through `post-commit`): `cargo clean`
