@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -252,6 +253,7 @@ class Seeded:
 
     tables: dict[str, Table] = dataclasses.field(default_factory=dict)
     columns: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    created: set[str] = dataclasses.field(default_factory=set)
 
     def insert(self, masked: str, original: str, file: str, times: int = 1) -> None:
         """One INSERT run `times` times: a VALUES list adds its tuples, a SELECT the rows its source derives; a trailing `RETURNING ... INTO` is read past."""
@@ -295,6 +297,7 @@ class Seeded:
         """A CREATE TABLE: the table starts empty and its column order is kept for a DELETE to read."""
         found = _CREATE_TABLE.search(masked)
         key, _, at = name_at(masked, original, found.end())
+        self.created.add(key)
         if re.search(r"\bif\s+not\s+exists\s*$", found.group(0), re.I) and key in self.tables:
             return
         self.tables.pop(key, None)
@@ -383,6 +386,11 @@ def seed_paths(files: list[str]) -> list[Path]:
     return out
 
 
+def label(path: Path) -> str:
+    """A seed file's name in messages: relative to the repo when it lives there."""
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
 def expected_rows(files: list[str], engine: str) -> dict[str, tuple[str, int]]:
     """Table key -> (query name, rows) every table the seed files insert into must hold, derived from the files alone."""
     seeded, plans = Seeded(), {}
@@ -390,12 +398,46 @@ def expected_rows(files: list[str], engine: str) -> dict[str, tuple[str, int]]:
         if path.suffix == ".py":
             plans.update({k: (k, int(v)) for k, v in seed_module(path).plan().items()})
         else:
-            sql_rows(path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)), engine == "mysql", seeded)
+            sql_rows(path.read_text(encoding="utf-8"), label(path), engine == "mysql", seeded)
     out = {k: (t.name, t.rows) for k, t in seeded.tables.items()}
     out.update(plans)
     if not out:
         raise SeedFault(f"{', '.join(files)}: the seed fills no table, so there is nothing to read back")
     return out
+
+
+@dataclasses.dataclass
+class Role:
+    """What one seed file of an entry does, derived from its statements: the tables it creates and the tables it fills (key -> query name)."""
+
+    file: str
+    creates: set[str]
+    fills: dict[str, str]
+
+
+def roles(files: list[str], engine: str) -> list[Role]:
+    """The role of each seed file in load order; a file that neither creates nor fills a table is a SeedFault."""
+    out = []
+    for f in files:
+        seeded, fills = Seeded(), {}
+        for path in seed_paths([f]):
+            if path.suffix == ".py":
+                fills.update({k: k for k in seed_module(path).plan()})
+            else:
+                sql_rows(path.read_text(encoding="utf-8"), label(path), engine == "mysql", seeded)
+        fills.update({k: t.name for k, t in seeded.tables.items()})
+        if not seeded.created and not fills:
+            raise SeedFault(f"{f}: the seed file creates and fills no table")
+        out.append(Role(f, seeded.created, fills))
+    return out
+
+
+def files_to_load(plan: list[Role], absent: Callable[[list[str]], bool]) -> list[str]:
+    """The files of one entry to load, in load order: every file when the server holds none of the entry's filled tables, else each fill file whose tables are all absent and before it each file that creates one of those tables."""
+    gone = {r.file for r in plan if r.fills and absent(list(r.fills.values()))}
+    wanted = {k for r in plan if r.file in gone for k in r.fills}
+    whole = gone == {r.file for r in plan if r.fills}
+    return [r.file for r in plan if whole or r.file in gone or r.creates & wanted]
 
 
 def seed_of(service: str, entries: dict[str, dict] | None = None) -> dict | None:
@@ -472,7 +514,7 @@ def run_loader(engine: str, url: str, path: Path) -> bool:
 
 
 def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None) -> tuple[list[str], list[str]]:
-    """Each seed file of each running seeded entry whose tables the server holds none of is loaded: (problems, files loaded)."""
+    """The files `files_to_load` picks for each running seeded entry are loaded in order: (problems, files loaded)."""
     entries = registry.stand_entries() if entries is None else entries
     problems, loaded = [], []
     for service in sorted(entries):
@@ -480,18 +522,14 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
         if not isinstance(seed, dict) or (running is not None and service not in running):
             continue
         engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
-        for file in seed["files"]:
-            try:
-                names = [n for n, _ in expected_rows([file], engine).values()]
-            except SeedFault as e:
-                print(f"{service}: {file} fills no table of its own: {e}")
-                try:
-                    expected_rows(seed["files"], engine)
-                except SeedFault as whole:
-                    problems.append(f"{service}: {file} names no derivable tables: {whole}")
-                continue
-            if not holds_none(rows, engine, url, names):
-                continue
+        try:
+            plan = roles(seed["files"], engine)
+            expected_rows(seed["files"], engine)
+        except SeedFault as e:
+            print(f"{service}: FAULT: {e}")
+            problems.append(f"{service}: {e}")
+            continue
+        for file in files_to_load(plan, lambda names, e=engine, u=url: holds_none(rows, e, u, names)):
             ok = all(load(engine, url, p) for p in seed_paths([file]))
             print(f"{service}: {file} {'loaded' if ok else 'REFUSED'}")
             (loaded if ok else problems).append(f"{service}: {file}" if ok else f"{service}: {file} was refused by the server")
@@ -544,6 +582,7 @@ def check(entries: dict[str, dict] | None = None) -> list[str]:
             problems.append(f"{service}: read-back {seed.get('read_back')!r} is not one of {READ_BACKS}")
             continue
         try:
+            roles(seed["files"], entry["subject"]["engine"])
             got = expected_rows(seed["files"], entry["subject"]["engine"])
             print(f"{service}: {len(got)} tables, {sum(n for _, n in got.values())} rows from {', '.join(seed['files'])}")
         except SeedFault as e:
@@ -662,8 +701,25 @@ def self_test() -> None:
     assert load_absent(record, lambda e, u, t: 0, both)[1] == [f"pg: {f}" for f in both["pg"]["seed"]["files"]], f"a table the server counts as 0 rows is not loaded: {sent}"
     sent.clear()
     assert len(load_absent(record, lambda e, u, t: None, both)[1]) == 2, "a table with no readable count is not loaded"
-    faulty = _fixture_entries(["dev/mysql/init.sql"])
-    assert load_absent(record, gone, faulty)[0], "a seed file whose tables cannot be derived is skipped silently"
+    with tempfile.TemporaryDirectory() as tmp:
+        schema, fill, empty = (Path(tmp) / n for n in ("schema.sql", "fill.sql", "empty.sql"))
+        schema.write_text("CREATE TABLE t (id int);\nCREATE TABLE u (id int);\n", encoding="utf-8")
+        fill.write_text("INSERT INTO t VALUES (1), (2);\n", encoding="utf-8")
+        empty.write_text("-- no statement\nSELECT 1;\n", encoding="utf-8")
+        order: list[str] = []
+        split = _fixture_entries([str(schema), str(fill)])
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0, split) == ([], [f"pg: {schema}", f"pg: {fill}"]) and order == ["schema.sql", "fill.sql"], f"RED: a schema file is not loaded before the fill file whose absent table it creates: {order}"
+        order.clear()
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 2, split) == ([], []) and order == [], f"a schema file is loaded while its tables are held: {order}"
+        order.clear()
+        apart = _fixture_entries([str(schema), str(wide)])
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0, apart)[0] == [] and order == ["schema.sql", "postgres.sql"], f"a schema-only file is not loaded when the server holds none of the entry's tables: {order}"
+        order.clear()
+        assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["pg"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
+        assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
+        noop = _fixture_entries([str(empty), str(fill)])
+        assert any("creates and fills no table" in m for m in load_absent(record, gone, noop)[0]), "a seed file that creates and fills no table is not a SeedFault"
+        assert any("creates and fills no table" in m for m in check(noop)), "the check passes a seed file that creates and fills no table"
     assert load_absent(lambda e, u, p: False, gone, both)[0], "a refused load is not a problem"
     assert load_absent(record, gone, both, set()) == ([], []), "a service that is not running is loaded"
     required = {"cell": ("wide_rows",)}
