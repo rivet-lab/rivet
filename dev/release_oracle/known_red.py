@@ -986,7 +986,7 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
 def _bulk_dated_renewal_is_refused() -> None:
     """A fresh date prepended to every reason with every expiry pushed out and no Renewal is refused for each entry."""
-    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires="2027-03-17") for k in KNOWN_RED)
+    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires=str(_dt.date.fromisoformat(_EXPIRES) + _dt.timedelta(days=45))) for k in KNOWN_RED)
     refused = [p for p in problems(bulk) if "Renewal(reviewed, why)" in p]
     assert len(refused) == len(KNOWN_RED), f"a bulk-prepended date renews {len(KNOWN_RED) - len(refused)} of {len(KNOWN_RED)} entries with no Renewal"
 

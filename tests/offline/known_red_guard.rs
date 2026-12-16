@@ -34,7 +34,7 @@ fn entries_block(text: &str) -> &str {
     &rest[..end]
 }
 
-/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the `Stage` member of every `KnownRed(RedKey(Stage.` entry and the matrix of every `KnownRed(nightly_red(` entry.
+/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the `Stage` member of every `KnownRed(RedKey(Stage.` entry or the stage head of every `KnownRed(held(` entry, and the matrix of every `KnownRed(nightly_red(` entry.
 fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let block = entries_block(text);
     let mut open = Vec::new();
@@ -48,6 +48,11 @@ fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
             nightly.push(rest.split('"').next().unwrap().to_string());
         } else if let Some(rest) = t.strip_prefix("KnownRed(RedKey(Stage.") {
             rows.push(rest.split(',').next().unwrap().to_string());
+        } else if let Some(rest) = t
+            .strip_prefix("KnownRed(held(\"")
+            .or_else(|| t.strip_prefix("KnownRed(held(f\""))
+        {
+            rows.push(rest.split(['[', ':']).next().unwrap().to_string());
         }
     }
     (open, rows, nightly)
@@ -197,9 +202,9 @@ fn every_open_entry_names_a_live_cell_that_exists() {
 
 #[test]
 fn the_entry_parser_reads_every_shape() {
-    let text = "x\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed(RedKey(Stage.UPGRADE, Engine.ORACLE, \"x\", \"boom\"),\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(RedKey(Stage.AB_DIFF, None, None, \"z\"), \"why\", \"2026-10-31\"),\n    KnownRed(nightly_red(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
+    let text = "x\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed(RedKey(Stage.UPGRADE, Engine.ORACLE, \"x\", \"boom\"),\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(RedKey(Stage.AB_DIFF, None, None, \"z\"), \"why\", \"2026-10-31\"),\n    KnownRed(held(\"ab-diff[x]: y\", \"y\"), Cause.PRODUCT,\n             \"why\", \"2026-10-31\"),\n    KnownRed(held(f\"upgrade[oracle/x]: {_Y}\", \"y\"), Cause.PRODUCT, \"why\", \"2026-10-31\"),\n    KnownRed(nightly_red(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
     let (open, rows, nightly) = entries(text);
     assert_eq!(open, ["live_a::open_defect_one"]);
-    assert_eq!(rows, ["UPGRADE", "AB_DIFF"]);
+    assert_eq!(rows, ["UPGRADE", "AB_DIFF", "ab-diff", "upgrade"]);
     assert_eq!(nightly, ["m_x"]);
 }
