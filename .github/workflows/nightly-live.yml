@@ -91,7 +91,6 @@ jobs:
           # it every test that writes a shared workdir EACCESes — the first
           # nightly after the cdc-oracle suite landed failed exactly there.
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile pool --profile loaders --profile cdc --profile replica --profile governor --profile tz --profile mysql-stmt up -d postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz duckdb clickhouse postgres-cdc mysql-cdc mysql-reset mssql-cdc mysql-primary mysql-replica mysql-replica-nolog oracle mysql-stmt-84-lctn1 mongo
           uv run --frozen python -m dev.release_oracle.stand_stacks up full
           sudo chmod -R 0777 tests/.live-tmp
 
@@ -258,7 +257,6 @@ jobs:
       - name: Start Mongo stack
         run: |
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile replica --profile shard up -d --wait mongo mongo-rs2-a mongo-rs2-b mongos toxiproxy minio fake-gcs duckdb clickhouse
           uv run --frozen python -m dev.release_oracle.stand_stacks up mongo
           sudo chmod -R 0777 tests/.live-tmp
 
@@ -555,11 +553,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/free-disk
 
-      - name: Start services (in the background)
-        run: |
-          mkdir -p tests/.live-tmp
-          ( python3 -m dev.pytools.compose_up docker compose --profile pool --profile cdc --profile replica --profile governor --profile tz --profile mysql-stmt up -d postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz postgres-cdc mysql-cdc mysql-reset mssql-cdc mysql-primary mysql-replica mysql-replica-nolog duckdb clickhouse oracle mysql-stmt-84-lctn1 mongo > "$RUNNER_TEMP/compose.log" 2>&1; echo $? > "$RUNNER_TEMP/compose.rc" ) &
-
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: ${{ matrix.leg == 'pre' }}
         with:
@@ -572,6 +565,11 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+
+      - name: Start services (in the background)
+        run: |
+          mkdir -p tests/.live-tmp
+          ( uv run --frozen python -m dev.release_oracle.stand_stacks up full > "$RUNNER_TEMP/compose.log" 2>&1; echo $? > "$RUNNER_TEMP/compose.rc" ) &
 
       - name: Independent row-hash oracle deps
         run: python3 -m pip install --break-system-packages xxhash
@@ -597,7 +595,6 @@ jobs:
           fi
           cat "$RUNNER_TEMP/compose.log"
           [ "$(cat "$RUNNER_TEMP/compose.rc")" = 0 ]
-          uv run --frozen python -m dev.release_oracle.stand_stacks up full
           sudo chmod -R 0777 tests/.live-tmp
           df -h /
 

@@ -131,6 +131,13 @@ stand_entries! {
     MongoShard => "mongos",
     MysqlStmt84Lctn1 => "mysql-stmt-84-lctn1",
     Pg18Batch => "pg18-batch",
+    PostgresState => "postgres-state",
+    PgBouncerState => "pgbouncer-state",
+    MysqlPrimary => "mysql-primary",
+    MysqlReplica => "mysql-replica",
+    MysqlReplicaNolog => "mysql-replica-nolog",
+    MongoRs2A => "mongo-rs2-a",
+    MongoRs2B => "mongo-rs2-b",
 }
 
 impl<A: Needs, B: Needs> Needs for (A, B) {
