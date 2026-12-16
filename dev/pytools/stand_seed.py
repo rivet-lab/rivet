@@ -480,7 +480,7 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
                 names = [n for n, _ in expected_rows([file], engine).values()]
             except SeedFault:
                 continue
-            if any(rows(engine, url, n) is not None for n in names):
+            if any(rows(engine, url, n) for n in names):
                 continue
             ok = all(load(engine, url, p) for p in seed_paths([file]))
             print(f"{service}: {file} {'loaded' if ok else 'REFUSED'}")
@@ -639,7 +639,7 @@ def self_test() -> None:
     assert read_back_seeded(lambda e, u, t: 0, two, set()) == ([], []), "an entry whose service is not running is graded"
     wide = "seeds/wide_rows/postgres.sql"
     both = _fixture_entries(["seeds/generated/postgres.sql", wide])
-    gone = lambda e, u, t: None if t == "wide_rows" else want
+    gone = lambda e, u, t: 0 if t == "wide_rows" else want
     sent: list[str] = []
 
     def record(engine: str, url: str, path: Path) -> bool:
