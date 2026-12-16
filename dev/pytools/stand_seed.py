@@ -412,6 +412,11 @@ def seed_of(service: str, entries: dict[str, dict] | None = None) -> dict | None
 Rows = Callable[[str, str, str], "int | None"]
 
 
+def holds_none(rows: Rows, engine: str, url: str, names: list[str]) -> bool:
+    """True when the server holds no rows of any of the tables: a count of 0 and an unreadable count both mean absent."""
+    return all(not rows(engine, url, n) for n in names)
+
+
 def read_back(service: str, rows: Rows, entries: dict[str, dict] | None = None, url: str | None = None) -> list[str]:
     """Count each table the entry's seed fills on the server and compare with the rows derived from the seed; the differences, empty when every count holds."""
     entries = registry.stand_entries() if entries is None else entries
@@ -443,7 +448,7 @@ def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running
             continue
         engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
         names = [n for n, _ in expected_rows(seed["files"], engine).values()]
-        if all(not rows(engine, url, n) for n in names):
+        if holds_none(rows, engine, url, names):
             problems.append(f"{service}: the server holds none of the seeded tables {', '.join(sorted(names))}")
             continue
         held.append(service)
@@ -478,9 +483,11 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
         for file in seed["files"]:
             try:
                 names = [n for n, _ in expected_rows([file], engine).values()]
-            except SeedFault:
+            except SeedFault as e:
+                print(f"{service}: {file} FAULT: {e}")
+                problems.append(f"{service}: {file} names no derivable tables: {e}")
                 continue
-            if any(rows(engine, url, n) for n in names):
+            if not holds_none(rows, engine, url, names):
                 continue
             ok = all(load(engine, url, p) for p in seed_paths([file]))
             print(f"{service}: {file} {'loaded' if ok else 'REFUSED'}")
@@ -648,6 +655,12 @@ def self_test() -> None:
         return True
 
     assert load_absent(record, gone, both) == ([], [f"pg: {wide}"]) and sent == [wide], f"a file whose tables the server holds is reloaded, or the absent one is not: {sent}"
+    sent.clear()
+    assert load_absent(record, lambda e, u, t: 0, both)[1] == [f"pg: {f}" for f in both["pg"]["seed"]["files"]], f"a table the server counts as 0 rows is not loaded: {sent}"
+    sent.clear()
+    assert len(load_absent(record, lambda e, u, t: None, both)[1]) == 2, "a table with no readable count is not loaded"
+    faulty = _fixture_entries(["dev/mysql/init.sql"])
+    assert load_absent(record, gone, faulty)[0], "a seed file whose tables cannot be derived is skipped silently"
     assert load_absent(lambda e, u, p: False, gone, both)[0], "a refused load is not a problem"
     assert load_absent(record, gone, both, set()) == ([], []), "a service that is not running is loaded"
     required = {"cell": ("wide_rows",)}
