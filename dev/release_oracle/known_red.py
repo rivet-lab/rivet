@@ -1,12 +1,13 @@
 """Known reds: gate failures acknowledged with a reason and an expiry, so a red gate on main
 is red ONLY for recorded reasons. A matching failure is reported as KNOWN, not blocking; an
-expired entry blocks again; an entry whose cell ran in a FULL run on its platform and that no
-failure matched blocks too (fixed — remove it); an entry whose cell did not run there is N/A.
+expired entry blocks again; an entry that a FULL run on its platform owes and that no failure
+matched blocks too (fixed, re-keyed or run again).
 An entry is keyed by its cell (stage, engine, cell, tier) and a typed `Cause`, keeps the red line
 it was recorded from, and is pinned by a short stable fragment of it (an error code, a counter, a
 cause word); one entry per acknowledged defect. A red is held only in the entry's cell, with the
-pin, and with the cause class of the recorded line (`cause_of`: its shape and that shape's fields,
-counts, paths and timings cut), so the pin never accepts a line of another cause. Its expiry reaches
+pin, and with the cause class of the recorded line (`cause_of`: its shape and that shape's fields
+word for word, a timing, a source location or a temp path differing only where the recorded line
+has one of the same kind), so the pin never accepts a line of another cause. Its expiry reaches
 at most `HORIZON` past its typed `written` date, or past the reviewed date of its own `Renewal`; a
 renewal reason two entries share is refused.
 
@@ -186,7 +187,7 @@ class Shape(Enum):
 
 @dataclass(frozen=True)
 class CauseClass:
-    """The cause a red line states: its shape and the stable fields of that shape, counts, paths and timings cut."""
+    """The cause a red line states: its shape and the fields of that shape."""
 
     shape: Shape
     what: tuple[str, ...]
@@ -196,22 +197,34 @@ _SHAPES: tuple[tuple[Shape, re.Pattern[str]], ...] = (
     (Shape.EXIT, re.compile(r"^(?P<step>\S+): (?P<who>\w+) exit (?P<exit>\d+) \[(?P<code>[A-Z_]+)\](?P<rest>.*)$", re.S)),
     (Shape.DIFFERS, re.compile(r"^DIFFERS from the previous release in (?P<fields>.+?) — (?P<rest>.*)$", re.S)),
     (Shape.SCHEMA, re.compile(r"^the schemas differ: previous (?P<prev>.+), this (?P<this>.+)$", re.S)),
-    (Shape.PARTS, re.compile(r"^\d+ of \d+ parts differ in (?P<what>bytes)$")),
-    (Shape.COUNT, re.compile(r"^\d+ scenarios compared, \d+ DIFFER \((?P<names>[^)]*)\)(?P<rest>.*)$", re.S)),
-    (Shape.CLASS, re.compile(r"^(?P<cause>[A-Z_]+)(?: over \d+ [^#]+ #[0-9a-f]+)?$")),
+    (Shape.PARTS, re.compile(r"^(?P<differ>\d+) of (?P<total>\d+) parts differ in (?P<what>bytes)$")),
+    (Shape.COUNT, re.compile(r"^(?P<compared>\d+) scenarios compared, (?P<differ>\d+) DIFFER \((?P<names>[^)]*)\)(?P<rest>.*)$", re.S)),
+    (Shape.CLASS, re.compile(r"^(?P<cause>[A-Z_]+) over \d+ [^#]+ #[0-9a-f]+$")),
 )
 _CODED = re.compile(r"\[RIVET_[A-Z_]+")
 _PERF_CUT = re.compile(r"^\w+ [<>](?:; \w+ [<>])*$")
-_DRIFT = re.compile(r"\s+at\s+\S+\.rs:\d+(?::\d+)?|\s+\(\d+(?:\.\d+)?m?s\)|\s+after\s+\d+(?:\.\d+)?m?s\b|\s+/(?:[\w.\-]+/)*[\w.\-]+")
+_DRIFT = (
+    re.compile(r" at [\w.\-/]+\.rs:\d+(?::\d+)?"),
+    re.compile(r" after \d+(?:\.\d+)?m?s\b"),
+    re.compile(r"\(\d+(?:\.\d+)?m?s\)"),
+    re.compile(r"(?:/tmp|/private/var/folders|/var/folders)(?:/[\w.\-]+)+|(?:/[\w.\-]+)*/\.claude/worktrees(?:/[\w.\-]+)+"),
+)
+_DRIFT_ANY = re.compile("|".join(f"(?:{d.pattern})" for d in _DRIFT))
 
 
-def steady(text: str) -> str:
-    """`text` with its source locations, timings and absolute paths cut: what may drift between runs of one cause."""
-    return _DRIFT.sub("", text)
+def same(text: str, recorded: str) -> bool:
+    """Whether `text` is `recorded` word for word, a timing, a source location or a temp or worktree path differing only where `recorded` has one of the same kind."""
+    parts, pos = [], 0
+    for m in _DRIFT_ANY.finditer(recorded):
+        kind = next(d for d in _DRIFT if d.fullmatch(m.group(0)))
+        parts += [re.escape(recorded[pos:m.start()]), f"(?:{kind.pattern})"]
+        pos = m.end()
+    parts.append(re.escape(recorded[pos:]))
+    return re.fullmatch("".join(parts), text, re.S) is not None
 
 
 def cause_of(line: RedKey) -> CauseClass:
-    """The cause class of one red line: its shape and that shape's stable fields."""
+    """The cause class of one red line: its shape and that shape's fields as printed."""
     if line.stage is Stage.NIGHTLY:
         return CauseClass(Shape.NIGHTLY, (line.detail,))
     if line.stage is Stage.PERF:
@@ -221,10 +234,15 @@ def cause_of(line: RedKey) -> CauseClass:
             return CauseClass(Shape.PERF, (body,))
     for shape, rx in _SHAPES:
         if m := rx.match(line.detail):
-            return CauseClass(shape, tuple(steady(v) if k == "rest" else v for k, v in m.groupdict().items()))
+            return CauseClass(shape, tuple(m.groupdict().values()))
     if _CODED.search(line.detail):
-        return CauseClass(Shape.REFUSAL, (steady(line.detail),))
-    return CauseClass(Shape.PANIC if line.stage is Stage.LIVE else Shape.STATED, (steady(line.detail),))
+        return CauseClass(Shape.REFUSAL, (line.detail,))
+    return CauseClass(Shape.PANIC if line.stage is Stage.LIVE else Shape.STATED, (line.detail,))
+
+
+def same_cause(line: CauseClass, recorded: CauseClass) -> bool:
+    """Whether `line` states the cause `recorded` states: one shape, and every field the same up to the drift `same` allows."""
+    return line.shape is recorded.shape and len(line.what) == len(recorded.what) and all(map(same, line.what, recorded.what))
 
 
 @dataclass(frozen=True)
@@ -270,7 +288,7 @@ def cell_id(key: RedKey) -> tuple:
 def read(msg: str) -> RedKey | None:
     """The typed key of a failure or pass line (a live-cell frame unwrapped), else None when no stage prints it."""
     try:
-        return RedKey.parse(unframed(msg).strip())
+        return RedKey.parse(unframed(msg))
     except ValueError:
         return None
 
@@ -284,7 +302,7 @@ def pinned(line: RedKey, pin: RedKey) -> bool:
 
 def holds(line: RedKey, key: RedKey) -> bool:
     """Whether `line` is the red `key` was written for: the same cell, the cause class of its recorded line, and its pin."""
-    return cell_id(line) == cell_id(key) and cause_of(line) == cause_of(key.recorded) and pinned(line, key)
+    return cell_id(line) == cell_id(key) and same_cause(cause_of(line), cause_of(key.recorded)) and pinned(line, key)
 
 
 def held(line: str, pin: str) -> RedKey:
@@ -587,6 +605,17 @@ def _entry(key: RedKey, reason: str, expires: str, **kw) -> KnownRed:
 
 
 def self_test() -> int:
+    """Run every rule's self-test with the host read as each platform the seeded recall names."""
+    from dev.seeded.recall import PLATFORMS
+
+    for this in PLATFORMS:
+        with mock.patch.object(sys.modules[__name__], "host", lambda: this):
+            _self_test()
+    print(f"known_red self-test: ok on {', '.join(PLATFORMS)}")
+    return 0
+
+
+def _self_test() -> None:
     """Each rule of [`problems`] goes RED on the entry it exists for and stays green on a dated one."""
     t = RedKey(Stage.LIVE, None, "m::t", "boom")
     ok = _entry(RedKey.parse("m::open_defect_x — boom"), "X-1 (2026-11-04): why; closes with fix/x", "2026-11-15")
@@ -607,12 +636,13 @@ def self_test() -> int:
     _drift_in_numbers_and_paths_stays_known()
     _blanket_renewal_is_refused()
     day = _dt.date(2026, 11, 21)
-    cls = _entry(RedKey.parse("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT"), "2026-11-21: x", "2026-11-22")
+    cls = _entry(held("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 4 source->override pairs #aa", "CHECK_RUN_SPLIT"), "2026-11-21: x", "2026-11-22")
     with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (cls,)):
         for other in ("no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 9 source->override pairs #bb", "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 4 source->override pairs #aa"):
             assert match(other, day)[0] is cls, f"a class entry matches any pair count and digest of its class: {other}"
         for near in ("no_silent_null_cdc[postgres]: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[mysql]: WRONG_VALUE over 9 pairs #bb",
-                     "no_silent_null[mysql] full: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[mysql]: NOT_CHECK_RUN_SPLIT_X over 9 pairs #bb"):
+                     "no_silent_null[mysql] full: CHECK_RUN_SPLIT over 9 pairs #bb", "no_silent_null_cdc[mysql]: NOT_CHECK_RUN_SPLIT_X over 9 pairs #bb",
+                     "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT", "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over 9 pairs #bb; SILENT_NULL over 2 pairs #ab"):
             assert match(near, day)[0] is None, f"a class entry never covers another engine, cause or scenario: {near}"
     mssql_cdc = "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
     assert match(mssql_cdc.format(3, "1d290db3"), day)[1] and match(mssql_cdc.format(3, "deadbeef"), day)[1], "the mssql CDC class holds whatever pair set a run reports"
@@ -643,14 +673,12 @@ def self_test() -> int:
     with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
         _perf_entries_hold_the_stage_messages()
     _platform_entries_are_owed_where_measured()
-    _skipped_cell_is_not_stale()
+    _skipped_cell_still_owes_its_entry()
     _red_without_entry_blocks()
     _memory_entries_hold_the_stage_messages()
     _other_cause_in_a_held_cell_blocks()
     _no_entry_accepts_what_the_recorded_lines_reject()
     _bulk_dated_renewal_is_refused()
-    print("known_red self-test: ok")
-    return 0
 
 
 def _keys_are_typed() -> None:
@@ -708,11 +736,13 @@ def _byte_identical_keys_are_the_stage_messages() -> None:
     for k in kept:
         mode, stamped, _ = (k.cell or "").partition(f"_{STAMPED}")
         assert mode in _modes(k.engine.value)[:2] and k.cell in (mode, f"{mode}_{STAMPED}"), f"the stage grades no cell {k.text}"
-        printed = [why] if stamped else [parts_differ(["a"] * n, ["b"] * n) for n in range(1, 10)]
-        assert all(holds(replace(k, detail=p, seen=""), k) for p in printed), f"the stage's graders print no line this entry holds: {k.text}"
+        n = int(k.recorded.detail.split()[0]) if not stamped else 0
+        printed = why if stamped else parts_differ(["a"] * n, ["b"] * n)
+        assert holds(replace(k, detail=printed, seen=""), k), f"the stage's graders print no line this entry holds: {k.text}"
     assert match("byte-identical[postgres/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is None, "an entry holds its own engine and cell only"
-    assert match("byte-identical[mysql/full]: 2 of 2 parts differ in bytes", _dt.date(2026, 11, 24))[0] is match("byte-identical[mysql/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is not None, \
-        "a part count that moves keeps the entry"
+    assert match("byte-identical[mysql/full]: 1 of 1 parts differ in bytes", _dt.date(2026, 11, 24))[0] is not None, "an entry holds its own recorded line"
+    for moved in ("2 of 2", "1 of 2", "7 of 9"):
+        assert match(f"byte-identical[mysql/full]: {moved} parts differ in bytes", _dt.date(2026, 11, 24))[0] is None, f"a part count other than the recorded one is a new red: {moved}"
 
 
 def _class_entries_hold_the_stage_messages() -> None:
@@ -830,7 +860,7 @@ def _closed(entries: tuple[KnownRed, ...], this: str, feed) -> list[tuple[str, s
 
 
 def _platform_entries_are_owed_where_measured() -> None:
-    """An entry scoped to a platform excuses and is owed there only, and is N/A on another host even when its cell ran; an unscoped entry whose cell passed fails the full run."""
+    """An entry scoped to a platform excuses and is owed there only, and no full run on another host grades it; an unscoped entry whose cell passed fails the full run."""
     from . import known_red as kr
 
     stale = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", _EXPIRES)
@@ -849,14 +879,13 @@ def _platform_entries_are_owed_where_measured() -> None:
             assert (kr.match(line, day)[0] is scoped) == on_linux, f"a scoped entry excuses the cell on {on_linux and 'its own' or 'another'} platform only: {this}"
         rows = _closed((stale, scoped), this, ran)
         failed = [d for st, d in rows if st == "FAIL"]
-        na = [d for st, d in rows if st == "N/A"]
         assert any(stale.match in d and "PASSED" in d for d in failed), f"an unscoped entry whose cell passed fails the full run: {rows}"
         assert any(scoped.match in d for d in failed) == on_linux, f"a scoped entry is owed on its own platform only: {rows}"
-        assert any(scoped.match in d and f"scoped to linux, this run is on {this}" in d for d in na) == (not on_linux), f"a linux-only entry on a {this} run is N/A, never FAIL: {rows}"
+        assert not any(scoped.match in d for st, d in rows if st != "FAIL"), f"a scoped entry is FAIL or not graded, never another status: {rows}"
 
 
-def _skipped_cell_is_not_stale() -> None:
-    """An entry whose cell was skipped this run is N/A, not stale, in this cycle and the next; once its cell runs and fails without the pin, it is stale."""
+def _skipped_cell_still_owes_its_entry() -> None:
+    """An entry whose cell did not run in a full run is FAIL as on main, and so is one whose cell ran red for another cause."""
     from .core import SkipCause
 
     entry = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", _EXPIRES)
@@ -865,9 +894,8 @@ def _skipped_cell_is_not_stale() -> None:
         """The cell's leg did not run: its engine was down."""
         led.skipped("mssql", "-", "perf", "incremental", "perf[mssql/incremental]: mssql is not reachable", cause=SkipCause.ENV)
 
-    for cycle in (1, 2):
-        rows = _closed((entry,), "linux", skipped)
-        assert [st for st, _ in rows] == ["N/A"] and "did not run" in rows[0][1], f"cycle {cycle}: a skipped cell's entry is N/A, not stale: {rows}"
+    rows = _closed((entry,), "linux", skipped)
+    assert [st for st, _ in rows] == ["FAIL"] and "no cell this run exercised it" in rows[0][1], f"a skipped cell's entry is FAIL: {rows}"
 
     def other(led) -> None:
         """The cell ran and failed on another counter."""
@@ -877,28 +905,38 @@ def _skipped_cell_is_not_stale() -> None:
     assert [st for st, _ in rows] == ["FAIL"] and "failed without this entry's pin" in rows[0][1], f"an entry whose cell ran red for another cause is stale: {rows}"
 
 
+_DRIFTED = _entry(held("m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)", "src/a.rs"),
+                  "2026-12-16: an entry whose recorded line carries a location, timings and a temp path", _EXPIRES)
+
+
 def _drift_in_numbers_and_paths_stays_known() -> None:
-    """A red line that differs from the line the entry was written from only by a number, a path or a timing is KNOWN on its cell."""
+    """A red line that differs from its recorded line only by a gate class's count and digest, a perf reading, a live frame, or a token of the kind and at the place the recorded line has one, is KNOWN; a token where the recorded line has none is FAIL."""
+    from . import known_red as kr
     from .core import Ledger, Status
 
     day = _dt.date(2026, 12, 16)
-    lines = (
-        "upgrade[oracle/cdc-load]: cycle1/load: prev exit 1 [RIVET_LOAD_BLOCK_MISSING]: Error: [RIVET_LOAD_BLOCK_MISSING] config /tmp/rivet-a81f/rivet.yaml has no top-level `load:` block — add `load: { target, ... }` to load into a warehouse (12.4s)",
-        "ab-diff: 9 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above",
-        "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
-        "byte-identical[mysql/chunked]: 4 of 4 parts differ in bytes",
-        f"byte-identical[mssql/full_as_init_writes_it]: {_MSSQL_NS}",
+    known = (
         "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 41 source->override pairs #0badf00d",
-        "live FAILED · live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: batch delivered, stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] at tests/live_cdc.rs:812 (see /tmp/gate-77/live.log)",
-        "live FAILED · live_cdc_oracledb::open_defect_an_oracle_julian_date_declared_text_is_delivered_by_the_stream_as_batch_delivers_it — stream was refused: refused[RIVET_SOURCE_CDC_CELL_UNSUPPORTED exit 5] after 3.2s (see /tmp/x.log)",
+        "perf[mssql/incremental]: mssql_logical_reads 90 < 1359/4: either the counter lost the run's cursors or the run improved more than 4x; run again, and when the reading holds raise RIVET_LOSS_RATIO above 4",
+        "live FAILED · live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: batch delivered, stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] (see /tmp/gate-77/live.log)",
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:812:9 after 600s reading /private/var/folders/xy/T/rivet-9/rivet.yaml (0.3s)",
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 41ms reading /home/u/rivet/.claude/worktrees/agent-1/rivet.yaml (7ms)",
     )
-    for line in lines:
-        entry, in_date = match(line, day)
-        assert entry is not None and in_date, f"a line that differs from its entry only by a number or a path is KNOWN: {line}"
-        led = Ledger(colour=False)
-        led._buf = []
-        led.failed("-", "-", "s", "-", line)
-        assert led.cells[-1].status is Status.KNOWN and not led.red, f"the gate reads it KNOWN: {line}"
+    blocked = (
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /etc/rivet/rivet.yaml (12.4s)",
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s) /and/then/RIVET_STATE_CORRUPT",
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s) at src/b.rs:1",
+        "m::open_defect_drift — refused[RIVET_X exit 1] /tmp/x at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
+        "m::open_defect_drift — refused[RIVET_Y exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
+        "m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml",
+    )
+    with mock.patch.object(kr, "KNOWN_RED", (*KNOWN_RED, _DRIFTED)):
+        for line in known + blocked:
+            led = Ledger(colour=False)
+            led._buf = []
+            led.failed("-", "-", "s", "-", line)
+            want = Status.KNOWN if line in known else Status.FAIL
+            assert led.cells[-1].status is want and (match(line, day)[0] is not None) == (line in known), f"the gate reads it {want.value}: {line}"
 
 
 def _blanket_renewal_is_refused() -> None:
@@ -957,32 +995,60 @@ PROBE = (
 )
 
 
+REJECTED = (
+    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} /and/then/RIVET_STATE_CORRUPT",
+    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at src/state/migrate.rs:77",
+    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} after 600s",
+    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
+    "ab-diff: 1 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above",
+    "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
+    "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
+    "byte-identical[mysql/full]: 7 of 9 parts differ in bytes",
+    "no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT",
+    "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes) /permission-denied",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with success (exit 0), "
+    "expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1) at src/check.rs:1",
+    "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: "
+    "batch delivered, stream /refused/elsewhere refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
+    " no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3",
+    "m::open_defect_drift — refused[RIVET_X exit 1] at src/b.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)",
+)
+
+
 def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
-    """Over every held cell crossed with every recorded detail and the probe, an entry accepts a line only when it is a recorded line up to its counts."""
+    """On every platform, over every held cell crossed with every recorded detail, the probe and the rejected lines, an entry accepts a line only when it is a recorded line, and each entry of the platform accepts its own recorded line."""
+    from dev.seeded.recall import PLATFORMS
+
     day = _dt.date(2026, 12, 16)
-    keys = [key for k in KNOWN_RED for key in (k.key, *k.alt)]
-    counts = lambda text: re.sub(r"\d+", "N", text)  # noqa: E731
-    recorded = {counts(key.recorded.text) for key in keys}
-    lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE)
-    with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
-        for key in keys:
-            assert match(key.recorded.text, day)[0] is not None, f"an entry no longer accepts its own recorded line: {key.recorded.text[:100]}"
-        wider = sorted(line[:100] for line in lines if match(line, day)[0] is not None and counts(line) not in recorded)
-    assert not wider, "an entry accepts a line the recorded lines reject:\n  " + "\n  ".join(wider)
+    entries = (*KNOWN_RED, _DRIFTED)
+    keys = [key for k in entries for key in (k.key, *k.alt)]
+    recorded = {key.recorded.text for key in keys}
+    lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE) | set(REJECTED)
+    for this in PLATFORMS:
+        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", entries), mock.patch.object(sys.modules[__name__], "host", lambda: this):
+            for k in filter(here, entries):
+                for key in (k.key, *k.alt):
+                    assert match(key.recorded.text, day)[0] is not None, f"{this}: an entry no longer accepts its own recorded line: {key.recorded.text[:100]}"
+            wider = sorted(line[:100] for line in lines if match(line, day)[0] is not None and line not in recorded)
+        assert not wider, f"{this}: an entry accepts a line the recorded lines reject:\n  " + "\n  ".join(wider)
 
 
 def _other_cause_in_a_held_cell_blocks() -> None:
-    """A red of another cause class in a held cell, carrying the entry's pin, is FAIL and NOT RELEASABLE."""
+    """On every platform, a red of another cause class in a held cell, carrying the entry's pin, and each line the verifier found accepted, is FAIL and NOT RELEASABLE."""
+    from dev.seeded.recall import PLATFORMS
+
     from .core import Ledger, Status
 
-    known = []
-    for line in PROBE:
-        led = Ledger(colour=False)
-        led._buf = []
-        led.failed("-", "-", "s", "-", line)
-        if led.cells[-1].status is not Status.FAIL or led.verdict() != "NOT RELEASABLE":
-            known.append(line[:90])
-    assert not known, f"{len(known)} of {len(PROBE)} reds of another cause in a held cell pass as KNOWN:\n  " + "\n  ".join(known)
+    for this in PLATFORMS:
+        known = []
+        with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (*KNOWN_RED, _DRIFTED)), mock.patch.object(sys.modules[__name__], "host", lambda: this):
+            for line in PROBE + REJECTED:
+                led = Ledger(colour=False)
+                led._buf = []
+                led.failed("-", "-", "s", "-", line)
+                if led.cells[-1].status is not Status.FAIL or led.verdict() != "NOT RELEASABLE":
+                    known.append(line[:90])
+        assert not known, f"{this}: {len(known)} of {len(PROBE + REJECTED)} reds of another cause in a held cell pass as KNOWN:\n  " + "\n  ".join(known)
 
 
 def _bulk_dated_renewal_is_refused() -> None:

@@ -1829,8 +1829,8 @@ def _self_test() -> int:
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
     assert kr.match(f"a FAILED \u00b7 {k.match} (see /tmp/x.log)", _dt.date(2026, 1, 1)) == (k, True), "a live-cell frame is unwrapped"
     assert kr.match("an unrelated failure", _dt.date(2026, 1, 1)) == (None, False)
-    assert kr.match("ab-diff: probe-red-a /tmp/x (2.5s)", _dt.date(2026, 1, 1)) == (k, True), "a known red holds its cell and cause whatever paths and timings follow it"
-    for near in (f"x {k.match} y", k.match[:-1], k.match + "x", k.match.upper(), "ab-diff[other]: probe-red-a", "ab-diff: 3 scenarios, probe-red-a at /tmp/x (2.5s)"):
+    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper(), "ab-diff[other]: probe-red-a",
+                 "ab-diff: probe-red-a /tmp/x (2.5s)", "ab-diff: 3 scenarios, probe-red-a at /tmp/x (2.5s)"):
         assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its own cell and whole pin only: {near!r}"
     probe = Ledger(colour=False)
     probe.failed("-", "-", "s", "-", k.match)
@@ -1852,8 +1852,8 @@ def _self_test() -> int:
     shown.close_known_red(kr.GATE, kr.NO_ISLAND)
     said = [(c.status, c.detail) for c in shown.cells if c.scenario == "known_red"]
     assert any(st is Status.FAIL and other.match in d and "PASSED" in d and "remove it from dev/release_oracle/known_red.py" in d for st, d in said), said
-    assert any(st is Status.NA and k.match in d and "did not run" in d and "remove it from" not in d for st, d in said), said
-    assert sum(c.status is Status.FAIL for c in shown.cells) == 1, "an entry whose cell did not run is N/A, never a red"
+    assert any(st is Status.FAIL and k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for st, d in said), said
+    assert sum(c.status is Status.FAIL for c in shown.cells) == 2, "an entry whose cell did not run is FAIL as one whose cell passed"
     kr.KNOWN_RED = real_reds
     full_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="full")
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")

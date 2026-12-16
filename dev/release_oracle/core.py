@@ -366,24 +366,19 @@ class Ledger:
             print(f"  evidence: NOT recorded ({e})")
 
     def close_known_red(self, lane: str, island: re.Pattern[str]) -> None:
-        """After a FULL run of `lane`: an entry that lane grades, scoped to this host, whose cell ran and that no failure matched is stale (FAIL); one whose cell did not run here is N/A."""
+        """After a FULL run of `lane`: a known-red entry that lane owes (the island grades what `island` matches) and no failure matched is FAIL, so it is fixed, re-keyed or run again."""
         from . import known_red
         for k in known_red.KNOWN_RED:
-            if not known_red.in_lane(k, lane, island) or k.match in self.known_seen:
-                continue
-            if not known_red.here(k):
-                self.not_applicable("-", "-", "known_red", "-", f"known-red entry `{k.match}` is scoped to {k.platform}, this run is on {known_red.host()}: not applicable here")
-                continue
-            if k.match not in self.known_ran:
-                self.not_applicable("-", "-", "known_red", "-", f"known-red entry `{k.match}` matched no failure, and its cell did not run this run "
-                                    "(skipped or not selected): not applicable, not stale; run that leg to grade it")
-                continue
-            why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
-                   if k.match in self.known_passed else
-                   "its cell ran and failed without this entry's pin: the failure changed; re-key the entry to the new cause, or fix it")
-            msg = f"known-red entry `{k.match}` matched no failure: {why}"
-            self.bad(msg)
-            self.add("-", "-", "known_red", "-", Status.FAIL, msg)
+            if known_red.owed_by(k, lane, island) and k.match not in self.known_seen:
+                why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
+                       if k.match in self.known_passed else
+                       "its cell ran and failed without this entry's pin: the failure changed; re-key the entry to the new cause, or fix it"
+                       if k.match in self.known_ran else
+                       "no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
+                       "run that leg again, and remove the entry only after a run in which its cell passed")
+                msg = f"known-red entry `{k.match}` matched no failure: {why}"
+                self.bad(msg)
+                self.add("-", "-", "known_red", "-", Status.FAIL, msg)
 
     def close_matrix_rows(self, doc: dict | None = None, owned: Callable[[str], bool] = lambda fn: True) -> None:
         """After a FULL run: every `test` row of docs/release-gate-matrix.yaml whose stage this run `owned` ran it, and the stage recorded a row."""
