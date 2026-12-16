@@ -1184,9 +1184,7 @@ mod tests {
     /// A resume says how many chunk tasks it put back in the queue, and says nothing when it put back none.
     #[test]
     fn a_resume_reports_the_chunk_tasks_it_requeued_and_is_silent_when_it_requeued_none() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         const RANGES: [(i64, i64); 4] = [(1, 10), (11, 20), (21, 30), (31, 40)];
         let resumed = |export: &str, crashed_mid_chunk: bool| {

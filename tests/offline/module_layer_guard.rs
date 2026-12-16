@@ -116,46 +116,16 @@ struct PinnedCycle {
 const CYCLES: &[PinnedCycle] = &[
     // ratchet-pin: module-cycles (review 2027-02-01) strings
     PinnedCycle {
-        a: "destination",
-        b: "pipeline",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: destination -> pipeline in src/destination/local.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
         a: "error",
         b: "seeded",
         kind: CycleKind::Code,
         reason: "2026-12-12: error calls the seeded! macros from crates/rivet-core/src/error.rs and crates/rivet-core/src/error/retry.rs and seeded.rs uses codes::SOURCE_VALUE_UNREPRESENTABLE (seeded.rs:39-40) and error::names_unresolved_host (seeded.rs:73); both modules move to rivet-core at step 1 so the pair does not block the extraction; closes when both seeded.rs uses are cut (ADR-0044)",
     },
     PinnedCycle {
-        a: "init",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: init -> load in src/init/yaml_scaffold.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
-        a: "load",
-        b: "pipeline",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: load -> pipeline in src/load/orchestrate.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
-        a: "load",
-        b: "preflight",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: preflight -> load in src/preflight/mod.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
         a: "notify",
         b: "pipeline",
         kind: CycleKind::Code,
         reason: "2026-12-12: notify -> pipeline::RunSummary, listed in EXCEPTIONS; closed when the item moves below its caller",
-    },
-    PinnedCycle {
-        a: "pipeline",
-        b: "plan",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: plan -> pipeline in src/plan/build.rs; closed by ADR-0044 step 5",
     },
     PinnedCycle {
         a: "pipeline",
@@ -231,7 +201,7 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     ),
     (
         "test_stub",
-        "2026-12-14: testkit module; connect, destination, load, notify, pipeline and source tests use it",
+        "2026-12-14: testkit module; connect, destination, load, notify, pipeline, plan and source tests use it",
     ),
     (
         "types::characterization",

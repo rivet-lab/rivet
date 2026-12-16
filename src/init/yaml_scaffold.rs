@@ -3702,10 +3702,11 @@ mod tests {
                                 || (mode != Some("cdc") && e.name == table)
                         })
                         .expect("the export that loads the table");
-                    let spec = crate::load::plan::resolved_partition(&cfg, export, Some(table))
-                        .unwrap_or_else(|| {
-                            panic!("{table} has a partition where the load reads it:\n{yaml}")
-                        });
+                    let spec =
+                        crate::plan::load_settings::resolved_partition(&cfg, export, Some(table))
+                            .unwrap_or_else(|| {
+                                panic!("{table} has a partition where the load reads it:\n{yaml}")
+                            });
                     assert!(
                         matches!(
                             spec.form,
@@ -4856,7 +4857,7 @@ mod load_block_tests {
                 .unwrap_or(&cfg.exports[0]);
             assert_eq!(
                 crate::plan::load_settings::resolved_layout(&cfg, export, None)
-                    == crate::load::plan::CdcLayout::BaseAndBuffer,
+                    == crate::plan::load_settings::CdcLayout::BaseAndBuffer,
                 takes_deltas,
                 "{mode}:\n{yaml}"
             );
@@ -4869,7 +4870,7 @@ mod load_block_tests {
             if mode == "cdc" {
                 continue;
             }
-            let spec = crate::load::plan::resolved_partition(&cfg, export, None)
+            let spec = crate::plan::load_settings::resolved_partition(&cfg, export, None)
                 .unwrap_or_else(|| panic!("{mode}: a partition guess:\n{yaml}"));
             assert!(
                 matches!(
@@ -4924,7 +4925,7 @@ mod load_block_tests {
             .unwrap_or_else(|e| panic!("the scaffold must load: {e:#}\n{}", s.text));
         assert_eq!(
             crate::plan::load_settings::resolved_layout(&cfg, &cfg.exports[0], None),
-            crate::load::plan::CdcLayout::LogAndView
+            crate::plan::load_settings::CdcLayout::LogAndView
         );
     }
 

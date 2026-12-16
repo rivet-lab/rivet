@@ -1236,7 +1236,7 @@ mod tests {
             .expect("no spec recorded");
         crate::error::assert_coded(&missing, "RIVET_LOAD_SPEC_MISSING", 5);
         assert!(
-            missing.is::<crate::load::Refused>(),
+            missing.is::<crate::error::Refused>(),
             "a missing spec is the load's own stop: {missing:#}"
         );
 
@@ -1246,7 +1246,7 @@ mod tests {
             .expect("the spec table is gone");
         crate::error::assert_coded(&fault, "RIVET_STATE_BACKEND_FAILED", 1);
         assert!(
-            !fault.is::<crate::load::Refused>(),
+            !fault.is::<crate::error::Refused>(),
             "a state fault is not a refusal: {fault:#}"
         );
         assert!(

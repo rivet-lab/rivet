@@ -4430,19 +4430,23 @@ mod load_ledger_tests {
         c.record_failed(&["r2".into()]);
     }
 
-    /// Commit `run` the way an extract does: its part, then `write_manifest` (run copy, canonical, `_SUCCESS`).
+    /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
-        let dest =
-            crate::destination::local::LocalDestination::new(&crate::config::DestinationConfig {
-                destination_type: crate::config::DestinationType::Local,
-                path: Some(prefix.display().to_string()),
-                ..Default::default()
-            })
-            .expect("a local destination");
         std::fs::create_dir_all(prefix).unwrap();
         std::fs::write(prefix.join(part), b"rows").unwrap();
         let manifest = super::live_only_decisions::success_manifest(run, part);
-        crate::pipeline::manifest_writer::write_manifest(&dest, &manifest).expect("commit");
+        let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
+        std::fs::write(
+            prefix.join(crate::manifest::run_unique_manifest_name(run)),
+            &bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            prefix.join(crate::manifest::SUCCESS_FILENAME),
+            crate::manifest::success_marker_body(&bytes),
+        )
+        .unwrap();
     }
 
     fn present(prefix: &std::path::Path, name: &str) -> bool {
