@@ -1,4 +1,4 @@
-//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every `seed:` size is a flag of the seed tool, and every repository file it points to exists.
+//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every `seed:` size is a knob of the seed tool and every `seed.mongo` size a collection of the Mongo seed, and every repository file it points to exists.
 
 use std::collections::BTreeSet;
 
@@ -9,13 +9,16 @@ use serde_yaml_ng::Value;
 /// The guarded file, repo-relative.
 const BENCH_MATRIX: &str = "docs/bench/matrix.yaml";
 
+/// The Mongo seed, repo-relative.
+const MONGO_SEED: &str = "seeds/mongo_seed.py";
+
 /// The harness that reads `harm_metrics`, repo-relative.
 const SMOKE: &str = "dev/bench/smoke.py";
 
 /// The `harm_metrics` key that holds the axes every engine shares, not an engine.
 const SHARED_HARM_KEY: &str = "universal";
 
-/// The keys of `seed:` that are not a flag of the seed tool: the command, its sizes and the Mongo collections.
+/// The keys of `seed:` that are not a flag of the seed tool: the command, its sizes and the Mongo sizes.
 const SEED_KEYS: [&str; 3] = ["tool", "sizes", "mongo"];
 
 /// The engine the product reads for an engine spelling, through the product's own scheme parser.
@@ -89,18 +92,93 @@ fn tool_flags(command: &str) -> BTreeSet<String> {
         .unwrap()
         .captures_iter(&String::from_utf8_lossy(&out.stdout))
         .map(|c| c[1].to_string())
+        .filter(|f| f != "help")
         .collect()
 }
 
-/// The `seed:` entries the seed tool cannot take: no sizes, a size with no `--<size>` flag, a key that is neither a flag nor in `SEED_KEYS`.
-fn seed_problems(v: &Value, flags: &BTreeSet<String>) -> Vec<String> {
+/// What a seed script declares, as `--list` prints it: one `python3 -c` snippet run from the repository root.
+fn python_lines(code: &str, arg: &str) -> Vec<String> {
+    let out = std::process::Command::new("python3")
+        .args(["-c", code, arg])
+        .current_dir(super::nonvacuity::repo_root())
+        .output()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    assert!(
+        out.status.success(),
+        "python3 -c ({code}) {arg} exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The size knobs (`KNOBS`) of the `python3 -m <module>` seed tool, as `--flag` spellings.
+fn tool_knobs(command: &str) -> BTreeSet<String> {
+    let module = Regex::new(r"-m\s+([\w.]+)")
+        .unwrap()
+        .captures(command)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("`{command}` runs no `python3 -m <module>`"));
+    python_lines(
+        "import importlib,sys\nfor k in importlib.import_module(sys.argv[1]).KNOBS: print(k.replace('_','-'))",
+        &module,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// The collections `seeds/mongo_seed.py` writes (its `plan()`) and the `RIVET_SEED_*` env knobs its source reads.
+fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
+    let collections = python_lines(
+        "import importlib.util as u,sys\ns=u.spec_from_file_location('m',sys.argv[1])\nm=u.module_from_spec(s)\ns.loader.exec_module(m)\nprint('\\n'.join(m.plan()))",
+        MONGO_SEED,
+    )
+    .into_iter()
+    .collect();
+    let source = super::nonvacuity::subject_text(MONGO_SEED);
+    let knobs = Regex::new(r"RIVET_SEED_([A-Z_]+)")
+        .unwrap()
+        .captures_iter(&source)
+        .map(|c| c[1].to_lowercase())
+        .collect();
+    (collections, knobs)
+}
+
+/// What the seed scripts take: help flags and size knobs of the seed tool, collections and env knobs of the Mongo seed.
+struct SeedSurface {
+    flags: BTreeSet<String>,
+    knobs: BTreeSet<String>,
+    collections: BTreeSet<String>,
+    env_knobs: BTreeSet<String>,
+}
+
+/// The seed surface of the seed tool a command names and of the Mongo seed.
+fn seed_surface(command: &str) -> SeedSurface {
+    let (collections, env_knobs) = mongo_seed_surface();
+    SeedSurface {
+        flags: tool_flags(command),
+        knobs: tool_knobs(command),
+        collections,
+        env_knobs,
+    }
+}
+
+/// The `seed:` entries the seed scripts cannot take: no sizes, a size that is no knob, a key that is no flag nor in `SEED_KEYS`, a Mongo size that is no collection or has no env knob.
+fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
     let seed = v.get("seed").and_then(Value::as_mapping);
-    let sizes = seed
-        .and_then(|s| s.get("sizes"))
-        .and_then(Value::as_mapping)
-        .filter(|m| !m.is_empty());
-    let Some(sizes) = sizes else {
-        return vec!["seed.sizes is missing or empty: no size reaches the seed tool".to_string()];
+    let sizes_at = |key: &str| {
+        seed.and_then(|s| s.get(key))
+            .and_then(Value::as_mapping)
+            .filter(|m| !m.is_empty())
+    };
+    let (Some(sizes), Some(mongo)) = (sizes_at("sizes"), sizes_at("mongo")) else {
+        return vec![
+            "seed.sizes or seed.mongo is missing or empty: no size reaches the seed script"
+                .to_string(),
+        ];
     };
     let unread = |at: &str, key: &str| {
         format!(
@@ -112,16 +190,34 @@ fn seed_problems(v: &Value, flags: &BTreeSet<String>) -> Vec<String> {
         .into_iter()
         .flat_map(|s| s.keys())
         .filter_map(Value::as_str)
-        .filter(|k| !SEED_KEYS.contains(k) && !flags.contains(&k.replace('_', "-")))
+        .filter(|k| !SEED_KEYS.contains(k) && !take.flags.contains(&k.replace('_', "-")))
         .map(|k| unread("seed key", k))
         .collect();
     problems.extend(
         sizes
             .keys()
             .filter_map(Value::as_str)
-            .filter(|k| !flags.contains(&k.replace('_', "-")))
+            .filter(|k| !take.knobs.contains(&k.replace('_', "-")))
             .map(|k| unread("seed.sizes key", k)),
     );
+    let named: BTreeSet<&str> = mongo.keys().filter_map(Value::as_str).collect();
+    for k in &named {
+        if !take.collections.contains(*k) || !take.env_knobs.contains(*k) {
+            problems.push(format!(
+                "seed.mongo key '{k}' is no collection with a RIVET_SEED_{} knob of {MONGO_SEED}: it never reaches the seed",
+                k.to_uppercase()
+            ));
+        }
+    }
+    for c in take
+        .collections
+        .iter()
+        .filter(|c| !named.contains(c.as_str()))
+    {
+        problems.push(format!(
+            "seed.mongo declares no size for the collection '{c}' that {MONGO_SEED} writes"
+        ));
+    }
     problems
 }
 
@@ -272,7 +368,7 @@ fn every_seed_size_is_a_flag_the_seed_tool_takes() {
         .map(|s| text_at(s, "tool"))
         .unwrap_or_default();
     assert_eq!(
-        seed_problems(&v, &tool_flags(tool)),
+        seed_problems(&v, &seed_surface(tool)),
         Vec::<String>::new(),
         "{BENCH_MATRIX}"
     );
@@ -280,26 +376,51 @@ fn every_seed_size_is_a_flag_the_seed_tool_takes() {
 
 #[test]
 fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
-    let flags = tool_flags("python3 -m dev.pytools.seed_fixture --yes --");
+    let take = seed_surface("python3 -m dev.pytools.seed_fixture --yes --");
     assert!(
-        flags.contains("orders-per-user") && flags.contains("tier"),
-        "{flags:?}"
+        take.flags.contains("orders-per-user")
+            && take.flags.contains("repeat")
+            && !take.flags.contains("help")
+            && take.knobs.contains("orders-per-user")
+            && !take.knobs.contains("repeat"),
+        "{:?} {:?}",
+        take.flags,
+        take.knobs
+    );
+    assert!(
+        take.collections.contains("wide_rows") && take.env_knobs.contains("wide_rows"),
+        "{:?} {:?}",
+        take.collections,
+        take.env_knobs
     );
     let v: Value = serde_yaml_ng::from_str(
-        "seed:\n  tool: x\n  profile: fast\n  tier: release\n  mongo: {}\n  sizes:\n    users: 1\n    orders_per_user: 2\n    coalesce_null_ratio: 0.35\n",
+        "seed:\n  tool: x\n  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1, events: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
     )
     .unwrap();
     assert_eq!(
-        seed_problems(&v, &flags),
+        seed_problems(&v, &take),
         vec![
             "seed key 'profile' is no --profile flag of the seed tool: it never reaches the seed",
-            "seed.sizes key 'coalesce_null_ratio' is no --coalesce-null-ratio flag of the seed tool: it never reaches the seed",
+            "seed.sizes key 'help' is no --help flag of the seed tool: it never reaches the seed",
+            "seed.sizes key 'repeat' is no --repeat flag of the seed tool: it never reaches the seed",
+            "seed.mongo key 'events' is no collection with a RIVET_SEED_EVENTS knob of seeds/mongo_seed.py: it never reaches the seed",
+        ]
+    );
+    let dropped: Value =
+        serde_yaml_ng::from_str("seed:\n  tool: x\n  mongo: { users: 1 }\n  sizes: { users: 1 }\n")
+            .unwrap();
+    assert_eq!(
+        seed_problems(&dropped, &take),
+        vec![
+            "seed.mongo declares no size for the collection 'content_items' that seeds/mongo_seed.py writes",
+            "seed.mongo declares no size for the collection 'orders' that seeds/mongo_seed.py writes",
+            "seed.mongo declares no size for the collection 'wide_rows' that seeds/mongo_seed.py writes",
         ]
     );
     let bare: Value = serde_yaml_ng::from_str("seed:\n  tool: x\n  sizes: {}\n").unwrap();
     assert_eq!(
-        seed_problems(&bare, &flags),
-        vec!["seed.sizes is missing or empty: no size reaches the seed tool"]
+        seed_problems(&bare, &take),
+        vec!["seed.sizes or seed.mongo is missing or empty: no size reaches the seed script"]
     );
 }
 
