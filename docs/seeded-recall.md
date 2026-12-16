@@ -107,6 +107,9 @@ at the seed level or on an engine. On another host the row is `OWED`, not `NO-CO
 and runs nothing there. The Linux island owes the grade: `make release-oracle-island` ends with
 `verify_seeded_platform_rows`, which runs exactly the rows that declare a platform
 (`python -m dev.seeded --platform-rows`) and fails any of them it cannot run on its own host.
+The Nightly Gate runs that share as its own part (`make release-oracle-seeded-recall`,
+`--island --island-share seeded-recall`); the part `prev-release-compat` runs the measured stages
+(`--island-share measured`). The self-test grades that the parts together run every island stage once.
 
 A `MISSED` row is a harness finding. Close it with a cell on that engine; do not
 delete the row.
