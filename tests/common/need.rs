@@ -53,10 +53,10 @@ impl<E: StandEntry> Held<E> {
             Err(e) => panic!("{}: {e}", E::NAME),
         };
         require_entry(E::NAME, entry);
-        if E::SERVICE == "postgres" {
-            if let Some(url) = entry.url() {
-                require_no_shadowing_schema(&url);
-            }
+        if E::SERVICE == "postgres"
+            && let Some(url) = entry.url()
+        {
+            require_no_shadowing_schema(&url);
         }
         Held {
             entry,
