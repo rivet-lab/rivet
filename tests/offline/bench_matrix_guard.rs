@@ -1,4 +1,4 @@
-//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, and every repository file it points to exists.
+//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every `seed:` size is a flag of the seed tool, and every repository file it points to exists.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +14,9 @@ const SMOKE: &str = "dev/bench/smoke.py";
 
 /// The `harm_metrics` key that holds the axes every engine shares, not an engine.
 const SHARED_HARM_KEY: &str = "universal";
+
+/// The keys of `seed:` that are not a flag of the seed tool: the command, its sizes and the Mongo collections.
+const SEED_KEYS: [&str; 3] = ["tool", "sizes", "mongo"];
 
 /// The engine the product reads for an engine spelling, through the product's own scheme parser.
 fn engine_of(name: &str) -> Option<SourceType> {
@@ -62,6 +65,64 @@ fn unread_harm_keys(v: &Value, engines: &BTreeSet<String>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The long flags a `python3 -m <module> ...` command takes, as its `--help` prints them.
+fn tool_flags(command: &str) -> BTreeSet<String> {
+    let module = Regex::new(r"-m\s+([\w.]+)")
+        .unwrap()
+        .captures(command)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("`{command}` runs no `python3 -m <module>`"));
+    let out = std::process::Command::new("python3")
+        .args(["-m", &module, "--help"])
+        .current_dir(super::nonvacuity::repo_root())
+        .output()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    assert!(
+        out.status.success(),
+        "python3 -m {module} --help exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Regex::new(r"--([a-z][a-z0-9-]*)")
+        .unwrap()
+        .captures_iter(&String::from_utf8_lossy(&out.stdout))
+        .map(|c| c[1].to_string())
+        .collect()
+}
+
+/// The `seed:` entries the seed tool cannot take: no sizes, a size with no `--<size>` flag, a key that is neither a flag nor in `SEED_KEYS`.
+fn seed_problems(v: &Value, flags: &BTreeSet<String>) -> Vec<String> {
+    let seed = v.get("seed").and_then(Value::as_mapping);
+    let sizes = seed
+        .and_then(|s| s.get("sizes"))
+        .and_then(Value::as_mapping)
+        .filter(|m| !m.is_empty());
+    let Some(sizes) = sizes else {
+        return vec!["seed.sizes is missing or empty: no size reaches the seed tool".to_string()];
+    };
+    let unread = |at: &str, key: &str| {
+        format!(
+            "{at} '{key}' is no --{} flag of the seed tool: it never reaches the seed",
+            key.replace('_', "-")
+        )
+    };
+    let mut problems: Vec<String> = seed
+        .into_iter()
+        .flat_map(|s| s.keys())
+        .filter_map(Value::as_str)
+        .filter(|k| !SEED_KEYS.contains(k) && !flags.contains(&k.replace('_', "-")))
+        .map(|k| unread("seed key", k))
+        .collect();
+    problems.extend(
+        sizes
+            .keys()
+            .filter_map(Value::as_str)
+            .filter(|k| !flags.contains(&k.replace('_', "-")))
+            .map(|k| unread("seed.sizes key", k)),
+    );
+    problems
 }
 
 /// The string at `key` of `v`, or an empty string.
@@ -200,6 +261,45 @@ fn a_harm_key_the_harness_does_not_choose_is_unread() {
             "harm_metrics key 'sqlserver' is no dev/bench/smoke.py --engine (mongo, mssql, postgres): its rows are never read",
             "harm_metrics key 'mongodb' is no dev/bench/smoke.py --engine (mongo, mssql, postgres): its rows are never read",
         ]
+    );
+}
+
+#[test]
+fn every_seed_size_is_a_flag_the_seed_tool_takes() {
+    let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
+    let tool = v
+        .get("seed")
+        .map(|s| text_at(s, "tool"))
+        .unwrap_or_default();
+    assert_eq!(
+        seed_problems(&v, &tool_flags(tool)),
+        Vec::<String>::new(),
+        "{BENCH_MATRIX}"
+    );
+}
+
+#[test]
+fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
+    let flags = tool_flags("python3 -m dev.pytools.seed_fixture --yes --");
+    assert!(
+        flags.contains("orders-per-user") && flags.contains("tier"),
+        "{flags:?}"
+    );
+    let v: Value = serde_yaml_ng::from_str(
+        "seed:\n  tool: x\n  profile: fast\n  tier: release\n  mongo: {}\n  sizes:\n    users: 1\n    orders_per_user: 2\n    coalesce_null_ratio: 0.35\n",
+    )
+    .unwrap();
+    assert_eq!(
+        seed_problems(&v, &flags),
+        vec![
+            "seed key 'profile' is no --profile flag of the seed tool: it never reaches the seed",
+            "seed.sizes key 'coalesce_null_ratio' is no --coalesce-null-ratio flag of the seed tool: it never reaches the seed",
+        ]
+    );
+    let bare: Value = serde_yaml_ng::from_str("seed:\n  tool: x\n  sizes: {}\n").unwrap();
+    assert_eq!(
+        seed_problems(&bare, &flags),
+        vec!["seed.sizes is missing or empty: no size reaches the seed tool"]
     );
 }
 

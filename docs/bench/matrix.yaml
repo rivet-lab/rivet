@@ -41,8 +41,6 @@ databases:
 #   orders ≈ users × orders_per_user   ·   events ≈ users × events_per_user
 seed:
   tool: "python3 -m dev.pytools.seed_fixture --yes --"
-  profile: fast            # fast (SQL-side generate_series) | realistic (COPY) | insert
-  target: both             # postgres | mysql | both   (SQL Server seeded via its own path)
   sizes:                   # → passed as `seed_fixture --<knob> <value>`
     users: 100000                 # users table
     orders_per_user: 10           # orders ≈ 1,000,000
@@ -50,7 +48,6 @@ seed:
     page_views: 2000000           # wide table (degraded / memory-pressure scenario)
     content_items: 2000000        # heavy text (worst case for peak RSS)
     coalesce_rows: 2000           # composite-cursor demo (NULL updated_at)
-    coalesce_null_ratio: 0.35
   # MongoDB is a document store — the SQL schema does not apply. Its fixture is a
   # set of collections seeded via the mongo driver (extended-JSON documents), sized
   # here so the same doc counts propagate to every mongo bench run.
