@@ -345,6 +345,7 @@ def _self_test() -> None:
     assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's pid is not judged here"
     assert not orphaned_here(f"hints_xe_{dead}r1"), "an untagged name has no machine to judge it"
     assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's object is never judged by pid here"
+    assert orphaned(f"x_h{here}_{dead}r1".upper()), "this machine's tag an engine folded to upper case is still this machine's"
     _legacy_self_test(dead, here)
     print("registry self-test ok")
 
