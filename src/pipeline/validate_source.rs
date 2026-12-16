@@ -216,7 +216,7 @@ pub(crate) fn grade_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<Vec<Failure>> {
     use crate::manifest::{MANIFEST_FILENAME, join_key};
-    use crate::source::value_checksum::{
+    use crate::pipeline::value_readback::{
         latest_split_generation, materialize_committed_parts, split_unit_manifests,
     };
 

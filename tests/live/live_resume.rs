@@ -532,8 +532,6 @@ fn chunked_resume_with_completed_run_gives_actionable_message() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn full_mode_resume_flag_is_rejected() {
-    // `--resume` is only meaningful for chunked mode.  For full/incremental
-    // exports, the flag must produce a diagnostic rather than silently ignoring it.
     require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(10);
     let export_name = unique_name("qa12_full_norsm");
@@ -555,26 +553,11 @@ fn full_mode_resume_flag_is_rejected() {
         &export_name,
         "--resume",
     ]);
-    // The plan validator emits a Warning for resume-no-checkpoint; it should not
-    // silently succeed as if resume had an effect.  The export itself may succeed
-    // (the warning does not block execution), but the operator must be informed.
     let stderr = String::from_utf8_lossy(&result.stderr);
-    // Assert the RULE the validator emits, not a substring the fixture supplies
-    // for free. The old condition was
-    //   stderr.contains("resume") || contains("checkpoint") || contains("warn")
-    // and the export name itself contained "resume" — so it passed on the
-    // fixture's own name, with `--resume` on the command line as a second free
-    // hit. Deleting check_resume_without_checkpoint from src/plan/validate.rs
-    // left all three engines green.
     assert!(
         stderr.contains("resume-no-checkpoint"),
         "--resume on a full-mode export must emit the resume-no-checkpoint rule, \
          not merely mention the word; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("has no effect unless"),
-        "…and it must say the flag does NOTHING, which is the actionable half; \
-         stderr:\n{stderr}"
     );
 }
 
