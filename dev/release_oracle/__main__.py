@@ -1225,12 +1225,13 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
         for leg in memory_within_budget.legs(engine):
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
-            entry = kr.KnownRed(kr.RedKey.parse(line), "2026-12-08: self-test", "2099-01-01")
+            entry = kr.KnownRed(kr.RedKey.parse(line), kr.Cause.PRODUCT, "2026-12-08: self-test", "2099-01-01", kr._dt.date(2026, 12, 8))
             assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
             for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
                 led = Ledger(colour=False)
                 led._buf = []
                 with mock.patch.object(kr, "KNOWN_RED", (entry,)):
+                    led.passed(engine, "-", memory_within_budget.SCEN, leg.name, memory_within_budget.message(engine, leg.name, "within the bound"))
                     led.close_known_red(lane, island)
                 assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
     print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
@@ -1315,6 +1316,10 @@ def _self_test() -> int:
             assert src.count(shape.format(old)) == src.count(shape.format(gate)), (path.name, shape)
     memory_within_budget.self_test()
     _known_red_lanes_follow_the_measured_stages()
+    from . import open_defects
+    with cleared_rivet_env():
+        assert known_red.self_test() == 0, "known_red --self-test fails"
+    open_defects._self_test()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -1817,36 +1822,38 @@ def _self_test() -> int:
     from . import known_red as kr
     # A synthetic registry, so the check does not depend on how many real reds are open.
     real_reds = kr.KNOWN_RED
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-b"), "self-test", "2099-01-01"))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, "probe", "probe-red-b"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)))
     k = kr.KNOWN_RED[0]
     assert kr.match(k.match, _dt.date(2026, 1, 1)) == (k, True)
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
     assert kr.match(f"a FAILED \u00b7 {k.match} (see /tmp/x.log)", _dt.date(2026, 1, 1)) == (k, True), "a live-cell frame is unwrapped"
     assert kr.match("an unrelated failure", _dt.date(2026, 1, 1)) == (None, False)
-    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper()):
-        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its whole symptom only: {near!r}"
+    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper(), "ab-diff[other]: probe-red-a",
+                 "ab-diff: probe-red-a /tmp/x (2.5s)", "ab-diff: 3 scenarios, probe-red-a at /tmp/x (2.5s)"):
+        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its own cell and whole pin only: {near!r}"
     probe = Ledger(colour=False)
     probe.failed("-", "-", "s", "-", k.match)
     assert probe.cells[-1].status is Status.KNOWN and not probe.red
     from .scenarios import _failed
     from .scenarios import _passed
     seen = Ledger(colour=False)
-    _passed(seen, "-", "-", "s", "-", k.match)
+    _passed(seen, "-", "-", "s", "-", "ab-diff: 8 scenarios compared, no observable difference")
     assert k.match in seen.known_passed, "a scenario PASS must reach the known-red registry"
     via = Ledger(colour=False)
     _failed(via, "-", "-", "s", "-", k.match, "detail")
     assert via.cells[-1].status is Status.KNOWN, "a scenario failure must meet the known-red registry"
+    probe.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     probe.close_known_red(kr.GATE, kr.NO_ISLAND)
-    assert probe.red, "an entry that matched nothing in a full run must fail"
+    assert probe.red, "an entry whose cell ran and that matched nothing in a full run must fail"
     other = kr.KNOWN_RED[-1]
     shown = Ledger(colour=False)
-    shown.passed("-", "-", "s", "-", other.match)
+    shown.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     shown.close_known_red(kr.GATE, kr.NO_ISLAND)
-    said = [c.detail for c in shown.cells if c.scenario == "known_red"]
-    assert any(other.match in d and "PASSED" in d for d in said), said
-    assert any(k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for d in said), said
-    assert any(other.match in d and "remove it from dev/release_oracle/known_red.py" in d for d in said), said
+    said = [(c.status, c.detail) for c in shown.cells if c.scenario == "known_red"]
+    assert any(st is Status.FAIL and other.match in d and "PASSED" in d and "remove it from dev/release_oracle/known_red.py" in d for st, d in said), said
+    assert any(st is Status.FAIL and k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for st, d in said), said
+    assert sum(c.status is Status.FAIL for c in shown.cells) == 2, "an entry whose cell did not run is FAIL as one whose cell passed"
     kr.KNOWN_RED = real_reds
     full_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="full")
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")
@@ -1855,17 +1862,17 @@ def _self_test() -> int:
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), "self-test", "2099-01-01"), kr.KnownRed(kr.RedKey.parse(smoke_red), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey.parse(offline_red), "self-test", "2099-01-01", alt=(kr.RedKey.parse(cloud_red),)))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)), kr.KnownRed(kr.RedKey.parse(smoke_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey.parse(offline_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1), alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
     gate_run.close_known_red(kr.GATE, island)
     assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
+    island_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
     island_run.close_known_red(kr.ISLAND, island)
     assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
-        f"known-red entry `{full_red}` matched no failure: no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
-        "run that leg again, and remove the entry only after a run in which its cell passed"], "the island owes exactly the full tier"
+        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the island owes exactly the full tier"
     kr.KNOWN_RED = real_reds
     from . import core as _c
     saved_env, saved_bless = dict(os.environ), dict(_c._BLESSING)
