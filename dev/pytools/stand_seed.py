@@ -484,8 +484,11 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
             try:
                 names = [n for n, _ in expected_rows([file], engine).values()]
             except SeedFault as e:
-                print(f"{service}: {file} FAULT: {e}")
-                problems.append(f"{service}: {file} names no derivable tables: {e}")
+                print(f"{service}: {file} fills no table of its own: {e}")
+                try:
+                    expected_rows(seed["files"], engine)
+                except SeedFault as whole:
+                    problems.append(f"{service}: {file} names no derivable tables: {whole}")
                 continue
             if not holds_none(rows, engine, url, names):
                 continue
