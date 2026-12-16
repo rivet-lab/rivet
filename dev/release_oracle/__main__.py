@@ -352,7 +352,9 @@ def _nightly_island_parts_self_test() -> None:
     assert any("runs in no" in p for p in island_part_problems(dropped, whole)), "a mutant that drops the seeded recall from both parts passes"
     assert any("runs in 2" in p for p in island_part_problems(doubled, whole)), "a mutant that runs the seeded recall in both parts passes"
     assert any("does not have" in p for p in island_part_problems({**plans, "c": ["ghost"]}, whole)), "a part running a stage the island lacks passes"
-    assert gate_kind(parse_args(["--island", "--island-share", MEASURED_SHARE])) == REDUCED_GATE, "a share of the island makes a tag record"
+    assert gate_kind(parse_args(["--island"]), CANONICAL_CONFIG) == ISLAND_GATE, "the whole island under the canonical config is the island's record"
+    assert all(gate_kind(parse_args(["--island", "--island-share", share]), CANONICAL_CONFIG) == REDUCED_GATE for share in ISLAND_SHARES), \
+        "a share of the island makes a tag record"
     print(f"self-test ok: {len(plans)} Nightly Gate island parts ({', '.join(plans)}) run the {len(whole)} island stages once each; a dropped or doubled seeded recall is RED")
 
 
