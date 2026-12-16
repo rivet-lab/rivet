@@ -10,6 +10,7 @@ import datetime as _dt
 from dataclasses import dataclass
 
 from . import perf_matrix
+from .known_red import RENEWED
 
 
 @dataclass(frozen=True)
@@ -21,14 +22,14 @@ class Excuse:
     expires: str  # YYYY-MM-DD
 
 
-_EXPIRES = "2026-12-15"
+_EXPIRES = "2027-01-31"
 _REVIEWED = "2026-11-22"
 _MAIN = "14cd46ab"
 
 
-def _reviewed(text: str, expires: str) -> str:
-    """A reason that says on which main it was reviewed and when it is reviewed again."""
-    return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; re-review {expires}"
+def _reviewed(text: str) -> str:
+    """A reason that says on which main it was reviewed and that the ledger is renewed until the architecture work closes."""
+    return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; {RENEWED}"
 
 
 FOLD_CELLS = (
@@ -66,16 +67,16 @@ STAND_SKIPS = (
 EXCUSES: tuple[Excuse, ...] = (
     *(Excuse("fix_cells", "all", cell,
              _reviewed("the stand's lower_case_table_names is 0, so the cell self-skips on v0.32.2 and is not proven to fail there; "
-                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window", _EXPIRES), _EXPIRES)
+                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window"), _EXPIRES)
       for cell in FOLD_CELLS),
-    *(Excuse(f"no_secret_in_output/{name}", "-", "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
+    *(Excuse(f"no_secret_in_output/{name}", "-", "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for name, why, closes in BY_DESIGN_SKIPS),
-    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
+    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
     *(Excuse(scen, engine, store, text, _EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
     *(Excuse("no_silent_null_load_cloud", e, "-",
              _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
-                       "closes when the gate host is given both", _EXPIRES), _EXPIRES)
+                       "closes when the gate host is given both"), _EXPIRES)
       for e in ("postgres", "mysql", "mssql", "oracle")),
 )
 

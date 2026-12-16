@@ -27,6 +27,7 @@ DEFINER = re.compile(
 SEARCH = ("dev", "tests", "seeds", "docs", "examples", ".github", "src")
 SUFFIXES = (".sql", ".py", ".rs", ".yaml", ".yml", ".md", ".json", ".sh", ".toml")
 SQLPLUS_LINE = 2499
+ORACLE_VERBS = frozenset({"ALTER", "CALL", "COMMENT", "CREATE", "DELETE", "DROP", "GRANT", "INSERT", "MERGE", "TRUNCATE", "UPDATE"})
 HAND_SPELLINGS = (
     "CREATE TABLE rivet_type_matrix (",
     "CREATE TABLE IF NOT EXISTS public.rivet_type_matrix_full (",
@@ -230,6 +231,13 @@ def load(engine: str, url: str) -> int:
     return 1 if bad else 0
 
 
+def oracle_statement_problems(text: str) -> list[str]:
+    """Each statement the Oracle loader (`engines.split_statements`, one python-oracledb execute each) would send that does not open with a plain SQL verb."""
+    from . import engines
+
+    return [f"oracle: the loader would send {s[:80]!r}, which is not a plain SQL statement (ORA-00900)" for s in engines.split_statements(text) if s.split()[0].upper() not in ORACLE_VERBS]
+
+
 def stand_url(engine: str) -> str:
     """The URL of the stand's primary batch source of `engine`, read from dev/stand/stand.json."""
     from dev.pytools import registry
@@ -240,8 +248,29 @@ def stand_url(engine: str) -> str:
     return urls[0]
 
 
+SPLIT_CASES = [
+    ("quoted identifier with --", 'CREATE TABLE "a--b" (x INT); X', ['CREATE TABLE "a--b" (x INT)', "X"]),
+    ("quoted identifier with ;", 'CREATE TABLE "a;b" (x INT); X', ['CREATE TABLE "a;b" (x INT)', "X"]),
+    ("quoted identifier with '", 'CREATE TABLE "it\'s" (x INT); X', ['CREATE TABLE "it\'s" (x INT)', "X"]),
+    ("q[] literal with '", "INSERT INTO t VALUES (q'[it's; fine]'); X", ["INSERT INTO t VALUES (q'[it's; fine]')", "X"]),
+    ("q{} literal with '", "INSERT INTO t VALUES (q'{it's; -- no}'); X", ["INSERT INTO t VALUES (q'{it's; -- no}')", "X"]),
+    ("q() literal with '", "INSERT INTO t VALUES (q'(it's; /* no */)'); X", ["INSERT INTO t VALUES (q'(it's; /* no */)')", "X"]),
+    ("q<> literal with '", "INSERT INTO t VALUES (Q'<it's; no>'); X", ["INSERT INTO t VALUES (Q'<it's; no>')", "X"]),
+    ("qX literal with '", "INSERT INTO t VALUES (q'!it's; no!'); X", ["INSERT INTO t VALUES (q'!it's; no!')", "X"]),
+    ("nq literal with '", "INSERT INTO t VALUES (nq'[it's; no]'); X", ["INSERT INTO t VALUES (nq'[it's; no]')", "X"]),
+    ("hint kept", "INSERT /*+ APPEND */ INTO t SELECT * FROM s; X", ["INSERT /*+ APPEND */ INTO t SELECT * FROM s", "X"]),
+    ("hint with ; kept", "SELECT /*+ a; b */ 1 FROM dual", ["SELECT /*+ a; b */ 1 FROM dual"]),
+    ("comment dropped", "-- a; b\nX; /* c; d */ Y", ["X", "Y"]),
+    ("literals keep comment marks", "('a--b;c'); ('/* x; */'); ('it''s; -- no')", ["('a--b;c')", "('/* x; */')", "('it''s; -- no')"]),
+    ("trailing comment", "X; -- tail; comment", ["X"]),
+    ("unterminated literal", "X; 'abc; Y", ["X", "'abc; Y"]),
+    ("unterminated q literal", "X; q'[abc; Y", ["X", "q'[abc; Y"]),
+    ("q in an identifier", "SELECT seq'a; b' FROM dual", ["SELECT seq'a; b' FROM dual"]),
+]
+
+
 def self_test() -> None:
-    """Grade the generator: deterministic output, one readable column per ledger row, sqlplus-sized lines, the coverage rules, and the guard refuses an edit or a hand copy of any spelling."""
+    """Grade the generator: deterministic output, one readable column per ledger row, sqlplus-sized lines, the coverage rules, Oracle statements the loader can send, and the guard refuses an edit or a hand copy of any spelling."""
     for engine in ENGINES:
         text = generate(engine)
         assert text == generate(engine), f"{engine}: generation is not deterministic"
@@ -275,6 +304,15 @@ def self_test() -> None:
             assert text.splitlines()[1] == charset + ";", f"{engine}: the seed does not open with its charset"
             assert any("does not open" in p for p in coverage_problems(engine, cols, text.replace(charset + ";\n", "", 1))), f"{engine}: a seed without its charset passes"
     assert psn.ORACLE_ZONE.strip() in generate("oracle"), "the Oracle seed does not run in the session zone the grader reads it in"
+    assert not oracle_statement_problems(generate("oracle")), oracle_statement_problems(generate("oracle"))
+    assert oracle_statement_problems("SET DEFINE OFF;\nALTER SESSION SET X = 1;\n"), "a SQL*Plus command passes"
+    assert oracle_statement_problems("BEGIN NULL; END;\n/\n"), "a PL/SQL block or a `/` line passes"
+    assert not oracle_statement_problems("-- a; b\n/* c; d */ INSERT INTO t VALUES ('--;', 'x/*;*/');\n"), "a comment or a quoted `--` breaks a statement"
+    from . import engines
+
+    for name, text, want in SPLIT_CASES:
+        got = engines.split_statements(text)
+        assert got == want, f"split {name}: {got!r} != {want!r}"
     print("typed_seed self-test ok")
 
 
