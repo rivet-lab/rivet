@@ -964,9 +964,10 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
     counts = lambda text: re.sub(r"\d+", "N", text)  # noqa: E731
     recorded = {counts(key.recorded.text) for key in keys}
     lines = {replace(c.recorded, detail=d.recorded.detail).text for c in keys for d in keys} | set(PROBE)
-    for key in keys:
-        assert match(key.recorded.text, day)[0] is not None, f"an entry no longer accepts its own recorded line: {key.recorded.text[:100]}"
-    wider = sorted(line[:100] for line in lines if match(line, day)[0] is not None and counts(line) not in recorded)
+    with mock.patch.object(sys.modules[__name__], "host", lambda: "linux"):
+        for key in keys:
+            assert match(key.recorded.text, day)[0] is not None, f"an entry no longer accepts its own recorded line: {key.recorded.text[:100]}"
+        wider = sorted(line[:100] for line in lines if match(line, day)[0] is not None and counts(line) not in recorded)
     assert not wider, "an entry accepts a line the recorded lines reject:\n  " + "\n  ".join(wider)
 
 
