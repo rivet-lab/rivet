@@ -11,6 +11,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
+    ("object_name", "the one minter of a test object name"),
     (
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
@@ -51,21 +52,24 @@ const LAYERS: &[(&str, &str)] = &[
         "gcp_auth",
         "Google credentials and the access tokens minted from them",
     ),
-    ("config", "the YAML config model and its validation"),
     (
-        "connect",
-        "the dial every connection shares: TLS gate, connector, PostgreSQL client",
+        "config",
+        "the YAML config model, its validation and the dial every connection shares",
     ),
-    ("format", "Parquet and CSV writers"),
-    ("sql", "dialect SQL text sent to a source"),
     ("enrich", "meta columns added to a batch"),
     ("quality", "quality rules and their streaming tracker"),
     ("journal", "the in-memory record of one run"),
+    ("state", "the state store: cursors, checkpoints, ledgers"),
+    (
+        "connect",
+        "the source side of the dial: pinned PostgreSQL reads",
+    ),
+    ("sql", "dialect SQL text sent to a source"),
+    ("source", "source engines: batch extract and CDC"),
+    ("format", "Parquet and CSV writers"),
     ("destination", "file destinations: local, S3, GCS, stdout"),
     ("manifest", "the public run manifest"),
-    ("state", "the state store: cursors, checkpoints, ledgers"),
     ("plan", "the resolved plan of a run and its artifacts"),
-    ("source", "source engines: batch extract and CDC"),
     ("preflight", "check and doctor diagnostics"),
     ("init", "config scaffolding from a live source"),
     ("load", "warehouse loaders and the load driver"),
@@ -90,13 +94,7 @@ const EXCEPTIONS: &[&str] = &[
     "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
     "plan -> preflight::ExportDiagnostic",
-    "plan -> source::Source",
-    "plan -> source::TableIntrospection",
-    "plan -> source::connect",
-    "plan -> source::query::wrap_key_range",
     "preflight -> pipeline::chunked::strip_select_star_from",
-    "source -> preflight::cdc_health::pg_foreign_slots_warning",
-    "source -> preflight::cdc_health::pg_retained_wal_warning",
 ]; // ratchet-pin: end
 
 /// Whether the two directions of a pair meet in product code or only through test code.
@@ -118,34 +116,10 @@ struct PinnedCycle {
 const CYCLES: &[PinnedCycle] = &[
     // ratchet-pin: module-cycles (review 2027-02-01) strings
     PinnedCycle {
-        a: "config",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: config -> load in src/config/gcp_secret.rs; closed by ADR-0044 step 2",
-    },
-    PinnedCycle {
-        a: "config",
-        b: "source",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: config -> source in src/config/source.rs; closed by ADR-0044 step 2",
-    },
-    PinnedCycle {
-        a: "connect",
-        b: "pipeline",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: both edges in src/connect/mod.rs and src/pipeline/job.rs; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
         a: "destination",
         b: "pipeline",
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: destination -> pipeline in src/destination/local.rs; closed by ADR-0044 step 4",
-    },
-    PinnedCycle {
-        a: "enrich",
-        b: "load",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: enrich -> load in src/enrich.rs; closed when the test stops naming the module",
     },
     PinnedCycle {
         a: "error",
@@ -190,28 +164,10 @@ const CYCLES: &[PinnedCycle] = &[
         reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
     },
     PinnedCycle {
-        a: "pipeline",
-        b: "source",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: source -> pipeline in src/source/cdc/mod.rs; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
         a: "plan",
         b: "preflight",
         kind: CycleKind::Code,
         reason: "2026-12-12: plan -> preflight::ExportDiagnostic, listed in EXCEPTIONS; closed by ADR-0044 step 5",
-    },
-    PinnedCycle {
-        a: "plan",
-        b: "source",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: plan -> source, listed in EXCEPTIONS; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
-        a: "preflight",
-        b: "source",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: source -> preflight::cdc_health, listed in EXCEPTIONS; closed by ADR-0044 step 3",
     },
     PinnedCycle {
         a: "redact",
@@ -248,6 +204,10 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     (
         "host_env::set",
         "2026-12-14: config, destination, load, notify and source tests overlay env reads through it",
+    ),
+    (
+        "object_name",
+        "2026-12-15: testkit module; source::postgres::cdc live tests mint their slot, database and role names with it",
     ),
     (
         "redact::routed_logger_for_test",

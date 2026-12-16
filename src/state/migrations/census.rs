@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{MIGRATIONS, PG_MIGRATIONS};
+use super::{
+    MIGRATIONS, PG_MIGRATIONS, PG_VERSION_DDL, SQLITE_VERSION_DDL, TABLE_ROLES, TableRole,
+    created_table_names,
+};
 use crate::state::StateRef;
 
 /// Declares the ladders, one per `StateRef` variant, with `ALL` and each one's variant name read from the declaration.
@@ -66,7 +69,7 @@ impl Ladder {
         }
     }
 
-    /// The storage a column declared `declared` gets on this backend; `None` is a type the census cannot read.
+    /// The storage and width a column's declared type states on this backend; `None` is a type the census cannot read.
     fn storage(self, declared: &str) -> Option<Storage> {
         match (self, declared) {
             (Ladder::Sqlite | Ladder::Postgres, "TEXT") => Some(Storage::Text),
@@ -74,9 +77,11 @@ impl Ladder {
             (Ladder::Sqlite, "REAL") | (Ladder::Postgres, "DOUBLE PRECISION" | "FLOAT8") => {
                 Some(Storage::Float64)
             }
-            (Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
-            (Ladder::Postgres, "INTEGER" | "INT" | "INT4" | "SERIAL") => Some(Storage::Int32),
-            (Ladder::Postgres, "BIGINT" | "INT8" | "BIGSERIAL") => Some(Storage::Int64),
+            (Ladder::Sqlite | Ladder::Postgres, "SMALLINT" | "INT2") => Some(Storage::Int16),
+            (Ladder::Sqlite | Ladder::Postgres, "INT" | "INT4")
+            | (Ladder::Postgres, "INTEGER" | "SERIAL") => Some(Storage::Int32),
+            (Ladder::Sqlite | Ladder::Postgres, "INT8")
+            | (Ladder::Postgres, "BIGINT" | "BIGSERIAL") => Some(Storage::Int64),
             (Ladder::Postgres, "BOOLEAN" | "BOOL") => Some(Storage::Bool),
             (Ladder::Postgres, "TIMESTAMPTZ") => Some(Storage::Timestamp),
             (Ladder::Sqlite | Ladder::Postgres, _) => None,
@@ -84,7 +89,7 @@ impl Ladder {
     }
 }
 
-/// What a column holds on disk, with its width.
+/// What a column's declared type holds, with its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Storage {
     Text,
@@ -123,6 +128,9 @@ impl Storage {
 
 /// Each table of a state: its columns with their declared types.
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
+
+/// The schema after every version of one ladder.
+type Catalog = Vec<(i64, Schema)>;
 
 /// A census finding: one column of one table, first seen at `version`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -425,11 +433,15 @@ fn version_findings(version: i64, sqlite: &Schema, pg: &Schema) -> Vec<Finding> 
 
 /// The census of two ladders: each finding once, at the first version it appears.
 fn census(sqlite: &[(i64, &str)], pg: &[(i64, &str)]) -> Result<Vec<Finding>, String> {
-    let (sqlite, pg) = (replay(sqlite)?, replay(pg)?);
+    census_of(&replay(sqlite)?, &replay(pg)?)
+}
+
+/// The census of two catalogs, each the schema after every version: each finding once, at the first version it appears.
+fn census_of(sqlite: &[(i64, Schema)], pg: &[(i64, Schema)]) -> Result<Vec<Finding>, String> {
     let pg: BTreeMap<i64, &Schema> = pg.iter().map(|(v, s)| (*v, s)).collect();
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for (v, s) in &sqlite {
+    for (v, s) in sqlite {
         let p = pg
             .get(v)
             .ok_or_else(|| format!("v{v} is on the SQLite ladder only"))?;
@@ -442,10 +454,156 @@ fn census(sqlite: &[(i64, &str)], pg: &[(i64, &str)]) -> Result<Vec<Finding>, St
     Ok(out)
 }
 
+/// The schema after every version of the shipped ladders: SQLite read from the catalog of a migrated database, Postgres from its ladder text.
+fn shipped_catalogs() -> (Catalog, Catalog) {
+    let pg =
+        replay(PG_MIGRATIONS).unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"));
+    (sqlite_catalog(MIGRATIONS), pg)
+}
+
 /// The census of the ladders this build ships.
 fn shipped_census() -> Vec<Finding> {
-    census(Ladder::Sqlite.steps(), Ladder::Postgres.steps())
-        .unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
+    let (sqlite, pg) = shipped_catalogs();
+    census_of(&sqlite, &pg).unwrap_or_else(|e| panic!("the census cannot read a ladder: {e}"))
+}
+
+/// One column of one table at one version of one ladder, with its declared type and the width that type states.
+struct Entry {
+    ladder: Ladder,
+    version: i64,
+    table: String,
+    column: String,
+    declared: String,
+    storage: Option<Storage>,
+}
+
+impl std::fmt::Display for Entry {
+    /// `<ladder> v<N> table.column DECLARED Width`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let width = self
+            .storage
+            .map_or_else(|| "unread".to_string(), |s| format!("{s:?}"));
+        write!(
+            f,
+            "{} v{} {}.{} {} {width}",
+            self.ladder.name().to_lowercase(),
+            self.version,
+            self.table,
+            self.column,
+            self.declared
+        )
+    }
+}
+
+/// Every (version, table, column, declared type, width) of one ladder's catalog.
+fn entries(ladder: Ladder, catalog: Catalog) -> Vec<Entry> {
+    catalog
+        .into_iter()
+        .flat_map(move |(version, schema)| {
+            schema.into_iter().flat_map(move |(table, columns)| {
+                columns.into_iter().map(move |(column, declared)| Entry {
+                    ladder,
+                    version,
+                    storage: ladder.storage(&declared),
+                    table: table.clone(),
+                    column,
+                    declared,
+                })
+            })
+        })
+        .collect()
+}
+
+/// Every (ladder, version, table, column, declared type, width) of the shipped catalogs, SQLite first.
+fn listing() -> (Vec<Entry>, Vec<Entry>) {
+    let (sqlite, pg) = shipped_catalogs();
+    (
+        entries(Ladder::Sqlite, sqlite),
+        entries(Ladder::Postgres, pg),
+    )
+}
+
+/// The schema a fresh SQLite database holds after each version of `steps`, read from its catalog.
+fn sqlite_catalog(steps: &[(i64, &str)]) -> Catalog {
+    let conn = rusqlite::Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
+    steps
+        .iter()
+        .map(|&(v, sql)| {
+            conn.execute_batch(sql)
+                .unwrap_or_else(|e| panic!("apply v{v}: {e}"));
+            (v, sqlite_schema(&conn))
+        })
+        .collect()
+}
+
+/// The tables of `conn` with each column's declared type, as the SQLite catalog states them.
+fn sqlite_schema(conn: &rusqlite::Connection) -> Schema {
+    let mut tables = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence'",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    let names: Vec<String> = tables
+        .query_map([], |r| r.get(0))
+        .and_then(|rows| rows.collect())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut catalog = Schema::new();
+    for name in names {
+        let mut info = conn
+            .prepare(&format!("PRAGMA table_info({name})"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let columns: BTreeMap<String, String> = info
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(1)?,
+                    squeeze(&r.get::<_, String>(2)?).to_uppercase(),
+                ))
+            })
+            .and_then(|rows| rows.collect())
+            .unwrap_or_else(|e| panic!("{e}"));
+        catalog.insert(name.to_lowercase(), columns);
+    }
+    catalog
+}
+
+/// `steps` with `from` replaced by `to` in the SQL of every version `pick` accepts.
+fn mutate(
+    steps: &[(i64, &str)],
+    pick: fn(i64) -> bool,
+    from: &str,
+    to: &str,
+) -> Vec<(i64, String)> {
+    steps
+        .iter()
+        .map(|&(v, sql)| {
+            assert!(
+                !pick(v) || sql.contains(from),
+                "v{v} has no `{from}` to mutate"
+            );
+            (
+                v,
+                if pick(v) {
+                    sql.replace(from, to)
+                } else {
+                    sql.to_string()
+                },
+            )
+        })
+        .collect()
+}
+
+/// `steps` as the borrowed shape the census reads.
+fn borrowed(steps: &[(i64, String)]) -> Vec<(i64, &str)> {
+    steps.iter().map(|(v, s)| (*v, s.as_str())).collect()
+}
+
+/// The findings no exemption covers, as census lines.
+fn open_lines(findings: &[Finding]) -> Vec<String> {
+    findings
+        .iter()
+        .filter(|f| !exempt(f))
+        .map(Finding::to_string)
+        .collect()
 }
 
 /// Whether an exemption covers `f`.
@@ -508,22 +666,15 @@ fn every_exemption_is_dated_and_says_why() {
 
 #[test]
 fn a_postgres_bigint_reverted_to_integer_is_a_finding_on_that_column() {
-    let mutant: Vec<(i64, String)> = PG_MIGRATIONS
-        .iter()
-        .map(|&(v, sql)| match v {
-            19 => (v, sql.replace("range_index BIGINT", "range_index INTEGER")),
-            _ => (v, sql.to_string()),
-        })
-        .collect();
-    let mutant: Vec<(i64, &str)> = mutant.iter().map(|(v, s)| (*v, s.as_str())).collect();
-    let findings = census(MIGRATIONS, &mutant).unwrap_or_else(|e| panic!("{e}"));
-    let named: Vec<String> = findings
-        .iter()
-        .filter(|f| !exempt(f))
-        .map(Finding::to_string)
-        .collect();
+    let mutant = mutate(
+        PG_MIGRATIONS,
+        |v| v == 19,
+        "range_index BIGINT",
+        "range_index INTEGER",
+    );
+    let findings = census(MIGRATIONS, &borrowed(&mutant)).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
-        named,
+        open_lines(&findings),
         [
             "v19 keyset_range.range_index: sqlite INTEGER is Int64, postgres INTEGER is Int32: a 32-bit integer in the Postgres ladder"
         ],
@@ -533,41 +684,110 @@ fn a_postgres_bigint_reverted_to_integer_is_a_finding_on_that_column() {
 
 #[test]
 fn the_census_model_agrees_with_the_sqlite_catalog_at_every_version() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
     let model = replay(MIGRATIONS).unwrap_or_else(|e| panic!("{e}"));
-    for ((v, sql), (_, expected)) in MIGRATIONS.iter().zip(&model) {
-        conn.execute_batch(sql)
-            .unwrap_or_else(|e| panic!("apply v{v}: {e}"));
-        let mut catalog = Schema::new();
-        let mut tables = conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'sqlite_sequence'",
-            )
-            .unwrap_or_else(|e| panic!("{e}"));
-        let names: Vec<String> = tables
-            .query_map([], |r| r.get(0))
-            .and_then(|rows| rows.collect())
-            .unwrap_or_else(|e| panic!("{e}"));
-        for name in names {
-            let mut info = conn
-                .prepare(&format!("PRAGMA table_info({name})"))
-                .unwrap_or_else(|e| panic!("{e}"));
-            let columns: BTreeMap<String, String> = info
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(1)?,
-                        squeeze(&r.get::<_, String>(2)?).to_uppercase(),
-                    ))
-                })
-                .and_then(|rows| rows.collect())
-                .unwrap_or_else(|e| panic!("{e}"));
-            catalog.insert(name.to_lowercase(), columns);
-        }
+    for ((v, catalog), (_, expected)) in sqlite_catalog(MIGRATIONS).iter().zip(&model) {
         assert_eq!(
-            &catalog, expected,
+            catalog, expected,
             "v{v}: the census model differs from the SQLite catalog"
         );
     }
+}
+
+#[test]
+fn the_sqlite_catalog_is_read_from_sqlite_not_from_the_census_parser() {
+    let steps = [(1, "CREATE TABLE t (a TEXT); ALTER TABLE t ADD b INTEGER")];
+    assert!(
+        replay(&steps).is_err(),
+        "the census parser reads only ADD COLUMN, so this step tells the two readers apart"
+    );
+    let catalog = sqlite_catalog(&steps);
+    let columns: Vec<(&str, &str)> = catalog
+        .iter()
+        .flat_map(|(_, schema)| schema.get("t").into_iter().flatten())
+        .map(|(c, d)| (c.as_str(), d.as_str()))
+        .collect();
+    assert_eq!(
+        columns,
+        [("a", "TEXT"), ("b", "INTEGER")],
+        "the SQLite side must be what a migrated SQLite database declares"
+    );
+}
+
+#[test]
+fn the_census_lists_every_column_of_both_ladders_at_every_version_with_its_width() {
+    let (sqlite, pg) = listing();
+    let columns = |listed: &[Entry]| -> BTreeSet<(i64, String, String)> {
+        listed
+            .iter()
+            .map(|e| (e.version, e.table.clone(), e.column.clone()))
+            .collect()
+    };
+    assert_eq!(
+        columns(&sqlite),
+        columns(&pg),
+        "the SQLite catalog and the Postgres ladder list different columns"
+    );
+    let entries: Vec<Entry> = sqlite.into_iter().chain(pg).collect();
+    let unread: Vec<String> = entries
+        .iter()
+        .filter(|e| e.storage.is_none())
+        .map(Entry::to_string)
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "declared types without a width:\n  {}",
+        unread.join("\n  ")
+    );
+    for e in &entries {
+        println!("{e}");
+    }
+}
+
+#[test]
+fn the_shipped_census_reports_postgres_integer_against_sqlite_integer_as_a_width_finding() {
+    let named: Vec<String> = shipped_census().iter().map(Finding::to_string).collect();
+    assert_eq!(
+        named,
+        [
+            "v40 run_status.stops_on_lost_lease: sqlite INTEGER is Int64, postgres INTEGER is Int32: a 32-bit integer in the Postgres ladder"
+        ],
+        "INTEGER is 64-bit on SQLite and 32-bit on Postgres; the census must not normalise it"
+    );
+}
+
+#[test]
+fn a_column_narrowed_on_the_sqlite_ladder_only_is_a_finding_in_the_sqlite_catalog() {
+    let mutant = mutate(
+        MIGRATIONS,
+        |v| v == 19 || v == 34,
+        "range_index INTEGER NOT NULL",
+        "range_index SMALLINT NOT NULL",
+    );
+    let sqlite = sqlite_catalog(&borrowed(&mutant));
+    let pg = replay(PG_MIGRATIONS).unwrap_or_else(|e| panic!("{e}"));
+    let findings = census_of(&sqlite, &pg).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        open_lines(&findings),
+        [
+            "v19 keyset_range.range_index: sqlite SMALLINT is Int16, postgres BIGINT is Int64: the ladders disagree"
+        ],
+        "a narrowing on one backend must be named on its column"
+    );
+}
+
+#[test]
+fn a_column_widened_on_the_postgres_ladder_only_changes_the_census() {
+    let mutant = mutate(
+        PG_MIGRATIONS,
+        |v| v == 40,
+        "stops_on_lost_lease INTEGER",
+        "stops_on_lost_lease BIGINT",
+    );
+    let widened = census(MIGRATIONS, &borrowed(&mutant)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        widened.is_empty(),
+        "widening the exempt column on Postgres closes its finding, so the exemption goes stale: {widened:?}"
+    );
 }
 
 #[test]
@@ -622,4 +842,111 @@ fn the_census_model_agrees_with_the_postgres_catalog_at_every_version() {
     client
         .batch_execute("DROP SCHEMA IF EXISTS rivet_census_test CASCADE;")
         .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The tables a fresh state holds on either backend: what each ladder leaves, and the version tables.
+fn fresh_state_tables() -> BTreeSet<String> {
+    let mut tables = created_table_names(SQLITE_VERSION_DDL);
+    tables.extend(created_table_names(PG_VERSION_DDL));
+    for ladder in Ladder::ALL {
+        let versions = replay(ladder.steps()).unwrap_or_else(|e| panic!("{}: {e}", ladder.name()));
+        tables.extend(
+            versions
+                .last()
+                .into_iter()
+                .flat_map(|(_, s)| s.keys().cloned()),
+        );
+    }
+    tables
+}
+
+/// The tables `roles` names that are not in `tables`, and the tables of `tables` it names no role for or more than one.
+fn role_drift(tables: &BTreeSet<String>, roles: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = roles
+        .iter()
+        .filter(|t| !tables.contains(**t))
+        .map(|t| format!("`{t}` has a role but no ladder creates it"))
+        .collect();
+    for t in tables {
+        match roles.iter().filter(|r| **r == t.as_str()).count() {
+            1 => {}
+            0 => out.push(format!("`{t}` has no role in TABLE_ROLES")),
+            n => out.push(format!("`{t}` has {n} roles in TABLE_ROLES")),
+        }
+    }
+    out
+}
+
+#[test]
+fn every_table_a_fresh_state_holds_has_exactly_one_role() {
+    let roles: Vec<&str> = TABLE_ROLES.iter().map(|(t, _)| *t).collect();
+    assert_eq!(
+        role_drift(&fresh_state_tables(), &roles),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_table_without_a_role_and_a_role_without_a_table_are_drift() {
+    let tables: BTreeSet<String> = ["a", "b"].map(String::from).into();
+    assert_eq!(role_drift(&tables, &["a", "b"]), Vec::<String>::new());
+    assert_eq!(
+        role_drift(&tables, &["a", "a", "c"]),
+        [
+            "`c` has a role but no ladder creates it",
+            "`a` has 2 roles in TABLE_ROLES",
+            "`b` has no role in TABLE_ROLES",
+        ]
+    );
+}
+
+/// The role each table must carry, stated by how its rows are written: the run record, observations a failed run may add, the delivered files, the observed schema, the chunk plan, and the next run's start.
+const ROLE_BY_HOW_ROWS_ARE_WRITTEN: &[(TableRole, &[&str])] = &[
+    (
+        TableRole::Journal,
+        &["export_metrics", "run_status", "load_run"],
+    ),
+    (
+        TableRole::Telemetry,
+        &[
+            "run_journal",
+            "run_aggregate",
+            "export_harm",
+            "export_shape",
+            "strategy_snapshot",
+            "state_lease",
+            "schema_version",
+            "rivet_schema_version",
+        ],
+    ),
+    (TableRole::FileLog, &["file_log"]),
+    (TableRole::ObservedSchema, &["export_schema"]),
+    (
+        TableRole::ChunkCheckpoint,
+        &["chunk_run", "chunk_task", "keyset_range", "run_shape"],
+    ),
+    (
+        TableRole::ResumePoint,
+        &[
+            "export_state",
+            "export_progression",
+            "loaded_source_run",
+            "cdc_snapshot",
+            "export_load_spec",
+            "export_load_spec_run",
+            "load_spec_version",
+        ],
+    ),
+];
+
+#[test]
+fn every_table_carries_the_role_its_rows_are_written_for() {
+    let mut declared: Vec<(&str, TableRole)> = TABLE_ROLES.to_vec();
+    declared.sort_by_key(|(t, _)| *t);
+    let mut expected: Vec<(&str, TableRole)> = ROLE_BY_HOW_ROWS_ARE_WRITTEN
+        .iter()
+        .flat_map(|(role, tables)| tables.iter().map(move |t| (*t, *role)))
+        .collect();
+    expected.sort_by_key(|(t, _)| *t);
+    assert_eq!(declared, expected);
 }

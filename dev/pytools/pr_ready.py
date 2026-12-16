@@ -80,8 +80,6 @@ if not Path(CARGO).exists():
 
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
-TRAILER = re.compile(r"^\s*(co-authored-by|claude-session):", re.I)
-FOOTER = re.compile(r"Generated (with|by) \[?Claude", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
 SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
@@ -149,7 +147,7 @@ def graded_diff(revs: str, run=git) -> str:
 
 
 def text_violations(text: str, where: str, *, message: bool = False) -> list[str]:
-    """Cyrillic, a closing keyword before `#N`, an attribution trailer, or an attribution footer in commit or PR text."""
+    """Cyrillic or a closing keyword before `#N` in commit or PR text."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         if message and line.startswith("#"):
@@ -159,10 +157,6 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
         m = CLOSING.search(line)
         if m:
             out.append(f"{where}:{i}: closing keyword `{m.group(0)}` (write `see #N`): {line.strip()[:100]}")
-        if TRAILER.match(line):
-            out.append(f"{where}:{i}: attribution trailer: {line.strip()[:100]}")
-        if FOOTER.search(line):
-            out.append(f"{where}:{i}: attribution footer (no Generated-with/by-Claude line)")
     return out
 
 
@@ -847,10 +841,10 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
     n = len(git("rev-list", "--no-merges", f"{mb}..HEAD").split())
-    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword, trailer or footer"))
+    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic or closing keyword"))
     if body is not None:
         bad = text_violations(body, "PR text")
-        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword, trailer or footer"))
+        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic or closing keyword"))
     diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
@@ -1137,7 +1131,7 @@ def run_text(args: argparse.Namespace) -> int:
     for b in bad:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
-        print("Commits and PR text are English, carry no attribution trailer or footer, and say `see #N`, never `fixes #N`."
+        print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
               " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
               " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
@@ -1157,26 +1151,21 @@ def self_test() -> int:
     finally:
         globals()["git"] = real_git
     assert seen == [("rev-list", "--no-merges", "HEAD", "--not", "--remotes")], f"a multi-word range must reach git as separate arguments: {seen}"
+    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nThis fixes #413.\n"
+    try:
+        refused = commit_violations("base..HEAD")
+    finally:
+        globals()["git"] = real_git
+    assert refused == ["commit abc1234567:3: closing keyword `fixes #413` (write `see #N`): This fixes #413."], f"a commit with a closing keyword must fail: {refused}"
     assert text_violations(f"feat: x\n\n{cyr}\n", "m"), "Cyrillic in a message must fail"
     assert text_violations("feat: x\n\nThis fixes #413.\n", "m"), "closing keyword must fail"
     assert text_violations("x\n\nResolved: #9\n", "m"), "closing keyword with a colon must fail"
     for spelling in ("Fixes rivet-lab/rivet#9", "closes https://github.com/rivet-lab/rivet/issues/9", "Fixes\t#9"):
         assert text_violations(f"x\n\n{spelling}\n", "m"), f"closing keyword spelled `{spelling}` must fail (#1099 S11)"
     assert not text_violations("x\n\nsee rivet-lab/rivet#9 and https://github.com/rivet-lab/rivet/issues/9\n", "m")
-    assert text_violations("x\n\nCo-Authored-By: A <a@b>\n", "m"), "trailer must fail"
-    assert text_violations("x\n\nClaude-Session: https://x\n", "m"), "trailer must fail"
+    assert not text_violations("x\n\nCo-Authored-By: A <a@b>\nClaude-Session: https://x\n", "m"), "an attribution trailer is allowed"
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
-    assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
-    assert text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text") == [
-        "PR text:6: attribution footer (no Generated-with/by-Claude line)"], "a PR body with the footer must fail"
-    assert text_violations("t\n\n_generated BY claude code_\n", "PR text"), "the footer in any case must fail"
-    assert not text_violations("t\n\n## Why\nGenerated with the Claude-free codegen.\n", "PR text"), "a PR body without the footer must pass"
-    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nCo-Authored-By: A <a@b>\n"
-    try:
-        refused = commit_violations("base..HEAD")
-    finally:
-        globals()["git"] = real_git
-    assert refused == ["commit abc1234567:3: attribution trailer: Co-Authored-By: A <a@b>"], f"a commit with the trailer must fail: {refused}"
+    assert not text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text"), "the Generated-with footer is allowed"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
     def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
         """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""

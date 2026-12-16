@@ -69,6 +69,11 @@ runs:
           -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
         uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
 
+    - name: Load every seed file of the registry the stand does not hold yet
+      if: ${{ inputs.stack != 'none' }}
+      shell: bash
+      run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
+
     - name: Read back every seeded stand entry
       if: ${{ inputs.stack != 'none' }}
       shell: bash

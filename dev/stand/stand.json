@@ -22,7 +22,8 @@
       "seed": {
         "files": [
           "dev/postgres/init.sql",
-          "seeds/generated/postgres.sql"
+          "seeds/generated/postgres.sql",
+          "seeds/wide_rows/postgres.sql"
         ],
         "read_back": "rows"
       },
@@ -53,7 +54,8 @@
       "seed": {
         "files": [
           "dev/mysql/init.sql",
-          "seeds/generated/mysql.sql"
+          "seeds/generated/mysql.sql",
+          "seeds/wide_rows/mysql.sql"
         ],
         "read_back": "rows"
       },
@@ -84,7 +86,8 @@
       "seed": {
         "files": [
           "dev/mssql/init.sql",
-          "seeds/generated/mssql.sql"
+          "seeds/generated/mssql.sql",
+          "seeds/wide_rows/mssql.sql"
         ],
         "read_back": "rows"
       },

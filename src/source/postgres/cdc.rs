@@ -1371,7 +1371,7 @@ impl ChangeStream for PgChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        crate::source::cdc::pg_retention_warnings_on(&mut self.client, &self.slot)
+        super::slot_retention::pg_retention_warnings_on(&mut self.client, &self.slot)
     }
 
     fn checkpoint_of(&self, position: &Position) -> Position {
@@ -4365,6 +4365,20 @@ mod tests {
         assert_eq!(sent(queries), ["SHOW wal_level"]);
     }
 
+    /// A stream whose own slot pins WAL at the bar returns that slot's warning and nothing else.
+    #[test]
+    fn retention_warnings_name_the_streams_own_slot_pinning_wal() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::source::cdc::ChangeStream;
+        use crate::source::postgres::slot_retention::{
+            PG_RETAINED_WAL_FAIL_BYTES, pg_retained_wal_warning,
+        };
+        let (url, _queries) = answering_server(Answer::Slot(true, PG_RETAINED_WAL_FAIL_BYTES));
+        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
+        assert_eq!(stream.retention_warnings(), [own]);
+    }
+
     #[test]
     fn a_peek_sets_the_five_formats_for_its_own_transaction() {
         use crate::connect::postgres::wire_recorder::{BEGIN_PINNED_TEXT, recording_server, sent};
@@ -4802,7 +4816,7 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_open_refuses_a_pgoutput_slot_and_reuses_a_test_decoding_one() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let slot = format!("rivet_plugin_{}", std::process::id());
+        let slot = crate::object_name::unique_name("rivet_plugin");
         let drop = |c: &mut Client| {
             c.execute(
                 "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1",
@@ -4863,10 +4877,9 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_pg_catalog_rows_are_the_servers_text_cells() {
         let mut c = Client::connect(CONN, NoTls).unwrap();
-        let id = std::process::id();
-        let slot = format!("rivet_catrows_slot_{id}");
-        let schema = format!("rivet_catrows_s_{id}");
-        let table = format!("Rivet_Catrows_T_{id}");
+        let slot = crate::object_name::unique_name("rivet_catrows_slot");
+        let schema = crate::object_name::unique_name("rivet_catrows_s");
+        let table = crate::object_name::unique_name("Rivet_Catrows_T");
         let cleanup = |c: &mut Client| {
             c.execute(
                 "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = $1",
@@ -4926,8 +4939,8 @@ mod tests {
         configured: &[String],
     ) -> i64 {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_scan_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_scan_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5101,8 +5114,8 @@ mod tests {
     /// One scratch database: a row written, `ddl` run, then the stream reads; every cell is compared with the whole-catalog map and the array cell with the source literal.
     fn ddl_before_the_read_matches_the_whole_map(tag: &str, ddl: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_ddl_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_ddl_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5270,8 +5283,8 @@ mod tests {
     /// One scratch database whose search path puts `public` first with `ddl` shadowing a cast target: the stream opens and delivers an inet[] row as the server's text.
     fn a_shadowed_cast_target_leaves_the_open_and_the_read_unchanged(tag: &str, ddl: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_cast_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_cast_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5338,8 +5351,8 @@ mod tests {
     /// One scratch database, one stream over `configured`, every array cell compared with the whole-catalog map's decoding.
     fn arrays_met_after_open_match_the_whole_map(configured: &[String], tag: &str) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_arr_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_arr_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5425,8 +5438,8 @@ mod tests {
         reopen: bool,
     ) -> (Vec<DecodedImage>, Vec<DecodedImage>) {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_sc_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_sc_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -5667,8 +5680,8 @@ mod tests {
     /// One scratch database: `setup`, a stream open, `after`, then a second stream that reads every change of `t` since.
     fn events_after(tag: &str, db_set: &str, setup: &str, after: &str) -> Vec<ChangeEvent> {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_ev_{tag}_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name(&format!("rivet_pgd_ev_{tag}"));
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -6186,7 +6199,7 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_label_is_resolved_by_name_to_the_type_that_bears_it() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_named_{}", std::process::id());
+        let db = crate::object_name::unique_name("rivet_pgd_named");
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -6241,8 +6254,8 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_label_the_catalog_does_not_hold_is_asked_once_per_session() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_neg_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name("rivet_pgd_neg");
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();
@@ -6338,9 +6351,9 @@ mod tests {
     #[ignore = "live: requires docker compose postgres (wal_level=logical)"]
     fn live_a_role_without_usage_on_a_schema_reads_past_its_array_labels() {
         let mut admin = Client::connect(CONN, NoTls).unwrap();
-        let db = format!("rivet_pgd_role_{}", std::process::id());
-        let role = format!("rvt_pgd_{}", std::process::id());
-        let slot = format!("{db}_slot");
+        let db = crate::object_name::unique_name("rivet_pgd_role");
+        let role = crate::object_name::unique_name("rvt_pgd");
+        let slot = db.clone();
         admin
             .batch_execute(&format!("DROP DATABASE IF EXISTS {db}"))
             .unwrap();

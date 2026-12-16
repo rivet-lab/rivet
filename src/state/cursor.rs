@@ -94,7 +94,7 @@ fn joins(parts: &[String], text: &str) -> bool {
 
 /// Whether two recorded destinations are one.
 fn same_place(a: &str, b: &str) -> bool {
-    let around = crate::destination::placeholder::literal_parts;
+    let around = crate::config::destination::literal_parts;
     let fills = |template: &str, text: &str| matches!((around(template), around(text)), (Some(parts), None) if joins(&parts, text));
     let anchors = crate::config::destination::anchors;
     a == b || fills(a, b) || fills(b, a) || anchors(a, b) || anchors(b, a)

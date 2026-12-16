@@ -11,8 +11,8 @@ use super::unique_name;
 /// The longest account name MySQL accepts.
 pub const MYSQL_USER_MAX: usize = 32;
 
-/// The longest `_<pid>_<n>` suffix `unique_name` appends: a 7-digit Linux pid and a 6-digit counter.
-const UNIQUE_SUFFIX_MAX: usize = "_4194304_999999".len();
+/// The longest `_<pid>r<n>` suffix `unique_name` appends: a 7-digit Linux pid and a 6-digit counter.
+const UNIQUE_SUFFIX_MAX: usize = "_4194304r999999".len();
 
 /// A unique MySQL account name; the prefix must leave room for the widest suffix, so no pid or counter can overflow the server's limit.
 pub fn mysql_user_name(prefix: &str) -> String {

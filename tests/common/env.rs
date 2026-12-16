@@ -438,6 +438,9 @@ pub fn require_alive(service: LiveService) {
     let (entry, at) = service.reach();
     let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
     need::require_entry(&format!("{service:?}"), entry, at);
+    if matches!(service, LiveService::Postgres) {
+        need::require_no_shadowing_schema(POSTGRES_URL);
+    }
 }
 
 /// Stop the test unless the stand entry `service` is ready where `url` points.

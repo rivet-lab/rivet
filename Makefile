@@ -142,11 +142,13 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
+	$(PY) -m dev.pytools.stand_seed --load-absent
 	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(SEED) --source postgres --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load postgres
+	$(PY) -m dev.pytools.stand_seed --load-absent postgres
 	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
 # Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
@@ -159,12 +161,14 @@ seed-oracle:
 seed-mysql:
 	$(SEED) --source mysql --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
+	$(PY) -m dev.pytools.stand_seed --load-absent mysql
 	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
 	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /dev/stdin < dev/mssql/init.sql
 	$(SEED) --source mssql --tier standard --coalesce-rows 0
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
+	$(PY) -m dev.pytools.stand_seed --load-absent mssql
 	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: typed-seed-coverage
@@ -348,13 +352,16 @@ release-oracle-prev-bin:  ## Download the PREVIOUS release binary (the regressio
 	$(call FETCH_PINNED,$(STATE_COPY_FROM_TAG),$(STATE_COPY_FROM_BIN),$(PREV_RELEASE_DIR)/field,state-copy source release)
 
 
-.PHONY: release-oracle-nightly release-oracle-compat release-oracle-hosted-half
+.PHONY: release-oracle-nightly release-oracle-compat release-oracle-seeded-recall release-oracle-hosted-half
 release-oracle-nightly:  ## The hosted half's stages but the live modules (slice 0 of the hosted half) with the whole GATE_ENV: what a 16 GB hosted runner can grade; the devbox half is graded on the devbox.
 	$(LIVE_ALL) env $(GATE_ENV) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies --no-cloud --half hosted --live-shard 0/1 --hosted $(ARGS)
 
 release-oracle-compat: release-oracle-prev-bin  ## The measured stages (previous-release differential, field replay, regression) against the downloaded previous release.
 	@prev='$(PREV_RELEASE_BIN)'; \
-	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --island --no-cloud --hosted $(ARGS)
+	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --island --island-share measured --no-cloud --hosted $(ARGS)
+
+release-oracle-seeded-recall:  ## The island's seeded recall alone (the rows that declare a platform), the share the compat part leaves out.
+	$(LIVE_ALL) env $(GATE_ENV) $(PY) -m dev.release_oracle --island --island-share seeded-recall --without-prev-release-comparison --no-cloud --hosted $(ARGS)
 
 release-oracle-hosted-half: release-oracle-prev-bin sweep-test-db  ## The hosted half of the release gate (dev/release_oracle/halves.py) on a hosted runner: seeded recall on, no cloud sweep; ARGS picks the slice with --live-shard i/n.
 	@prev='$(PREV_RELEASE_BIN)'; \

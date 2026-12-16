@@ -16,10 +16,6 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compat/v0
 
 #[test]
 fn v016_checkpoint_files_are_still_valid_json_for_every_engine() {
-    // DOCUMENTS the on-disk shape; it does not verify rivet can still RESUME
-    // from these files — that needs the real loader and lives beside it, in
-    // `src/source/cdc/validate.rs::v016_checkpoint_compat`. Kept because a
-    // fixture that stops being valid JSON is worth catching early and cheaply.
     for (engine, file, key) in [
         ("mysql", "mysql_cdc.ckpt", "file"),
         ("postgres", "pg_cdc.ckpt", "lsn"),

@@ -3,7 +3,7 @@ x-stand:
   services:
     postgres:
       role: batch
-      seed: {files: [dev/postgres/init.sql, seeds/generated/postgres.sql], read_back: rows}
+      seed: {files: [dev/postgres/init.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
@@ -11,7 +11,7 @@ x-stand:
       live: {Postgres: 5432}
     mysql:
       role: batch
-      seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql], read_back: rows}
+      seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -19,7 +19,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
-      seed: {files: [dev/mssql/init.sql, seeds/generated/mssql.sql], read_back: rows}
+      seed: {files: [dev/mssql/init.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql

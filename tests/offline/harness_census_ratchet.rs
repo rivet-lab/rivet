@@ -9,7 +9,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199). 2026-12-14: a `varies: none` ledger row whose cited body names two engines counts here.
 // 2026-12-14: the type ledger's warehouse legs derive from ExportTarget::ALL (199 -> 198).
 // 2026-12-14: #1525 removes the typed-seed ENGINES tuple (198 -> 197).
-const ENGINE_LIST_CEILING: u64 = 197; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-16: #1565 keys known-red entries by cell, dropping one engine list (197 -> 196).
+const ENGINE_LIST_CEILING: u64 = 196; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
@@ -18,11 +19,12 @@ const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families
 // 3528 -> 5352 (2026-12-14): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
 // 5352 -> 5344 (2026-12-15): the operator-contract engine cells call one body per row; the mysql and mssql corrupt-checkpoint copies are its arms.
 // 5344 -> 5227 (2026-12-15): ADR-0043 H3 PR 1, the MySQL edge cells declare their needs and no longer read as copies of the Postgres ones.
-const COPIED_LINE_CEILING: u64 = 5227; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 5227 -> 5199 (2026-12-16): the full-mode --resume cells drop a stale prose assertion and prose comments.
+const COPIED_LINE_CEILING: u64 = 5199; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
 // 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
-const COPIED_CRASH_LINE_CEILING: u64 = 1946; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+const COPIED_CRASH_LINE_CEILING: u64 = 1918; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 const PROSE_NA_CEILING: u64 = 707; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 

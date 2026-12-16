@@ -34,7 +34,7 @@ PHASE ORDER IS LOAD-BEARING, not cosmetic:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import argparse
@@ -245,6 +245,8 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
         return REDUCED_GATE
     if not ns.with_seeded_recall and not ns.island:
         return REDUCED_GATE
+    if ns.island and ns.island_share:
+        return REDUCED_GATE
     if live_shard(ns) is not None:
         return HOSTED_SHARD_GATE
     return ISLAND_GATE if ns.island else half_gate(ns.half) if ns.half else FULL_GATE
@@ -315,6 +317,43 @@ def _nightly_gate_stages_self_test() -> None:
         assert not devbox, f"Nightly Gate part {part['name']} (make {part['target']}) runs devbox-half stages on a hosted runner: {devbox}"
     assert ran, "no part of the Nightly Gate runs the per-run gate"
     print(f"self-test ok: {ran} Nightly Gate part(s) run the per-run gate and select no devbox-half stage")
+
+
+def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str]) -> list[str]:
+    """What is wrong with the Nightly Gate's island parts: a stage of the whole island that no part runs, and a stage that two parts run."""
+    seen: dict[str, list[str]] = {}
+    for part, plan in plans.items():
+        for name in plan:
+            seen.setdefault(name, []).append(part)
+    return [f"island stage {n!r} runs in no Nightly Gate part" for n in whole if n not in seen] + [
+        f"island stage {n!r} runs in {len(p)} Nightly Gate parts: {p}" for n, p in seen.items() if len(p) > 1] + [
+        f"Nightly Gate parts run {n!r}, which the island does not have" for n in seen if n not in whole]
+
+
+def _nightly_island_parts_self_test() -> None:
+    """The Nightly Gate's island parts run, together, exactly the stages of the whole island and no stage twice; a mutant that drops the seeded recall from both or runs it in both is RED."""
+    import yaml
+
+    from .core import REDUCED_GATE
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
+    plans = {}
+    for part in wf["jobs"]["part"]["strategy"]["matrix"]["part"]:
+        argv = make_gate_argv(part["target"])
+        if argv is not None and "--island" in argv:
+            plans[part["name"]] = island_plan([a for a in argv if a != "--island"])
+    whole = island_plan()
+    assert SEEDED_RECALL_STAGE in whole and len(whole) > 1, whole
+    assert len(plans) >= 2 and not island_part_problems(plans, whole), island_part_problems(plans, whole)
+    measured, seeded = island_plan(["--island-share", MEASURED_SHARE]), island_plan(["--island-share", SEEDED_SHARE])
+    assert measured + seeded == whole and seeded == [SEEDED_RECALL_STAGE], "the two shares are the whole island, the measured stages first"
+    dropped = {"a": measured, "b": measured}
+    doubled = {"a": whole, "b": seeded}
+    assert any("runs in no" in p for p in island_part_problems(dropped, whole)), "a mutant that drops the seeded recall from both parts passes"
+    assert any("runs in 2" in p for p in island_part_problems(doubled, whole)), "a mutant that runs the seeded recall in both parts passes"
+    assert any("does not have" in p for p in island_part_problems({**plans, "c": ["ghost"]}, whole)), "a part running a stage the island lacks passes"
+    assert gate_kind(parse_args(["--island", "--island-share", MEASURED_SHARE])) == REDUCED_GATE, "a share of the island makes a tag record"
+    print(f"self-test ok: {len(plans)} Nightly Gate island parts ({', '.join(plans)}) run the {len(whole)} island stages once each; a dropped or doubled seeded recall is RED")
 
 
 def _warehouse_lines_self_test() -> None:
@@ -1052,6 +1091,7 @@ def _stages_self_test() -> None:
     _cloud_entries_self_test()
     _halves_self_test()
     _nightly_gate_stages_self_test()
+    _nightly_island_parts_self_test()
     release_path.hygiene_self_test()
     property_no_silent_null.self_test()
     property_no_silent_null_grants.self_test()
@@ -1225,12 +1265,13 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
         for leg in memory_within_budget.legs(engine):
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
-            entry = kr.KnownRed(kr.RedKey.parse(line), "2026-12-08: self-test", "2099-01-01")
+            entry = kr.KnownRed(kr.RedKey.parse(line), kr.Cause.PRODUCT, "2026-12-08: self-test", "2099-01-01", kr._dt.date(2026, 12, 8))
             assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
             for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
                 led = Ledger(colour=False)
                 led._buf = []
                 with mock.patch.object(kr, "KNOWN_RED", (entry,)):
+                    led.passed(engine, "-", memory_within_budget.SCEN, leg.name, memory_within_budget.message(engine, leg.name, "within the bound"))
                     led.close_known_red(lane, island)
                 assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
     print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
@@ -1315,6 +1356,10 @@ def _self_test() -> int:
             assert src.count(shape.format(old)) == src.count(shape.format(gate)), (path.name, shape)
     memory_within_budget.self_test()
     _known_red_lanes_follow_the_measured_stages()
+    from . import open_defects
+    with cleared_rivet_env():
+        assert known_red.self_test() == 0, "known_red --self-test fails"
+    open_defects._self_test()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -1817,36 +1862,38 @@ def _self_test() -> int:
     from . import known_red as kr
     # A synthetic registry, so the check does not depend on how many real reds are open.
     real_reds = kr.KNOWN_RED
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-b"), "self-test", "2099-01-01"))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, "probe", "probe-red-b"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)))
     k = kr.KNOWN_RED[0]
     assert kr.match(k.match, _dt.date(2026, 1, 1)) == (k, True)
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
     assert kr.match(f"a FAILED \u00b7 {k.match} (see /tmp/x.log)", _dt.date(2026, 1, 1)) == (k, True), "a live-cell frame is unwrapped"
     assert kr.match("an unrelated failure", _dt.date(2026, 1, 1)) == (None, False)
-    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper()):
-        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its whole symptom only: {near!r}"
+    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper(), "ab-diff[other]: probe-red-a",
+                 "ab-diff: probe-red-a /tmp/x (2.5s)", "ab-diff: 3 scenarios, probe-red-a at /tmp/x (2.5s)"):
+        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its own cell and whole pin only: {near!r}"
     probe = Ledger(colour=False)
     probe.failed("-", "-", "s", "-", k.match)
     assert probe.cells[-1].status is Status.KNOWN and not probe.red
     from .scenarios import _failed
     from .scenarios import _passed
     seen = Ledger(colour=False)
-    _passed(seen, "-", "-", "s", "-", k.match)
+    _passed(seen, "-", "-", "s", "-", "ab-diff: 8 scenarios compared, no observable difference")
     assert k.match in seen.known_passed, "a scenario PASS must reach the known-red registry"
     via = Ledger(colour=False)
     _failed(via, "-", "-", "s", "-", k.match, "detail")
     assert via.cells[-1].status is Status.KNOWN, "a scenario failure must meet the known-red registry"
+    probe.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     probe.close_known_red(kr.GATE, kr.NO_ISLAND)
-    assert probe.red, "an entry that matched nothing in a full run must fail"
+    assert probe.red, "an entry whose cell ran and that matched nothing in a full run must fail"
     other = kr.KNOWN_RED[-1]
     shown = Ledger(colour=False)
-    shown.passed("-", "-", "s", "-", other.match)
+    shown.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     shown.close_known_red(kr.GATE, kr.NO_ISLAND)
-    said = [c.detail for c in shown.cells if c.scenario == "known_red"]
-    assert any(other.match in d and "PASSED" in d for d in said), said
-    assert any(k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for d in said), said
-    assert any(other.match in d and "remove it from dev/release_oracle/known_red.py" in d for d in said), said
+    said = [(c.status, c.detail) for c in shown.cells if c.scenario == "known_red"]
+    assert any(st is Status.FAIL and other.match in d and "PASSED" in d and "remove it from dev/release_oracle/known_red.py" in d for st, d in said), said
+    assert any(st is Status.FAIL and k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for st, d in said), said
+    assert sum(c.status is Status.FAIL for c in shown.cells) == 2, "an entry whose cell did not run is FAIL as one whose cell passed"
     kr.KNOWN_RED = real_reds
     full_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="full")
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")
@@ -1855,17 +1902,17 @@ def _self_test() -> int:
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), "self-test", "2099-01-01"), kr.KnownRed(kr.RedKey.parse(smoke_red), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey.parse(offline_red), "self-test", "2099-01-01", alt=(kr.RedKey.parse(cloud_red),)))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)), kr.KnownRed(kr.RedKey.parse(smoke_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey.parse(offline_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1), alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
     gate_run.close_known_red(kr.GATE, island)
     assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
+    island_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
     island_run.close_known_red(kr.ISLAND, island)
     assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
-        f"known-red entry `{full_red}` matched no failure: no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
-        "run that leg again, and remove the entry only after a run in which its cell passed"], "the island owes exactly the full tier"
+        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the island owes exactly the full tier"
     kr.KNOWN_RED = real_reds
     from . import core as _c
     saved_env, saved_bless = dict(os.environ), dict(_c._BLESSING)
@@ -2069,6 +2116,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "verdict line; every other run leaves them out. A tag needs this record green for the same commit "
              "(`make release-oracle-island`).")
     ap.add_argument(
+        "--island-share", choices=ISLAND_SHARES, default="",
+        help="with `--island`: run ONE share of the island, the measured stages or the seeded platform rows (nightly-gate parts "
+             "prev-release-compat and seeded-recall); no share is the whole island. A share is a reduced record, never a tag's.")
+    ap.add_argument(
         "--half", choices=HALVES, default="",
         help="run ONE half of the full gate (the stages and the seeded-recall shards dev/release_oracle/halves.py places "
              "there) and record a `release-oracle-full-<half>` verdict line; no --half is the whole gate and its `release-oracle-full` line.")
@@ -2117,6 +2168,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ns = ap.parse_args(argv)
     if ns.half and ns.island:
         ap.error("--half and --island are two ways to split the gate: the island is its own record")
+    if ns.island_share and not ns.island:
+        ap.error("--island-share cuts the island: it needs --island")
     if ns.live_shard:
         try:
             parse_live_shard(ns.live_shard)
@@ -2246,9 +2299,33 @@ def island_keys(table: Sequence[Stage]) -> re.Pattern[str]:
     return re.compile("|".join(keys)) if keys else known_red.NO_ISLAND
 
 
+#: The two shares of the island: the stages that measure, and the seeded recall of the rows that declare a platform.
+MEASURED_SHARE, SEEDED_SHARE = "measured", "seeded-recall"
+ISLAND_SHARES = (MEASURED_SHARE, SEEDED_SHARE)
+#: The name the seeded platform rows carry in a plan and a record.
+SEEDED_RECALL_STAGE = "seeded recall"
+
+
+def island_runs(ns: argparse.Namespace, share: str) -> bool:
+    """Whether this run executes `share` of the island: an island run with no `--island-share` runs both."""
+    return ns.island and ns.island_share in ("", share)
+
+
+def run_plan(ns: argparse.Namespace) -> list[str]:
+    """The names this run executes: its selected stages in table order, then the seeded platform rows when it runs them."""
+    return [*(st.name for st in selected_stages(ns, gate_stages(ns))), *([SEEDED_RECALL_STAGE] if island_runs(ns, SEEDED_SHARE) else [])]
+
+
+def island_plan(argv: Sequence[str] = ()) -> list[str]:
+    """The names an island run started with `argv` executes."""
+    return run_plan(parse_args(["--island", *argv]))
+
+
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
-    """What this run executes of the table: only the island under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
+    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
     shard = live_shard(ns)
+    if ns.island and not island_runs(ns, MEASURED_SHARE):
+        return []
     return [st for st in table if (ALONE in st.needs) is ns.island and (not ns.half or stage_half(st.name) == ns.half)
             and (shard is None or (st.name == LIVE_HOSTED_STAGE) is (shard[0] > 0))]
 
@@ -2274,7 +2351,9 @@ def stage_listing(ns: argparse.Namespace) -> list[str]:
 
     names = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     seeds = (0 if ns.half == HOSTED else len(half_seeds(ns.half))) if ns.half else len(names)
-    return [*(f"stage {st.name}" for st in selected_stages(ns, gate_stages(ns))), *([] if ns.island else [f"seeds {seeds}"])]
+    if ns.island:
+        return [f"stage {name}" for name in run_plan(ns)]
+    return [*(f"stage {st.name}" for st in selected_stages(ns, gate_stages(ns))), f"seeds {seeds}"]
 
 
 def island_functions(table: Sequence[Stage]) -> frozenset[str]:
@@ -2982,15 +3061,15 @@ def main(argv: list[str] | None = None) -> int:
             skip_census.verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)
             live_modules.verify_registry_covered(led)
             verify_seeded_recall(led, ns.with_seeded_recall, ns.half)
-        else:
+        elif island_runs(ns, SEEDED_SHARE):
             verify_seeded_platform_rows(led)
         verify_no_invariant_violations(led)
         # Only a FULL run can say a known red no longer fires, and only one writes a verdict line.
         full = not (ns.engines or ns.versions or ns.no_cloud or ns.latest_only)
         island = island_functions(table)
-        if full and ns.half:
+        if full and (ns.half or ns.island_share):
             led.skipped("-", "harness", "known_red_and_matrix_close", "-",
-                        f"known-red and matrix-row closing: the {ns.half} half cannot see the other half's cells; graded on a whole run",
+                        f"known-red and matrix-row closing: the {ns.half or ns.island_share} {'half' if ns.half else 'share of the island'} cannot see the rest's cells; graded on a whole run",
                         cause=SkipCause.DESIGN)
         elif full:
             led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))
@@ -2999,7 +3078,7 @@ def main(argv: list[str] | None = None) -> int:
                 led.close_matrix_rows(owned=(lambda fn: fn in island) if ns.island else (lambda fn: fn not in island))
         led.stand_invalid = dog.stop()
         gate = gate_kind(ns, config)
-        rc = led.report(full=full and not (ns.bless_local or ns.bless_cdc), gate=gate, tree=tree, config=config, shard=ns.live_shard, stages=[st.name for st in ran])
+        rc = led.report(full=full and not (ns.bless_local or ns.bless_cdc), gate=gate, tree=tree, config=config, shard=ns.live_shard, stages=run_plan(ns))
         if gate == ISLAND_GATE:
             print("  island record only: a tag also needs a green `make release-oracle-full` of this commit.")
         elif not ns.island:

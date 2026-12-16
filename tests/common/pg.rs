@@ -14,6 +14,39 @@ pub fn pg_connect() -> PgClient {
     PgClient::connect(POSTGRES_URL, NoTls).expect("connect to postgres")
 }
 
+/// A schema of its own on the live postgres DB, dropped on drop; `url()` reaches it first through `search_path`.
+pub struct ScratchSchema {
+    pub name: String,
+}
+
+impl ScratchSchema {
+    /// Create `<tag>_<unique>`, lowercased.
+    pub fn new(tag: &str) -> Self {
+        let name = unique_name(tag).to_lowercase();
+        pg_connect()
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}"
+            ))
+            .expect("create the scratch schema");
+        Self { name }
+    }
+    /// The primary URL whose session `search_path` is this schema, then `public`.
+    pub fn url(&self) -> String {
+        format!(
+            "{POSTGRES_URL}?options=-c%20search_path%3D{},public",
+            self.name
+        )
+    }
+}
+
+impl Drop for ScratchSchema {
+    fn drop(&mut self) {
+        let _ = PgClient::connect(POSTGRES_URL, NoTls).and_then(|mut c| {
+            c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.name))
+        });
+    }
+}
+
 /// Make the catalog estimate `rows` rows for `table`, kept by turning autovacuum off on it: a table the planner thinks is that large.
 pub fn pg_catalog_says_rows(c: &mut PgClient, table: &str, rows: i64) {
     c.batch_execute(&format!(
@@ -172,10 +205,15 @@ impl Slot {
         Self::on(super::env::postgres_cdc_url(), name)
     }
 
-    /// Guard `name` on the instance at `url`.
+    /// Guard `name` on the instance at `url`; panics unless `name` is minted by this process, so a sweep can judge a leaked slot's owner.
     pub fn on(url: &str, name: impl Into<String>) -> Self {
+        let name = name.into();
+        assert!(
+            super::minted_here(&name),
+            "slot `{name}` is not a name `unique_name` minted in this process: a killed run would leave it where no sweep can judge its owner"
+        );
         Self {
-            name: name.into(),
+            name,
             url: url.to_string(),
         }
     }
@@ -438,4 +476,30 @@ pub fn transaction_over_wide(
         "INSERT INTO {table} SELECT g, g, repeat('x', {pad}) FROM \
          generate_series({lo}, {hi}) g"
     )
+}
+
+#[cfg(test)]
+mod slot_name_tests {
+    use super::*;
+
+    /// A URL that does not parse, so a guard's drop connects nowhere and does nothing.
+    const NOWHERE: &str = "";
+
+    /// A slot guard takes only a name minted in this process: a fixed slot, a suffixed, counterless or unmarked name and another process's name are refused.
+    #[test]
+    fn a_slot_guard_refuses_a_name_no_sweep_can_judge() {
+        let other_pid = std::process::id() + 1;
+        for name in [
+            "rivet_rivet_public_cdc".to_string(),
+            format!("{}_other", unique_name("oc_ckshare_slot")),
+            format!("rivet_x_slot_{other_pid}r0"),
+            format!("rivet_plugin_{}", std::process::id()),
+            format!("rivet_plugin_{}_0", std::process::id()),
+        ] {
+            let built = std::panic::catch_unwind(|| drop(Slot::on(NOWHERE, name.clone())));
+            assert!(built.is_err(), "`{name}` was guarded");
+        }
+        drop(Slot::on(NOWHERE, unique_name("rivet_init_delta_slot")));
+        drop(Slot::on(NOWHERE, super::super::host_unique_name("x_slot")));
+    }
 }

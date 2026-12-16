@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
 import functools
+import itertools
 import json
 import os
 import re
 import socket
 from pathlib import Path
+from typing import NamedTuple
 
 import yaml
 
@@ -170,18 +173,29 @@ def bq_tmp(name: str) -> str:
     return load()["bigquery"]["tmp_prefix"] + name
 
 
-def orphaned(name: str) -> bool:
-    """Is `name` a test object whose creating process is gone?"""
-    m = re.search(load()["test_object_suffix"], name)
-    if not m:
-        return False
-    try:
-        os.kill(int(m.group(1)), 0)
-    except ProcessLookupError:
-        return True
-    except (PermissionError, OverflowError, ValueError):
-        return False
-    return False
+class Owner(NamedTuple):
+    """The process that minted a test object name, and the machine tag when the name carries one."""
+
+    pid: int
+    host: str | None
+
+
+_MINTED = itertools.count()
+
+
+def mint(prefix: str) -> str:
+    """A test object name in the one object-name grammar, owned by this process: `<prefix>_<pid>r<n>`, as `unique_name` mints."""
+    return f"{prefix}_{os.getpid()}r{next(_MINTED)}"
+
+
+def owner(name: str) -> Owner | None:
+    """The owner the object-name grammar reads from `name`, or None for a name the grammar did not mint."""
+    return _owner_of(re.search(load()["object_name"], name))
+
+
+def _owner_of(m: re.Match[str] | None) -> Owner | None:
+    """The owner a grammar match names: its pid and its machine tag in lower case."""
+    return Owner(int(m["pid"]), m["host"] and m["host"].lower()) if m else None
 
 
 def host_tag_of(host: bytes) -> str:
@@ -192,9 +206,63 @@ def host_tag_of(host: bytes) -> str:
     return f"{h:08x}"
 
 
+def _gone(pid: int) -> bool:
+    """Whether no process with this id runs on this machine."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OverflowError, ValueError):
+        return False
+    return False
+
+
+def judged_here(o: Owner) -> bool:
+    """Whether this machine can judge the owner's pid: the name carries no machine tag or this machine's."""
+    return o.host in (None, host_tag_of(socket.gethostname().encode()))
+
+
+def orphaned(name: str) -> bool:
+    """Is `name` a grammar-minted test object whose owner, judgeable on this machine, is gone?"""
+    o = owner(name)
+    return o is not None and judged_here(o) and _gone(o.pid)
+
+
 def orphaned_here(name: str) -> bool:
-    """Is `name` a `<prefix>_h<tag>_<pid>_<n>` object of THIS machine whose creating process is gone?"""
-    return re.search(rf"_h{host_tag_of(socket.gethostname().encode())}_[0-9]+_[0-9]+$", name) is not None and orphaned(name)
+    """Is `name` a test object minted with THIS machine's tag whose creating process is gone?"""
+    o = owner(name)
+    return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
+
+
+def legacy(name: str) -> Owner | None:
+    """The owner main's old grammar `<prefix>[_h<tag>]_<pid>_<n>` reads from `name`, or None."""
+    return _owner_of(re.search(load()["legacy_object_names"]["grammar"], name))
+
+
+def legacy_orphaned(name: str) -> bool:
+    """Is `name` a main-era leftover a sweep drops at once: an ownerless main-era slot, or an old-grammar owner judged here and gone?"""
+    o = legacy(name)
+    return name in load()["legacy_object_names"]["ownerless"] or (o is not None and judged_here(o) and _gone(o.pid))
+
+
+def legacy_orphaned_here(name: str) -> bool:
+    """Is `name` a main-era `<prefix>_h<tag>_<pid>_<n>` object minted with THIS machine's tag whose creating process is gone?"""
+    o = legacy(name)
+    return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
+
+
+def legacy_gate(name: str) -> bool | None:
+    """Main's gate rule for a slot: None off its prefixes, True when its trailing pid is gone, else False (dropped by age)."""
+    t = load()["legacy_object_names"]
+    if not re.match(t["gate_slot"], name):
+        return None
+    m = re.search(t["gate_pid"], name)
+    return m is not None and _gone(int(m["pid"]))
+
+
+def legacy_until() -> datetime.date:
+    """The date after which the transition arm for main-era names is removed."""
+    return datetime.date.fromisoformat(load()["legacy_object_names"]["until"])
 
 
 def _port_rows_self_test() -> None:
@@ -207,6 +275,23 @@ def _port_rows_self_test() -> None:
         except ValueError:
             got = None
         assert got == row["port"], f"{row['service']}: {row['why']}: want {row['port']}, got {got}"
+
+
+def _legacy_self_test(dead: int, here: str) -> None:
+    """The transition arm drops each main-era leftover and no foreign name, and is gone by its date."""
+    assert datetime.date.today() <= legacy_until(), f"remove the main-era transition arm: its date {legacy_until()} has passed"
+    for old in (f"rivet_x_slot_{dead}_0", f"rivet_matrix_soak_{dead}_0", f"chmcdc_{dead}_2", f"SAB_STATEFUL_{dead}_0",
+                f"hints_xe_h{here}_{dead}_2", f"x_h{here}_{dead}_1".upper(), "rivet_matrix_soak"):
+        assert legacy_orphaned(old), f"`{old}` is a main-era leftover the transition arm drops"
+    for kept in (f"rivet_x_{os.getpid()}_0", f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_2", "rivet_state_identity",
+                 "app_slot", "perf_pg", f"perf_pg_{dead}", f"perf_pg_{dead}r1", "users"):
+        assert not legacy_orphaned(kept), f"`{kept}` is not dropped at once by the transition arm"
+    assert legacy_orphaned_here(f"hints_xe_h{here}_{dead}_2") and not legacy_orphaned_here(f"hints_xe_{dead}_2"), \
+        "a main-era server object is judged here only under this machine's tag"
+    assert not legacy_orphaned_here(f"hints_xe_h{here}_{os.getpid()}_2"), "this machine's live main-era owner is spared"
+    assert legacy(f"rivet_x_slot_{dead}_0") == Owner(dead, None) and legacy("rivet_matrix_soak") is None
+    assert legacy("app_slot") is None and legacy(f"perf_pg_{dead}r1") is None, "a foreign or a grammar name is not main-era"
+    assert not orphaned("app_2024_1") and not orphaned(f"chmcdc_{dead}_2"), "the one grammar reads no main-era name"
 
 
 def _self_test() -> None:
@@ -236,16 +321,26 @@ def _self_test() -> None:
     assert bq_tmp("gate").startswith("rivet_tmp_")
     assert all(warehouse()), "the registry names a project, a bucket and a location"
     assert set(snowflake()) == {"connection", "warehouse", "database", "schema", "storage_integration"}
-    assert not orphaned("users"), "a persistent fixture is never an orphan"
-    assert not orphaned(f"t_{os.getpid()}_3"), "a live process's object is spared"
+    assert owner(mint("perf_pg")) == Owner(os.getpid(), None), "a minted name is recognised as this process's"
+    assert owner(mint("perf_pg").upper()) == Owner(os.getpid(), None), "a minted name an engine folded to upper case keeps its owner"
+    assert owner("perf_pg") is None and owner("rivet_matrix_soak") is None, "a name the grammar did not mint has no owner"
     dead = 2**22 + 12345
-    assert orphaned(f"t_{dead}_1"), "a dead pid's object is swept"
+    for foreign in (f"perf_pg_{dead}", f"perf_pg_{dead}r", f"perf_pg_{dead}_0", "app_2024_1", f"{mint('perf_pg')}_other"):
+        assert owner(foreign) is None and not orphaned(foreign), f"`{foreign}` has no counter, an unmarked one or a suffix: not minted"
+    assert not orphaned("users"), "a persistent fixture is never an orphan"
+    assert not orphaned(f"t_{os.getpid()}r3"), "a live process's object is spared"
+    assert orphaned(f"t_{dead}r1"), "a dead pid's object is swept"
     assert host_tag_of(b"rivet-host") == "a715c858", "the host tag is the FNV-1a tests/common computes"
     here = host_tag_of(socket.gethostname().encode())
-    assert orphaned_here(f"hints_xe_h{here}_{dead}_1"), "this machine's dead pid is swept"
-    assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}_1"), "this machine's live pid is spared"
-    assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_1"), "another machine's pid is not judged here"
-    assert not orphaned_here(f"hints_xe_{dead}_1"), "an untagged name has no machine to judge it"
+    assert judged_here(Owner(dead, here)) and judged_here(Owner(dead, None)), "this machine judges its own tag and an untagged name"
+    assert orphaned(f"hints_xe_h{here}_{dead}r1"), "a dead pid under this machine's own tag is swept"
+    assert orphaned_here(f"hints_xe_h{here}_{dead}r1"), "this machine's dead pid is swept"
+    assert not orphaned_here(f"hints_xe_h{here}_{os.getpid()}r1"), "this machine's live pid is spared"
+    assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's pid is not judged here"
+    assert not orphaned_here(f"hints_xe_{dead}r1"), "an untagged name has no machine to judge it"
+    assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's object is never judged by pid here"
+    assert orphaned(f"x_h{here}_{dead}r1".upper()), "this machine's tag an engine folded to upper case is still this machine's"
+    _legacy_self_test(dead, here)
     print("registry self-test ok")
 
 

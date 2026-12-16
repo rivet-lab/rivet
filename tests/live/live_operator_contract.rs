@@ -1620,8 +1620,9 @@ fn a_checkpoint_another_config_reads_is_refused(mut s: CdcScenario) {
             .next()
             .expect("the config names its slot")
             .to_string();
-        other = other.replace(&format!("slot: {slot}"), &format!("slot: {slot}_other"));
-        Slot::new(format!("{slot}_other"))
+        let slot_other = unique_name("oc_ckshare_other_slot");
+        other = other.replace(&format!("slot: {slot}"), &format!("slot: {slot_other}"));
+        Slot::new(slot_other)
     });
     assert!(
         other.contains("_other\n") && other.contains(&format!("{out}_other")),

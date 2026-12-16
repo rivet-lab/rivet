@@ -57,6 +57,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ..pytools import registry
 from . import stand_health
 from .core import ROOT, Ledger, SkipCause, Proc, checked_exports, isolate_state_db, rivet_bin, run, run_lanes, server_of, strategy_lines
 from .upgrade_matrix import UNIT_ENGINES, UNIT_REMEDY, settle_unit
@@ -823,7 +824,7 @@ def stream_cell(led: Ledger, olds: list[tuple[str, Path]], root: Path, engine: s
     if not store_up("gcs") or not _bucket():
         return led.skipped(*row, f"{name}: the GCS emulator on :4443 is down", "no fake-gcs", cause=SkipCause.ENV,
                            target=stand_health.store_target("gcs"))
-    tag = f"{engine[:2]}{_tag(olds)}{baseline[0]}{(how or 'as-run')[0]}{store[:2]}{os.getpid()}"
+    tag = registry.mint(f"{engine[:2]}{_tag(olds)}{baseline[0]}{(how or 'as-run')[0]}{store[:2]}")
     if state_url:
         state_url = isolate_state_db(state_url, tag) or ""
         if not state_url:

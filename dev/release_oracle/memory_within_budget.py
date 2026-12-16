@@ -31,7 +31,8 @@ from .guarantees import _ENV, ENGINES, MIB, RSS_CEILING_MIB, over_ceiling
 __all__ = ["verify_memory_within_budget"]
 
 SCEN = "memory_within_budget"
-TABLE = "wide_rows"
+SEED_TABLES = ("wide_rows",)
+TABLE = SEED_TABLES[0]
 ROWS = 200
 BLOCK_TAIL = "abcdefghijklmnopqrstuvwx"
 REPEATS = 32768

@@ -69,10 +69,11 @@ from pathlib import Path
 from typing import Sequence
 
 if __package__:
-    from . import shell
+    from . import registry, shell
     from .duckcli import ARGV as DUCKDB
 else:  # executed as a plain script: `python3 dev/pytools/cdc_stand.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
     from duckcli import ARGV as DUCKDB  # type: ignore[no-redef]
 
@@ -569,6 +570,7 @@ def down() -> int:
 
 # ══ perf.sh ════════════════════════════════════════════════════════════════════
 PAD = "x" * 48  # a 48-byte payload column, so a row is wide enough to be honest
+PERF_SLOT = registry.mint("perf_pg")
 
 
 def _cfg_text(engine: str, ckpt: Path, out: Path) -> str:
@@ -582,7 +584,7 @@ def _cfg_text(engine: str, ckpt: Path, out: Path) -> str:
             'source: { type: postgres, url: "postgresql://rivet:rivet@127.0.0.1:5434/rivet" }\n'
             "exports:\n"
             "  - { name: pf, table: pf, mode: cdc, format: parquet, "
-            f'cdc: {{ checkpoint: "{ckpt}", slot: perf_pg, until_current: true }}, '
+            f'cdc: {{ checkpoint: "{ckpt}", slot: {PERF_SLOT}, until_current: true }}, '
             f'destination: {{ type: local, path: "{out}" }} }}\n'
         )
     if engine == "mysql":
@@ -648,10 +650,6 @@ def setup_engine(engine: str, work: Path, rivet: Path) -> Path:
     so for them the pin is belt-and-suspenders.
     """
     if engine == "pg":
-        pg_sql(
-            "SELECT pg_drop_replication_slot('perf_pg') FROM pg_replication_slots "
-            "WHERE slot_name='perf_pg'"
-        )
         pg_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
     elif engine == "mysql":
         my_sql("DROP TABLE IF EXISTS pf; CREATE TABLE pf(id bigint primary key, v int, pad varchar(64))")
@@ -758,8 +756,8 @@ def cleanup_engine(engine: str) -> None:
     capture instance makes the next run's `sp_cdc_enable_table` fail."""
     if engine == "pg":
         pg_sql(
-            "SELECT pg_drop_replication_slot('perf_pg') FROM pg_replication_slots "
-            "WHERE slot_name='perf_pg'"
+            f"SELECT pg_drop_replication_slot('{PERF_SLOT}') FROM pg_replication_slots "
+            f"WHERE slot_name='{PERF_SLOT}'"
         )
         pg_sql("DROP TABLE IF EXISTS pf")
     elif engine == "mysql":

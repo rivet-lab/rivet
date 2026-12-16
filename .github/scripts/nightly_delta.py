@@ -167,7 +167,7 @@ def render(night: dict, baseline: dict[str, known_red.KnownRed]) -> str:
 def self_test() -> int:
     """Each rule of the verdict goes RED on the mutant it exists to catch."""
     today = dt.date(2026, 11, 14)
-    held_by = lambda match: known_red.KnownRed(known_red.RedKey.parse(match), "2026-11-14: x", "2026-12-31")  # noqa: E731
+    held_by = lambda match: known_red.KnownRed(known_red.RedKey.parse(match), known_red.Cause.PRODUCT, "2026-11-14: x", "2026-12-31", dt.date(2026, 11, 14))  # noqa: E731
     base = known_red.nightly_classes(tuple(held_by(m) for m in (
         "no_silent_null[mysql] full: CHECK_RUN_SPLIT over 3 source->override pairs #ab",
         "no_silent_null_load[postgres]: CHECK_RUN_SPLIT over 3 source->override pairs #ab",
@@ -236,7 +236,7 @@ def self_test() -> int:
     live = lambda cell: f"  live       batch  -                -        FAIL live modules FAILED · {cell} — [2026-11-16T00:13:32Z WARN rivet::config::source] inline url: plaintext password (see log)\n"  # noqa: E731
     assert red_keys(live("m::a") + live("m::b"))[0] == {"m::a", "m::b"}, "two live cells are two red classes, whatever warning heads their first line"
     assert red_keys("  ✗ audit suspects FAILED · m::a — boom (see log)\n" + live("m::a"))[0] == {"m::a"}, "one cell on its two lines is one class"
-    held = {"m::a": known_red.KnownRed(known_red.RedKey.parse("m::a — boom"), "2026-11-16: why", "2026-11-22")}
+    held = {"m::a": known_red.KnownRed(known_red.RedKey.parse("m::a — boom"), known_red.Cause.PRODUCT, "2026-11-16: why", "2026-11-22", dt.date(2026, 11, 16))}
     assert grade_part(1, live("m::a"), held, today)["verdict"] == KNOWN, "a live cell the ledger holds is KNOWN"
     assert grade_part(1, live("m::a") + live("m::b"), held, today)["new"] == ["m::b"], "a live cell the ledger does not hold is NEW by its own name"
     stale = f"⊘ {NOTICE} 2 GIF(s) STALE (basic, cdc), 0 with no recorded surface (-); the release refuses the tag until they are re-rendered: x\n"

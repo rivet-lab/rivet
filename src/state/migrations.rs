@@ -930,6 +930,60 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
     ),
 ];
 
+/// What the rows of one state table record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableRole {
+    /// Observations about runs and the state that a failed run may add freely.
+    Telemetry,
+    /// The record of each run and load attempt.
+    Journal,
+    /// The files a run delivered.
+    FileLog,
+    /// The source schema an export last observed.
+    ObservedSchema,
+    /// The chunk or range plan a checkpointed run resumes from.
+    ChunkCheckpoint,
+    /// Where the next run of an export or load starts.
+    ResumePoint,
+}
+
+/// Every table a fresh state holds on either backend, with the role of its rows.
+pub const TABLE_ROLES: &[(&str, TableRole)] = &[
+    ("export_metrics", TableRole::Journal),
+    ("run_status", TableRole::Journal),
+    ("load_run", TableRole::Journal),
+    ("run_journal", TableRole::Telemetry),
+    ("run_aggregate", TableRole::Telemetry),
+    ("export_harm", TableRole::Telemetry),
+    ("export_shape", TableRole::Telemetry),
+    ("strategy_snapshot", TableRole::Telemetry),
+    ("state_lease", TableRole::Telemetry),
+    ("schema_version", TableRole::Telemetry),
+    ("rivet_schema_version", TableRole::Telemetry),
+    ("file_log", TableRole::FileLog),
+    ("export_schema", TableRole::ObservedSchema),
+    ("chunk_run", TableRole::ChunkCheckpoint),
+    ("chunk_task", TableRole::ChunkCheckpoint),
+    ("keyset_range", TableRole::ChunkCheckpoint),
+    ("run_shape", TableRole::ChunkCheckpoint),
+    ("export_state", TableRole::ResumePoint),
+    ("export_progression", TableRole::ResumePoint),
+    ("loaded_source_run", TableRole::ResumePoint),
+    ("cdc_snapshot", TableRole::ResumePoint),
+    ("export_load_spec", TableRole::ResumePoint),
+    ("export_load_spec_run", TableRole::ResumePoint),
+    ("load_spec_version", TableRole::ResumePoint),
+];
+
+/// The SQLite table that records the schema version.
+const SQLITE_VERSION_DDL: &str = "CREATE TABLE IF NOT EXISTS schema_version (
+            version INTEGER NOT NULL
+        );";
+
+/// The PostgreSQL table that records the schema version.
+const PG_VERSION_DDL: &str =
+    "CREATE TABLE IF NOT EXISTS rivet_schema_version (version BIGINT NOT NULL);";
+
 /// Where the restore procedure is written.
 const RESTORE_DOC: &str = "docs/reference/state.md, section \"Rolling back an upgrade\"";
 
@@ -1190,11 +1244,7 @@ fn copy_pg_state_before_migration(client: &mut postgres::Transaction<'_>, old: i
 }
 
 fn ensure_schema_version_table(conn: &Connection) {
-    let _ = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_version (
-            version INTEGER NOT NULL
-        );",
-    );
+    let _ = conn.execute_batch(SQLITE_VERSION_DDL);
 }
 
 fn get_current_version(conn: &Connection) -> i64 {
@@ -1472,14 +1522,12 @@ pub(super) fn migrate_pg(client: &mut postgres::Client) -> Result<()> {
 }
 
 fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
-    client
-        .batch_execute("CREATE TABLE IF NOT EXISTS rivet_schema_version (version BIGINT NOT NULL);")
-        .map_err(|e| {
-            crate::error::coded(
-                crate::error::codes::STATE_BACKEND_FAILED,
-                format!("state(pg): create version table: {}", super::pg_detail(&e)),
-            )
-        })?;
+    client.batch_execute(PG_VERSION_DDL).map_err(|e| {
+        crate::error::coded(
+            crate::error::codes::STATE_BACKEND_FAILED,
+            format!("state(pg): create version table: {}", super::pg_detail(&e)),
+        )
+    })?;
 
     let current: i64 = client
         .query_one(
@@ -1579,6 +1627,9 @@ fn migrate_pg_locked(client: &mut postgres::Transaction<'_>) -> Result<()> {
 
 #[cfg(test)]
 mod census;
+
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 mod tests {
