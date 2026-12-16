@@ -68,7 +68,10 @@ impl GcsStore {
     fn wrap(async_op: Operator) -> Result<Self> {
         let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
-        let async_op = async_op.layer(super::cloud::retry_layer(LOAD_STORE_RETRIES));
+        let async_op = async_op.layer(super::cloud::retry_layer(
+            LOAD_STORE_RETRIES,
+            &crate::error::retry::spent,
+        ));
         let op = opendal::blocking::Operator::new(async_op.clone())?;
         Ok(Self {
             _runtime: runtime,

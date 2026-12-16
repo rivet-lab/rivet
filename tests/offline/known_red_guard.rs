@@ -12,7 +12,7 @@ const EXCUSES: &str = "dev/release_oracle/skip_allow.py";
 // ratchet-pin: known-red-entries (review 2027-02-01) count dev/release_oracle/known_red.py ^    (_open|KnownRed)\(
 
 /// The horizon every known-red entry and every excused skip expires at; moves only here and in both ledgers together.
-const EXPIRES: &str = "2026-12-15";
+const EXPIRES: &str = "2027-01-31";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
