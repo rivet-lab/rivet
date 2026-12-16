@@ -47,19 +47,57 @@ def rows(engine: str, url: str, table: str) -> int | None:
     return int(nums[-1]) if nums else None
 
 
+QUOTE_CLOSE = {"[": "]", "{": "}", "(": ")", "<": ">"}
+
+
+def _token_end(text: str, i: int) -> int:
+    """The end of the quoted token (`'...'`, `"..."`, `q'[...]'`) that opens at `i`, or -1 when none opens there; an unterminated one runs to the end."""
+    n, c = len(text), text[i]
+    if c in "qQ" and text[i + 1 : i + 2] == "'" and i + 2 < n and not text[i + 2].isspace():
+        j = i - 1 - (i > 0 and text[i - 1] in "nN")
+        if j < 0 or not (text[j].isalnum() or text[j] in "_$#\"'"):
+            end = text.find(QUOTE_CLOSE.get(text[i + 2], text[i + 2]) + "'", i + 3)
+            return n if end < 0 else end + 2
+    if c == '"':
+        end = text.find('"', i + 1)
+        return n if end < 0 else end + 1
+    if c == "'":
+        j = i + 1
+        while True:
+            end = text.find("'", j)
+            if end < 0:
+                return n
+            if text[end + 1 : end + 2] != "'":
+                return end + 1
+            j = end + 2
+    return -1
+
+
 def split_statements(text: str) -> list[str]:
-    """`text` without its `--` and `/* */` comments, cut at every `;` outside a single-quoted literal, each part stripped, empty parts dropped."""
-    out, cur = [], ""
-    for m in re.finditer(r"'(?:[^']|'')*'?|--[^\n]*|/\*[\s\S]*?(?:\*/|$)|;|[^';/-]+|[/-]", text):
-        tok = m.group()
-        if tok == ";":
-            out.append(cur)
-            cur = ""
-        elif tok.startswith(("--", "/*")):
-            cur += " "
+    """`text` cut at every `;` outside a quoted token, with its `--` and `/* */` comments replaced by a space and its `/*+ */` hints kept, each part stripped, empty parts dropped."""
+    out, cur, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        end = _token_end(text, i)
+        if end >= 0:
+            cur.append(text[i:end])
+            i = end
+        elif c == ";":
+            out.append("".join(cur))
+            cur, i = [], i + 1
+        elif text.startswith("--", i):
+            nl = text.find("\n", i)
+            cur.append(" ")
+            i = n if nl < 0 else nl
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            cur.append(text[i:end] if text.startswith("/*+", i) else " ")
+            i = end
         else:
-            cur += tok
-    return [s for s in (x.strip() for x in [*out, cur]) if s]
+            cur.append(c)
+            i += 1
+    return [x for x in (y.strip() for y in [*out, "".join(cur)]) if x]
 
 
 def _oracle(url: str, statement: str) -> Proc:

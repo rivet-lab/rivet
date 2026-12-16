@@ -248,6 +248,27 @@ def stand_url(engine: str) -> str:
     return urls[0]
 
 
+SPLIT_CASES = [
+    ("quoted identifier with --", 'CREATE TABLE "a--b" (x INT); X', ['CREATE TABLE "a--b" (x INT)', "X"]),
+    ("quoted identifier with ;", 'CREATE TABLE "a;b" (x INT); X', ['CREATE TABLE "a;b" (x INT)', "X"]),
+    ("quoted identifier with '", 'CREATE TABLE "it\'s" (x INT); X', ['CREATE TABLE "it\'s" (x INT)', "X"]),
+    ("q[] literal with '", "INSERT INTO t VALUES (q'[it's; fine]'); X", ["INSERT INTO t VALUES (q'[it's; fine]')", "X"]),
+    ("q{} literal with '", "INSERT INTO t VALUES (q'{it's; -- no}'); X", ["INSERT INTO t VALUES (q'{it's; -- no}')", "X"]),
+    ("q() literal with '", "INSERT INTO t VALUES (q'(it's; /* no */)'); X", ["INSERT INTO t VALUES (q'(it's; /* no */)')", "X"]),
+    ("q<> literal with '", "INSERT INTO t VALUES (Q'<it's; no>'); X", ["INSERT INTO t VALUES (Q'<it's; no>')", "X"]),
+    ("qX literal with '", "INSERT INTO t VALUES (q'!it's; no!'); X", ["INSERT INTO t VALUES (q'!it's; no!')", "X"]),
+    ("nq literal with '", "INSERT INTO t VALUES (nq'[it's; no]'); X", ["INSERT INTO t VALUES (nq'[it's; no]')", "X"]),
+    ("hint kept", "INSERT /*+ APPEND */ INTO t SELECT * FROM s; X", ["INSERT /*+ APPEND */ INTO t SELECT * FROM s", "X"]),
+    ("hint with ; kept", "SELECT /*+ a; b */ 1 FROM dual", ["SELECT /*+ a; b */ 1 FROM dual"]),
+    ("comment dropped", "-- a; b\nX; /* c; d */ Y", ["X", "Y"]),
+    ("literals keep comment marks", "('a--b;c'); ('/* x; */'); ('it''s; -- no')", ["('a--b;c')", "('/* x; */')", "('it''s; -- no')"]),
+    ("trailing comment", "X; -- tail; comment", ["X"]),
+    ("unterminated literal", "X; 'abc; Y", ["X", "'abc; Y"]),
+    ("unterminated q literal", "X; q'[abc; Y", ["X", "q'[abc; Y"]),
+    ("q in an identifier", "SELECT seq'a; b' FROM dual", ["SELECT seq'a; b' FROM dual"]),
+]
+
+
 def self_test() -> None:
     """Grade the generator: deterministic output, one readable column per ledger row, sqlplus-sized lines, the coverage rules, Oracle statements the loader can send, and the guard refuses an edit or a hand copy of any spelling."""
     for engine in ENGINES:
@@ -287,6 +308,11 @@ def self_test() -> None:
     assert oracle_statement_problems("SET DEFINE OFF;\nALTER SESSION SET X = 1;\n"), "a SQL*Plus command passes"
     assert oracle_statement_problems("BEGIN NULL; END;\n/\n"), "a PL/SQL block or a `/` line passes"
     assert not oracle_statement_problems("-- a; b\n/* c; d */ INSERT INTO t VALUES ('--;', 'x/*;*/');\n"), "a comment or a quoted `--` breaks a statement"
+    from . import engines
+
+    for name, text, want in SPLIT_CASES:
+        got = engines.split_statements(text)
+        assert got == want, f"split {name}: {got!r} != {want!r}"
     print("typed_seed self-test ok")
 
 
