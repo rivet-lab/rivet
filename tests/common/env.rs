@@ -440,10 +440,14 @@ pub fn make_shared_world_readable() {
 
 /// Stop with the down text of `service` unless it answers; the text is the need declaration's, held by `stand_needs_guard`.
 pub fn require_alive(service: LiveService) {
+    let postgres = matches!(service, LiveService::Postgres);
     let (host, port, hint) = service.addr();
     match port {
         Some(port) => need::require_reachable(&format!("{service:?}"), &host, port, &hint),
         None => need::require_healthy(&host, &hint),
+    }
+    if postgres {
+        need::require_no_shadowing_schema(POSTGRES_URL);
     }
 }
 

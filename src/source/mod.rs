@@ -2,13 +2,16 @@ pub(crate) mod batch_controller;
 pub mod catalog;
 pub(crate) mod cdc;
 pub(crate) mod column_grants;
+pub mod cursor_plan;
 pub(crate) mod json_text;
+pub mod key_landing;
 pub(crate) mod keyset_key;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;
 #[cfg(feature = "oracle")]
 pub mod oracle;
+pub mod partition_bucket;
 pub(crate) mod pg_numeric_wire;
 pub mod postgres;
 pub(crate) mod query;
@@ -21,9 +24,9 @@ use arrow::record_batch::RecordBatch;
 
 use crate::config::SourceConfig;
 use crate::error::Result;
-use crate::plan::IncrementalCursorPlan;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, CursorState, TypeMapping};
+use cursor_plan::IncrementalCursorPlan;
 
 pub(crate) use crate::connect::{
     TlsRequiredError, UnreachableTarget, describe_connect_error, is_tls_handshake_failure,
@@ -383,7 +386,54 @@ pub(crate) fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::TYPE_UNSAFE_MAPPING, message)
 }
 
-pub(crate) use crate::plan::build::names_a_missing_relation;
+/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
+pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
+    if seeded!("dropped-source-table-uncoded", true, false) {
+        return false;
+    }
+    if let Some(db) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<::postgres::Error>())
+        .and_then(::postgres::Error::as_db_error)
+    {
+        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
+    }
+    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
+        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
+    }
+    let text = format!("{err:#}");
+    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
+}
+
+/// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
+pub(crate) fn missing_relation_refusal(
+    err: anyhow::Error,
+    export: &str,
+    table: Option<&str>,
+    query: Option<&str>,
+) -> anyhow::Error {
+    if crate::error::code_of(&err) == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
+        return err;
+    }
+    let from_query = || {
+        let parts = crate::sql::first_relation(query?)?;
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        Some(names.join("."))
+    };
+    let reads = match (table, from_query()) {
+        (Some(t), _) => format!("`table: {t}`"),
+        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
+        (None, None) => "a relation in its `query:`".to_string(),
+    };
+    err.context(crate::error::CodedError::new(
+        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
+        format!(
+            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
+             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
+             on purpose"
+        ),
+    ))
+}
 
 /// `err` as `RIVET_SOURCE_TABLE_NOT_FOUND` when [`names_a_missing_relation`], naming what `export` reads (its `table:`, or the one relation of a simple `query:`).
 pub(crate) fn code_a_missing_relation(
@@ -396,7 +446,7 @@ pub(crate) fn code_a_missing_relation(
     if crate::error::code_of(&err) == Some(code) || !names_a_missing_relation(&err) {
         return err;
     }
-    crate::plan::build::missing_relation_refusal(err, export, table, query)
+    missing_relation_refusal(err, export, table, query)
 }
 
 /// What `columns_from: grants` guarantees on `engine`, said to the operator at `rivet check` and at the start of a change-stream run.

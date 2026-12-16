@@ -362,10 +362,9 @@ fn run_pool_split_rerun_with(
         primed.status,
         String::from_utf8_lossy(&primed.stderr)
     );
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
 
     // Run 1: split + crash a unit mid-way.
     let crashed = run_rivet_env(
@@ -2926,10 +2925,9 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
         );
     };
     apply(&[]);
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
     apply(&["--split"]);
     let mut units: Vec<(String, i64)> = recorded_export_runs(&cfg, &[rig.export_name()])
         .into_iter()
