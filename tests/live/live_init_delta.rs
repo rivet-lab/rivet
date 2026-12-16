@@ -1205,9 +1205,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 /// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
 /// warehouse named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
+pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let _serial = cross_process_serial("oracle_cdc");
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",

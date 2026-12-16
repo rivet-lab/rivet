@@ -19,6 +19,13 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/postgres/init.sql",
+          "seeds/generated/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "Postgres"
       ]
@@ -42,6 +49,13 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/mysql/init.sql",
+          "seeds/generated/mysql.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "Mysql"
       ]
@@ -65,6 +79,13 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/mssql/init.sql",
+          "seeds/generated/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "Mssql"
       ]
@@ -88,6 +109,13 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/common/oracle.sql",
+          "seeds/generated/oracle.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "Oracle"
       ]
@@ -111,6 +139,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": []
     },
     "mysql-cdc": {
@@ -132,6 +161,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": []
     },
     "mysql-reset": {
@@ -153,6 +183,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MysqlReset"
       ]
@@ -176,6 +207,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": []
     },
     "mssql-governor": {
@@ -197,6 +229,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet",
+      "seed": "cells",
       "live": [
         "MssqlGovernor"
       ]
@@ -220,6 +253,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "Minio"
       ]
@@ -243,6 +277,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "FakeGcs"
       ]
@@ -266,6 +301,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "Azurite"
       ]
@@ -289,6 +325,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "PgBouncer"
       ]
@@ -312,6 +349,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "ProxySql"
       ]
@@ -335,6 +373,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MysqlTz"
       ]
@@ -358,6 +397,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "ProxySqlTz"
       ]
@@ -381,6 +421,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "Toxiproxy",
         "PostgresToxi",
@@ -407,6 +448,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "DuckDb"
       ]
@@ -430,6 +472,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "ClickHouse"
       ]
@@ -453,6 +496,7 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": null,
       "live": [
         "ClickHouseTz"
       ]
@@ -476,6 +520,12 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo_seed.py"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "Mongo"
       ]
@@ -503,6 +553,7 @@
       ],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MongoRs"
       ]
@@ -530,6 +581,7 @@
       ],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MongoAuth"
       ]
@@ -557,6 +609,7 @@
       ],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MongoAuthRs"
       ]
@@ -583,6 +636,7 @@
       ],
       "half": null,
       "seed_sql": null,
+      "seed": "cells",
       "live": [
         "MongoShard"
       ]
@@ -606,6 +660,12 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/stmt_truth/mysql/seed/"
+        ],
+        "read_back": "rows"
+      },
       "live": []
     },
     "pg18-batch": {
@@ -627,6 +687,12 @@
       "stacks": [],
       "half": "devbox",
       "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/stand/seeds/common/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": []
     }
   }

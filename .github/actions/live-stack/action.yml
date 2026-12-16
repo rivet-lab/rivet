@@ -56,7 +56,9 @@ runs:
     - name: Seed Oracle database
       if: ${{ inputs.stack != 'none' }}
       shell: bash
-      run: docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
+      run: |
+        docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
+        uv run --frozen python -m dev.release_oracle.typed_seed --load oracle
 
     - name: Seed MSSQL database
       if: ${{ inputs.stack != 'none' }}
@@ -65,6 +67,12 @@ runs:
         docker compose cp dev/mssql/init.sql mssql:/tmp/init.sql
         docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
           -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
+        uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
+
+    - name: Read back every seeded stand entry
+      if: ${{ inputs.stack != 'none' }}
+      shell: bash
+      run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
     - name: Seed heavy fixture (content_items)
       if: ${{ inputs.stack != 'none' }}

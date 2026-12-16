@@ -153,6 +153,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
+      - name: The seeded-recall build compiles (every seed switch, as the nightly recall builds it)
+        run: cargo check --workspace --all-targets --features seeded
 
   # Mutation PR gate (docs/mutation-plan.md): mutate ONLY the lines this PR
   # changed and run the lib suite against each mutant. A missed mutant in your
@@ -1274,7 +1276,7 @@ jobs:
       - uses: ./.github/actions/free-disk
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: uv
+          tool: cargo-nextest@0.9.138,uv
       - name: Invariant tests (semantic gate)
         if: ${{ !cancelled() }}
         run: cargo test --test invariants --test journal_invariants
@@ -1298,6 +1300,9 @@ jobs:
         run: |
           cargo build --bin rivet
           python3 -m dev.pytools.docgen --check
+      - name: Every test a ledger, seed, gate list or nextest filter names is in the nextest listing
+        if: ${{ !cancelled() }}
+        run: python3 dev/pytools/named_cells.py
 
   tests-verdict:
     name: Tests
