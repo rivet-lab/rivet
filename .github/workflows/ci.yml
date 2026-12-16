@@ -156,6 +156,40 @@ jobs:
       - name: The seeded-recall build compiles (every seed switch, as the nightly recall builds it)
         run: cargo check --workspace --all-targets --features seeded
 
+  affected:
+    name: Affected crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv
+      - name: The workspace packages a pull request affects; every other event runs the workspace (ADR-0044 step 8)
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "packages=--workspace" >> "$GITHUB_OUTPUT"
+            echo "::notice::$EVENT runs the whole workspace"
+            exit 0
+          fi
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          packages=$(uv run --no-project python -m dev.pytools.affected_crates --base "$base" --format nextest --explain)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "::notice::the test shards run: cargo nextest run $packages"
+
   # Mutation PR gate (docs/mutation-plan.md): mutate ONLY the lines this PR
   # changed and run the lib suite against each mutant. A missed mutant in your
   # own diff = your new code has an assertion gap — fail here, in minutes,
@@ -193,6 +227,9 @@ jobs:
       shard_n: ${{ steps.plan.outputs.shard_n }}
       held: ${{ steps.plan.outputs.held }}
       outcome: ${{ steps.plan.outcome }}
+      packages: ${{ steps.affected.outputs.packages }}
+      mutants_scope: ${{ steps.affected.outputs.mutants }}
+      hash_globs: ${{ steps.hashed.outputs.globs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -240,18 +277,37 @@ jobs:
       # header). A hit therefore removes RE-runs (an infra flake, a docs-only
       # push, a rebase onto a main that did not touch src/ or tests/), never
       # the first grading of a change.
+      - name: The Rust sources the outcomes key hashes (every workspace member)
+        id: hashed
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          globs=$(python3 -m dev.pytools.affected_crates --format hashfiles)
+          { echo "globs<<HASH_GLOBS_EOF"; echo "$globs"; echo "HASH_GLOBS_EOF"; } >> "$GITHUB_OUTPUT"
       - name: Restore mutation outcomes
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(steps.hashed.outputs.globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       # Prebuilt binaries: `cargo install` compiled cargo-mutants from source
       # on every cold cache (68s on PR #314).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.code == 'true'
         with:
-          tool: cargo-mutants,cargo-llvm-cov
+          tool: cargo-mutants,cargo-llvm-cov,uv
+      - name: The workspace packages this diff affects (ADR-0044 step 8)
+        id: affected
+        if: steps.scope.outputs.code == 'true'
+        env:
+          BASE_SHA: ${{ steps.scope.outputs.base }}
+        run: |
+          set -euo pipefail
+          packages=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format nextest --explain)
+          mutants=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format mutants)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "mutants=$mutants" >> "$GITHUB_OUTPUT"
+          echo "::notice::mutants scope: $mutants"
       # WHAT CAN THE OFFLINE SUITE EVEN REACH? Measured once, so the run below
       # can spend its budget on mutants it is able to kill.
       #
@@ -297,8 +353,11 @@ jobs:
         env:
           BASE_SHA: ${{ steps.scope.outputs.base }}
           READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
+          MUTANTS_SCOPE: ${{ steps.affected.outputs.mutants }}
         run: |
           set -euo pipefail
+          read -ra SCOPE <<< "$MUTANTS_SCOPE"
+          [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
           # Everything this step decides is PUBLISHED, because the job's
           # `continue-on-error: true` means no other job can observe its exit
           # code. `state` is which branch of the budget guard was taken;
@@ -318,7 +377,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants "${SCOPE[@]}" --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               say state tool-error
               say result tool-error
@@ -497,12 +556,18 @@ jobs:
         env:
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
+          PACKAGES: ${{ needs.mutants-plan.outputs.packages }}
+          MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
         run: |
           set -euo pipefail
+          read -ra PKGS <<< "$PACKAGES"
+          read -ra SCOPE <<< "$MUTANTS_SCOPE"
+          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
+          [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
           SUITE=(--lib --bins)
-          cargo nextest run --workspace "${SUITE[@]}" --no-run
+          cargo nextest run "${PKGS[@]}" "${SUITE[@]}" --no-run
           start=$(date +%s)
-          cargo nextest run --workspace "${SUITE[@]}"
+          cargo nextest run "${PKGS[@]}" "${SUITE[@]}"
           took=$(( $(date +%s) - start ))
           TIMEOUT=$(( took * 5 > 20 ? took * 5 : 20 ))
           echo "the unmutated workspace suite every mutant runs took ${took}s: test timeout ${TIMEOUT}s"
@@ -513,7 +578,7 @@ jobs:
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
           rc=0
-          cargo mutants --workspace --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
+          cargo mutants "${SCOPE[@]}" --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
             --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout "$TIMEOUT" -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
@@ -667,7 +732,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(needs.mutants-plan.outputs.hash_globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       - name: Publish this run's verdict
         id: report
         if: always()
@@ -1233,6 +1298,7 @@ jobs:
   test:
     name: Tests (shard ${{ matrix.part }})
     runs-on: ubuntu-latest
+    needs: affected
     strategy:
       fail-fast: false
       matrix:
@@ -1250,7 +1316,13 @@ jobs:
         with:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
-        run: cargo nextest run --all-targets --profile pr --partition hash:${{ matrix.part }}
+        env:
+          PACKAGES: ${{ needs.affected.outputs.packages }}
+        run: |
+          set -euo pipefail
+          read -ra PKGS <<< "$PACKAGES"
+          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
+          cargo nextest run "${PKGS[@]}" --all-targets --profile pr --partition hash:${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
