@@ -23,12 +23,13 @@
 //!
 //! `__pos` is a JSON string whose shape is per source engine, so its parse (the
 //! part before `__seq`) is engine-specific — see [`SourceEngine`]. The parse
-//! functions are also *warehouse*-specific ([`Warehouse`]): BigQuery reads JSON
+//! functions are also *warehouse*-specific ([`Warehouse`](crate::load::target::Warehouse)): BigQuery reads JSON
 //! with `JSON_VALUE`, Snowflake with `PARSE_JSON(...):path`.
 
 use crate::config::capability::EngineCapabilities as _;
+use crate::load::target::Warehouse;
 use crate::source::cdc::order;
-use crate::types::target::{BqType, ChType, SfType, TargetColumnSpec, TargetStatus, TargetType};
+use crate::types::target::{BqType, TargetColumnSpec, TargetStatus, TargetType};
 
 /// The source engine a change log came from — selects how `__pos` is parsed into a sortable key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,54 +67,6 @@ impl TryFrom<crate::config::SourceType> for SourceEngine {
     }
 }
 
-/// The warehouse the view is defined in — selects the JSON-parse dialect and the `SELECT * EXCEPT/EXCLUDE` keyword.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Warehouse {
-    BigQuery,
-    Snowflake,
-    ClickHouse,
-}
-
-impl Warehouse {
-    /// The warehouse's name in operator-facing notes.
-    pub fn label(self) -> &'static str {
-        match self {
-            Warehouse::BigQuery => "BigQuery",
-            Warehouse::Snowflake => "Snowflake",
-            Warehouse::ClickHouse => "ClickHouse",
-        }
-    }
-
-    /// The `SELECT *`-minus-columns keyword: BigQuery and ClickHouse spell it `EXCEPT`, Snowflake `EXCLUDE`.
-    fn except_keyword(self) -> &'static str {
-        match self {
-            Warehouse::BigQuery | Warehouse::ClickHouse => "EXCEPT",
-            Warehouse::Snowflake => "EXCLUDE",
-        }
-    }
-
-    /// Quote a `project.dataset.table` / `db.schema.table` identifier for this warehouse.
-    pub(crate) fn quote_fqtn(self, fqtn: &str) -> String {
-        match self {
-            Warehouse::BigQuery => format!("`{fqtn}`"),
-            Warehouse::Snowflake => fqtn.to_string(),
-            Warehouse::ClickHouse => fqtn
-                .split('.')
-                .map(|p| format!("`{p}`"))
-                .collect::<Vec<_>>()
-                .join("."),
-        }
-    }
-
-    /// Quote a single column identifier for the view's `PARTITION BY`/`ORDER BY`.
-    pub(crate) fn quote_ident(self, col: &str) -> String {
-        match self {
-            Warehouse::BigQuery | Warehouse::ClickHouse => format!("`{col}`"),
-            Warehouse::Snowflake => col.to_string(),
-        }
-    }
-}
-
 /// What decides the WINNER when a key appears more than once in a compaction buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactOrder {
@@ -129,13 +82,13 @@ impl From<SourceEngine> for CompactOrder {
 
 impl CompactOrder {
     /// The complete `ORDER BY` clause of the winner-picking `ROW_NUMBER`.
-    pub(crate) fn order_by(&self, warehouse: Warehouse) -> String {
+    pub(crate) fn order_by(&self, warehouse: &dyn Warehouse) -> String {
         match self {
             CompactOrder::Cdc(engine) => {
                 let baseline_last = (seeded!(
                     "snowflake-compact-ranks-baseline-first",
                     false,
-                    warehouse == Warehouse::Snowflake
+                    warehouse.sorts_null_first_descending()
                 ))
                 .then(|| "__pos IS NOT NULL".to_string());
                 baseline_last
@@ -162,12 +115,8 @@ impl SourceEngine {
     }
 
     /// The `ORDER BY` expressions (most-significant first) that totally-order the change log for this engine in `warehouse`'s SQL dialect.
-    pub(crate) fn order_exprs(self, warehouse: Warehouse) -> Vec<String> {
-        let pos = match warehouse {
-            Warehouse::BigQuery => self.order_row().sql(order::Dialect::BigQuery),
-            Warehouse::Snowflake => self.order_row().sql(order::Dialect::Snowflake),
-            Warehouse::ClickHouse => vec!["__ver".into()],
-        };
+    pub(crate) fn order_exprs(self, warehouse: &dyn Warehouse) -> Vec<String> {
+        let pos = warehouse.position_order(self);
         pos.into_iter()
             .chain(std::iter::once("__seq".to_string()))
             .collect()
@@ -179,12 +128,8 @@ pub(crate) fn is_meta_column(name: &str) -> bool {
     matches!(name, "__op" | "__pos" | "__seq")
 }
 
-pub fn meta_column_specs(warehouse: Warehouse) -> Vec<TargetColumnSpec> {
-    let (str_ty, int_ty): (TargetType, TargetType) = match warehouse {
-        Warehouse::BigQuery => (BqType::String.into(), BqType::Int64.into()),
-        Warehouse::Snowflake => (SfType::Varchar.into(), SfType::Integer.into()),
-        Warehouse::ClickHouse => (ChType::String.into(), ChType::Int64.into()),
-    };
+pub fn meta_column_specs(warehouse: &dyn Warehouse) -> Vec<TargetColumnSpec> {
+    let (str_ty, int_ty) = warehouse.meta_types();
     ["__op", "__pos"]
         .into_iter()
         .map(|name| meta_spec(name, str_ty.clone()))
@@ -211,13 +156,8 @@ pub(crate) fn is_reserved_column(name: &str) -> bool {
 }
 
 /// The base table's delete flag as a column spec, appended to the source columns of a base-and-buffer load (the baseline Parquet carries it as `false`).
-pub fn flag_spec(warehouse: Warehouse) -> TargetColumnSpec {
-    let ty = match warehouse {
-        Warehouse::BigQuery => BqType::Bool.into(),
-        Warehouse::Snowflake => SfType::Boolean.into(),
-        Warehouse::ClickHouse => ChType::Bool.into(),
-    };
-    meta_spec(DELETE_FLAG_COLUMN, ty)
+pub fn flag_spec(warehouse: &dyn Warehouse) -> TargetColumnSpec {
+    meta_spec(DELETE_FLAG_COLUMN, warehouse.flag_type())
 }
 
 /// A half-open window on the partition column, as typed SQL literals.
@@ -232,11 +172,11 @@ pub struct RangeBound {
 
 /// `__rivet_t.k = __rivet_s.k AND …` over the key columns.
 fn key_join(pk: &[&str]) -> String {
-    key_equality(Warehouse::BigQuery, "__rivet_t", "__rivet_s", pk)
+    key_equality(&super::bigquery::BigQuery, "__rivet_t", "__rivet_s", pk)
 }
 
 /// `left.k = right.k AND …` over the key columns, quoted for `warehouse`.
-fn key_equality(warehouse: Warehouse, left: &str, right: &str, pk: &[&str]) -> String {
+fn key_equality(warehouse: &dyn Warehouse, left: &str, right: &str, pk: &[&str]) -> String {
     pk.iter()
         .map(|k| {
             let k = warehouse.quote_ident(k);
@@ -248,7 +188,7 @@ fn key_equality(warehouse: Warehouse, left: &str, right: &str, pk: &[&str]) -> S
 
 /// The tombstones a re-baseline buffers: every live base row whose key the buffer holds no row for, with the base's last values and `__op = 'delete'`.
 pub fn absent_as_deleted_sql(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -570,7 +510,7 @@ impl MergeFilter {
 
 /// The latest row per key of `changes_fqtn` under `order`, with the ranking column dropped and `filter` (a leading ` AND …` or empty) on the winners.
 fn winners_sql(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     changes_fqtn: &str,
     pk: &[&str],
     order: &CompactOrder,
@@ -590,7 +530,7 @@ fn winners_sql(
 
 /// The one transaction that folds a spent buffer into its base on a warehouse that replaces rows instead of merging them (Snowflake).
 pub(crate) fn replace_compact_sql(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -650,7 +590,7 @@ pub fn compact_merge_filtered_sql(
     filter: &MergeFilter,
     deleted_flag: bool,
 ) -> String {
-    let wh = Warehouse::BigQuery;
+    let wh = &super::bigquery::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
     #[expect(clippy::wildcard_enum_match_arm)]
@@ -697,7 +637,7 @@ pub fn compact_merge_filtered_sql(
 
 /// Build the current-state dedup view over a `<table>__changes` log for `warehouse`.
 pub fn dedup_view_sql(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     view_fqtn: &str,
     changes_fqtn: &str,
     pk: &[&str],
@@ -719,23 +659,8 @@ pub fn dedup_view_sql(
     )
 }
 
-/// The ClickHouse current-state view: `FINAL` across partitions, pinned against a profile (ADR-0035 CH5, CH8).
-pub(crate) fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
-    let wh = Warehouse::ClickHouse;
-    format!(
-        "CREATE OR REPLACE VIEW {view} AS\n\
-         SELECT * EXCEPT (__op, __pos, __seq, __ver),\n\
-         \x20      ifNull(__op = 'delete', false) AS {flag}\n\
-         FROM {changes} FINAL\n\
-         SETTINGS do_not_merge_across_partitions_select_final = 0",
-        view = wh.quote_fqtn(view_fqtn),
-        changes = wh.quote_fqtn(changes_fqtn),
-        flag = DELETE_FLAG_COLUMN,
-    )
-}
-
 /// Quote each PK column for `warehouse` and join for a `PARTITION BY`.
-fn quote_partition(warehouse: Warehouse, pk: &[&str]) -> String {
+fn quote_partition(warehouse: &dyn Warehouse, pk: &[&str]) -> String {
     pk.iter()
         .map(|c| warehouse.quote_ident(c))
         .collect::<Vec<_>>()
@@ -744,7 +669,7 @@ fn quote_partition(warehouse: Warehouse, pk: &[&str]) -> String {
 
 /// The shared current-state view envelope: keep the winning row per PK (`ROW_NUMBER … WHERE __rn = 1`), drop the meta columns from `*`, and project `delete_flag` into [`DELETE_FLAG_COLUMN`].
 fn build_dedup_view(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     view_fqtn: &str,
     changes_fqtn: &str,
     partition: &str,
@@ -771,13 +696,13 @@ fn build_dedup_view(
 }
 
 /// Build the current-state dedup view for an **incremental** load's change log.
-fn cursor_order_by(warehouse: Warehouse, cursor_column: &str) -> String {
+fn cursor_order_by(warehouse: &dyn Warehouse, cursor_column: &str) -> String {
     let cur = warehouse.quote_ident(cursor_column);
     format!("{cur} IS NOT NULL DESC, {cur} DESC")
 }
 
 pub fn inc_dedup_view_sql(
-    warehouse: Warehouse,
+    warehouse: &dyn Warehouse,
     view_fqtn: &str,
     changes_fqtn: &str,
     pk: &[&str],
@@ -839,7 +764,7 @@ mod tests {
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {
         let sql = super::absent_as_deleted_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id", "v"],
@@ -857,7 +782,10 @@ mod tests {
 
     use super::*;
 
-    const WAREHOUSES: [Warehouse; 2] = [Warehouse::BigQuery, Warehouse::Snowflake];
+    const WAREHOUSES: [&dyn Warehouse; 2] = [
+        &crate::load::bigquery::BigQuery,
+        &crate::load::snowflake::Snowflake,
+    ];
     const ENGINES: [SourceEngine; 4] = [
         SourceEngine::MySql,
         SourceEngine::Postgres,
@@ -897,7 +825,13 @@ mod tests {
 
     #[test]
     fn bigquery_uses_json_value_and_except() {
-        let sql = dedup_view_sql(Warehouse::BigQuery, "v", "c", &["id"], SourceEngine::MySql);
+        let sql = dedup_view_sql(
+            &crate::load::bigquery::BigQuery,
+            "v",
+            "c",
+            &["id"],
+            SourceEngine::MySql,
+        );
         assert!(sql.contains(
             "CAST(REGEXP_EXTRACT(JSON_VALUE(__pos,'$.file'), r'[0-9]+$') AS INT64) DESC"
         ));
@@ -907,7 +841,13 @@ mod tests {
 
     #[test]
     fn snowflake_uses_parse_json_and_exclude() {
-        let sql = dedup_view_sql(Warehouse::Snowflake, "v", "c", &["id"], SourceEngine::MySql);
+        let sql = dedup_view_sql(
+            &crate::load::snowflake::Snowflake,
+            "v",
+            "c",
+            &["id"],
+            SourceEngine::MySql,
+        );
         assert!(
             sql.contains(
                 "TO_NUMBER(REGEXP_SUBSTR(PARSE_JSON(__pos):file::string, '[0-9]+$')) DESC"
@@ -920,7 +860,7 @@ mod tests {
     #[test]
     fn postgres_zero_pads_each_lsn_half_per_dialect() {
         let bq = dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "v",
             "c",
             &["id"],
@@ -929,7 +869,7 @@ mod tests {
         assert!(bq.contains("[OFFSET(0)],8,'0')"));
         assert!(bq.contains("[OFFSET(1)],8,'0')"));
         let sf = dedup_view_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "v",
             "c",
             &["id"],
@@ -942,7 +882,7 @@ mod tests {
     #[test]
     fn sqlserver_uses_fixed_width_lsn_directly() {
         let bq = dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "v",
             "c",
             &["id"],
@@ -950,7 +890,7 @@ mod tests {
         );
         assert!(bq.contains("JSON_VALUE(__pos,'$.lsn') DESC, __seq DESC"));
         let sf = dedup_view_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "v",
             "c",
             &["id"],
@@ -961,7 +901,13 @@ mod tests {
 
     #[test]
     fn mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id() {
-        let bq = dedup_view_sql(Warehouse::BigQuery, "v", "c", &["_id"], SourceEngine::Mongo);
+        let bq = dedup_view_sql(
+            &crate::load::bigquery::BigQuery,
+            "v",
+            "c",
+            &["_id"],
+            SourceEngine::Mongo,
+        );
         assert!(bq.contains(
             "ORDER BY __pos IS NOT NULL DESC, \
 COALESCE(CAST(JSON_VALUE(__pos,'$.ct') AS NUMERIC), -1) DESC, \
@@ -970,7 +916,7 @@ JSON_VALUE(__pos,'$._data') DESC, __seq DESC"
         ));
         assert!(bq.contains("PARTITION BY `_id`"));
         let sf = dedup_view_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "v",
             "c",
             &["_id"],
@@ -989,13 +935,13 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     fn mongo_compact_ranks_by_the_same_order_as_the_view() {
         let order = |w| CompactOrder::Cdc(SourceEngine::Mongo).order_by(w);
         assert_eq!(
-            order(Warehouse::BigQuery),
+            order(&crate::load::bigquery::BigQuery),
             "COALESCE(CAST(JSON_VALUE(__pos,'$.ct') AS NUMERIC), -1) DESC, \
 COALESCE(CAST(JSON_VALUE(__pos,'$.ord') AS NUMERIC), -1) DESC, \
 JSON_VALUE(__pos,'$._data') DESC, __seq DESC"
         );
         assert_eq!(
-            order(Warehouse::Snowflake),
+            order(&crate::load::snowflake::Snowflake),
             "__pos IS NOT NULL DESC, \
 COALESCE(PARSE_JSON(__pos):ct::NUMBER(38,0), -1) DESC, \
 COALESCE(PARSE_JSON(__pos):ord::NUMBER(38,0), -1) DESC, \
@@ -1018,11 +964,10 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
                     "{wh:?}/{engine:?}: NULL __pos must be ranked, not left to engine default: {sql}"
                 );
                 let guard_at = order.find("__pos IS NOT NULL DESC").unwrap();
-                let parse_at = order.find(if wh == Warehouse::BigQuery {
-                    "JSON_VALUE"
-                } else {
-                    "PARSE_JSON"
-                });
+                let parse_at = ["JSON_VALUE", "PARSE_JSON"]
+                    .iter()
+                    .filter_map(|parse| order.find(parse))
+                    .min();
                 if let Some(parse_at) = parse_at {
                     assert!(
                         guard_at < parse_at,
@@ -1036,7 +981,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn identifiers_are_backticked_for_bigquery_and_bare_for_snowflake() {
         let bq = dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.orders",
             "p.d.orders__changes",
             &["id"],
@@ -1045,7 +990,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         assert!(bq.contains("VIEW `p.d.orders` AS"));
         assert!(bq.contains("FROM `p.d.orders__changes`"));
         let sf = dedup_view_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "db.sc.orders",
             "db.sc.orders__changes",
             &["id"],
@@ -1080,10 +1025,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
                 !sql.contains("'delete'"),
                 "{wh:?}: no CDC delete logic: {sql}"
             );
-            let kw = match wh {
-                Warehouse::BigQuery | Warehouse::ClickHouse => "EXCEPT",
-                Warehouse::Snowflake => "EXCLUDE",
-            };
+            let kw = wh.except_keyword();
             assert!(
                 sql.contains(&format!("{kw} (__op, __pos, __seq, __rn)")),
                 "{wh:?}: drops the (reused) CDC meta columns: {sql}"
@@ -1094,7 +1036,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn inc_dedup_view_quotes_identifiers_per_dialect() {
         let bq = inc_dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.o",
             "p.d.o__changes",
             &["id"],
@@ -1103,7 +1045,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         assert!(bq.contains("VIEW `p.d.o` AS"));
         assert!(bq.contains("FROM `p.d.o__changes`"));
         let sf = inc_dedup_view_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "db.sc.o",
             "db.sc.o__changes",
             &["id"],
@@ -1116,7 +1058,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn composite_primary_key_partitions_by_all_columns() {
         let sql = dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "v",
             "c",
             &["tenant", "id"],
@@ -1127,20 +1069,32 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
     #[test]
     fn identifiers_are_quoted_per_dialect_so_a_reserved_word_column_is_safe() {
-        let bq = inc_dedup_view_sql(Warehouse::BigQuery, "v", "c", &["order"], "end");
+        let bq = inc_dedup_view_sql(
+            &crate::load::bigquery::BigQuery,
+            "v",
+            "c",
+            &["order"],
+            "end",
+        );
         assert!(bq.contains("PARTITION BY `order`"), "{bq}");
         assert!(
             bq.contains("ORDER BY `end` IS NOT NULL DESC, `end` DESC"),
             "{bq}"
         );
-        let sf = inc_dedup_view_sql(Warehouse::Snowflake, "v", "c", &["order"], "end");
+        let sf = inc_dedup_view_sql(
+            &crate::load::snowflake::Snowflake,
+            "v",
+            "c",
+            &["order"],
+            "end",
+        );
         assert!(sf.contains("PARTITION BY order"), "{sf}");
         assert!(
             sf.contains("ORDER BY end IS NOT NULL DESC, end DESC"),
             "{sf}"
         );
         let cdc = dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "v",
             "c",
             &["a", "b"],
@@ -1152,27 +1106,27 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     /// ClickHouse's current-state view reads the collapsing log with FINAL and flags deletes.
     #[test]
     fn the_clickhouse_view_reads_final_and_flags_deletes() {
-        let sql = clickhouse_final_view("d.orders", "d.orders__changes");
+        let sql = crate::load::clickhouse::clickhouse_final_view("d.orders", "d.orders__changes");
         assert_eq!(
             sql,
             "CREATE OR REPLACE VIEW `d`.`orders` AS\nSELECT * EXCEPT (__op, __pos, __seq, __ver),\n       \
              ifNull(__op = 'delete', false) AS __is_deleted\nFROM `d`.`orders__changes` FINAL\n\
              SETTINGS do_not_merge_across_partitions_select_final = 0"
         );
+        let all: [&dyn Warehouse; 3] = [
+            &crate::load::bigquery::BigQuery,
+            &crate::load::snowflake::Snowflake,
+            &crate::load::clickhouse::ClickHouse,
+        ];
         assert_eq!(
-            [
-                Warehouse::BigQuery,
-                Warehouse::Snowflake,
-                Warehouse::ClickHouse
-            ]
-            .map(Warehouse::label),
+            all.map(|w| w.label()),
             ["BigQuery", "Snowflake", "ClickHouse"]
         );
     }
 
     #[test]
     fn meta_column_specs_are_typed_per_warehouse_and_ordered() {
-        let bq = meta_column_specs(Warehouse::BigQuery);
+        let bq = meta_column_specs(&crate::load::bigquery::BigQuery);
         let names: Vec<&str> = bq.iter().map(|s| s.column_name.as_str()).collect();
         assert_eq!(
             names,
@@ -1181,7 +1135,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         );
         assert_eq!(bq[0].target_type, "STRING");
         assert_eq!(bq[2].target_type, "INT64");
-        let sf = meta_column_specs(Warehouse::Snowflake);
+        let sf = meta_column_specs(&crate::load::snowflake::Snowflake);
         assert_eq!(sf[1].target_type, "VARCHAR");
         assert_eq!(sf[2].target_type, "INTEGER");
     }
@@ -1517,7 +1471,7 @@ mod compact_tests {
             assert_eq!(key_array_type(&t.clone().into()), want, "{t}");
         }
         assert_eq!(
-            key_array_type(&SfType::NumberPs(38, 0).into()),
+            key_array_type(&crate::types::target::SfType::NumberPs(38, 0).into()),
             None,
             "only a BigQuery type declares a BigQuery script variable"
         );
@@ -2291,7 +2245,7 @@ mod compact_column_tests {
         let specs = vec![
             meta_spec("id", BqType::Int64.into()),
             meta_spec("created_at", BqType::DateTime.into()),
-            flag_spec(Warehouse::BigQuery),
+            flag_spec(&crate::load::bigquery::BigQuery),
         ];
         let plans = plan_compact_merges(
             "p.d.t",
@@ -2315,10 +2269,10 @@ mod compact_column_tests {
     /// The scripted MERGE carries the DATA columns only.
     #[test]
     fn the_compaction_script_merges_data_columns_only() {
-        let mut specs = meta_column_specs(Warehouse::BigQuery);
+        let mut specs = meta_column_specs(&crate::load::bigquery::BigQuery);
         specs.push(meta_spec("id", BqType::Int64.into()));
         specs.push(meta_spec("v", BqType::Int64.into()));
-        specs.push(flag_spec(Warehouse::BigQuery));
+        specs.push(flag_spec(&crate::load::bigquery::BigQuery));
         let s = compact_script_sql(
             "p.d.t",
             "p.d.t__changes",
@@ -2358,10 +2312,11 @@ mod compact_order_tests {
     /// The compaction and the current-state view must rank ONE key the same way, or a compacted base and a view over the same rows disagree about which is latest.
     #[test]
     fn the_cursor_order_is_the_one_the_incremental_view_ranks_by() {
-        let order = CompactOrder::Cursor("updated_at".into()).order_by(Warehouse::BigQuery);
+        let order =
+            CompactOrder::Cursor("updated_at".into()).order_by(&crate::load::bigquery::BigQuery);
         assert_eq!(order, "`updated_at` IS NOT NULL DESC, `updated_at` DESC");
         let view = inc_dedup_view_sql(
-            Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
@@ -2371,13 +2326,13 @@ mod compact_order_tests {
             view.contains(&order),
             "the view must rank by the same order: {view}"
         );
-        let cdc = CompactOrder::Cdc(SourceEngine::MySql).order_by(Warehouse::BigQuery);
+        let cdc = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery);
         assert!(
             cdc.contains("__pos") && cdc.ends_with("DESC"),
             "a stream ranks by its log position: {cdc}"
         );
         assert_eq!(
-            CompactOrder::from(SourceEngine::MySql).order_by(Warehouse::BigQuery),
+            CompactOrder::from(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery),
             cdc
         );
     }
@@ -2395,7 +2350,7 @@ mod compact_flag_tests {
             meta_spec("v", BqType::Int64.into()),
         ];
         let mut flagged = data.clone();
-        flagged.push(flag_spec(Warehouse::BigQuery));
+        flagged.push(flag_spec(&crate::load::bigquery::BigQuery));
         let build = |specs: &[TargetColumnSpec]| {
             compact_script_sql(
                 "p.d.t",
@@ -2440,7 +2395,7 @@ mod replace_compact_tests {
 
     fn script(deleted_flag: bool) -> String {
         replace_compact_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             "DB.SC.orders",
             "DB.SC.orders__changes__merging",
             &["id", "v"],
@@ -2524,7 +2479,7 @@ mod replace_compact_tests {
             "{s}"
         );
         assert!(!s.contains("QUALIFY"), "{s}");
-        let bq = CompactOrder::Cdc(SourceEngine::MySql).order_by(Warehouse::BigQuery);
+        let bq = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery);
         assert!(
             !bq.contains("IS NOT NULL"),
             "BigQuery's order is unchanged: {bq}"
