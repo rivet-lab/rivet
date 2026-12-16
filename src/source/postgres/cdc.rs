@@ -4365,6 +4365,20 @@ mod tests {
         assert_eq!(sent(queries), ["SHOW wal_level"]);
     }
 
+    /// A stream whose own slot pins WAL at the bar returns that slot's warning and nothing else.
+    #[test]
+    fn retention_warnings_name_the_streams_own_slot_pinning_wal() {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::source::cdc::ChangeStream;
+        use crate::source::postgres::slot_retention::{
+            PG_RETAINED_WAL_FAIL_BYTES, pg_retained_wal_warning,
+        };
+        let (url, _queries) = answering_server(Answer::Slot(true, PG_RETAINED_WAL_FAIL_BYTES));
+        let mut stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        let own = pg_retained_wal_warning("s", PG_RETAINED_WAL_FAIL_BYTES, true).unwrap();
+        assert_eq!(stream.retention_warnings(), [own]);
+    }
+
     #[test]
     fn a_peek_sets_the_five_formats_for_its_own_transaction() {
         use crate::connect::postgres::wire_recorder::{BEGIN_PINNED_TEXT, recording_server, sent};
