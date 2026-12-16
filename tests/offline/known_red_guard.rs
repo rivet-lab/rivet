@@ -104,7 +104,11 @@ fn the_ledger_check_grades_its_own_fixture() {
     let out = python(&["-m", "dev.release_oracle.known_red", "--self-test"]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
-        said.trim().ends_with("known_red self-test: ok") && said.contains(" producer lines over "),
+        said.trim()
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with("known_red self-test: ok"))
+            && said.contains(" producer lines over "),
         "a ledger stage no producer prints, or a producer line no RedKey holds:\n{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
