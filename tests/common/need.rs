@@ -1,7 +1,7 @@
 //! Cell needs (ADR-0043 S2): a live cell names the stand entries it needs once, and the handle it gets back is its only way to their DSNs.
 
 use super::stand::readiness::{Down, Readiness};
-use super::stand::{Entry, stand};
+use super::stand::{Entry, Stand, stand};
 use std::io::Write;
 use std::marker::PhantomData;
 
@@ -49,7 +49,12 @@ impl<E: StandEntry> Held<E> {
             Ok(entry) => entry,
             Err(e) => panic!("{}: {e}", E::NAME),
         };
-        require_entry(E::NAME, entry);
+        let at = entry.published_at();
+        require_entry(
+            E::NAME,
+            entry,
+            at.as_ref().map(|(host, port)| (host.as_str(), *port)),
+        );
         Held {
             entry,
             marker: PhantomData,
@@ -185,15 +190,22 @@ pub fn list_line(cell: &str, entries: &[(&str, &str)]) -> String {
     format!("{LIST_MARK} {cell} {}", services.join(","))
 }
 
-/// Stop with the down text unless the entry is ready: its port answers as the entry, or its container is healthy when it publishes none.
-fn require_entry(name: &str, entry: &Entry) {
-    require_ready(name, entry.readiness(), &entry.start_hint());
+/// Stop with the down text of `name` unless `entry` is ready at `at`, or by container health when `at` is `None`: the one refusal every live path goes through.
+pub fn require_entry(name: &str, entry: &Entry, at: Option<(&str, u16)>) {
+    let readiness = match at {
+        Some((host, port)) => entry.readiness_at(host, port),
+        None => entry.health(),
+    };
+    if let Readiness::Down(down) = readiness {
+        panic!("{}", down_text(name, &down, &entry.start_hint()));
+    }
 }
 
-/// Stop with the down text of `name` when `readiness` is DOWN.
-pub fn require_ready(name: &str, readiness: Readiness, hint: &str) {
-    if let Readiness::Down(down) = readiness {
-        panic!("{}", down_text(name, &down, hint));
+/// Whether the opt-in entry `service` of `stand` is up: a closed port is false, any other DOWN or an unknown entry panics naming it.
+pub fn opt_in_alive(stand: &Stand, service: &str) -> bool {
+    match stand.entry(service) {
+        Ok(entry) => entry.readiness().of_opt_in(),
+        Err(e) => panic!("{service}: {e}"),
     }
 }
 

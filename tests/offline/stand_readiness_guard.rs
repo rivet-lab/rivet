@@ -1,5 +1,6 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
+use super::need;
 use super::stand::readiness::{Down, Readiness, Version, outside_registry};
 use super::stand::{self, Stand};
 use mongodb::bson::{self, Document, doc};
@@ -481,4 +482,106 @@ fn every_stand_container_declares_its_health() {
         Vec::<String>::new(),
         "a stand container without a healthcheck: readiness has no definition for it"
     );
+}
+
+/// The message a panicking closure carried.
+fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> Option<String> {
+    let payload = std::panic::catch_unwind(f).err()?;
+    let text = payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()));
+    Some(text.unwrap_or_default())
+}
+
+/// A loopback port nothing listens on.
+fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    listener.local_addr().expect("local addr").port()
+}
+
+#[test]
+fn the_refusal_every_live_test_takes_names_a_stranger_on_the_port() {
+    let port = fake_server(mysql_greeting("5.7.44"));
+    let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
+    let entry = stand.entry("mysql").expect("the fixture entry");
+    let tcp = outside_registry("mysql", "127.0.0.1", port);
+    assert_eq!(tcp, Readiness::Up, "a bare port check sees a server");
+    let published = entry.published_at().expect("a published port");
+    let reached = [
+        Some(("127.0.0.1", port)),
+        Some((published.0.as_str(), published.1)),
+    ];
+    for at in reached {
+        let text = panic_text(|| need::require_entry("Mysql", entry, at))
+            .unwrap_or_else(|| panic!("a stranger on {port} passed require_entry at {at:?}"));
+        println!("{text}");
+        assert!(
+            text.contains("mysql 8.0.46") && text.contains("mysql 5.7.44"),
+            "the refusal does not name both identities: {text}"
+        );
+    }
+}
+
+#[test]
+fn the_refusal_every_live_test_takes_lets_the_entry_itself_through() {
+    let port = fake_server(mysql_greeting("8.0.46"));
+    let stand = mysql_stand("mysql:8.0.46@sha256:00", port);
+    let entry = stand.entry("mysql").expect("the fixture entry");
+    need::require_entry("Mysql", entry, Some(("127.0.0.1", port)));
+}
+
+#[test]
+fn an_opt_in_entry_is_judged_by_the_entry_not_the_port() {
+    let port = fake_server(mysql_greeting("5.7.44"));
+    let stranger = mysql_stand("mysql:8.0.46@sha256:00", port);
+    let text = panic_text(|| {
+        need::opt_in_alive(&stranger, "mysql");
+    })
+    .expect("a stranger on an opt-in port was taken for up or skipped");
+    assert!(text.contains("mysql 5.7.44"), "{text}");
+    let up = mysql_stand("mysql:5.7.44@sha256:00", port);
+    assert!(need::opt_in_alive(&up, "mysql"));
+    let down = mysql_stand("mysql:8.0.46@sha256:00", closed_port());
+    assert!(!need::opt_in_alive(&down, "mysql"));
+    let text = panic_text(|| {
+        need::opt_in_alive(&down, "pg18-batch");
+    })
+    .expect("an entry missing from the registry was skipped");
+    assert!(text.contains("pg18-batch"), "{text}");
+}
+
+#[test]
+fn no_live_helper_takes_a_readiness_decision_of_its_own() {
+    let env = include_str!("../common/env.rs");
+    let need = include_str!("../common/need.rs");
+    assert_eq!(
+        env.matches("outside_registry").count(),
+        1,
+        "env.rs probes a port outside `require_url_reachable`"
+    );
+    assert_eq!(
+        need.matches("outside_registry").count(),
+        0,
+        "need.rs probes a port without asking the entry who answers"
+    );
+    assert_eq!(
+        need.matches("require_entry(").count(),
+        2,
+        "a need declaration does not go through require_entry"
+    );
+    for (file, text) in [("env.rs", env), ("need.rs", need)] {
+        for word in ["accepting(", "of_opt_in()", ".readiness()", ".health()"] {
+            let allowed = usize::from(file == "need.rs" && word != "accepting(");
+            let found = text
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .filter(|l| l.contains(word))
+                .count();
+            assert!(
+                found <= allowed,
+                "{file} decides readiness itself with `{word}`: route it through need::require_entry or need::opt_in_alive"
+            );
+        }
+    }
 }

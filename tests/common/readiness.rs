@@ -218,10 +218,15 @@ impl Entry {
 
     /// Ready at the published primary port (with its `port_env` override), or by container health when it publishes none.
     pub fn readiness(&self) -> Readiness {
-        match (self.primary.as_ref(), self.host_port()) {
-            (Some(primary), Some(port)) => self.readiness_at(&primary.host_ip, port),
-            _ => self.health(),
+        match self.published_at() {
+            Some((host, port)) => self.readiness_at(&host, port),
+            None => self.health(),
         }
+    }
+
+    /// The host and the port (with its `port_env` override) the primary endpoint is published on; `None` when it publishes none.
+    pub fn published_at(&self) -> Option<(String, u16)> {
+        Some((self.primary.as_ref()?.host_ip.clone(), self.host_port()?))
     }
 
     /// Ready at `host:port`: the port accepts and the server on it answers as this entry.

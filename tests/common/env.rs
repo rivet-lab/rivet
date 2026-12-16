@@ -37,9 +37,7 @@ pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/r
 
 /// Whether the opt-in PG 18 stand is up: a closed port skips, a stranger or an unanswered port panics naming it.
 pub fn pg_modern_alive() -> bool {
-    stand::stand()
-        .entry("pg18-batch")
-        .is_ok_and(|e| e.readiness().of_opt_in())
+    need::opt_in_alive(stand::stand(), "pg18-batch")
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
@@ -438,11 +436,8 @@ pub fn make_shared_world_readable() {
 /// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
 pub fn require_alive(service: LiveService) {
     let (entry, at) = service.reach();
-    let readiness = match at {
-        Some((host, port)) => entry.readiness_at(&host, port),
-        None => entry.health(),
-    };
-    need::require_ready(&format!("{service:?}"), readiness, &entry.start_hint());
+    let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
+    need::require_entry(&format!("{service:?}"), entry, at);
 }
 
 /// Stop the test unless the stand entry `service` is ready where `url` points.
