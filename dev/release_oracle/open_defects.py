@@ -17,6 +17,7 @@ stand this machine lacks). The first three kinds of surprise exit 1; `not run` i
 
 from __future__ import annotations
 
+import datetime
 import os
 import subprocess
 import sys
@@ -44,7 +45,7 @@ def grade(log: str, ledger: dict[str, known_red.KnownRed]) -> dict[str, list[str
             kinds["not run"].append(cell)
         elif status in ("PASS", "LEAK"):
             kinds["FIXED"].append(f"{cell}: green; remove its entry from dev/release_oracle/known_red.py")
-        elif known_red.pinned(known_red.RedKey(known_red.Stage.LIVE, None, cell, panics.get(cell) or "-"), entry.key):
+        elif known_red.holds(known_red.RedKey(known_red.Stage.LIVE, None, cell, panics.get(cell) or "-"), entry.key):
             kinds["as recorded"].append(cell)
         else:
             kinds["OTHER REASON"].append(f"{cell}\n      recorded: {entry.key.detail}\n      now:      {panics.get(cell, '(no panic line read)')}")
@@ -86,14 +87,14 @@ _SAMPLE = """
 
 
 def _self_test() -> None:
-    def entry(cell: str, line: str) -> known_red.KnownRed:
-        return known_red.KnownRed(known_red.RedKey.parse(f"m::{cell} — {line}"), known_red.Cause.PRODUCT, "self-test", "2099-01-01")
+    def entry(cell: str, line: str, pin: str) -> known_red.KnownRed:
+        return known_red.KnownRed(known_red.held(f"m::{cell} — {line}", pin), known_red.Cause.PRODUCT, "self-test", "2099-01-01", datetime.date(2026, 1, 1))
 
-    ledger = {f"m::{c}": entry(c, line) for c, line in [
-        ("open_defect_as_recorded", "COUNT(*): source"),
-        ("open_defect_broken_by_a_fixture", "COUNT(*): source"),
-        ("open_defect_fixed", "any line"),
-        ("open_defect_on_another_stand", "any line"),
+    ledger = {f"m::{c}": entry(c, line, pin) for c, line, pin in [
+        ("open_defect_as_recorded", "rig oracle: COUNT(*): source 40, delivered 35", "COUNT(*): source"),
+        ("open_defect_broken_by_a_fixture", "rig oracle: COUNT(*): source 43, delivered 41", "COUNT(*): source"),
+        ("open_defect_fixed", "any line", "any line"),
+        ("open_defect_on_another_stand", "any line", "any line"),
     ]}
     kinds = grade(_SAMPLE, ledger)
     assert kinds["as recorded"] == ["m::open_defect_as_recorded"], kinds
