@@ -11,6 +11,7 @@ const LAYERS: &[(&str, &str)] = &[
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
+    ("object_name", "the one minter of a test object name"),
     (
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
@@ -203,6 +204,10 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     (
         "host_env::set",
         "2026-12-14: config, destination, load, notify and source tests overlay env reads through it",
+    ),
+    (
+        "object_name",
+        "2026-12-15: testkit module; source::postgres::cdc live tests mint their slot, database and role names with it",
     ),
     (
         "redact::routed_logger_for_test",

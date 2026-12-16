@@ -46,6 +46,7 @@ between flush and ack. Configs for batch come from the previous release's `rivet
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -58,6 +59,7 @@ from typing import NamedTuple
 
 import yaml
 
+from ..pytools import registry
 from .core import Ledger, SkipCause, port_of, rivet_bin, run
 from .live_owners import SOURCE_ENGINES
 from .regression import (
@@ -73,6 +75,7 @@ from .regression import (
 from . import perf_matrix
 from .engines import rows, sql as _sql
 from .upgrade import _declared, _seed
+from .upgrade_cdc_load import isolated
 
 __all__ = ["verify_perf_regression"]
 
@@ -951,21 +954,32 @@ def _failed(why: str) -> Sample:
     return Sample(False, 0.0, 0.0, 0, {}, why=why)
 
 
+@functools.cache
+def _cdc20_tables() -> tuple[str, ...]:
+    """The CDC_TABLES tables both sides of this process's multiplex sample read, minted once."""
+    return tuple(registry.mint("pc20t") for _ in range(CDC_TABLES))
+
+
 def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sample | None:
     """One multiplex stream over CDC_TABLES tables from the previous init: anchor + baseline, then
     the minimum of REPS timed drains of CDC_PER_TABLE changes per table (warm-up first)."""
-    tables = [f"pc20_{os.getpid()}_{i}" for i in range(1, CDC_TABLES + 1)]
+    tables = _cdc20_tables()
     _sql("postgres", url, "".join(f"DROP TABLE IF EXISTS {t}; CREATE TABLE {t} (id BIGINT PRIMARY KEY, "
                                   "v TEXT);" for t in tables))
     d = root / f"cdc20_{tag}"
     d.mkdir()
     env = {"RIVET_PERF_URL": url, "RIVET_STATE_URL": "", "RIVET_GATE_STATE_URL": ""}
+    slot = registry.mint("pc20")
     try:
-        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", f"pc20_{os.getpid()}_*",
+        p = run([str(prev), "init", "--source-env", "RIVET_PERF_URL", "--include", *tables,
                  "--mode", "cdc", "-o", "c.yaml"], env=env, cwd=d)
         if not p.ok:
             return _failed(f"init {p.why}")
-        cdc = next((e for e in yaml.safe_load((d / "c.yaml").read_text()).get("exports", [])
+        body = isolated((d / "c.yaml").read_text(), f"cdc20/{tag}", slot)
+        if body is None:
+            return _failed("init wrote no slot to replace with the grammar's")
+        (d / "c.yaml").write_text(body)
+        cdc = next((e for e in yaml.safe_load(body).get("exports", [])
                     if e.get("mode") == "cdc"), None)
         if cdc is None:
             return _failed("init wrote no cdc export")
@@ -987,9 +1001,8 @@ def _cdc20_side(binary: Path, prev: Path, root: Path, url: str, tag: str) -> Sam
                 return _failed(f"{t}: {got[0][0] if got else 0} of {want} ids under {out / t}")
         return _best(samples)
     finally:
-        _sql("postgres", url, "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
-                              f"WHERE slot_name LIKE 'rivet_%' AND NOT active AND slot_name LIKE '%cdc%' "
-                              f"AND EXISTS (SELECT 1 FROM pg_class WHERE relname = '{tables[0]}');"
+        _sql("postgres", url, f"SELECT pg_drop_replication_slot('{slot}') FROM pg_replication_slots "
+                              f"WHERE slot_name = '{slot}' AND NOT active;"
                               + "".join(f"DROP TABLE IF EXISTS {t};" for t in tables))
 
 
