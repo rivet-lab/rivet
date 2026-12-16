@@ -664,6 +664,34 @@ mod tests {
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].run_id, "legacy");
     }
+
+    /// A committed Parquet part whose bytes differ from its manifest's checksums is a value fault at the destination, and the same part matching them is clean.
+    #[test]
+    fn a_parquet_part_that_differs_from_its_manifest_checksums_is_a_value_fault() {
+        use crate::manifest::PartStatus::Committed;
+        let dir = tempfile::tempdir().unwrap();
+        write_parquet(&batch3(9), &dir.path().join("part-0.parquet"));
+        let manifest_at = |recorded: &RecordBatch| {
+            let mut m = split_unit("r1", "orders", "");
+            m.parts = vec![csv_part("part-0.parquet", 3, Committed)];
+            m.column_checksums = Some(recorded_of(recorded));
+            m.checksum_render = Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.to_string());
+            std::fs::write(
+                dir.path().join(crate::manifest::MANIFEST_FILENAME),
+                serde_json::to_vec(&m).unwrap(),
+            )
+            .unwrap();
+        };
+        manifest_at(&batch3(2));
+        let fault = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
+        assert!(
+            matches!(fault, Some(ReadbackFault::ValueChecksum(_))),
+            "{fault:?}"
+        );
+        manifest_at(&batch3(9));
+        let clean = validate_manifest_checksums(&local_prefix(dir.path()), "").unwrap();
+        assert!(clean.is_none(), "{clean:?}");
+    }
 }
 
 #[cfg(test)]
