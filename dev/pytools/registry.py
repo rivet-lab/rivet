@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import functools
 import itertools
 import json
@@ -189,7 +190,11 @@ def mint(prefix: str) -> str:
 
 def owner(name: str) -> Owner | None:
     """The owner the object-name grammar reads from `name`, or None for a name the grammar did not mint."""
-    m = re.search(load()["object_name"], name)
+    return _owner_of(re.search(load()["object_name"], name))
+
+
+def _owner_of(m: re.Match[str] | None) -> Owner | None:
+    """The owner a grammar match names: its pid and its machine tag in lower case."""
     return Owner(int(m["pid"]), m["host"] and m["host"].lower()) if m else None
 
 
@@ -229,6 +234,41 @@ def orphaned_here(name: str) -> bool:
     return o is not None and o.host == host_tag_of(socket.gethostname().encode()) and _gone(o.pid)
 
 
+class Legacy(NamedTuple):
+    """How the transition arm reads a main-era name: its owner (None for a fixed slot) and whether the gate's age rule reaches it."""
+
+    owner: Owner | None
+    aged: bool
+
+
+def legacy(name: str) -> Legacy | None:
+    """The transition arm's reading of a name main's old grammar minted or a fixed main-era slot; None for any other name."""
+    t = load()["legacy_object_names"]
+    m = re.search(t["grammar"], name)
+    if m is None and name not in (*t["ownerless"], *t["fixed"]):
+        return None
+    return Legacy(_owner_of(m), re.match(t["aged"], name) is not None)
+
+
+def legacy_orphaned(name: str) -> bool:
+    """Is `name` a main-era leftover a sweep drops at once: an ownerless main-era slot, or an old-grammar owner judged here and gone?"""
+    t = load()["legacy_object_names"]
+    lg = legacy(name)
+    return lg is not None and (name in t["ownerless"] or (lg.owner is not None and judged_here(lg.owner) and _gone(lg.owner.pid)))
+
+
+def legacy_orphaned_here(name: str) -> bool:
+    """Is `name` a main-era `<prefix>_h<tag>_<pid>_<n>` object minted with THIS machine's tag whose creating process is gone?"""
+    lg = legacy(name)
+    return lg is not None and lg.owner is not None and lg.owner.host == host_tag_of(socket.gethostname().encode()) \
+        and _gone(lg.owner.pid)
+
+
+def legacy_until() -> datetime.date:
+    """The date after which the transition arm for main-era names is removed."""
+    return datetime.date.fromisoformat(load()["legacy_object_names"]["until"])
+
+
 def _port_rows_self_test() -> None:
     """The shared rows of tests/fixtures/stand_port_resolution.json, the ones tests/offline/stand_registry_guard.rs grades Rust by."""
     rows = json.loads(PORT_ROWS.read_text())["rows"]
@@ -239,6 +279,25 @@ def _port_rows_self_test() -> None:
         except ValueError:
             got = None
         assert got == row["port"], f"{row['service']}: {row['why']}: want {row['port']}, got {got}"
+
+
+def _legacy_self_test(dead: int, here: str) -> None:
+    """The transition arm drops each main-era leftover and no foreign name, and is gone by its date."""
+    assert datetime.date.today() <= legacy_until(), f"remove the main-era transition arm: its date {legacy_until()} has passed"
+    for old in (f"rivet_x_slot_{dead}_0", f"rivet_matrix_soak_{dead}_0", f"chmcdc_{dead}_2", f"SAB_STATEFUL_{dead}_0",
+                f"hints_xe_h{here}_{dead}_2", f"x_h{here}_{dead}_1".upper(), "rivet_matrix_soak"):
+        assert legacy_orphaned(old), f"`{old}` is a main-era leftover the transition arm drops"
+    for kept in (f"rivet_x_{os.getpid()}_0", f"hints_xe_h{host_tag_of(b'another-host')}_{dead}_2", "rivet_state_identity",
+                 "app_slot", "perf_pg", f"perf_pg_{dead}", f"perf_pg_{dead}r1", "users"):
+        assert not legacy_orphaned(kept), f"`{kept}` is not dropped at once by the transition arm"
+    assert legacy_orphaned_here(f"hints_xe_h{here}_{dead}_2") and not legacy_orphaned_here(f"hints_xe_{dead}_2"), \
+        "a main-era server object is judged here only under this machine's tag"
+    assert not legacy_orphaned_here(f"hints_xe_h{here}_{os.getpid()}_2"), "this machine's live main-era owner is spared"
+    assert legacy("rivet_state_identity") == Legacy(None, True) and legacy("rivet_state_identity_snap") == Legacy(None, True)
+    assert legacy(f"rivet_x_slot_{dead}_0") == Legacy(Owner(dead, None), True), "a rivet_ main-era slot is aged"
+    assert legacy(f"chmcdc_{dead}_2") == Legacy(Owner(dead, None), False), "an old name outside rivet_/upg_ is not aged"
+    assert legacy("app_slot") is None and legacy(f"perf_pg_{dead}r1") is None, "a foreign or a grammar name is not main-era"
+    assert not orphaned("app_2024_1") and not orphaned(f"chmcdc_{dead}_2"), "the one grammar reads no main-era name"
 
 
 def _self_test() -> None:
@@ -286,6 +345,7 @@ def _self_test() -> None:
     assert not orphaned_here(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's pid is not judged here"
     assert not orphaned_here(f"hints_xe_{dead}r1"), "an untagged name has no machine to judge it"
     assert not orphaned(f"hints_xe_h{host_tag_of(b'another-host')}_{dead}r1"), "another machine's object is never judged by pid here"
+    _legacy_self_test(dead, here)
     print("registry self-test ok")
 
 

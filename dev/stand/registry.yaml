@@ -1,4 +1,11 @@
 object_name: '(?i)_(?:h(?P<host>[0-9a-f]{8})_)?(?P<pid>[0-9]+)r[0-9]+$'
+legacy_object_names:
+  until: '2027-01-31'
+  why: main minted `<prefix>[_h<tag>]_<pid>_<n>` and fixed slots; removed once every open branch has merged main
+  grammar: '(?i)_(?:h(?P<host>[0-9a-f]{8})_)?(?P<pid>[0-9]+)_[0-9]+$'
+  aged: '(?i)^(?:upg|rivet)_'
+  ownerless: [rivet_matrix_soak]
+  fixed: [rivet_state_identity, rivet_state_identity_snap]
 
 stacks: [core, lean, full, mongo]
 

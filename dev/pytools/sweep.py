@@ -21,7 +21,9 @@ Two ports that share a name and nothing else:
   compose x-stand blocks) (tables, PG slots, Mongo databases and collections,
   fake-gcs objects under a dead pid's prefix; the cloud with `--cloud`). Live tests name objects `<prefix>_<pid>r<counter>`
   (`rivet_core::object_name::unique_name`, `registry.mint`); an object is dropped only when that pid is no
-  longer running, so a concurrent live run is never swept. Cloud objects (BigQuery
+  longer running, so a concurrent live run is never swept. Until `legacy_object_names.until` the dated
+  transition arm (`registry.legacy_orphaned`) also drops main's `<prefix>[_h<tag>]_<pid>_<n>` names and
+  `rivet_matrix_soak` by the same rule. Cloud objects (BigQuery
   `rivet_tmp_*` datasets, `rivet_e2e` tables, the GCS test bucket) are dropped by
   AGE past `cloud_ttl_hours`, since several machines share them.
 
@@ -330,6 +332,16 @@ def source_parity(binary: str | Path | None = None) -> int:
 
 
 # ══ dev/sweep-test-cruft.sh ════════════════════════════════════════════════════
+def _orphaned(name: str) -> bool:
+    """A test object whose owner is gone: a grammar name, or a main-era name through the dated transition arm."""
+    return registry.orphaned(name) or registry.legacy_orphaned(name)
+
+
+def _orphaned_here(name: str) -> bool:
+    """A server-level test object of THIS machine whose owner is gone: a grammar name, or a main-era one until the arm's date."""
+    return registry.orphaned_here(name) or registry.legacy_orphaned_here(name)
+
+
 def _lines(p: shell.Proc) -> list[str]:
     """Non-empty stripped stdout lines."""
     return [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
@@ -346,7 +358,7 @@ def _pg_slots(source: str, container: str, db: str | None = "rivet") -> None:
     slots = q("SELECT slot_name FROM pg_replication_slots WHERE NOT active")
     dropped, failed = [], []
     for slot in _lines(slots) if slots.ok else []:
-        if registry.orphaned(slot):
+        if _orphaned(slot):
             lit = slot.replace("'", "''")
             (dropped if q(f"SELECT pg_drop_replication_slot('{lit}')").ok else failed).append(slot)
     if dropped or failed:
@@ -362,7 +374,7 @@ def _pg_cruft(source: str, container: str, db: str) -> None:
     dropped, failed = [], []
     for fq in _lines(listed):
         schema, name = fq.split(".", 1)
-        if registry.orphaned(name):
+        if _orphaned(name):
             ident = '"' + schema.replace('"', '""') + '"."' + name.replace('"', '""') + '"'
             (dropped if q(f"DROP TABLE IF EXISTS {ident} CASCADE").ok else failed).append(fq)
     _report(f"{source}/{db}", "tables", dropped, failed)
@@ -376,7 +388,7 @@ def _my_cruft(source: str, container: str, db: str) -> None:
         return
     dropped, failed = [], []
     for name in _lines(listed):
-        if registry.orphaned(name):
+        if _orphaned(name):
             ok = shell.docker_exec(container, *cdc_stand.mysql_argv(f"DROP TABLE IF EXISTS {_my_quote(name)}", db=db)).ok
             (dropped if ok else failed).append(name)
     _report(f"{source}/{db}", "tables", dropped, failed)
@@ -395,7 +407,7 @@ def _ora_cruft(source: str, container: str) -> None:
         return
     dropped, failed = [], []
     for name in _lines(listed):
-        if registry.orphaned(name):
+        if _orphaned(name):
             ident = '"' + name.replace('"', '""') + '"'
             (dropped if q(f"DROP TABLE {ident} PURGE;").ok else failed).append(name)
     _report(source, "tables", dropped, failed)
@@ -418,7 +430,7 @@ def _ms_cruft(source: str, container: str, db: str) -> None:
     dropped, failed = [], []
     for row in _lines(listed):
         parts = row.split("|")
-        if len(parts) != 3 or not registry.orphaned(parts[1]):
+        if len(parts) != 3 or not _orphaned(parts[1]):
             continue
         schema, name, tracked = parts
         sq, nq = schema.replace("'", "''"), name.replace("'", "''")
@@ -437,7 +449,7 @@ def _ms_orphans(q, source: str, what: str, listing: str, drop: str) -> None:
         return
     dropped, failed = [], []
     for name in _lines(listed):
-        if registry.orphaned_here(name):
+        if _orphaned_here(name):
             ident = "[" + name.replace("]", "]]") + "]"
             on_server = " ON SERVER" if drop.startswith("DROP EVENT SESSION") else ""
             (dropped if q(f"{drop} {ident}{on_server}").ok else failed).append(name)
@@ -477,7 +489,7 @@ def _mongo_cruft(source: str, container: str) -> None:
         timeout=300)
     if not listing.ok:
         return
-    orphan = [n for n in _lines(listing) if registry.orphaned(n.rsplit(".", 1)[-1])]
+    orphan = [n for n in _lines(listing) if _orphaned(n.rsplit(".", 1)[-1])]
     swept = shell.docker_exec(container, "mongosh", "--quiet", "--eval",
                               _MONGO_SWEEP_JS % (json.dumps(keep), json.dumps(orphan)), timeout=900)
     if not swept.ok:
@@ -598,7 +610,7 @@ def _fake_gcs_objects(base: str, bucket: str) -> list[str]:
 
 def _fake_gcs_orphaned(name: str) -> bool:
     """An object under a directory segment named by a gone test process."""
-    return any(registry.orphaned(seg) for seg in name.split("/")[:-1])
+    return any(_orphaned(seg) for seg in name.split("/")[:-1])
 
 
 def _fake_gcs_cruft(base: str) -> None:
@@ -802,7 +814,7 @@ def _ms_sweep_through_entry() -> str:
     import io
     from unittest import mock
 
-    narrow = {"databases": ["rivet"], "object_name": registry.load()["object_name"]}
+    narrow = {"databases": ["rivet"], **{k: registry.load()[k] for k in ("object_name", "legacy_object_names")}}
     out = io.StringIO()
     with mock.patch.object(registry, "load", lambda: narrow), mock.patch.object(registry, "sources", lambda: ["mssql"]), \
             mock.patch.object(registry, "stand_source", lambda _name: {"container": "fake-container"}), \
@@ -839,7 +851,7 @@ def _self_test() -> int:
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         old_path = os.environ["PATH"]
         os.environ["PATH"] = f"{tmp}{os.pathsep}{old_path}"
-        os.environ["FAKE_ORA_TABLES"] = f"SAB_STATEFUL_4217305R0\nAPP_4217305_0\nNSN_T\nUSERS\nLIVE_{os.getpid()}r1"
+        os.environ["FAKE_ORA_TABLES"] = f"SAB_STATEFUL_4217305R0\nSAB_STATEFUL_4217305_1\nAPP_{os.getpid()}_0\nNSN_T\nUSERS\nLIVE_{os.getpid()}r1"
         ms = _ms_fixture(os.environ)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
@@ -854,7 +866,8 @@ def _self_test() -> int:
         ora_drops = (Path(tmp) / "ora_drops.txt").read_text().splitlines()
         ms_drops = (Path(tmp) / "ms_drops.txt").read_text().splitlines()
     assert drops == [want], f"the sweep dropped {drops}, expected [{want!r}]"
-    assert ora_drops == ['DROP TABLE "SAB_STATEFUL_4217305R0" PURGE;'], f"the Oracle sweep dropped {ora_drops}"
+    assert ora_drops == ['DROP TABLE "SAB_STATEFUL_4217305R0" PURGE;', 'DROP TABLE "SAB_STATEFUL_4217305_1" PURGE;'], \
+        f"the Oracle sweep dropped {ora_drops}"
     assert ms_drops == [f"DROP USER [{ms['user']}]", f"DROP EVENT SESSION [{ms['session']}] ON SERVER",
                         f"DROP LOGIN [{ms['user']}]", f"DROP LOGIN [{ms['held']}]"], f"the SQL Server sweep dropped {ms_drops}"
     assert f"mssql: 1 orphaned logins dropped, 1 FAILED: ['{ms['held']}']" in ms_report, \
@@ -869,13 +882,16 @@ def _self_test() -> int:
 
 
 def _pg_slots_self_test() -> None:
-    """Offline: the slot arm drops only an inactive slot the grammar names a dead owner of; a fixed, unminted or live name stays."""
+    """Offline: the slot arm drops an inactive slot the grammar or main's transition arm names a dead owner of; a fixed, unminted or live name stays."""
     import contextlib
     import io
     from unittest import mock
 
     dead = 2**22 + 12345
-    listed = [f"perf_pg_{dead}r0", f"perf_pg_{dead}_0", f"perf_pg_{dead}", "app_2024_1", "perf_pg", "rivet_matrix_soak", f"soak_pg_{os.getpid()}r1"]
+    here, live = registry.host_tag_of(socket.gethostname().encode()), os.getpid()
+    listed = [f"perf_pg_{dead}r0", f"perf_pg_{dead}_0", f"rivet_matrix_soak_{dead}_0", "rivet_matrix_soak", f"chmcdc_{dead}_2",
+              f"rivet_x_h{here}_{dead}_1".upper(), f"perf_pg_{dead}", "perf_pg", "app_slot", f"app_{live}_0", "rivet_state_identity",
+              f"rivet_x_h{registry.host_tag_of(b'another-host')}_{dead}_1", f"soak_pg_{live}r1"]
     dropped: list[str] = []
 
     def fake(_container: str, *argv: str, **_kw) -> shell.Proc:
@@ -887,7 +903,7 @@ def _pg_slots_self_test() -> None:
 
     with mock.patch.object(shell, "docker_exec", fake), contextlib.redirect_stdout(io.StringIO()):
         _pg_slots("postgres-cdc", "fake-container")
-    assert dropped == [f"perf_pg_{dead}r0"], f"the slot arm dropped {dropped}"
+    assert dropped == listed[:6], f"the slot arm dropped {dropped}"
 
 
 def _cloud_sweep_self_test() -> None:
