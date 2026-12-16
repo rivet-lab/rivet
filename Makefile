@@ -142,11 +142,13 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
+	$(PY) -m dev.pytools.stand_seed --load-absent
 	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(SEED) --source postgres --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load postgres
+	$(PY) -m dev.pytools.stand_seed --load-absent postgres
 	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
 # Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
@@ -159,12 +161,14 @@ seed-oracle:
 seed-mysql:
 	$(SEED) --source mysql --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
+	$(PY) -m dev.pytools.stand_seed --load-absent mysql
 	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
 	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /dev/stdin < dev/mssql/init.sql
 	$(SEED) --source mssql --tier standard --coalesce-rows 0
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
+	$(PY) -m dev.pytools.stand_seed --load-absent mssql
 	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: typed-seed-coverage

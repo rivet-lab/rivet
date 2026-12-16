@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib.util
+import os
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -427,22 +430,96 @@ def read_back(service: str, rows: Rows, entries: dict[str, dict] | None = None, 
     return problems
 
 
-def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None) -> tuple[list[str], list[str]]:
-    """The read-back of every seeded entry the registry holds: (problems, entries read back); an entry whose server holds none of its tables is not loaded here and is skipped."""
+def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """The read-back of every seeded entry that runs here: (problems, entries read back); an entry whose service is not running is skipped by name, and a running one whose server holds none of its tables is a problem."""
     entries = registry.stand_entries() if entries is None else entries
     problems, held = [], []
     for service in sorted(entries):
         seed = entries[service].get("seed")
         if not isinstance(seed, dict):
             continue
+        if running is not None and service not in running:
+            print(f"{service}: not running on this stand, skipped")
+            continue
         engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
         names = [n for n, _ in expected_rows(seed["files"], engine).values()]
         if all(not rows(engine, url, n) for n in names):
-            print(f"{service}: not loaded on this stand, skipped")
+            problems.append(f"{service}: the server holds none of the seeded tables {', '.join(sorted(names))}")
             continue
         held.append(service)
         problems += read_back(service, rows, entries)
     return problems, held
+
+
+Loader = Callable[[str, str, Path], bool]
+
+
+def run_loader(engine: str, url: str, path: Path) -> bool:
+    """Load one seed file into the server behind `url`: SQL through the engine's own client, a Python seed with its URI in the environment."""
+    if path.suffix == ".py":
+        return subprocess.run([sys.executable, str(path)], env={**os.environ, "RIVET_MONGO_URI": url}, cwd=ROOT, check=False).returncode == 0
+    from dev.release_oracle import engines
+
+    p = engines.sql(engine, url, path.read_text(encoding="utf-8"))
+    if not p.ok:
+        print(f"{path.name}: refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
+    return p.ok
+
+
+def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None) -> tuple[list[str], list[str]]:
+    """Each seed file of each running seeded entry whose tables the server holds none of is loaded: (problems, files loaded)."""
+    entries = registry.stand_entries() if entries is None else entries
+    problems, loaded = [], []
+    for service in sorted(entries):
+        seed = entries[service].get("seed")
+        if not isinstance(seed, dict) or (running is not None and service not in running):
+            continue
+        engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
+        for file in seed["files"]:
+            try:
+                names = [n for n, _ in expected_rows([file], engine).values()]
+            except SeedFault:
+                continue
+            if any(rows(engine, url, n) is not None for n in names):
+                continue
+            ok = all(load(engine, url, p) for p in seed_paths([file]))
+            print(f"{service}: {file} {'loaded' if ok else 'REFUSED'}")
+            (loaded if ok else problems).append(f"{service}: {file}" if ok else f"{service}: {file} was refused by the server")
+    return problems, loaded
+
+
+def compose_running() -> set[str]:
+    """The services of the root compose project that are running now."""
+    p = subprocess.run(["docker", "compose", "--profile", "*", "ps", "--services", "--status", "running"], cwd=ROOT, capture_output=True, text=True, check=True)
+    return set(p.stdout.split())
+
+
+CELLS_DIR = ROOT / "dev" / "release_oracle"
+SEED_TABLES = "SEED_TABLES"
+
+
+def required_tables(directory: Path = CELLS_DIR) -> dict[str, tuple[str, ...]]:
+    """Cell module -> the tables it requires the seed to hold, read from its module-level `SEED_TABLES` literal."""
+    out = {}
+    for path in sorted(directory.glob("*.py")):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == SEED_TABLES for t in node.targets):
+                out[path.stem] = tuple(ast.literal_eval(node.value))
+    return out
+
+
+def requirement_problems(entries: dict[str, dict] | None = None, required: dict[str, tuple[str, ...]] | None = None) -> list[str]:
+    """Every table a release-oracle cell requires from the seed is created by the seed files of each primary source the stand loads."""
+    entries = registry.stand_entries() if entries is None else entries
+    required = required_tables() if required is None else required
+    problems = []
+    for service, entry in sorted(entries.items()):
+        seed = entry.get("seed")
+        if not (isinstance(seed, dict) and entry.get("primary_source")):
+            continue
+        made = {n.split(".")[-1].lower() for n, _ in expected_rows(seed["files"], entry["subject"]["engine"]).values()}
+        problems += [f"{service}: the {cell} cell requires the seed's `{t}`, no file of {', '.join(seed['files'])} creates it" for cell, tables in sorted(required.items()) for t in tables if t.lower() not in made]
+    return problems
 
 
 def check(entries: dict[str, dict] | None = None) -> list[str]:
@@ -461,7 +538,7 @@ def check(entries: dict[str, dict] | None = None) -> list[str]:
             print(f"{service}: {len(got)} tables, {sum(n for _, n in got.values())} rows from {', '.join(seed['files'])}")
         except SeedFault as e:
             problems.append(f"{service}: {e}")
-    return problems
+    return problems + requirement_problems(entries)
 
 
 def loader_exit_grade(returncode: int) -> bool:
@@ -557,14 +634,36 @@ def self_test() -> None:
     assert read_back_seeded(seen, two) == ([], ["a", "b"]) and "fixture://b" in calls, "an entry added with a seed is not read back"
     short = lambda e, u, t: want - 1 if u == "fixture://b" else want
     assert read_back_seeded(short, two)[0], "a seeded entry missing one row passes read_back_seeded"
-    assert read_back_seeded(lambda e, u, t: 0, two) == ([], []), "an entry whose server holds none of its tables is not skipped"
+    none_held, none_read = read_back_seeded(lambda e, u, t: 0, two, {"a", "b"})
+    assert none_read == [] and len(none_held) == 2 and all("holds none of the seeded tables" in m for m in none_held), f"RED: a running entry whose server holds none of its tables passes the read-back: {none_held}"
+    assert read_back_seeded(lambda e, u, t: 0, two, set()) == ([], []), "an entry whose service is not running is graded"
+    wide = "seeds/wide_rows/postgres.sql"
+    both = _fixture_entries(["seeds/generated/postgres.sql", wide])
+    gone = lambda e, u, t: None if t == "wide_rows" else want
+    sent: list[str] = []
+
+    def record(engine: str, url: str, path: Path) -> bool:
+        """A loader that records the file it was given and accepts it."""
+        sent.append(str(path.relative_to(ROOT)))
+        return True
+
+    assert load_absent(record, gone, both) == ([], [f"pg: {wide}"]) and sent == [wide], f"a file whose tables the server holds is reloaded, or the absent one is not: {sent}"
+    assert load_absent(lambda e, u, p: False, gone, both)[0], "a refused load is not a problem"
+    assert load_absent(record, gone, both, set()) == ([], []), "a service that is not running is loaded"
+    required = {"cell": ("wide_rows",)}
+    primary = {"pg": {**both["pg"], "primary_source": True}}
+    assert requirement_problems(primary, required) == [], "GREEN: the files create the table the cell requires"
+    short = {"pg": {**primary["pg"], "seed": {"files": ["seeds/generated/postgres.sql"], "read_back": "rows"}}}
+    assert any("wide_rows" in m and "cell" in m for m in requirement_problems(short, required)), "RED: a required table no seed file creates passes"
+    assert requirement_problems(registry.stand_entries()) == [], f"a stand entry's files miss a table a cell requires: {requirement_problems(registry.stand_entries())}"
+    assert required_tables().get("memory_within_budget") == ("wide_rows",), "the memory cell's requirement is not read"
     mongo = seed_module(ROOT / "seeds" / "mongo_seed.py").plan()
     assert mongo and all(isinstance(n, int) and n > 0 for n in mongo.values()), f"the Mongo seed's plan is empty: {mongo}"
     print("stand_seed self-test ok")
 
 
 def main(argv: list[str]) -> int:
-    """`--read-back SERVICE...`, `--read-back-seeded`, `--expect SERVICE`, `--url SERVICE`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
+    """`--read-back SERVICE...`, `--read-back-seeded`, `--load-absent [SERVICE...]`, `--expect SERVICE`, `--url SERVICE`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
     if "--self-test" in argv:
         self_test()
         return 0
@@ -577,10 +676,18 @@ def main(argv: list[str]) -> int:
         for _, (name, n) in sorted(expected_rows(seed["files"], registry.engine_of(service)).items() if seed else []):
             print(f"{service}: {name} {n}")
         return 0
+    if "--load-absent" in argv:
+        from dev.release_oracle import engines
+
+        only = {a for a in argv[argv.index("--load-absent") + 1 :] if not a.startswith("--")}
+        problems, _ = load_absent(run_loader, engines.rows, running=compose_running() & only if only else compose_running())
+        for p in problems:
+            print(f"SEED NOT LOADED: {p}")
+        return 1 if problems else 0
     if "--read-back-seeded" in argv:
         from dev.release_oracle import engines
 
-        problems, held = read_back_seeded(engines.rows)
+        problems, held = read_back_seeded(engines.rows, running=compose_running())
         if not held:
             problems.append("no seeded entry is loaded on this stand")
         for p in problems:
