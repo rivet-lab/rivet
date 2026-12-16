@@ -1,0 +1,35 @@
+# Strips the attribution footer a cloud session appends to a PR body through the API (no git hook
+# sees it). Runs the BASE ref's pr_ready.py only; the PR head is never checked out or run.
+name: PR footer
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: pr-footer-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  strip:
+    name: Strip the attribution footer from the PR body
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Strip the footer and PATCH the body if it changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 dev/pytools/pr_ready.py strip-footer --event "$GITHUB_EVENT_PATH" --out "$RUNNER_TEMP/body.json"
+          if [ -f "$RUNNER_TEMP/body.json" ]; then
+            gh api -X PATCH "repos/$REPO/pulls/$PR" --input "$RUNNER_TEMP/body.json" > /dev/null
+          fi
