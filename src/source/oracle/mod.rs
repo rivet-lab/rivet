@@ -1533,6 +1533,24 @@ mod error_code_tests {
     use super::*;
     use crate::config::{TlsConfig, TlsMode};
 
+    /// A password holding every URL delimiter survives fields -> URL -> `parse_oracle_url`.
+    #[test]
+    fn oracle_url_from_fields_roundtrips_through_parse_oracle_url() {
+        let src: crate::config::SourceConfig = serde_yaml_ng::from_str(
+            "type: oracle\nhost: db.internal\nuser: 'app@x'\npassword: 'p:a/s@s?w#d!%x'\ndatabase: FREEPDB1\n",
+        )
+        .unwrap();
+        let url = src
+            .resolve_url()
+            .expect("oracle url built from fields")
+            .expose()
+            .to_string();
+        let parsed = parse_oracle_url(&url).expect("it parses back");
+        assert_eq!(parsed.user, "app@x");
+        assert_eq!(parsed.password.expose(), "p:a/s@s?w#d!%x");
+        assert_eq!(parsed.service, "FREEPDB1");
+    }
+
     /// Only a TIMESTAMP past six fractional digits counts: an interval or a coarser timestamp does not.
     #[test]
     fn only_a_timestamp_past_six_fraction_digits_is_finer_than_a_microsecond() {

@@ -596,7 +596,7 @@ mod tests {
             COL_EXPORTED_AT,
             "__pos",
             "__seq",
-            crate::load::cdc::DELETE_FLAG_COLUMN,
+            DELETE_FLAG_COLUMN,
             "_RIVET_ROW_HASH",
         ] {
             let schema = Arc::new(Schema::new(vec![
@@ -631,10 +631,7 @@ mod tests {
         };
         let enriched = enrich_schema(&schema, &meta).unwrap();
         assert_eq!(enriched.fields().len(), 2);
-        assert_eq!(
-            enriched.field(1).name(),
-            crate::load::cdc::DELETE_FLAG_COLUMN
-        );
+        assert_eq!(enriched.field(1).name(), DELETE_FLAG_COLUMN);
         assert_eq!(enriched.field(1).data_type(), &DataType::Boolean);
         let out = enrich_batch(&batch, &meta, &enriched, 0).unwrap();
         let flags = out

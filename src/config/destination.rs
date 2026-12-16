@@ -142,6 +142,39 @@ impl DestinationConfig {
     }
 }
 
+crate::engine::enum_with_all! {
+    /// A placeholder a destination path or prefix names, in the order `destination::placeholder::apply` substitutes them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Placeholder {
+        Export,
+        Table,
+        Date,
+        RunId,
+    }
+}
+
+impl Placeholder {
+    /// The token as a path or prefix spells it.
+    pub(crate) const fn token(self) -> &'static str {
+        match self {
+            Self::Export => "{export}",
+            Self::Table => "{table}",
+            Self::Date => "{date}",
+            Self::RunId => "{run_id}",
+        }
+    }
+}
+
+/// The text of `template` around its [`Placeholder`] tokens, in order; `None` when it holds none.
+pub(crate) fn literal_parts(template: &str) -> Option<Vec<String>> {
+    const CUT: &str = "\u{0}";
+    let cut = Placeholder::ALL
+        .iter()
+        .fold(template.to_string(), |t, p| t.replace(p.token(), CUT));
+    cut.contains(CUT)
+        .then(|| cut.split(CUT).map(str::to_string).collect())
+}
+
 /// Whether `written` is the working-directory-relative `file://` URI a run before 0.32 recorded and `anchored` the same directory as [`DestinationConfig::anchor`] names it.
 pub(crate) fn anchors(written: &str, anchored: &str) -> bool {
     let (Some(w), Some(a)) = (
@@ -218,6 +251,18 @@ fn holds_export(dir: &Path, export: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_parts_are_the_text_around_each_substituted_placeholder() {
+        let own = |p: &[&str]| Some(p.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            literal_parts("runs/{date}/{export}/x/{table}{run_id}"),
+            own(&["runs/", "/", "/x/", "", ""])
+        );
+        assert_eq!(literal_parts("{date}"), own(&["", ""]));
+        assert_eq!(literal_parts("runs/{partition}/{unknown}/"), None);
+        assert_eq!(literal_parts("runs/plain/"), None);
+    }
 
     /// The four cases of the transition decision.
     #[test]

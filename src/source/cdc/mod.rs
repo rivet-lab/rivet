@@ -1568,6 +1568,24 @@ pub(crate) fn resolve_checkpoint(raw: &str, config_dir: &std::path::Path) -> Pat
 #[cfg(test)]
 mod mod_decisions {
     use super::*;
+
+    /// An omitted `cdc:` block resolves to a bounded drain, never the streaming daemon.
+    #[test]
+    fn cdc_export_config_rust_default_is_bounded_not_a_daemon() {
+        use crate::config::CdcExportConfig;
+        let d = CdcExportConfig::default();
+        assert!(
+            d.until_current,
+            "CdcExportConfig::default().until_current must be true (bounded), not the daemon default"
+        );
+        assert!(
+            matches!(
+                DrainMode::from_until_current(d.until_current),
+                DrainMode::BoundedAtOpen
+            ),
+            "an omitted cdc: block (unwrap_or_default) must resolve to a bounded drain"
+        );
+    }
     use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
 
     /// The two buffer caps, the sequence stamp and the byte estimate.

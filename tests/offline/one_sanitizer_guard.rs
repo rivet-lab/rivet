@@ -20,7 +20,7 @@ const CHAR_RULE: &str = "is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 fn the_filename_sanitizer_has_exactly_one_implementation() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // file -> why it may hold the rule
-    let allowed: &[(&str, &str)] = &[("manifest.rs", "file_token IS the sanitizer")];
+    let allowed: &[(&str, &str)] = &[("state/load_lease.rs", "file_token IS the sanitizer")];
 
     let mut found: Vec<String> = Vec::new();
     let mut stack = vec![
@@ -59,8 +59,8 @@ fn the_filename_sanitizer_has_exactly_one_implementation() {
 
     assert!(
         found.is_empty(),
-        "the file-name sanitizer is implemented outside manifest.rs: {found:?}\n\
-         Call `crate::manifest::file_token` instead. A second copy agrees with the \
+        "the file-name sanitizer is implemented outside state/load_lease.rs: {found:?}\n\
+         Call `crate::state::file_token` instead. A second copy agrees with the \
          first only until one of them is edited, and part names must match the \
          sidecar names written beside them.\n\
          If a new file legitimately owns this rule, add it to `allowed` WITH the \
@@ -73,12 +73,12 @@ fn the_filename_sanitizer_has_exactly_one_implementation() {
 /// permanently green while guarding nothing — the vacuous-guard shape.
 #[test]
 fn the_lint_actually_matches_the_canonical_implementation() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manifest.rs");
-    let text = std::fs::read_to_string(&manifest).expect("read src/manifest.rs");
+    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state/load_lease.rs");
+    let text = std::fs::read_to_string(&home).expect("read src/state/load_lease.rs");
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flat.contains(CHAR_RULE),
-        "CHAR_RULE no longer matches file_token in src/manifest.rs, so the \
+        "CHAR_RULE no longer matches file_token in src/state/load_lease.rs, so the \
          one-implementation lint is grading nothing. Update CHAR_RULE to the \
          current spelling."
     );

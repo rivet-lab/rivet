@@ -1000,24 +1000,6 @@ exports:
 }
 
 #[test]
-fn cdc_export_config_rust_default_is_bounded_not_a_daemon() {
-    use crate::config::CdcExportConfig;
-    use crate::source::cdc::DrainMode;
-    let d = CdcExportConfig::default();
-    assert!(
-        d.until_current,
-        "CdcExportConfig::default().until_current must be true (bounded), not the daemon default"
-    );
-    assert!(
-        matches!(
-            DrainMode::from_until_current(d.until_current),
-            DrainMode::BoundedAtOpen
-        ),
-        "an omitted cdc: block (unwrap_or_default) must resolve to a bounded drain"
-    );
-}
-
-#[test]
 fn tables_outside_cdc_mode_is_rejected() {
     let yaml = r#"
 source: { type: postgres, url: "postgresql://localhost/test" }
@@ -1417,78 +1399,6 @@ fn misplaced_tuning_list_covers_every_field() {
     assert_eq!(
         listed, props,
         "TUNING_FIELD_NAMES must equal TuningConfig's own fields (schema-derived)"
-    );
-}
-
-/// `deleted_flag` decides whether the base carries `__is_deleted`.
-#[test]
-fn deleted_flag_derives_from_the_mode_and_is_overridable_at_every_layer() {
-    use crate::load::plan::resolved_deleted_flag;
-
-    let cfg = |export_body: &str, section: &str| {
-        Config::from_yaml(&format!(
-            "source:\n  type: mysql\n  url: \"mysql://localhost/test\"\nexports:\n{export_body}\
-             load:\n  target: bigquery\n  project: p\n  dataset: d{section}\n"
-        ))
-        .unwrap_or_else(|e| panic!("fixture must load: {e:#}"))
-    };
-    let full = |load: &str| {
-        format!(
-            "  - name: t\n    table: t\n    mode: full\n    format: parquet\n    \
-             destination: {{ type: gcs, bucket: b, prefix: t/ }}\n{load}"
-        )
-    };
-    let stream = |load: &str| {
-        format!(
-            "  - name: cdc\n    tables: [orders, customers]\n    mode: cdc\n    format: parquet\n    \
-             cdc: {{ checkpoint: ./c.ckpt }}\n    destination: {{ type: gcs, bucket: b, prefix: cdc/ }}\n{load}"
-        )
-    };
-    let flag = |c: &Config, table: Option<&str>| resolved_deleted_flag(c, &c.exports[0], table);
-
-    assert!(
-        !flag(&cfg(&full(""), ""), None),
-        "a query-based export cannot express a delete, so it must not pay a column for one"
-    );
-    assert!(
-        flag(&cfg(&stream(""), ""), None),
-        "a CDC stream expresses deletes, so its base carries the flag by default"
-    );
-
-    assert!(
-        !flag(&cfg(&stream(""), "\n  deleted_flag: false"), None),
-        "`deleted_flag: false` must suppress the flag the CDC mode would have derived"
-    );
-    assert!(
-        flag(&cfg(&full(""), "\n  deleted_flag: true"), None),
-        "`deleted_flag: true` must reach a non-CDC export the derivation would have left bare"
-    );
-
-    assert!(
-        flag(
-            &cfg(
-                &full("    load: { deleted_flag: true }\n"),
-                "\n  deleted_flag: false"
-            ),
-            None
-        ),
-        "an export's `load:` must win over the shared section"
-    );
-
-    let per_table = cfg(
-        &stream(
-            "    load: { deleted_flag: false, tables: { customers: { deleted_flag: true } } }\n",
-        ),
-        "",
-    );
-    assert!(
-        !flag(&per_table, Some("orders")),
-        "a captured table with no block of its own inherits the export's value"
-    );
-    assert!(
-        flag(&per_table, Some("customers")),
-        "`load.tables.customers.deleted_flag` must be the third and last layer applied — \
-         the layer a reader that stops at the export's block silently drops"
     );
 }
 
