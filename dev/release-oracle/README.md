@@ -346,6 +346,7 @@ latest island line of exactly that sha is `RELEASE-READY`, clean, built from the
 beside the full-gate and seeded-recall records (`--island-record FILE` when it ran elsewhere). The island is
 graded like the full gate: a cell skipped for the environment makes it NOT GRADED unless `skip_allow.py` carries a
 dated excuse for it. The tag also needs the satellite verdicts of that sha (`--satellite-record DIR`), with nothing blocking.
+`--island-share measured|seeded-recall` runs one share of the island (the measured stages, or the seeded recall of the rows that declare a platform) and writes a reduced record, never a tag's; the Nightly Gate runs the two shares as its parts `prev-release-compat` and `seeded-recall`, and `--self-test` fails a stage that no part runs or that two parts run.
 Run it nightly on main. Each matrix `test` row is owed by the run that owns its stage, so neither
 run reports the other's rows as "never ran this gate". Perf and flat RSS record a span per section
 (`perf ...`, `flat rss <engine> ...`) in the timing breakdown.
