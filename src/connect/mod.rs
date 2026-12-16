@@ -278,8 +278,8 @@ mod connect_error_tests {
             anyhow::anyhow!("{MONGO_TLS_EOF}"),
         );
         assert_eq!(
-            crate::pipeline::retry::classify_error(&e),
-            crate::pipeline::retry::RetryClass::Permanent
+            crate::error::retry::classify_error(&e),
+            crate::error::retry::RetryClass::Permanent
         );
         assert!(
             said(&e).starts_with("TLS handshake with 127.0.0.1:27017 failed"),
@@ -293,7 +293,7 @@ mod connect_error_tests {
             "mongodb://10.0.0.9:27017/rivet",
             anyhow::anyhow!("{MONGO_UNREACHABLE}"),
         );
-        assert!(crate::pipeline::retry::classify_error(&e).is_transient());
+        assert!(crate::error::retry::classify_error(&e).is_transient());
         assert!(said(&e).starts_with("no answer from 10.0.0.9:27017"));
     }
 
@@ -349,10 +349,10 @@ mod connect_error_tests {
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
         assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
-        let before = crate::pipeline::retry::classify_error(&anyhow::Error::msg(
+        let before = crate::error::retry::classify_error(&anyhow::Error::msg(
             "error connecting to server: Connection refused (os error 61)",
         ));
-        assert_eq!(crate::pipeline::retry::classify_error(&refused), before);
+        assert_eq!(crate::error::retry::classify_error(&refused), before);
         assert_eq!(
             crate::error::classify_exit(&refused),
             if before.is_transient() { 2 } else { 1 }

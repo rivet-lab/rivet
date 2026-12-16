@@ -63,12 +63,12 @@ const LAYERS: &[(&str, &str)] = &[
         "connect",
         "the source side of the dial: pinned PostgreSQL reads",
     ),
-    ("format", "Parquet and CSV writers"),
     ("sql", "dialect SQL text sent to a source"),
+    ("source", "source engines: batch extract and CDC"),
+    ("format", "Parquet and CSV writers"),
     ("destination", "file destinations: local, S3, GCS, stdout"),
     ("manifest", "the public run manifest"),
     ("plan", "the resolved plan of a run and its artifacts"),
-    ("source", "source engines: batch extract and CDC"),
     ("preflight", "check and doctor diagnostics"),
     ("init", "config scaffolding from a live source"),
     ("load", "warehouse loaders and the load driver"),
@@ -93,13 +93,7 @@ const EXCEPTIONS: &[&str] = &[
     "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
     "plan -> preflight::ExportDiagnostic",
-    "plan -> source::Source",
-    "plan -> source::TableIntrospection",
-    "plan -> source::connect",
-    "plan -> source::query::wrap_key_range",
     "preflight -> pipeline::chunked::strip_select_star_from",
-    "source -> preflight::cdc_health::pg_foreign_slots_warning",
-    "source -> preflight::cdc_health::pg_retained_wal_warning",
 ]; // ratchet-pin: end
 
 /// Whether the two directions of a pair meet in product code or only through test code.
@@ -120,12 +114,6 @@ struct PinnedCycle {
 /// Module pairs that reference each other, measured 2026-12-12 on main 8394e6c8 (ADR-0044). Shrink-only.
 const CYCLES: &[PinnedCycle] = &[
     // ratchet-pin: module-cycles (review 2027-02-01) strings
-    PinnedCycle {
-        a: "connect",
-        b: "pipeline",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: both edges in src/connect/mod.rs and src/pipeline/job.rs; closed by ADR-0044 step 3",
-    },
     PinnedCycle {
         a: "destination",
         b: "pipeline",
@@ -175,28 +163,10 @@ const CYCLES: &[PinnedCycle] = &[
         reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
     },
     PinnedCycle {
-        a: "pipeline",
-        b: "source",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: source -> pipeline in src/source/cdc/mod.rs; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
         a: "plan",
         b: "preflight",
         kind: CycleKind::Code,
         reason: "2026-12-12: plan -> preflight::ExportDiagnostic, listed in EXCEPTIONS; closed by ADR-0044 step 5",
-    },
-    PinnedCycle {
-        a: "plan",
-        b: "source",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: plan -> source, listed in EXCEPTIONS; closed by ADR-0044 step 3",
-    },
-    PinnedCycle {
-        a: "preflight",
-        b: "source",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: source -> preflight::cdc_health, listed in EXCEPTIONS; closed by ADR-0044 step 3",
     },
     PinnedCycle {
         a: "redact",

@@ -56,10 +56,9 @@ impl PartitionGuard {
 /// The partition a value lands in; `None` for NULL, whose partition every merge reads.
 fn partition_of(v: &RivetValue, unit: GuardUnit) -> Option<i64> {
     match (v, unit) {
-        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(crate::plan::rollover::bucket_of(
-            dt.and_utc().timestamp(),
-            g,
-        )),
+        (RivetValue::DateTime(dt), GuardUnit::Time(g)) => Some(
+            crate::source::partition_bucket::bucket_of(dt.and_utc().timestamp(), g),
+        ),
         (RivetValue::Int(i), GuardUnit::Range { .. }) => Some(range_bucket(*i, unit)),
         (RivetValue::UInt(u), GuardUnit::Range { .. }) => {
             Some(range_bucket(i64::try_from(*u).unwrap_or(i64::MAX), unit))

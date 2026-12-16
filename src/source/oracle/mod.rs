@@ -758,7 +758,7 @@ impl OracleSource {
 
 /// The refusal for an incremental cursor on a TIMESTAMP finer than the microsecond rivet stores.
 fn sub_micro_cursor_refusal(
-    cursor: Option<&crate::plan::IncrementalCursorPlan>,
+    cursor: Option<&crate::source::cursor_plan::IncrementalCursorPlan>,
     cols: &[(&str, bool, &str)],
 ) -> Option<String> {
     let c = cursor?;
@@ -1252,7 +1252,7 @@ mod tests {
     #[test]
     fn a_cursor_finer_than_a_microsecond_is_refused_and_nothing_else() {
         use crate::config::IncrementalCursorMode;
-        let plan = |fallback: Option<&str>| crate::plan::IncrementalCursorPlan {
+        let plan = |fallback: Option<&str>| crate::source::cursor_plan::IncrementalCursorPlan {
             primary_column: "upd".into(),
             fallback_column: fallback.map(str::to_string),
             mode: IncrementalCursorMode::Coalesce,

@@ -12,7 +12,6 @@ pub(crate) mod sink {
 }
 pub(crate) mod spill;
 pub(crate) mod tx_buffer;
-pub(crate) mod validate;
 pub(crate) mod value;
 
 use crate::config::capability::EngineCapabilities as _;
@@ -952,40 +951,6 @@ impl CdcPrerequisites for SourceType {
             }
         }
     }
-}
-
-/// The retained-WAL warnings for `slot` and for inactive slots nobody here owns, on `client`.
-pub(crate) fn pg_retention_warnings_on(client: &mut postgres::Client, slot: &str) -> Vec<String> {
-    let slot = slot.to_string();
-    let mut out = Vec::new();
-    let own = client
-        .query_opt(
-            "SELECT active, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8 \
-             FROM pg_replication_slots WHERE slot_name = $1",
-            &[&slot],
-        )
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            crate::preflight::cdc_health::pg_retained_wal_warning(&slot, row.get(1), row.get(0))
-        });
-    out.extend(own);
-    let ours = vec![slot];
-    if let Ok(rows) = client.query(
-        "SELECT slot_name, COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::pg_catalog.int8, \
-                slot_type \
-         FROM pg_replication_slots WHERE NOT active AND slot_name <> ALL($1)",
-        &[&ours],
-    ) {
-        let foreign: Vec<(String, i64, String)> = rows
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        if let Some(w) = crate::preflight::cdc_health::pg_foreign_slots_warning(&foreign, true) {
-            out.push(w);
-        }
-    }
-    out
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
@@ -2355,7 +2320,7 @@ mod setup_hint {
              has no TLS (trusted networks only); retrying will not help: error performing TLS \
              handshake: server does not support TLS"
         );
-        assert!(!crate::pipeline::retry::classify_error(&e).is_transient());
+        assert!(!crate::error::retry::classify_error(&e).is_transient());
     }
 
     /// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.

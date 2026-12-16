@@ -132,6 +132,8 @@ pub(crate) mod wire_recorder {
         Error(&'static str),
         /// One row of these `bigint` cells.
         Int8(Vec<i64>),
+        /// One row of a `boolean` and a `bigint` cell, to a statement of one `text` parameter.
+        Slot(bool, i64),
     }
 
     /// A PostgreSQL server for one client: every simple query is answered (with an error when it says `fail`); a prepared statement is recorded and the connection closed. The statements are handed over when the client leaves.
@@ -270,6 +272,7 @@ pub(crate) mod wire_recorder {
                             }
                             Some(Answer::Rows(..)) => message(b'1', b""),
                             Some(Answer::Int8(..)) => message(b'1', b""),
+                            Some(Answer::Slot(..)) => message(b'1', b""),
                         }
                     }
                     (b'S', Some(_)) => {
@@ -287,6 +290,22 @@ pub(crate) mod wire_recorder {
                         reply.extend(int8_columns(cells.len()));
                         reply
                     }
+                    (b'D', Some(Answer::Slot(..))) => {
+                        let mut params = 1u16.to_be_bytes().to_vec();
+                        params.extend(25u32.to_be_bytes());
+                        let mut reply = message(b't', &params);
+                        let mut body = 2u16.to_be_bytes().to_vec();
+                        for (name, oid, len) in [("c0", 16u32, 1i16), ("c1", 20, 8)] {
+                            body.extend(format!("{name}\0").as_bytes());
+                            body.extend([0u8; 6]);
+                            body.extend(oid.to_be_bytes());
+                            body.extend(len.to_be_bytes());
+                            body.extend((-1i32).to_be_bytes());
+                            body.extend(1u16.to_be_bytes());
+                        }
+                        reply.extend(message(b'T', &body));
+                        reply
+                    }
                     (b'B', Some(_)) => message(b'2', b""),
                     (b'E', Some(Answer::Rows(_, rows))) => {
                         let mut reply: Vec<u8> = rows.iter().flat_map(|r| data_row(r)).collect();
@@ -295,6 +314,16 @@ pub(crate) mod wire_recorder {
                     }
                     (b'E', Some(Answer::Int8(cells))) => {
                         let mut reply = int8_row(cells);
+                        reply.extend(message(b'C', b"SELECT 1\0"));
+                        reply
+                    }
+                    (b'E', Some(Answer::Slot(active, retained))) => {
+                        let mut body = 2u16.to_be_bytes().to_vec();
+                        body.extend(1i32.to_be_bytes());
+                        body.push(u8::from(*active));
+                        body.extend(8i32.to_be_bytes());
+                        body.extend(retained.to_be_bytes());
+                        let mut reply = message(b'D', &body);
                         reply.extend(message(b'C', b"SELECT 1\0"));
                         reply
                     }

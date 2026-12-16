@@ -423,7 +423,7 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_file_write\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_manifest_update\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
-    "src/preflight/cdc_health.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
+    "src/source/postgres/slot_retention.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
     "crates/rivet-core/src/seeded.rs env::var \"RIVET_SEED\"",
     "crates/rivet-core/src/skip_log.rs env::var \"CARGO_TARGET_DIR\"",
     "crates/rivet-core/src/skip_log.rs env::var \"RIVET_SKIP_LOG\"",
