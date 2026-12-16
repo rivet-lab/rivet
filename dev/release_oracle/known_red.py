@@ -216,7 +216,7 @@ def pinned(line: RedKey, pin: RedKey) -> bool:
 
 _EXPIRES = "2027-01-31"
 HORIZON = _dt.timedelta(days=92)
-PIN_MAX = 48
+MAX_PIN_LEN = 48
 RENEWED = "renewed 2026-12-16 without re-review by owner decision: the ledgers are re-reviewed on the live stand when the ADR-0042/0043/0044 architecture work closes"
 GATE, ISLAND, OFFLINE, NIGHTLY = "gate", "island", "offline", "nightly"
 NO_ISLAND = re.compile(r"(?!)")
@@ -474,8 +474,8 @@ def problems(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
         for key in (k.key, *k.alt):
             if not key.detail.strip():
                 out.append(f"{key.text[:80]}: empty pin")
-            elif len(key.detail) > PIN_MAX:
-                out.append(f"{key.text[:80]}: the pin is {len(key.detail)} characters, over {PIN_MAX}: pin a short stable fragment (an error code, a counter), never the whole message")
+            elif len(key.detail) > MAX_PIN_LEN:
+                out.append(f"{key.text[:80]}: the pin is {len(key.detail)} characters, over {MAX_PIN_LEN}: pin a short stable fragment (an error code, a counter), never the whole message")
             if held.setdefault((cell_id(key), key.detail), i) != i:
                 out.append(f"{key.text[:80]}: two entries hold one cell and pin")
         if not isinstance(k.cause, Cause):
@@ -502,7 +502,7 @@ def self_test() -> int:
     assert problems((_entry(t, "why; closes with fix/x", "2026-11-15"),)), "an undated reason must fail"
     assert problems((_entry(t, "opened 2026-13-40", "2026-11-15"),)), "a date that is no date must fail"
     assert problems((_entry(RedKey(Stage.LIVE, None, "m::t", " "), "2026-11-04 why", "2026-11-15"),)), "an empty pin must fail"
-    assert problems((_entry(RedKey(Stage.LIVE, None, "m::t", "x" * (PIN_MAX + 1)), "2026-11-04 why", "2026-11-15"),)), "a whole message as the pin must fail"
+    assert problems((_entry(RedKey(Stage.LIVE, None, "m::t", "x" * (MAX_PIN_LEN + 1)), "2026-11-04 why", "2026-11-15"),)), "a whole message as the pin must fail"
     assert problems((_entry(t, "2026-11-04 why", "soon"),)), "an expiry that is no date must fail"
     assert problems((KnownRed(t, "product", "2026-11-04 why", "2026-11-15"),)), "a cause that is no Cause must fail"
     assert problems((_entry(t, "2026-11-04 why", "2026-11-15"), _entry(t, "2026-11-05 why", "2026-11-15"))), "two entries on one cell and pin must fail"
