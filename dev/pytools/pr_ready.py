@@ -4,7 +4,6 @@
     pr_ready.py run [--fast] [--base REV] [--body FILE]   everything a PR must pass; prints the summary block
     pr_ready.py ci --base SHA --event PATH [--body FILE]  CI: commits, PR text, raised ratchets, CHANGELOG
     pr_ready.py text --message FILE | --staged | --commits RANGE   the hooks
-    pr_ready.py strip-footer --event PATH --out FILE      CI: the PR body without its attribution footer, written only if it changed
     pr_ready.py pins [--rev REV]                          every ratchet pin and its measured value (working tree by default)
     pr_ready.py --self-test
 
@@ -81,9 +80,6 @@ if not Path(CARGO).exists():
 
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
-TRAILER = re.compile(r"^\s*(co-authored-by|claude-session):", re.I)
-FOOTER = re.compile(r"Generated (with|by) \[?Claude", re.I)
-SESSION_URL = re.compile(r"^\s*https://claude\.ai/code/\S*\s*$")
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
 SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
@@ -151,7 +147,7 @@ def graded_diff(revs: str, run=git) -> str:
 
 
 def text_violations(text: str, where: str, *, message: bool = False) -> list[str]:
-    """Cyrillic, a closing keyword before `#N`, an attribution trailer, or an attribution footer in commit or PR text."""
+    """Cyrillic or a closing keyword before `#N` in commit or PR text."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         if message and line.startswith("#"):
@@ -161,33 +157,7 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
         m = CLOSING.search(line)
         if m:
             out.append(f"{where}:{i}: closing keyword `{m.group(0)}` (write `see #N`): {line.strip()[:100]}")
-        if TRAILER.match(line):
-            out.append(f"{where}:{i}: attribution trailer: {line.strip()[:100]}")
-        if FOOTER.search(line):
-            out.append(f"{where}:{i}: attribution footer (no Generated-with/by-Claude line)")
     return out
-
-
-def strip_footer(text: str) -> str:
-    """`text` without a trailing attribution footer block (Generated line, a `---` before it, a session URL after it, blank lines); any other text is returned byte-identical."""
-    lines = text.split("\n")
-    end = len(lines)
-    while end and not lines[end - 1].strip():
-        end -= 1
-    if end and SESSION_URL.match(lines[end - 1]):
-        end -= 1
-        while end and not lines[end - 1].strip():
-            end -= 1
-    if not end or not FOOTER.search(lines[end - 1]):
-        return text
-    end -= 1
-    while end and not lines[end - 1].strip():
-        end -= 1
-    if end and lines[end - 1].strip() == "---":
-        end -= 1
-    while end and not lines[end - 1].strip():
-        end -= 1
-    return "\n".join(lines[:end]).removesuffix("\r")
 
 
 def _in(pattern: re.Pattern[str]):
@@ -871,10 +841,10 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
     n = len(git("rev-list", "--no-merges", f"{mb}..HEAD").split())
-    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword, trailer or footer"))
+    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword"))
     if body is not None:
         bad = text_violations(body, "PR text")
-        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword, trailer or footer"))
+        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword"))
     diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
@@ -1142,15 +1112,6 @@ def run_ci(args: argparse.Namespace) -> int:
     return 1 if any(v in ("FAIL", "DECLARE") for _, v, _ in rows) else 0
 
 
-def run_strip_footer(args: argparse.Namespace) -> int:
-    """Write the event's PR body without its footer as `{"body": ...}` to `--out`, only when it changed."""
-    body = json.loads(Path(args.event).read_text())["pull_request"].get("body") or ""
-    stripped = strip_footer(body)
-    if stripped != body:
-        Path(args.out).write_text(json.dumps({"body": stripped}))
-    return 0
-
-
 def run_pins(args: argparse.Namespace) -> int:
     """Print `path:NAME value` for every ratchet pin at `--rev` (the working tree by default)."""
     for key, (value, floor) in sorted(all_pins(args.rev).items()):
@@ -1170,7 +1131,7 @@ def run_text(args: argparse.Namespace) -> int:
     for b in bad:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
-        print("Commits and PR text are English, carry no attribution trailer or footer, and say `see #N`, never `fixes #N`."
+        print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
               " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
               " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
@@ -1196,30 +1157,9 @@ def self_test() -> int:
     for spelling in ("Fixes rivet-lab/rivet#9", "closes https://github.com/rivet-lab/rivet/issues/9", "Fixes\t#9"):
         assert text_violations(f"x\n\n{spelling}\n", "m"), f"closing keyword spelled `{spelling}` must fail (#1099 S11)"
     assert not text_violations("x\n\nsee rivet-lab/rivet#9 and https://github.com/rivet-lab/rivet/issues/9\n", "m")
-    assert text_violations("x\n\nCo-Authored-By: A <a@b>\n", "m"), "trailer must fail"
-    assert text_violations("x\n\nClaude-Session: https://x\n", "m"), "trailer must fail"
+    assert not text_violations("x\n\nCo-Authored-By: A <a@b>\nClaude-Session: https://x\n", "m"), "an attribution trailer is allowed"
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
-    assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
-    assert text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text") == [
-        "PR text:6: attribution footer (no Generated-with/by-Claude line)"], "a PR body with the footer must fail"
-    assert text_violations("t\n\n_generated BY claude code_\n", "PR text"), "the footer in any case must fail"
-    assert not text_violations("t\n\n## Why\nGenerated with the Claude-free codegen.\n", "PR text"), "a PR body without the footer must pass"
-    keep = "## Why\nx\n\n- one\n- two"
-    url = "https://claude.ai/code/session_01ABC"
-    gen = "\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)"
-    for tail in (f"\n\n---\n{gen}\n\n{url}", f"\n\n{gen}", f"\n\n{gen}\n", "\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n",
-                 f"\n\n---\n{gen}\n\n{url}\n\n\n", f"\r\n\r\n{gen}\r\n", f"\n{gen}\n{url}"):
-        assert strip_footer(keep + tail) == keep, f"the footer {tail!r} must be stripped"
-        assert not text_violations(strip_footer(keep + tail), "PR text"), f"a stripped body must pass the check: {tail!r}"
-    for same in (keep, keep + "\n", "", "Uses Claude Code mid-text.\n\nMore.", f"{gen}\n\nafter the footer-like line", f"{keep}\n\n---\n",
-                 f"{keep}\n\n{url}", f"{keep}\n\n{gen}\n\ntail"):
-        assert strip_footer(same) == same, f"{same!r} has no trailing footer and must stay byte-identical"
-    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nCo-Authored-By: A <a@b>\n"
-    try:
-        refused = commit_violations("base..HEAD")
-    finally:
-        globals()["git"] = real_git
-    assert refused == ["commit abc1234567:3: attribution trailer: Co-Authored-By: A <a@b>"], f"a commit with the trailer must fail: {refused}"
+    assert not text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text"), "the Generated-with footer is allowed"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
     def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
         """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
@@ -1988,9 +1928,6 @@ def main() -> int:
     c.add_argument("--base", required=True)
     c.add_argument("--event", help="the pull_request event payload ($GITHUB_EVENT_PATH)")
     c.add_argument("--body", help="a PR body file instead of the event payload")
-    sf = sub.add_parser("strip-footer")
-    sf.add_argument("--event", required=True)
-    sf.add_argument("--out", required=True)
     n = sub.add_parser("pins")
     n.add_argument("--rev", default=None)
     t = sub.add_parser("text")
@@ -2001,7 +1938,7 @@ def main() -> int:
     args = ap.parse_args()
     if args.cmd == "ci" and not (args.event or args.body):
         ap.error("ci needs --event or --body")
-    return {"run": run_local, "ci": run_ci, "pins": run_pins, "text": run_text, "strip-footer": run_strip_footer}[args.cmd](args)
+    return {"run": run_local, "ci": run_ci, "pins": run_pins, "text": run_text}[args.cmd](args)
 
 
 if __name__ == "__main__":

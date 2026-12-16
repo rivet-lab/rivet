@@ -34,7 +34,3 @@ rules:
     ignore:
       # 2026-11-04: softprops/action-gh-release uploads a glob of assets; closes when the release step moves to `gh release`.
       - release.yml:231
-  dangerous-triggers:
-    ignore:
-      # 2026-12-16: the footer strip must write the PR body of a fork PR; it checks out the base SHA, runs no PR code and holds `pull-requests: write` only; closes if the strip moves into the agent tooling.
-      - pr-footer.yml

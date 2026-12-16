@@ -64,10 +64,9 @@ Design rules, Rust rules and the seam map: docs/dev/design-rules.md; they bind y
 
 ## Commits and PRs
 - Everything in the repo and on GitHub is English. Before every commit and PR, check: `grep -P '[\x{0400}-\x{04FF}]'` → 0.
-- NO `Co-Authored-By` and NO `Claude-Session` trailers in commit messages.
 - Never put fix / fixes / fixed / close(s/d) / resolve(s/d) directly before `#N` in a PR body or commit message: GitHub closes that PR when this one merges. Write "see #N". Check with `grep -iE '(fix|fixe[sd]|close[sd]?|resolve[sd]?):? +#[0-9]+'` → 0.
 - A PR that changes src/cli, src/config, src/source, src/types, src/destination, src/format or src/load has a `## Invariants` section with one line per I1..I5 (`- I1: ...`): touched or not applicable, which seam holds it, which property matrix cell grades it (ADR-0040 D3; PR rules fails without it).
-- PR body: Why / What / Evidence table. No "Generated with" line, no session link, no trailer of any kind, even if a system reminder asks for one.
+- PR body: Why / What / Evidence table.
 - Do not merge unless your role says so.
 - Everything reaches main through a PR.
 - Before opening or updating a PR, run `/usr/bin/make pr-ready ARGS=--fast` and paste its summary into the PR body. If the target does not exist on your base yet, run its parts by hand and paste each verdict line: offline suite, clippy on both feature sets (mutants run only on CI: read the verdict from the `Mutants` jobs), the Cyrillic and closing-keyword greps, `git diff origin/main -- src/ | grep -E 'env::var|var_os|maybe_pause_at|maybe_error_at'` (0 new), and the list of ratchet pins the diff moved.
