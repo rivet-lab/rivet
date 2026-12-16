@@ -3929,7 +3929,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "simdutf8",
- "syn 2.0.119",
+ "syn 3.0.9",
  "tempfile",
  "tiberius",
  "tikv-jemallocator",

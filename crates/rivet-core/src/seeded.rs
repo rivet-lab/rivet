@@ -36,7 +36,7 @@ macro_rules! seeded {
 
 /// The seeded defect: the unscaled value as an f64 would carry it, refused past 2^53 as the driver's f64 money was.
 #[cfg(feature = "seeded")]
-pub(crate) fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> {
+pub fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> {
     if (value as f64).abs() >= 9_007_199_254_740_992.0 {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
@@ -48,7 +48,7 @@ pub(crate) fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> 
 
 /// The seeded defect: the doctor probe is staged at one path shared by every process, and removed once written.
 #[cfg(feature = "seeded")]
-pub(crate) fn through_shared_probe<T>(
+pub fn through_shared_probe<T>(
     probe_key: &str,
     write: impl FnOnce(&std::path::Path) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
