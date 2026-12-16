@@ -194,6 +194,7 @@ class Ledger:
         self.cells: list[Cell] = []
         self.known_seen: set[str] = set()
         self.known_passed: set[str] = set()
+        self.known_ran: set[str] = set()
         if colour is None:
             colour = sys.stdout.isatty() or os.environ.get("FORCE_COLOR") == "1"
         self._colour = colour
@@ -302,6 +303,7 @@ class Ledger:
         parent.cells.extend(self.cells)
         parent.known_seen |= self.known_seen
         parent.known_passed |= self.known_passed
+        parent.known_ran |= self.known_ran
         # Spans DO travel (unlike _phase_times): each is a per-engine wall-clock
         # the parent reports ranked, not summed, so overlap across engines is not
         # double-counted. This is the only window into the parallel matrix.
@@ -324,19 +326,20 @@ class Ledger:
     def passed(self, engine: str, version: str, scenario: str, store: str, msg: str, detail: str = "") -> None:
         """Print the ✓ AND record the row — one call, so the two cannot diverge."""
         from . import known_red
-        entry, _ = known_red.match(msg)
-        if entry is not None:
-            self.known_passed.add(entry.match)
+        ran = {k.match for k in known_red.of_cell(msg)}
+        self.known_passed |= ran
+        self.known_ran |= ran
         self.ok(msg)
         self.add(engine, version, scenario, store, Status.PASS, detail or msg)
 
     def failed(self, engine: str, version: str, scenario: str, store: str, msg: str, detail: str = "") -> None:
         from . import known_red
+        self.known_ran |= {k.match for k in known_red.of_cell(msg)}
         entry, in_date = known_red.match(msg)
         if entry is not None:
             self.known_seen.add(entry.match)
         if entry is not None and in_date:
-            self.skip(f"KNOWN RED (until {entry.expires}: {entry.reason}) — {msg}")
+            self.skip(f"KNOWN RED ({entry.cause.value}, until {entry.expires}: {entry.reason}) — {msg}")
             self.add(engine, version, scenario, store, Status.KNOWN, detail or msg)
             return
         if entry is not None:
@@ -347,7 +350,9 @@ class Ledger:
     def cell_passed(self, cell: str) -> None:
         """A passing live cell: the known-red entry written for its failure (`<cell> — <symptom>`) is fixed, not unexercised."""
         from . import known_red
-        self.known_passed.update(k.match for k in known_red.KNOWN_RED if k.match.startswith(f"{cell} — "))
+        ran = {k.match for k in known_red.KNOWN_RED if k.match.startswith(f"{cell} — ")}
+        self.known_passed |= ran
+        self.known_ran |= ran
 
     def record_evidence(self) -> None:
         """Every live cell that passed this run goes to docs/evidence/last-green.yaml as a gate run of this tree; a failure to write is said, never raised."""
@@ -361,19 +366,24 @@ class Ledger:
             print(f"  evidence: NOT recorded ({e})")
 
     def close_known_red(self, lane: str, island: re.Pattern[str]) -> None:
-        """After a FULL run of `lane`: a known-red entry that lane owes (the island grades what `island` matches) and no failure matched is fixed, so it must be removed."""
+        """After a FULL run of `lane`: an entry that lane grades, scoped to this host, whose cell ran and that no failure matched is stale (FAIL); one whose cell did not run here is N/A."""
         from . import known_red
         for k in known_red.KNOWN_RED:
-            if known_red.owed_by(k, lane, island) and k.match not in self.known_seen:
-                # Straight to FAIL: the message quotes the entry, so `failed` would match it.
-                passed = k.match in self.known_passed
-                why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
-                       if passed else
-                       "no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
-                       "run that leg again, and remove the entry only after a run in which its cell passed")
-                msg = f"known-red entry `{k.match}` matched no failure: {why}"
-                self.bad(msg)
-                self.add("-", "-", "known_red", "-", Status.FAIL, msg)
+            if not known_red.in_lane(k, lane, island) or k.match in self.known_seen:
+                continue
+            if not known_red.here(k):
+                self.not_applicable("-", "-", "known_red", "-", f"known-red entry `{k.match}` is scoped to {k.platform}, this run is on {known_red.host()}: not applicable here")
+                continue
+            if k.match not in self.known_ran:
+                self.not_applicable("-", "-", "known_red", "-", f"known-red entry `{k.match}` matched no failure, and its cell did not run this run "
+                                    "(skipped or not selected): not applicable, not stale; run that leg to grade it")
+                continue
+            why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
+                   if k.match in self.known_passed else
+                   "its cell ran and failed without this entry's pin: the failure changed; re-key the entry to the new cause, or fix it")
+            msg = f"known-red entry `{k.match}` matched no failure: {why}"
+            self.bad(msg)
+            self.add("-", "-", "known_red", "-", Status.FAIL, msg)
 
     def close_matrix_rows(self, doc: dict | None = None, owned: Callable[[str], bool] = lambda fn: True) -> None:
         """After a FULL run: every `test` row of docs/release-gate-matrix.yaml whose stage this run `owned` ran it, and the stage recorded a row."""
