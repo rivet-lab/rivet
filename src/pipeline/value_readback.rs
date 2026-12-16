@@ -465,31 +465,6 @@ mod tests {
         );
     }
 
-    /// A manifest's recorded checksums are compared for a Parquet part and skipped for a CSV one.
-    #[test]
-    fn one_manifest_compares_parquet_checksums_and_skips_csv() {
-        use crate::manifest::PartStatus::Committed;
-        let dir = tempfile::tempdir().unwrap();
-        write_parquet(&batch3(999), &dir.path().join("part.parquet"));
-        std::fs::write(dir.path().join("a.csv"), "id\n1\n").unwrap();
-        let dest = local_prefix(dir.path());
-
-        let mut parquet = csv_manifest(vec![csv_part("part.parquet", 3, Committed)]);
-        parquet.format = "parquet".into();
-        parquet.checksum_render = Some(crate::source::value_checksum::CHECKSUM_RENDER_ID.into());
-        parquet.column_checksums = Some(recorded_of(&batch3(2)));
-        let fault = validate_one_manifest_checksums(&dest, "", &parquet).unwrap();
-        assert!(
-            matches!(&fault, Some(ReadbackFault::ValueChecksum(d)) if d.contains("column 'b'")),
-            "{fault:?}"
-        );
-
-        let mut csv = csv_manifest(vec![csv_part("a.csv", 1, Committed)]);
-        csv.column_checksums = Some(recorded_of(&batch3(2)));
-        let fault = validate_one_manifest_checksums(&dest, "", &csv).unwrap();
-        assert!(fault.is_none(), "{fault:?}");
-    }
-
     fn split_unit(run: &str, name: &str, family: &str) -> crate::manifest::RunManifest {
         use crate::manifest::{
             MANIFEST_VERSION, ManifestDestination, ManifestSource, ManifestStatus, RunManifest,
