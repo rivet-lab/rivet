@@ -14,6 +14,7 @@ use super::contract::{
     ChunkedPlan, ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, PagedMode, ResolvedRunPlan,
 };
 
+use crate::source::{missing_relation_refusal, names_a_missing_relation};
 pub use crate::types::parse_column_overrides as parse_column_overrides_pub;
 use crate::types::parse_column_overrides;
 
@@ -561,25 +562,6 @@ fn absent_or(
     )
 }
 
-/// Whether `err` is an engine's typed verdict that a relation the export reads does not exist.
-pub(crate) fn names_a_missing_relation(err: &anyhow::Error) -> bool {
-    if seeded!("dropped-source-table-uncoded", true, false) {
-        return false;
-    }
-    if let Some(db) = err
-        .chain()
-        .find_map(|e| e.downcast_ref::<::postgres::Error>())
-        .and_then(::postgres::Error::as_db_error)
-    {
-        return *db.code() == ::postgres::error::SqlState::UNDEFINED_TABLE;
-    }
-    if let Some(e) = err.chain().find_map(|e| e.downcast_ref::<::mysql::Error>()) {
-        return matches!(e, ::mysql::Error::MySqlError(me) if me.code == 1146);
-    }
-    let text = format!("{err:#}");
-    text.contains("(code: 208,") || text.contains("ORA-00942") || text.contains("ERROR 1146 (")
-}
-
 /// Whether a failed introspection still lets an explicit `chunk_column:` plan on the column it names.
 fn plans_on_the_column(export: &ExportConfig, err: &anyhow::Error) -> bool {
     export.chunk_column.is_some()
@@ -600,36 +582,6 @@ fn unreadable_introspection(err: anyhow::Error, export: &ExportConfig) -> anyhow
             "export '{}': chunked-mode introspection probe failed; set `chunk_column:` \
              (and `chunk_size:`) explicitly or check connectivity",
             export.name
-        ),
-    ))
-}
-
-/// The SOURCE_TABLE_NOT_FOUND refusal of `err` for `export`, naming what it reads (its `table:`, or the one relation of a simple `query:`).
-pub(crate) fn missing_relation_refusal(
-    err: anyhow::Error,
-    export: &str,
-    table: Option<&str>,
-    query: Option<&str>,
-) -> anyhow::Error {
-    if crate::error::code_of(&err) == Some(crate::error::codes::SOURCE_TABLE_NOT_FOUND) {
-        return err;
-    }
-    let from_query = || {
-        let parts = crate::sql::first_relation(query?)?;
-        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
-        Some(names.join("."))
-    };
-    let reads = match (table, from_query()) {
-        (Some(t), _) => format!("`table: {t}`"),
-        (None, Some(t)) => format!("`{t}`, read by its `query:`"),
-        (None, None) => "a relation in its `query:`".to_string(),
-    };
-    err.context(crate::error::CodedError::new(
-        crate::error::codes::SOURCE_TABLE_NOT_FOUND,
-        format!(
-            "export '{export}': the table it reads does not exist ({reads}). Correct the export's \
-             `table:` or `query:`, or remove the export from `exports:` if the table was dropped \
-             on purpose"
         ),
     ))
 }

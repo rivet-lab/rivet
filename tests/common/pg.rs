@@ -14,6 +14,39 @@ pub fn pg_connect() -> PgClient {
     PgClient::connect(POSTGRES_URL, NoTls).expect("connect to postgres")
 }
 
+/// A schema of its own on the live postgres DB, dropped on drop; `url()` reaches it first through `search_path`.
+pub struct ScratchSchema {
+    pub name: String,
+}
+
+impl ScratchSchema {
+    /// Create `<tag>_<unique>`, lowercased.
+    pub fn new(tag: &str) -> Self {
+        let name = unique_name(tag).to_lowercase();
+        pg_connect()
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}"
+            ))
+            .expect("create the scratch schema");
+        Self { name }
+    }
+    /// The primary URL whose session `search_path` is this schema, then `public`.
+    pub fn url(&self) -> String {
+        format!(
+            "{POSTGRES_URL}?options=-c%20search_path%3D{},public",
+            self.name
+        )
+    }
+}
+
+impl Drop for ScratchSchema {
+    fn drop(&mut self) {
+        let _ = PgClient::connect(POSTGRES_URL, NoTls).and_then(|mut c| {
+            c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.name))
+        });
+    }
+}
+
 /// Make the catalog estimate `rows` rows for `table`, kept by turning autovacuum off on it: a table the planner thinks is that large.
 pub fn pg_catalog_says_rows(c: &mut PgClient, table: &str, rows: i64) {
     c.batch_execute(&format!(

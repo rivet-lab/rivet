@@ -161,14 +161,16 @@ fn oracle_chunk_column_on_a_missing_table_is_not_found_for_check_and_run() {
 fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
     require_alive(LiveService::Postgres);
     let table = unique_name("kmt_sp").to_lowercase();
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
-         CREATE TABLE rivet.{table} (id INT NOT NULL, v TEXT); \
-         INSERT INTO rivet.{table} VALUES (1,'a'),(2,'b'),(3,'c')"
-    ))
-    .unwrap();
+    let schema = ScratchSchema::new("kmt_sch");
+    pg_connect()
+        .batch_execute(&format!(
+            "CREATE TABLE {s}.{table} (id INT NOT NULL, v TEXT); \
+             INSERT INTO {s}.{table} VALUES (1,'a'),(2,'b'),(3,'c')",
+            s = schema.name
+        ))
+        .unwrap();
     let rig = Rig::pg_batch(&table)
+        .source_url(&schema.url())
         .mode("chunked")
         .export_line("chunk_column: id")
         .with_format("csv");
@@ -177,8 +179,6 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
     assert_eq!(check.status.code(), Some(0), "check:\n{said}");
     assert!(!said.contains("RIVET_SOURCE_TABLE_NOT_FOUND"), "{said}");
     rig.run_ok();
-    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
-        .unwrap();
 }
 
 /// A keyset export over a table the search_path reaches but the catalog probe misses is refused as unreadable with the qualify remedy by check, run, plan and reconcile, never as a missing table.
@@ -187,14 +187,16 @@ fn pg_chunk_column_on_a_table_the_search_path_reaches_is_delivered() {
 fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
     require_alive(LiveService::Postgres);
     let table = unique_name("kmt_spk").to_lowercase();
-    let mut c = pg_connect();
-    c.batch_execute(&format!(
-        "CREATE SCHEMA IF NOT EXISTS rivet; DROP TABLE IF EXISTS rivet.{table}; \
-         CREATE TABLE rivet.{table} (id INT PRIMARY KEY, v TEXT); \
-         INSERT INTO rivet.{table} VALUES (1,'a')"
-    ))
-    .unwrap();
+    let schema = ScratchSchema::new("kmt_sch");
+    pg_connect()
+        .batch_execute(&format!(
+            "CREATE TABLE {s}.{table} (id INT PRIMARY KEY, v TEXT); \
+             INSERT INTO {s}.{table} VALUES (1,'a')",
+            s = schema.name
+        ))
+        .unwrap();
     let rig = Rig::pg_batch(&table)
+        .source_url(&schema.url())
         .mode("chunked")
         .export_line("chunk_by_key: id")
         .with_format("csv");
@@ -217,6 +219,4 @@ fn pg_keyset_on_a_table_the_search_path_reaches_is_not_called_missing() {
         );
         assert!(!said.contains("does not exist"), "{said}");
     }
-    c.batch_execute(&format!("DROP TABLE IF EXISTS rivet.{table}"))
-        .unwrap();
 }

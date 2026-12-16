@@ -53,6 +53,11 @@ impl<E: StandEntry> Held<E> {
             Err(e) => panic!("{}: {e}", E::NAME),
         };
         require_entry(E::NAME, entry);
+        if E::SERVICE == "postgres"
+            && let Some(url) = entry.url()
+        {
+            require_no_shadowing_schema(&url);
+        }
         Held {
             entry,
             marker: PhantomData,
@@ -246,4 +251,55 @@ pub fn unhealthy_text(container: &str, status: &str, hint: &str) -> String {
         "live test requires `{container}` healthy (got {status:?}).\n\
          hint: {hint}; wait for the healthcheck."
     )
+}
+
+/// The schema in `schemas` named like the login `role`, which the default `"$user", public` search_path puts ahead of `public`.
+pub fn shadowing_schema<'a>(role: &str, schemas: &'a [String]) -> Option<&'a str> {
+    schemas.iter().map(String::as_str).find(|s| *s == role)
+}
+
+/// The refusal text for a schema `schema` that shadows `public` for `role`, naming the DROP to run.
+pub fn shadowing_schema_text(role: &str, schema: &str, url: &str) -> String {
+    format!(
+        "the live postgres DB holds schema `{schema}` named like the login role `{role}`: unqualified DDL lands there, not in public.\n\
+         fix: psql {url} -c 'DROP SCHEMA {schema} CASCADE'"
+    )
+}
+
+/// Stop once per process when the live postgres DB holds a schema named like the login role.
+pub fn require_no_shadowing_schema(url: &str) {
+    static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    CHECKED.get_or_init(|| {
+        let mut c = postgres::Client::connect(url, postgres::NoTls).expect("connect to postgres");
+        let role = "rivet";
+        let schemas: Vec<String> = c
+            .query("SELECT nspname::text FROM pg_namespace", &[])
+            .expect("list schemas")
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        if let Some(s) = shadowing_schema(role, &schemas) {
+            panic!("{}", shadowing_schema_text(role, s, url));
+        }
+    });
+}
+
+#[cfg(test)]
+mod shadowing_schema_tests {
+    use super::*;
+
+    /// A schema named like the role is found; others and a near name are not.
+    #[test]
+    fn only_a_schema_named_like_the_role_shadows() {
+        let has = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            shadowing_schema("rivet", &has(&["public", "rivet"])),
+            Some("rivet")
+        );
+        assert_eq!(
+            shadowing_schema("rivet", &has(&["public", "rivet_x", "pg_catalog"])),
+            None
+        );
+        assert!(shadowing_schema_text("rivet", "rivet", "u").contains("DROP SCHEMA rivet CASCADE"));
+    }
 }
