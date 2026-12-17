@@ -1726,6 +1726,18 @@ pub(crate) fn oracle_python() -> &'static str {
     })
 }
 
+/// The exit status the rig oracle ends with when its own transport failed on every try (`stand_health.UNAVAILABLE_EXIT`).
+const ORACLE_UNAVAILABLE_EXIT: i32 = 75;
+
+/// The panic head of an oracle that did not answer: `oracle error` (UNREADABLE) when it timed out, was killed by a signal or its transport was unavailable, `oracle crashed` (a harness defect, FAIL) when it exited with any other status.
+fn oracle_failure_class(timed_out: bool, code: Option<i32>) -> &'static str {
+    if timed_out || code.is_none_or(|c| c == ORACLE_UNAVAILABLE_EXIT) {
+        "oracle error: dev/release_oracle/rig_oracle.py"
+    } else {
+        "oracle crashed: dev/release_oracle/rig_oracle.py"
+    }
+}
+
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
     use rustix::process::Signal;
@@ -1831,9 +1843,11 @@ fn run_rig_oracle_once(
                 err.lines().last().unwrap_or("<empty stderr>")
             ),
         );
+        let class = oracle_failure_class(timed_out, status.code());
         panic!(
-            "oracle error: dev/release_oracle/rig_oracle.py {verb} {why} (an oracle bug, never a verdict)\n\
+            "{class} {verb} {why}: {} (a harness defect when the stand answers, never a verdict)\n\
              stderr:\n{err}\nstdout:\n{}\nspec: {spec}",
+            err.lines().last().unwrap_or("<empty stderr>"),
             String::from_utf8_lossy(&out)
         );
     }
@@ -1930,6 +1944,19 @@ fn a_grade_that_panics_keeps_rivets_exit_and_stderr() {
         !said.contains("rivet line 60\n"),
         "more than the last 40 lines:\n{said}"
     );
+}
+
+#[test]
+fn an_oracle_that_crashed_is_not_an_oracle_that_was_unavailable() {
+    assert!(oracle_failure_class(false, Some(1)).starts_with("oracle crashed:"));
+    assert!(
+        oracle_failure_class(false, None).starts_with("oracle error:"),
+        "an oracle killed by a signal graded nothing"
+    );
+    assert!(
+        oracle_failure_class(false, Some(ORACLE_UNAVAILABLE_EXIT)).starts_with("oracle error:")
+    );
+    assert!(oracle_failure_class(true, None).starts_with("oracle error:"));
 }
 
 #[test]

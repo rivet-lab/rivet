@@ -1187,7 +1187,7 @@ def nextest_panics(out: str) -> dict[str, str]:
         first.setdefault(name, (f"rig oracle: {finding}" if head.startswith("rig oracle: ") and finding else head).strip()[:300])
     seen: set[str] = set()
     for name, body in _NEXTEST_PANIC_BODY.findall(out):
-        if name not in seen and (crash := _stand_health().ORACLE_PANIC.search(body)):
+        if name not in seen and (crash := _stand_health().ORACLE_LINE.search(body)):
             first[name] = crash.group(0).strip()[:300]
         seen.add(name)
     for name, (status, took) in {n: (s, t) for s, t, n in _final_nextest_lines(out)}.items():

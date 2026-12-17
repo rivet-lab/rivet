@@ -43,9 +43,12 @@ DOWN_CLASS = "57"
 WATCH = "stand:"
 TCP_DEADLINE = 6.0
 HTTP_DEADLINE = 15.0
+UNAVAILABLE_EXIT = 75
 ORACLE_PANIC_TEXTS = ("oracle error: ", "rig oracle printed no JSON verdict", "oracle verdict ", "the rig oracle's pairs: ")
 PANIC = re.compile(r"live test requires (?:\w+ reachable on |`[^`]+` healthy|the stand at )")
 ORACLE_PANIC = re.compile(r"^[ \t]*(?:" + "|".join(map(re.escape, ORACLE_PANIC_TEXTS)) + r").*", re.M)
+ORACLE_CRASH_TEXT = "oracle crashed: "
+ORACLE_LINE = re.compile(r"^[ \t]*(?:" + "|".join(map(re.escape, (*ORACLE_PANIC_TEXTS, ORACLE_CRASH_TEXT))) + r").*", re.M)
 
 
 class Kind(str, Enum):
@@ -92,7 +95,7 @@ def classify(evidence: Iterable[StandVerdict]) -> StandVerdict:
 
 
 def from_text(text: str) -> StandVerdict:
-    """DOWN when a live cell's panic says its stand was not there (`require_alive`), UNREADABLE when it is the rig oracle's own crash (a cell that graded nothing), else ALIVE."""
+    """DOWN when a live cell's panic says its stand was not there (`require_alive`), UNREADABLE when the rig oracle graded nothing (timed out, killed, transport unavailable), else ALIVE (an `oracle crashed:` exit is a harness finding)."""
     if PANIC.search(text):
         return down(text.strip()[:300])
     crash = ORACLE_PANIC.search(text)
@@ -468,6 +471,12 @@ def self_test() -> None:
         assert from_text(verdict).alive, f"a finding or a product io error is a verdict: {verdict}"
     verify_rs = (Path(__file__).resolve().parents[2] / "tests" / "common" / "verify.rs").read_text()
     assert all(text in verify_rs for text in ORACLE_PANIC_TEXTS), "tests/common/verify.rs no longer panics with every text the classifier reads"
+    assert f"const ORACLE_UNAVAILABLE_EXIT: i32 = {UNAVAILABLE_EXIT};" in verify_rs, "verify.rs and stand_health.UNAVAILABLE_EXIT name different exit statuses"
+    assert from_text("oracle crashed: dev/release_oracle/rig_oracle.py grade exited exit status: 1 after 1.2s: _duckdb.InvalidInputException").alive, \
+        "an oracle that crashed on a stand that answered is a finding about the harness, never INFRA"
+    assert ORACLE_CRASH_TEXT in verify_rs and ORACLE_CRASH_TEXT not in "".join(ORACLE_PANIC_TEXTS)
+    crashed = "thread 't' panicked at tests/x.rs:1:1:\nwrapped:\n  oracle crashed: dev/release_oracle/rig_oracle.py grade exited 1\n"
+    assert ORACLE_LINE.search(crashed).group(0).strip().startswith(ORACLE_CRASH_TEXT), "the gate summary keeps the crash line"
 
     ticks = [0.0]
     book = Book(lambda: ticks[0])
