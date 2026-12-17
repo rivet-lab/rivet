@@ -1,6 +1,6 @@
-//! Drift guard for `docs/bench/matrix.yaml`: every `databases[].engine` and `smoke.scenarios[].database` resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every key of the seed size blocks is a knob or collection the seed scripts take and every size a non-negative integer (at least 1 for a knob the fixture SQL divides by), and every repository file it points to exists.
+//! Drift guard for `docs/bench/matrix.yaml`: every `databases[].engine` and `smoke.scenarios[].database` resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every key of the seed size blocks is a knob or collection the seed scripts take and every size a non-negative integer (at least 1 for `users`, which the fixture SQL divides `page_views` rows by), and every repository file it points to exists.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -13,8 +13,14 @@ const BENCH_MATRIX: &str = "docs/bench/matrix.yaml";
 /// The Mongo seed, repo-relative.
 const MONGO_SEED: &str = "seeds/mongo_seed.py";
 
+/// The one size knob that must be at least 1: the fixture SQL divides `page_views` rows by it, and `page_views`, not `users`, sizes those rows.
+const NONZERO_KNOB: &str = "users";
+
 /// The directory of the fixture seed SQL files, repo-relative.
 const FIXTURE_SQL: &str = "seeds/fixture";
+
+/// The spellings of a modulus by `NONZERO_KNOB` in the fixture SQL of Postgres, SQL Server and MySQL.
+const NONZERO_MODULI: [&str; 3] = ["% :users", "% $(users)", "MOD @users"];
 
 /// The harness that reads `harm_metrics`, repo-relative.
 const SMOKE: &str = "dev/bench/smoke.py";
@@ -199,19 +205,13 @@ fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
     (collections, env_knobs)
 }
 
-/// The `:name`, `@name` and `$(name)` variables each SQL text names right after `/`, `%`, `DIV` or `MOD` (an opening parenthesis between allowed) or after the first comma of `mod(`, any case, with every `file:line` that does.
-fn divisor_sites(files: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
-    let operand = Regex::new(
-        r"(?i)(?:[/%]|\bdiv\b|\bmod\b|\bmod\s*\([^,()]*,)\s*\(?\s*(?::|@|\$\()([a-z_]+)",
-    )
-    .unwrap();
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+/// Every `file:line` of the fixture SQL that takes a modulus by `NONZERO_KNOB`; a division by `orders_per_user` or `events_per_user` sits in rows bounded by `users * <knob>`, none when the knob is 0, so neither is listed.
+fn nonzero_sites(files: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
     for (name, text) in files {
         for (n, line) in text.lines().enumerate() {
-            for c in operand.captures_iter(line) {
-                out.entry(c[1].to_lowercase())
-                    .or_default()
-                    .push(format!("{name}:{}", n + 1));
+            if NONZERO_MODULI.iter().any(|m| line.contains(m)) {
+                out.push(format!("{name}:{}", n + 1));
             }
         }
     }
@@ -238,11 +238,11 @@ fn fixture_sql() -> Vec<(String, String)> {
     files
 }
 
-/// The `--help` flags and `KNOBS` of the seed tool, the knobs the fixture SQL divides by, the collections of the Mongo seed and those whose env knob reaches `plan()`.
+/// The `--help` flags and `KNOBS` of the seed tool, where the fixture SQL takes a modulus by `NONZERO_KNOB`, the collections of the Mongo seed and those whose env knob reaches `plan()`.
 struct SeedSurface {
     flags: BTreeSet<String>,
     knobs: BTreeSet<String>,
-    divisors: BTreeMap<String, Vec<String>>,
+    nonzero_sites: Vec<String>,
     collections: BTreeSet<String>,
     env_knobs: BTreeSet<String>,
 }
@@ -253,7 +253,7 @@ fn seed_surface(command: &str) -> SeedSurface {
     SeedSurface {
         flags: tool_flags(command),
         knobs: tool_knobs(command),
-        divisors: divisor_sites(&fixture_sql()),
+        nonzero_sites: nonzero_sites(&fixture_sql()),
         collections,
         env_knobs,
     }
@@ -346,25 +346,25 @@ fn block_key_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) ->
     problems
 }
 
-/// The entries of a size block whose value is no non-negative integer, or 0 for a knob the fixture SQL divides by.
+/// The entries of a size block whose value is no non-negative integer, or 0 for `NONZERO_KNOB`.
 fn size_value_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) -> Vec<String> {
     let mut problems = Vec::new();
     for (k, n) in sizes {
         let key = k.as_str().unwrap_or_default();
-        let divides = match block.keys {
-            Keys::Knobs => take.divisors.get(key),
-            Keys::EveryCollection | Keys::SomeCollections => None,
+        let nonzero = match block.keys {
+            Keys::Knobs => key == NONZERO_KNOB,
+            Keys::EveryCollection | Keys::SomeCollections => false,
         };
-        match (n.as_u64(), divides) {
+        match (n.as_u64(), nonzero) {
             (None, _) => problems.push(format!(
                 "{} '{key}' is {}, not a non-negative integer: no seed takes it",
                 block.at,
                 serde_yaml_ng::to_string(n).unwrap_or_default().trim()
             )),
-            (Some(0), Some(sites)) => problems.push(format!(
-                "{} '{key}' is 0, but the fixture SQL divides by it ({}): it must be at least 1",
+            (Some(0), true) => problems.push(format!(
+                "{} '{key}' is 0, but the fixture SQL divides page_views rows by it ({}): it must be at least 1",
                 block.at,
-                sites.join(", ")
+                take.nonzero_sites.join(", ")
             )),
             (Some(_), _) => {}
         }
@@ -372,7 +372,7 @@ fn size_value_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) -
     problems
 }
 
-/// What the guard refuses in the `seed:` and `smoke:` size entries: a missing or mistyped size block, a `seed:` key that is no flag nor in `SEED_KEYS`, a size key that is no knob, a Mongo size key that is no collection whose env knob reaches `plan()`, a collection `seed.mongo` leaves without a size, a size that is no non-negative integer or is 0 where the fixture SQL divides by it.
+/// What the guard refuses in the `seed:` and `smoke:` size entries: a missing or mistyped size block, a `seed:` key that is no flag nor in `SEED_KEYS`, a size key that is no knob, a Mongo size key that is no collection whose env knob reaches `plan()`, a collection `seed.mongo` leaves without a size, a size that is no non-negative integer or a `NONZERO_KNOB` of 0.
 fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
     let found: Vec<(&SizeBlock, Result<&Mapping, String>)> =
         SIZE_BLOCKS.iter().map(|b| (b, sizes_at(v, b))).collect();
@@ -588,39 +588,24 @@ fn the_seed_surface_is_read_from_the_seed_scripts() {
         ["content_items", "orders", "users", "wide_rows"]
     );
     assert_eq!(take.env_knobs, take.collections);
-    assert_eq!(
-        take.divisors.keys().collect::<Vec<_>>(),
-        ["events_per_user", "orders_per_user", "users"]
-    );
-    let files = fixture_sql().len();
-    for (knob, sites) in &take.divisors {
-        assert_eq!(sites.len(), files, "{knob}: {sites:?}");
-    }
 }
 
 #[test]
-fn a_divisor_is_the_right_operand_of_a_division_or_modulus() {
-    let sql = |text: &str| divisor_sites(&[("f.sql".to_string(), text.to_string())]);
-    for (text, want) in [
-        ("1 + (i % :users)", Some("users")),
-        ("(i - 1) / :orders_per_user", Some("orders_per_user")),
-        ("1 + (i MOD @users)", Some("users")),
-        ("(i - 1) DIV @events_per_user", Some("events_per_user")),
-        ("CAST(1 + (value % $(users)) AS INT)", Some("users")),
-        ("x / (:page_views)", Some("page_views")),
-        ("mod(i, :sparse_gap)", Some("sparse_gap")),
-        ("1 + (i - 1) * :sparse_gap", None),
-        ("generate_series(1, :users * :orders_per_user)", None),
-        ("(i % 10)::text", None),
-    ] {
-        let got = sql(text);
-        assert_eq!(
-            got.keys().map(String::as_str).collect::<Vec<_>>(),
-            want.into_iter().collect::<Vec<_>>(),
-            "{text}"
-        );
-    }
-    assert_eq!(sql("a\nb / :users\n")["users"], ["f.sql:2"]);
+fn the_users_knob_is_a_modulus_in_every_fixture_sql_file() {
+    let files: Vec<String> = fixture_sql().into_iter().map(|(name, _)| name).collect();
+    let sites: Vec<String> = fixture_surface()
+        .nonzero_sites
+        .iter()
+        .map(|site| site.rsplit_once(':').unwrap().0.to_string())
+        .collect();
+    assert_eq!(sites, files, "{:?}", fixture_surface().nonzero_sites);
+    assert_eq!(
+        nonzero_sites(&[(
+            "f.sql".to_string(),
+            "a\n1 + (i % :users)\n(i - 1) / :orders_per_user\n".to_string()
+        )]),
+        ["f.sql:2"]
+    );
 }
 
 #[test]
@@ -693,10 +678,10 @@ fn a_missing_or_mistyped_size_block_is_a_problem() {
 }
 
 #[test]
-fn zero_passes_only_where_no_fixture_sql_divides_by_the_knob() {
+fn zero_passes_for_every_size_but_the_users_knob() {
     let zero = doc(
         &format!(
-            "{FULL_MONGO}  sizes: {{ users: 1, page_views: 0, content_items: 0, coalesce_rows: 0, sparse_rows: 0, sparse_gap: 0 }}\n"
+            "{FULL_MONGO}  sizes: {{ users: 1, orders_per_user: 0, events_per_user: 0, page_views: 0, content_items: 0, coalesce_rows: 0, sparse_rows: 0, sparse_gap: 0 }}\n"
         ),
         "smoke:\n  seed_sizes: { users: 1 }\n  mongo_seed: { users: 0, orders: 0, content_items: 0, wide_rows: 0 }\n",
     );
@@ -704,17 +689,15 @@ fn zero_passes_only_where_no_fixture_sql_divides_by_the_knob() {
         seed_problems(&zero, fixture_surface()),
         Vec::<String>::new()
     );
-    let divisors = doc(
+    let users = doc(
         &format!("{FULL_MONGO}  sizes: {{ users: 0, orders_per_user: 0, events_per_user: 0 }}\n"),
         "smoke:\n  seed_sizes: { users: 0 }\n  mongo_seed: { content_items: 5 }\n",
     );
     assert_eq!(
-        seed_problems(&divisors, fixture_surface()),
+        seed_problems(&users, fixture_surface()),
         vec![
-            "seed.sizes 'users' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
-            "seed.sizes 'orders_per_user' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:125, seeds/fixture/mysql.sql:149, seeds/fixture/postgres.sql:124): it must be at least 1",
-            "seed.sizes 'events_per_user' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:151, seeds/fixture/mysql.sql:164, seeds/fixture/postgres.sql:138): it must be at least 1",
-            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
+            "seed.sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
+            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
         ]
     );
 }
