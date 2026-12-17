@@ -597,6 +597,10 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
+    /// The host paths, as written, that the service mounts into its image's init hook (`*-entrypoint-initdb.d`).
+    pub init_seeds: Vec<String>,
+    /// The healthcheck's test as one text, `None` when the service has none.
+    pub healthcheck: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -714,7 +718,43 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
+        init_seeds: init_seeds(svc),
+        healthcheck: svc.get("healthcheck").and_then(|h| h.get("test")).map(|t| {
+            t.as_sequence().map_or_else(
+                || scalar(t).unwrap_or_default(),
+                |parts| {
+                    parts
+                        .iter()
+                        .filter_map(scalar)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+            )
+        }),
     })
+}
+
+/// The host sources of a service's volumes whose container target lies in an image init hook directory.
+fn init_seeds(svc: &Value) -> Vec<String> {
+    let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
+        return Vec::new();
+    };
+    volumes
+        .iter()
+        .filter_map(|v| match v.as_mapping() {
+            Some(map) => {
+                let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
+                Some((get("source")?, get("target")?))
+            }
+            None => {
+                let spec = scalar(v)?;
+                let mut parts = spec.split(':');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            }
+        })
+        .filter(|(_, target)| target.contains("-entrypoint-initdb.d"))
+        .map(|(source, _)| source)
+        .collect()
 }
 
 /// A compose file read: its services and its `x-stand` block, if it has one.

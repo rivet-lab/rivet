@@ -240,6 +240,8 @@ mod sprawl_ratchets;
 mod stand;
 #[path = "offline/stand_census_ratchet.rs"]
 mod stand_census_ratchet;
+#[path = "offline/stand_database_owner_guard.rs"]
+mod stand_database_owner_guard;
 #[path = "offline/stand_needs_guard.rs"]
 mod stand_needs_guard;
 #[path = "offline/stand_refusal_guard.rs"]

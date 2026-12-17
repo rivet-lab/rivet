@@ -99,8 +99,6 @@ jobs:
         run: |
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
-          docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-          docker compose exec -T mssql-governor /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
 
       - name: Seed light fixtures (orders, etc.)
         run: |
@@ -628,18 +626,6 @@ jobs:
 
       - name: Read back every seeded stand entry
         run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
-
-      - name: Seed MSSQL-governor database
-        run: |
-          docker compose exec -T mssql-governor /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b \
-            -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-
-      - name: Seed MSSQL-CDC database
-        run: |
-          docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b \
-            -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
 
       - name: Stand is ready
         id: stand
