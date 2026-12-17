@@ -49,7 +49,7 @@ const KINDS: [(&str, &str); 6] = [
 ];
 
 /// The statements that write rows into a named table.
-const WRITE_VERBS: &str = r"\b((?:insert\s+(?:all\s+)?into|update|delete\s+from|truncate(?:\s+table)?|merge\s+into|replace\s+into))\s+";
+const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(?:\s+only)?|delete(?:\s+from)?|truncate(?:\s+table)?|merge(?:\s+into)?|replace\s+into))\s+";
 
 // 0 -> 1037 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 moves the probes into the seed and clones a template, step 4's dated DDL-subject ledger holds the rest.
 const CREATE_TABLE_PIN: usize = 1037; // ratchet-pin: statement-create-table (review 2027-02-01)
@@ -83,6 +83,7 @@ const PINS: [usize; 6] = [
 struct Seed {
     files: BTreeSet<String>,
     tables: Vec<String>,
+    qualifiers: Vec<String>,
 }
 
 /// What the census measured: per kind the count and the count per file, and every write into a seed table as a ledger id.
@@ -92,7 +93,7 @@ struct Census {
     writes: Vec<String>,
 }
 
-/// The seed files and the tables their CREATE TABLE statements make (`dev/pytools/stand_seed.py --tables`).
+/// The seed files, the tables their CREATE TABLE statements make and the databases and schemas they load into (`dev/pytools/stand_seed.py --tables`).
 fn seed() -> Seed {
     let out = Command::new("python3")
         .args(["-m", "dev.pytools.stand_seed", "--tables"])
@@ -117,6 +118,7 @@ fn seed() -> Seed {
     Seed {
         files: list("files").into_iter().collect(),
         tables: list("tables"),
+        qualifiers: list("qualifiers"),
     }
 }
 
@@ -134,9 +136,17 @@ fn kinds_regex() -> Regex {
     Regex::new(&format!("(?i){}", alt.join("|"))).expect("kinds regex compiles")
 }
 
-/// A write into one of `tables`: a bare name takes an optional qualifier, a qualified name is matched whole; each part may be quoted.
-fn write_regex(tables: &[String]) -> Regex {
+/// A write into one of `tables`: a bare name takes one of `qualifiers` or none, a qualified name is matched whole; each part may be quoted.
+fn write_regex(tables: &[String], qualifiers: &[String]) -> Regex {
     let part = |p: &str| format!(r#"[`"\[]?{}[`"\]]?"#, regex::escape(p));
+    let mut schemas: Vec<&String> = qualifiers.iter().collect();
+    schemas.sort_by_key(|q| std::cmp::Reverse(q.len()));
+    let schema = if schemas.is_empty() {
+        String::new()
+    } else {
+        let alt: Vec<String> = schemas.iter().map(|q| part(q)).collect();
+        format!(r"(?:(?:{})\s*\.\s*)?", alt.join("|"))
+    };
     let mut sorted: Vec<&String> = tables.iter().collect();
     sorted.sort_by_key(|t| std::cmp::Reverse(t.len()));
     let alt: Vec<String> = sorted
@@ -145,7 +155,7 @@ fn write_regex(tables: &[String]) -> Regex {
             if t.contains('.') {
                 t.split('.').map(part).collect::<Vec<_>>().join(r"\s*\.\s*")
             } else {
-                format!(r#"(?:[`"\[]?[\w$#]+[`"\]]?\s*\.\s*)?{}"#, part(t))
+                format!("{schema}{}", part(t))
             }
         })
         .collect();
@@ -233,7 +243,11 @@ fn the_statement_census_never_grows() {
         "cell and dev files read by the statement census",
         "the scope predicate lost tests/ or dev/",
     );
-    let got = measure(&files, &kinds_regex(), &write_regex(&seed.tables));
+    let got = measure(
+        &files,
+        &kinds_regex(),
+        &write_regex(&seed.tables, &seed.qualifiers),
+    );
     let failures: Vec<String> = KINDS
         .iter()
         .zip(got.counts.iter().zip(PINS))
@@ -264,137 +278,189 @@ fn the_statement_census_never_grows() {
     );
 }
 
-/// One fixture file per statement shape; each is counted exactly as the table says.
+/// A statement shape, the count per kind it holds and the writes into a fixture seed table it holds.
+type Shape = (&'static str, &'static str, [usize; 6], usize);
+
+/// The shapes the census is checked against, over the fixture seed of `the_census_counts_every_statement_shape`.
+const SHAPES: [Shape; 33] = [
+    (
+        "plain create",
+        "CREATE TABLE t (id int)",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "lower case",
+        "create table t (id int)",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "or replace",
+        "CREATE OR REPLACE TABLE t",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "global temporary",
+        "CREATE GLOBAL TEMPORARY TABLE t",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "unlogged over a line break",
+        "CREATE UNLOGGED\n  TABLE t",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "create in a comment",
+        "// then CREATE TABLE t",
+        [1, 0, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "insert all",
+        "INSERT ALL INTO t VALUES (1)",
+        [0, 1, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "insert into a seed table",
+        "INSERT INTO orders VALUES (1)",
+        [0, 1, 0, 0, 0, 0],
+        1,
+    ),
+    (
+        "seed table under a seed schema",
+        "insert into rivet.\"orders\" values (1)",
+        [0, 1, 0, 0, 0, 0],
+        1,
+    ),
+    (
+        "seed table under a schema of its own",
+        "UPDATE my_private_sandbox.users SET x = 1",
+        [0; 6],
+        0,
+    ),
+    (
+        "seed table under an unseeded schema",
+        "INSERT INTO rivet_gif.orders VALUES (1)",
+        [0, 1, 0, 0, 0, 0],
+        0,
+    ),
+    (
+        "quoted seed schema",
+        "UPDATE `rivet`.`users` SET x = 1",
+        [0; 6],
+        1,
+    ),
+    (
+        "qualified seed key",
+        "DELETE FROM st_probe.p WHERE id = 1",
+        [0; 6],
+        1,
+    ),
+    (
+        "quoted qualified seed key",
+        "DELETE FROM `st_probe`.`p` WHERE id = 1",
+        [0; 6],
+        1,
+    ),
+    (
+        "bare part of a qualified key",
+        "DELETE FROM p WHERE id = 1",
+        [0; 6],
+        0,
+    ),
+    ("update a seed table", "UPDATE orders SET x = 1", [0; 6], 1),
+    ("update only", "UPDATE ONLY orders SET x = 1", [0; 6], 1),
+    ("truncate a seed table", "TRUNCATE TABLE orders", [0; 6], 1),
+    (
+        "insert ignore",
+        "INSERT IGNORE INTO orders VALUES (1)",
+        [0; 6],
+        1,
+    ),
+    (
+        "delete without from",
+        "DELETE orders WHERE id = 1",
+        [0; 6],
+        1,
+    ),
+    (
+        "merge without into",
+        "MERGE orders AS t USING s ON t.id = s.id",
+        [0; 6],
+        1,
+    ),
+    (
+        "merge into",
+        "MERGE INTO orders t USING s ON (t.id = s.id)",
+        [0; 6],
+        1,
+    ),
+    (
+        "longer name",
+        "INSERT INTO orders_copy VALUES (1)",
+        [0, 1, 0, 0, 0, 0],
+        0,
+    ),
+    ("read of a seed table", "SELECT * FROM orders", [0; 6], 0),
+    (
+        "drop view",
+        "DROP VIEW v; DROP PUBLICATION p",
+        [0, 0, 2, 0, 0, 0],
+        0,
+    ),
+    (
+        "drop column is not counted",
+        "ALTER TABLE t DROP COLUMN c",
+        [0; 6],
+        0,
+    ),
+    (
+        "create login and role",
+        "CREATE LOGIN l; create role r",
+        [0, 0, 0, 2, 0, 0],
+        0,
+    ),
+    (
+        "create schema",
+        "CREATE SCHEMA s; CREATE DATABASE d",
+        [0, 0, 0, 0, 2, 0],
+        0,
+    ),
+    (
+        "mongo",
+        "db.c.insertOne({}); coll.insert_many(x); db.createCollection('c')",
+        [0, 0, 0, 0, 0, 3],
+        0,
+    ),
+    ("mongo inside a longer word", "insert_one_row(x)", [0; 6], 0),
+    (
+        "create index is not counted",
+        "CREATE INDEX i ON t (c)",
+        [0; 6],
+        0,
+    ),
+    ("templated name", "TRUNCATE TABLE {T}", [0; 6], 0),
+    (
+        "seed name inside a longer word",
+        "x_update orders",
+        [0; 6],
+        0,
+    ),
+];
+
+/// One fixture file per statement shape; each is counted exactly as `SHAPES` says.
 #[test]
 fn the_census_counts_every_statement_shape() {
-    let tables = ["orders".to_string(), "st_probe.p".to_string()];
-    let (kinds, writes) = (kinds_regex(), write_regex(&tables));
-    let shapes: [(&str, &str, [usize; 6], usize); 22] = [
-        (
-            "plain create",
-            "CREATE TABLE t (id int)",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "lower case",
-            "create table t (id int)",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "or replace",
-            "CREATE OR REPLACE TABLE t",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "global temporary",
-            "CREATE GLOBAL TEMPORARY TABLE t",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "unlogged over a line break",
-            "CREATE UNLOGGED\n  TABLE t",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "create in a comment",
-            "// then CREATE TABLE t",
-            [1, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "insert all",
-            "INSERT ALL INTO t VALUES (1)",
-            [0, 1, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "insert into a seed table",
-            "INSERT INTO orders VALUES (1)",
-            [0, 1, 0, 0, 0, 0],
-            1,
-        ),
-        (
-            "qualified seed table",
-            "insert into public.\"orders\" values (1)",
-            [0, 1, 0, 0, 0, 0],
-            1,
-        ),
-        (
-            "qualified seed key",
-            "DELETE FROM st_probe.p WHERE id = 1",
-            [0, 0, 0, 0, 0, 0],
-            1,
-        ),
-        (
-            "bare part of a qualified key",
-            "DELETE FROM p WHERE id = 1",
-            [0, 0, 0, 0, 0, 0],
-            0,
-        ),
-        (
-            "update a seed table",
-            "UPDATE orders SET x = 1",
-            [0, 0, 0, 0, 0, 0],
-            1,
-        ),
-        (
-            "truncate a seed table",
-            "TRUNCATE TABLE orders",
-            [0, 0, 0, 0, 0, 0],
-            1,
-        ),
-        (
-            "longer name",
-            "INSERT INTO orders_copy VALUES (1)",
-            [0, 1, 0, 0, 0, 0],
-            0,
-        ),
-        ("read of a seed table", "SELECT * FROM orders", [0; 6], 0),
-        (
-            "drop view",
-            "DROP VIEW v; DROP PUBLICATION p",
-            [0, 0, 2, 0, 0, 0],
-            0,
-        ),
-        (
-            "drop column is not counted",
-            "ALTER TABLE t DROP COLUMN c",
-            [0; 6],
-            0,
-        ),
-        (
-            "create login and role",
-            "CREATE LOGIN l; create role r",
-            [0, 0, 0, 2, 0, 0],
-            0,
-        ),
-        (
-            "create schema",
-            "CREATE SCHEMA s; CREATE DATABASE d",
-            [0, 0, 0, 0, 2, 0],
-            0,
-        ),
-        (
-            "mongo",
-            "db.c.insertOne({}); coll.insert_many(x); db.createCollection('c')",
-            [0, 0, 0, 0, 0, 3],
-            0,
-        ),
-        ("mongo inside a longer word", "insert_one_row(x)", [0; 6], 0),
-        (
-            "create index is not counted",
-            "CREATE INDEX i ON t (c)",
-            [0; 6],
-            0,
-        ),
-    ];
+    let tables = ["orders", "users", "st_probe.p"].map(String::from);
+    let qualifiers = ["rivet", "st_probe"].map(String::from);
+    let (kinds, writes) = (kinds_regex(), write_regex(&tables, &qualifiers));
     let mut wrong = Vec::new();
-    for (shape, text, want, want_writes) in shapes {
+    for (shape, text, want, want_writes) in SHAPES {
         let got = measure(
             &[("dev/x.py".to_string(), text.to_string())],
             &kinds,
@@ -422,7 +488,7 @@ fn a_write_site_is_named_by_file_fn_and_statement() {
     let got = measure(
         &[("tests/live/a.rs".to_string(), text.to_string())],
         &kinds_regex(),
-        &write_regex(&["orders".to_string()]),
+        &write_regex(&["orders".to_string()], &[]),
     );
     assert_eq!(
         got.writes,
@@ -458,7 +524,7 @@ fn the_census_reads_only_cells_and_dev_tools_outside_the_seed() {
 fn a_megabyte_of_hostile_text_is_counted_in_time() {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let (kinds, writes) = (kinds_regex(), write_regex(&["orders".to_string()]));
+        let (kinds, writes) = (kinds_regex(), write_regex(&["orders".to_string()], &[]));
         let shapes = [
             "create ".repeat(150_000),
             "insert into ".repeat(90_000),

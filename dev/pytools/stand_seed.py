@@ -13,6 +13,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dev.pytools import registry
 
@@ -28,6 +29,7 @@ _DROP_SCHEMA = re.compile(r"\bdrop\s+(?:database|schema)\s+(?:if\s+exists\s+)?",
 _TRUNCATE = re.compile(r"\btruncate\s+(?:table\s+)?", re.I)
 _DELETE = re.compile(r"\bdelete\s+(?:from\s+)?", re.I)
 _CREATE_TABLE = re.compile(r"\bcreate\s+(?:or\s+replace\s+)?(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?", re.I)
+_USE = re.compile(r"use\s+", re.I)
 _BLOCK_OPEN = re.compile(r"\b(?:begin|declare)\b", re.I)
 _BLOCK_CLOSE = re.compile(r"^\s*end\s*(?:\w+)?\s*$", re.I)
 _LOOP = re.compile(r"(?<!end )\bloop\b", re.I)
@@ -433,17 +435,34 @@ def roles(files: list[str], engine: str) -> list[Role]:
     return out
 
 
+def qualifiers(files: list[str], engine: str, url: str) -> set[str]:
+    """The databases and schemas one entry's seed loads into: its URL's database, each one a SQL seed file `USE`s, and each qualifier of a table it creates."""
+    out = {urlsplit(url).path.strip("/").lower()} - {""}
+    for path in seed_paths(files):
+        if path.suffix != ".sql":
+            continue
+        for masked, original in statements(path.read_text(encoding="utf-8"), engine == "mysql"):
+            if m := _USE.match(masked):
+                out.add(table_name(original[m.end() : _NAME.match(masked, m.end()).end(1)])[0])
+            for m in _CREATE_TABLE.finditer(masked):
+                n = _NAME.match(masked, m.end())
+                parts = re.findall(_IDENT, original[n.start(1) : n.end(1)])
+                out |= {unquote(parts[-2]).lower()} if len(parts) > 1 else set()
+    return out
+
+
 def seed_tables(entries: dict[str, dict] | None = None) -> dict[str, list[str]]:
-    """The seed files every seeded entry loads, one per file as `seed_paths` expands them, and every table they create."""
+    """The seed files every seeded entry loads, one per file as `seed_paths` expands them, every table they create and every database or schema they load into."""
     entries = registry.stand_entries() if entries is None else entries
-    files, tables = set(), set()
+    files, tables, schemas = set(), set(), set()
     for _, entry in sorted(entries.items()):
         seed = entry.get("seed")
         if not isinstance(seed, dict):
             continue
         files |= {label(p) for p in seed_paths(seed["files"])}
         tables |= {t for r in roles(seed["files"], entry["subject"]["engine"]) for t in r.creates}
-    return {"files": sorted(files), "tables": sorted(tables)}
+        schemas |= qualifiers(seed["files"], entry["subject"]["engine"], entry["url"])
+    return {"files": sorted(files), "tables": sorted(tables), "qualifiers": sorted(schemas)}
 
 
 def files_to_load(plan: list[Role], absent: Callable[[list[str]], bool]) -> list[str]:
@@ -731,7 +750,10 @@ def self_test() -> None:
         order.clear()
         assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["pg"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
         assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
-        assert seed_tables(split) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"]}, f"the seed tables are not the tables the seed files create: {seed_tables(split)}"
+        assert seed_tables(split) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"], "qualifiers": []}, f"the seed tables are not the tables the seed files create: {seed_tables(split)}"
+        assert qualifiers(["dev/mssql/init.sql"], "mssql", "fixture://h") == {"rivet", "dbo"}, "RED: the database a seed file USEs or a qualifier of a table it creates is not a qualifier"
+        assert qualifiers([str(wide)], "postgres", "fixture://h:1/Db") == {"db"}, "RED: the database of the entry's URL is not a qualifier"
+        assert {"st_probe", "st_ascii"} <= qualifiers(["dev/stmt_truth/mysql/seed/"], "mysql", "fixture://h"), "RED: the database of a quoted qualified seed table is not a qualifier"
         noop = _fixture_entries([str(empty), str(fill)])
         assert any("creates and fills no table" in m for m in load_absent(record, gone, noop)[0]), "a seed file that creates and fills no table is not a SeedFault"
         assert any("creates and fills no table" in m for m in check(noop)), "the check passes a seed file that creates and fills no table"
