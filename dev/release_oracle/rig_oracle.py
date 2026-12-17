@@ -2656,9 +2656,7 @@ def _mssql_variant_tagged_number_self_test() -> None:
 
     def diff(src: str, dst: str) -> tuple[int, int]:
         with _Mem() as ora:
-            ora.db.sql(f"CREATE TABLE a AS SELECT {_lit(src)}::VARCHAR AS v")
-            ora.db.sql(f"CREATE TABLE b AS SELECT {_lit(dst)}::VARCHAR AS v")
-            f = compare(ora, "a", "b", canons=canons)
+            f = compare(ora, f"(SELECT {_lit(src)}::VARCHAR AS v)", f"(SELECT {_lit(dst)}::VARCHAR AS v)", canons=canons)
             return f["only_src"], f["only_dst"]
 
     for text, delivered in (("007", "7"), ("1e2", "100"), ("7", "7.0")):

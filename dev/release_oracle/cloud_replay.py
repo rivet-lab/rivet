@@ -33,7 +33,7 @@ PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 
 
 def url_passwords(text: str) -> str:
-    """The text with the password of every `scheme://user:password@host` replaced, up to the last `@` before the next URL or line end, in one pass."""
+    """The text with the password of every URL's `user:password` userinfo replaced, up to the last `@` before the next URL or line end, in one pass."""
     out, done, at = [], 0, text.find("://")
     nl = -1
     while at >= 0:

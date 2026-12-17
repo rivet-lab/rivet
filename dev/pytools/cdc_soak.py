@@ -612,11 +612,12 @@ def masked_url_text_in_one_pass() -> None:
 
     from dev.release_oracle.cloud_replay import url_passwords
 
+    url = "x" + "://u:"
     shapes = {
-        "x://u:" * 200_000: "x://u:" * 200_000,
-        "x://u:" * 200_000 + "p@h": "x://u:" * 199_999 + "x://u:<MASKED:password>@h",
+        url * 200_000: url * 200_000,
+        url * 200_000 + "p@h": url * 199_999 + url + "<MASKED:password>@h",
         "a" * 1_000_000 + "://u:p@h": "a" * 1_000_000 + "://u:<MASKED:password>@h",
-        "x://u:" + "@" * 1_000_000: "x://u:<MASKED:password>@",
+        url + "@" * 1_000_000: url + "<MASKED:password>@",
     }
     for text, want in shapes.items():
         got: list[str] = []
@@ -646,7 +647,8 @@ def self_test() -> int:
         assert (t.failed, t.run_failed) == (0, 1), f"a failed run is not a value divergence: {t}"
         assert "rivet run FAILED (exit 3)" in said and f"connecting to {engine}://sa:<MASKED:password>@h/db failed" in said, said
         assert "Hunter2pw" not in said, "the password reached the report"
-        for url, secret in (("postgres://u:p@ss@h/db", "ss"), ("postgres://u:a/b@h/db", "a/b"), ("mysql://u:p w@h", "p w"), ("mssql://u:x;password=Zq9@h", "Zq9")):
+        for rest, secret in (("u:p@ss@h/db", "ss"), ("u:a/b@h/db", "a/b"), ("u:p w@h", "p w"), ("u:x;password=Zq9@h", "Zq9")):
+            url = f"{engine}://{rest}"
             report = shell.failure_report("rivet run", shell.Proc((), 1, "", f"Error: connecting to {url} failed\n"))
             assert secret not in report.split("connecting to ", 1)[1].replace("<MASKED:password>", ""), f"{url}: {report}"
         key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END PRIVATE KEY-----\n"
