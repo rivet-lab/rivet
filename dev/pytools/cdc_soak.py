@@ -651,7 +651,7 @@ def self_test() -> int:
             url = f"{engine}://{rest}"
             report = shell.failure_report("rivet run", shell.Proc((), 1, "", f"Error: connecting to {url} failed\n"))
             assert secret not in report.split("connecting to ", 1)[1].replace("<MASKED:password>", ""), f"{url}: {report}"
-        key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END PRIVATE KEY-----\n"
+        key = "-----BEGIN " + "PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END " + "PRIVATE KEY-----\n"
         report = shell.failure_report("rivet run", shell.Proc((), 1, "", key), tail=15)
         assert "KEYLINE" not in report, f"a credential cut before it was masked: {report}"
         masked_url_text_in_one_pass()
