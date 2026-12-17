@@ -1627,6 +1627,21 @@ pub fn repo_files(dir: &Path, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBu
     }
 }
 
+/// Every path `git ls-files` lists under `root`: the one file census the offline guards read.
+pub fn tracked_paths(root: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .expect("git is a prerequisite of this repo's offline guards");
+    assert!(out.status.success(), "git ls-files failed");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The compose files under `root`, found by name so a new one is graded without a list.
 pub fn compose_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
