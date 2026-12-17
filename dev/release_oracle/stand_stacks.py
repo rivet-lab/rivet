@@ -4,9 +4,10 @@ A workflow, the live-stack action and the jobs of nightly-live name a stack and 
 name. `up` starts every root-compose entry of the stack in one `compose_up` (the compose profiles come from the entries, `--wait` from
 the stack's `wait` in dev/stand/registry.yaml), then brings the stack's gate profiles up and checks them. The CI files are read as parsed
 steps: each `run:` is split into the shell commands it executes (continuations joined, comments, `echo`/`printf` text and quotes
-dropped), so the callers are derived from the commands, never listed. The self-test fails on a compose start outside `up STACK`, on an
-`up` naming no registry stack, on a step that execs or copies into a service no earlier step of its job started, on a live service in
-no stack and on a stack with no `wait` flag.
+dropped, `$VAR`, `eval`, backticks and shell `-c` flag clusters read), so the callers are derived from the commands, never listed. The self-test fails on a compose start outside `up STACK`, on an
+`up` naming no registry stack, on a step that execs or copies into a service no earlier step of its job started, on a job that runs
+the live suite with no positive filter without starting every service of the largest live stack, on a command named by an unbound
+variable, on a live service in no stack and on a stack with no `wait` flag.
 
     python3 -m dev.release_oracle.stand_stacks up STACK
     python3 -m dev.release_oracle.stand_stacks --callers
@@ -19,6 +20,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 from typing import NamedTuple
 
 import yaml
@@ -37,7 +40,13 @@ PREFIXES = {"sudo", "env", "time", "nohup", "exec", "command", "if", "then", "do
 COMPOSE_VALUED = {"-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--ansi", "--progress", "--parallel"}
 SUB_VALUED = {"-t", "--timeout", "--wait-timeout", "--scale", "--pull", "--exit-code-from", "--attach", "--no-attach", "-e", "--env",
               "--name", "-w", "--workdir", "-u", "--user", "--entrypoint", "-v", "--volume", "--publish", "-l", "--label", "--index"}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+EXPORTS = {"export", "declare", "local", "readonly", "typeset"}
+DOCKER_VALUED = {"--context", "-c", "-H", "--host", "--config", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"}
+CI_GLOBS = tuple(f".github/{d}.{ext}" for d in ("workflows/*", "actions/*/action") for ext in ("yml", "yaml"))
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+BACKTICK = re.compile(r"`([^`]*)`")
 INPUT_SKIP = re.compile(r"^\$\{\{\s*inputs\.(\w+)\s*!=\s*'([^']*)'\s*\}\}$")
 INPUT_REF = re.compile(r"^\$\{\{\s*inputs\.(\w+)\s*\}\}$")
 
@@ -120,7 +129,7 @@ def gaps(required: set[str], started: dict[str, set[str]]) -> list[str]:
 
 
 def tokens(script: str) -> list[tuple[str, str]]:
-    """The shell tokens of `script` as (kind, text): `word` (quotes removed), `op` (a run of `;&|()<>` or a newline); comments dropped."""
+    """The shell tokens of `script` as (kind, text): `word` (quotes removed), `op` (a run of `;&|()<>`, a backtick or a newline); comments dropped."""
     out: list[tuple[str, str]] = []
     word, have, i, n = [], False, 0, len(script)
     while i < n:
@@ -144,7 +153,7 @@ def tokens(script: str) -> list[tuple[str, str]]:
             nl = script.find("\n", i)
             i = n if nl < 0 else nl
             continue
-        if c in " \t\r\n;&|()<>":
+        if c in " \t\r\n;&|()<>`":
             if have:
                 out.append(("word", "".join(word)))
                 word, have = [], False
@@ -152,7 +161,7 @@ def tokens(script: str) -> list[tuple[str, str]]:
                 i += 1
                 continue
             j = i + 1
-            while c != "\n" and j < n and script[j] in ";&|<>":
+            while c not in "\n`" and j < n and script[j] in ";&|<>":
                 j += 1
             out.append(("op", script[i:j]))
             i = j
@@ -164,16 +173,52 @@ def tokens(script: str) -> list[tuple[str, str]]:
     return out
 
 
-def commands(script: str) -> list[list[str]]:
-    """The executed commands of a shell script, each a word list: assignments and `sudo`-like prefixes dropped, `echo`/`printf` text and redirect targets skipped, `$(...)` and `sh -c` bodies read too."""
+def _expand(text: str, env: dict[str, str]) -> list[str]:
+    """`text` with each `$NAME` / `${NAME}` bound in `env` replaced, split on blanks as the shell splits an unquoted expansion; unbound text is returned as is."""
+    if not any((m.group(1) or m.group(2)) in env for m in VAR.finditer(text)):
+        return [text]
+    done = VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), text)
+    return done.split() or [""]
+
+
+def _shell_body(words: list[str]) -> str | None:
+    """The script a shell invoked with a `-c` flag cluster (`-c`, `-lc`, `-ec`, `-o pipefail -c`) runs, None when no shell runs one."""
+    for k, w in enumerate(words):
+        if os.path.basename(w) not in SHELLS:
+            continue
+        j = k + 1
+        while j < len(words):
+            if words[j] in ("-o", "+o"):
+                j += 2
+            elif re.fullmatch(r"-[A-Za-z]+", words[j]):
+                if "c" in words[j]:
+                    return words[j + 1] if j + 1 < len(words) else None
+                j += 1
+            else:
+                break
+    return None
+
+
+def _inner(words: list[str]) -> list[str]:
+    """The script texts a command hands to a shell: a `-c` body, the joined arguments of `eval`."""
+    body = _shell_body(words)
+    return ([body] if body is not None else []) + ([" ".join(words[1:])] if words[0] == "eval" else [])
+
+
+def commands(script: str, env: dict[str, str] | None = None) -> list[list[str]]:
+    """The executed commands of a shell script, each a word list: assignments and `sudo`-like prefixes dropped, `echo`/`printf` text and redirect targets skipped, `$VAR` bound by an earlier assignment or by `env` expanded, `$(...)`, backticks, `eval` and shell `-c` bodies read too."""
+    env = dict(env or {})
     out: list[list[str]] = []
     cmd: list[str] = []
     skip = False
-    for kind, text in [*tokens(script), ("op", "\n")]:
-        if kind == "word" and "$(" in text:
-            out += commands(text[text.index("$(") + 2:text.rindex(")") if ")" in text else len(text)])
+    for kind, raw in [*tokens(script), ("op", "\n")]:
+        if kind == "word":
+            if "$(" in raw:
+                out += commands(raw[raw.index("$(") + 2:raw.rindex(")") if ")" in raw else len(raw)], env)
+            for body in BACKTICK.findall(raw):
+                out += commands(body, env)
         if kind == "op":
-            if set(text) & set("<>"):
+            if set(raw) & set("<>"):
                 skip = True
                 continue
             if cmd and cmd[0] not in TEXT:
@@ -183,23 +228,35 @@ def commands(script: str) -> list[list[str]]:
         if skip:
             skip = False
             continue
-        if not cmd and (ASSIGN.match(text) or text in PREFIXES):
+        if ASSIGN.match(raw) and (not cmd or cmd[0] in EXPORTS):
+            name, value = raw.split("=", 1)
+            env[name] = " ".join(_expand(value, env))
+            if cmd:
+                cmd.append(raw)
             continue
-        cmd.append(text)
+        for text in _expand(raw, env):
+            if not cmd and text in PREFIXES:
+                continue
+            cmd.append(text)
     for words in list(out):
-        for k, w in enumerate(words):
-            if w == "-c" and k > 0 and os.path.basename(words[k - 1]) in ("sh", "bash") and k + 1 < len(words):
-                out += commands(words[k + 1])
+        for body in _inner(words):
+            out += commands(body, env)
     return out
 
 
 def _compose_sub(words: list[str]) -> tuple[str, list[str]] | None:
-    """(subcommand, its operand words) of a `docker compose` / `docker-compose` command, None for any other command."""
+    """(subcommand, its operand words) of a `docker compose` / `docker-compose` command, however the binary is spelled or the docker global flags are placed, None for any other command."""
     for i, w in enumerate(words):
-        if w == "docker-compose":
+        base = os.path.basename(w)
+        if base == "docker-compose":
             rest = words[i + 1:]
-        elif w == "docker" and words[i + 1:i + 2] == ["compose"]:
-            rest = words[i + 2:]
+        elif base == "docker":
+            j = i + 1
+            while j < len(words) and words[j].startswith("-"):
+                j += 2 if words[j] in DOCKER_VALUED else 1
+            if words[j:j + 1] != ["compose"]:
+                continue
+            rest = words[j + 1:]
         else:
             continue
         j = 0
@@ -218,11 +275,23 @@ def _compose_sub(words: list[str]) -> tuple[str, list[str]] | None:
     return None
 
 
+def _broad_live_run(words: list[str]) -> bool:
+    """Whether the command is a `cargo nextest run --run-ignored` with no positive filter, so it runs the live suite across every engine."""
+    if "nextest" not in words or "run" not in words or not any(w.startswith("--run-ignored") for w in words):
+        return False
+    filters = [words[i + 1] for i, w in enumerate(words[:-1]) if w in ("-E", "--filter-expr")]
+    return all(f.lstrip().startswith("not") for f in filters)
+
+
 def judge(words: list[str], services: set[str]) -> tuple[str, str | None, tuple[str, ...]] | None:
-    """What one command does to the stand: ("stack", STACK, ()), ("start", None, services) for a compose start, ("use", None, services) for an exec or cp; None otherwise."""
+    """What one command does to the stand: ("stack", STACK, ()), ("start", None, services) for a compose start, ("use", None, services) for an exec or cp, ("suite", None, ()) for a live run with no positive filter, ("unresolved", None, ()) for a command named by an unbound variable; None otherwise."""
     for i, w in enumerate(words[:-2]):
         if w == "-m" and words[i + 1] == MODULE and words[i + 2] == "up" and any(os.path.basename(p).startswith("python") for p in words[:i]):
             return ("stack", words[i + 3] if i + 3 < len(words) else "", ())
+    if VAR.match(words[0]):
+        return ("unresolved", None, ())
+    if _broad_live_run(words):
+        return ("suite", None, ())
     sub = _compose_sub(words)
     if sub is None:
         return None
@@ -251,6 +320,16 @@ def _resolve(text: str, step: dict, inputs: dict[str, str]) -> str:
     return text
 
 
+def _action_file(uses: str) -> Path | None:
+    """The `action.yml` or `action.yaml` of the local action `uses` names, None when there is none."""
+    return next((p for p in (ROOT / uses / "action.yml", ROOT / uses / "action.yaml") if p.is_file()), None)
+
+
+def _env_of(*scopes: dict | None) -> dict[str, str]:
+    """The literal `env:` values of a workflow, job and step, the inner scope winning; a value holding a `${{ }}` expression is not literal and is left out."""
+    return {k: str(v) for scope in scopes for k, v in (scope or {}).items() if "${{" not in str(v)}
+
+
 def steps(path: str, doc: dict, services: set[str], inputs: dict[str, str] | None = None) -> list[Step]:
     """Every step of one parsed CI file that starts a stack, starts compose services or uses one; a local action a step uses is read with its inputs."""
     out: list[Step] = []
@@ -261,17 +340,19 @@ def steps(path: str, doc: dict, services: set[str], inputs: dict[str, str] | Non
             if inputs is not None and skip and inputs.get(skip.group(1)) == skip.group(2):
                 continue
             uses = str(step.get("uses", ""))
-            if uses.startswith("./") and (ROOT / uses / "action.yml").is_file():
-                action = yaml.safe_load((ROOT / uses / "action.yml").read_text())
+            action_file = _action_file(uses) if uses.startswith("./") else None
+            if action_file:
+                action = yaml.safe_load(action_file.read_text())
                 given = {k: str(v.get("default", "")) for k, v in (action.get("inputs") or {}).items()}
                 given.update({k: str(v) for k, v in (step.get("with") or {}).items()})
-                out += [s._replace(where=f"{where} -> {s.where}", file=path, job=job, index=index) for s in steps(f"{uses}/action.yml", action, services, given) if s.kind != "use"]
+                out += [s._replace(where=f"{where} -> {s.where}", file=path, job=job, index=index) for s in steps(str(action_file.relative_to(ROOT)), action, services, given) if s.kind != "use"]
                 continue
             run = step.get("run")
             if not isinstance(run, str):
                 continue
             try:
-                cmds = commands(_resolve(run, step, inputs or {}))
+                env = _env_of(doc.get("env"), (doc.get("jobs") or {}).get(job, {}).get("env"), step.get("env"))
+                cmds = commands(_resolve(run, step, inputs or {}), env)
             except ValueError as e:
                 out.append(Step(where, path, job, index, "unparsed", None, (), str(e)))
                 continue
@@ -282,13 +363,13 @@ def steps(path: str, doc: dict, services: set[str], inputs: dict[str, str] | Non
     return out
 
 
-def ci_files() -> list[str]:
-    """The workflows and composite actions the stand's stacks are started from, as repo-relative paths."""
-    return sorted(str(p.relative_to(ROOT)) for pat in (".github/workflows/*.yml", ".github/actions/*/action.yml") for p in ROOT.glob(pat))
+def ci_files(root: Path = ROOT) -> list[str]:
+    """The workflows and composite actions the stand's stacks are started from (`.yml` and `.yaml`), as paths relative to `root`."""
+    return sorted(str(p.relative_to(root)) for pat in CI_GLOBS for p in root.glob(pat))
 
 
 def step_gaps(found: list[Step], stacks: dict[str, set[str]]) -> list[str]:
-    """A compose start outside `up STACK`, an `up` naming no registry stack, a service used before any step of its job started it, a run that cannot be read."""
+    """A compose start outside `up STACK`, an `up` naming no registry stack, a service used before any step of its job started it, a full live run in a job that starts less than the largest live stack, a run that cannot be read."""
     out: list[str] = []
     started: dict[tuple[str, str], set[str]] = {}
     every = set().union(*stacks.values()) if stacks else set()
@@ -296,6 +377,10 @@ def step_gaps(found: list[Step], stacks: dict[str, set[str]]) -> list[str]:
         have = started.setdefault((s.file, s.job), set())
         if s.kind == "unparsed":
             out.append(f"{s.where}: the run cannot be read as shell: {s.text}")
+        elif s.kind == "unresolved":
+            out.append(f"{s.where}: `{s.text[:60]}` runs a command named by a variable no assignment or `env:` binds")
+        elif s.kind == "suite":
+            out += [f"{s.where}: runs the live suite with no positive filter but no earlier step of the job starts `{svc}` of the `{LIVE_STACKS[-1]}` stack" for svc in sorted(stacks[LIVE_STACKS[-1]] - have)]
         elif s.kind == "start":
             out.append(f"{s.where}: `{s.text}` starts {', '.join(s.services) or 'every default service'} outside `{MODULE} up STACK`")
             have |= set(s.services)
@@ -331,10 +416,10 @@ def live_gaps() -> list[str]:
 
 
 def _probe(run: str) -> list[str]:
-    """The step gaps of one job whose only step is `run`, on the stand's compose services and its `full` stack."""
+    """The step gaps of one job whose only step is `run`, on the stand's compose services and its `lean` and `full` stacks."""
     services = set(yaml.safe_load(COMPOSE.read_text())["services"])
     doc = {"jobs": {"j": {"steps": [{"name": "s", "run": run}]}}}
-    return step_gaps(steps("probe.yml", doc, services), {"full": set(stack_services("full"))})
+    return step_gaps(steps("probe.yml", doc, services), {s: set(stack_services(s)) for s in LIVE_STACKS})
 
 
 def self_test() -> None:
@@ -377,6 +462,32 @@ def self_test() -> None:
     assert _probe(f"( {call} full > log 2>&1; echo $? > rc ) &\ndocker compose cp init.sql oracle:/tmp/i.sql") == []
     assert _probe("docker compose cp init.sql oracle:/tmp/i.sql") != [] and _probe("echo 'docker compose up -d mysql'") == []
     assert _probe("echo 'unbalanced") != [], "an unreadable run passed"
+    for spelling in (
+        'bash -lc "docker compose up -d mysql"',
+        "sh -ec 'docker compose up -d mysql'",
+        "bash -o pipefail -c 'docker compose up -d mysql'",
+        'eval "docker compose up -d mysql"',
+        "x=`docker compose up -d mysql`",
+        'x="`docker compose up -d mysql`"',
+        'DC="docker compose"; $DC up -d mysql',
+        'export DC="docker compose"\n${DC} up -d mysql',
+        "/usr/bin/docker compose up -d mysql",
+        "docker --context x compose up -d mysql",
+        "docker -H tcp://h:1 --config d compose up -d mysql",
+        "/usr/local/bin/docker-compose up -d mysql",
+    ):
+        assert len(_probe(spelling)) == 1, f"a compose start spelled {spelling!r} passed"
+    assert len(_probe("$UNBOUND up -d mysql")) == 1, "a command named by an unbound variable passed"
+    suite = "cargo nextest run --run-ignored ignored-only -E 'not (test(a) or test(b))'"
+    assert _probe(f"{call} full\n{suite}") == [] and _probe(f"{call} lean\n{suite}") != [], "a full live run on `lean` passed"
+    assert _probe(f"{call} lean\ncargo nextest run --run-ignored only --archive-file a -- --skip x") != [], "an unfiltered live run on `lean` passed"
+    assert _probe(f"{call} lean\ncargo nextest run --run-ignored ignored-only -E 'binary(live_suite) and test(mongo)'") == [], "a filtered live run needs a full stack"
+    assert _probe(f"{call} lean\ncargo nextest run") == [], "an offline run needs a stack"
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in (".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/c/action.yaml"):
+            (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / name).write_text("{}")
+        assert ci_files(Path(tmp)) == [".github/actions/c/action.yaml", ".github/workflows/a.yml", ".github/workflows/b.yaml"], "a `.yaml` CI file is not read"
     assert required_services({"a": "", "b": "p", "z": ""}, {"a", "b", "c"}) == {"a", "b"}
     assert len(required_services(registry.live_services(), set(yaml.safe_load(COMPOSE.read_text())["services"]))) >= 20, "the stand registry names too few live services; the guard is vacuous"
     assert set(stacks_spec()) >= {"core", *LIVE_STACKS, "mongo"}
