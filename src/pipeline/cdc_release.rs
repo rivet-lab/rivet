@@ -620,9 +620,7 @@ mod tests {
     /// A slot the real server handle cannot reach is warned with its code and remedy, and the rest is still released.
     #[test]
     fn the_real_release_warns_for_a_slot_it_cannot_reach_and_releases_the_rest() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let dir = tempfile::tempdir().unwrap();
         let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);

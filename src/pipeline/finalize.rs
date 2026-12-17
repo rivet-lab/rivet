@@ -1765,9 +1765,7 @@ pub(crate) mod tests {
     /// A run into a prefix that already holds a completed run is warned before it writes; an empty prefix is silent.
     #[test]
     fn a_run_into_a_prefix_holding_a_completed_run_is_warned_and_an_empty_prefix_is_not() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let warned = |export: &str, marker: Option<&str>| {
             let dir = tempfile::tempdir().unwrap();

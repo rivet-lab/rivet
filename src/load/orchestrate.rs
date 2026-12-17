@@ -378,14 +378,12 @@ pub(super) fn source_conflict_refusal(target_fqtn: &str, other: &str, mine: &str
 /// Why a CDC snapshot over an earlier full-load table is refused, with the ways out this warehouse takes.
 pub(super) fn snapshot_over_full_table_refusal(
     fqtn: &str,
-    warehouse: load::cdc::Warehouse,
+    warehouse: &dyn crate::load::target::Warehouse,
 ) -> String {
-    #[expect(clippy::wildcard_enum_match_arm)]
-    let keep = match warehouse {
-        load::cdc::Warehouse::ClickHouse => "",
-        _ => {
-            ", or run the stream without `initial: snapshot` to keep the table's rows as the baseline"
-        }
+    let keep = if warehouse.keeps_a_full_table_as_baseline() {
+        ", or run the stream without `initial: snapshot` to keep the table's rows as the baseline"
+    } else {
+        ""
     };
     format!(
         "`{fqtn}` is a table from an earlier full load, and this CDC load carries an initial \
@@ -1484,13 +1482,16 @@ fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> Rebas
 }
 
 /// The RE-baseline REFUSAL (round-7 refuter, HIGH).
-fn rebaseline_refusal(target_fqtn: &str, warehouse: crate::load::cdc::Warehouse) -> String {
+fn rebaseline_refusal(target_fqtn: &str, warehouse: &dyn crate::load::target::Warehouse) -> String {
     let quoted = warehouse.quote_fqtn(&format!("{target_fqtn}__changes"));
     rebaseline_refusal_text(&quoted)
 }
 
 /// The re-baseline refusal as the stop a CDC load raises before its append.
-fn rebaseline_stop(target_fqtn: &str, warehouse: crate::load::cdc::Warehouse) -> anyhow::Error {
+fn rebaseline_stop(
+    target_fqtn: &str,
+    warehouse: &dyn crate::load::target::Warehouse,
+) -> anyhow::Error {
     load::refused(
         crate::error::codes::LOAD_REBASELINE_OVER_CHANGES,
         rebaseline_refusal(target_fqtn, warehouse),
@@ -1498,7 +1499,10 @@ fn rebaseline_stop(target_fqtn: &str, warehouse: crate::load::cdc::Warehouse) ->
 }
 
 /// The snapshot-over-a-full-table refusal as the stop a CDC load raises before its append.
-fn snapshot_over_full_table_stop(fqtn: &str, warehouse: load::cdc::Warehouse) -> anyhow::Error {
+fn snapshot_over_full_table_stop(
+    fqtn: &str,
+    warehouse: &dyn crate::load::target::Warehouse,
+) -> anyhow::Error {
     load::refused(
         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
         snapshot_over_full_table_refusal(fqtn, warehouse),
@@ -2275,9 +2279,9 @@ mod load_ledger_tests {
         for l in [Available, Errored, AbsentByDesign] {
             assert_eq!(rebaseline_action(false, l), Proceed);
         }
-        let msg = rebaseline_refusal("p.d.t", crate::load::cdc::Warehouse::BigQuery);
+        let msg = rebaseline_refusal("p.d.t", &crate::load::bigquery::BigQuery);
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
-        let sf = rebaseline_refusal("d.s.t", crate::load::cdc::Warehouse::Snowflake);
+        let sf = rebaseline_refusal("d.s.t", &crate::load::snowflake::Snowflake);
         assert!(
             sf.contains("TRUNCATE TABLE d.s.t__changes;") && !sf.contains("TRUNCATE TABLE `"),
             "the pasted remedy must parse on Snowflake (bare fqtn in the STATEMENT): {sf}"
@@ -3776,10 +3780,10 @@ mod load_ledger_tests {
         plan
     }
 
-    const DIALECTS: [load::cdc::Warehouse; 3] = [
-        load::cdc::Warehouse::BigQuery,
-        load::cdc::Warehouse::Snowflake,
-        load::cdc::Warehouse::ClickHouse,
+    const DIALECTS: [&dyn crate::load::target::Warehouse; 3] = [
+        &crate::load::bigquery::BigQuery,
+        &crate::load::snowflake::Snowflake,
+        &crate::load::clickhouse::ClickHouse,
     ];
 
     /// A view at `<table>` or a `<table>__changes` this ledger has no record of is refused on every cycle and never written.
@@ -4430,19 +4434,23 @@ mod load_ledger_tests {
         c.record_failed(&["r2".into()]);
     }
 
-    /// Commit `run` the way an extract does: its part, then `write_manifest` (run copy, canonical, `_SUCCESS`).
+    /// Make `run` the prefix's committed run the way an extract's commit leaves it: its part, its run copy, `manifest.json` and `_SUCCESS`.
     fn commit_run(prefix: &std::path::Path, run: &str, part: &str) {
-        let dest =
-            crate::destination::local::LocalDestination::new(&crate::config::DestinationConfig {
-                destination_type: crate::config::DestinationType::Local,
-                path: Some(prefix.display().to_string()),
-                ..Default::default()
-            })
-            .expect("a local destination");
         std::fs::create_dir_all(prefix).unwrap();
         std::fs::write(prefix.join(part), b"rows").unwrap();
         let manifest = super::live_only_decisions::success_manifest(run, part);
-        crate::pipeline::manifest_writer::write_manifest(&dest, &manifest).expect("commit");
+        let bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        std::fs::write(prefix.join(crate::manifest::MANIFEST_FILENAME), &bytes).unwrap();
+        std::fs::write(
+            prefix.join(crate::manifest::run_unique_manifest_name(run)),
+            &bytes,
+        )
+        .unwrap();
+        std::fs::write(
+            prefix.join(crate::manifest::SUCCESS_FILENAME),
+            crate::manifest::success_marker_body(&bytes),
+        )
+        .unwrap();
     }
 
     fn present(prefix: &std::path::Path, name: &str) -> bool {
@@ -5042,11 +5050,11 @@ mod live_only_decisions {
         );
         for (e, want) in [
             (
-                rebaseline_stop("p.d.t", load::cdc::Warehouse::BigQuery),
+                rebaseline_stop("p.d.t", &crate::load::bigquery::BigQuery),
                 "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             ),
             (
-                snapshot_over_full_table_stop("p.d.t", load::cdc::Warehouse::BigQuery),
+                snapshot_over_full_table_stop("p.d.t", &crate::load::bigquery::BigQuery),
                 "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
             ),
         ] {
@@ -5620,13 +5628,12 @@ mod live_only_decisions {
     /// ClickHouse cannot adopt the table under CDC, so its refusal offers only the drop.
     #[test]
     fn a_snapshot_over_a_full_table_offers_only_the_ways_out_the_warehouse_takes() {
-        use crate::load::cdc::Warehouse;
-        let bq = snapshot_over_full_table_refusal("p.d.t", Warehouse::BigQuery);
+        let bq = snapshot_over_full_table_refusal("p.d.t", &crate::load::bigquery::BigQuery);
         assert!(
             bq.contains("drop the table") && bq.contains("without `initial: snapshot`"),
             "{bq}"
         );
-        let ch = snapshot_over_full_table_refusal("d.t", Warehouse::ClickHouse);
+        let ch = snapshot_over_full_table_refusal("d.t", &crate::load::clickhouse::ClickHouse);
         assert!(
             ch.contains("drop the table") && !ch.contains("without `initial"),
             "{ch}"
