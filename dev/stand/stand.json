@@ -19,7 +19,8 @@
       "stacks": [
         "core",
         "lean",
-        "full"
+        "full",
+        "compat"
       ],
       "half": null,
       "seed_sql": null,
@@ -157,7 +158,8 @@
       "gate": null,
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "cdc-scout"
       ],
       "half": null,
       "seed_sql": null,
@@ -182,7 +184,9 @@
       "gate": null,
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "cdc-scout",
+        "cdc-soak"
       ],
       "half": null,
       "seed_sql": null,
@@ -513,7 +517,8 @@
         "core",
         "lean",
         "full",
-        "mongo"
+        "mongo",
+        "reader"
       ],
       "half": null,
       "seed_sql": null,

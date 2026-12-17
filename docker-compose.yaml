@@ -8,7 +8,7 @@ x-stand:
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [core, lean, full]
+      stacks: [core, lean, full, compat]
       live: {Postgres: 5432}
     mysql:
       role: batch
@@ -43,14 +43,14 @@ x-stand:
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full]
+      stacks: [lean, full, cdc-scout]
     mysql-cdc:
       role: cdc
       seed: cells
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full]
+      stacks: [lean, full, cdc-scout, cdc-soak]
     mysql-reset:
       role: cdc
       seed: cells
@@ -135,7 +135,7 @@ x-stand:
       live: {Toxiproxy: 8474, PostgresToxi: 15432, PostgresStateToxi: 15433, MysqlToxi: 13306}
     duckdb:
       role: validator
-      stacks: [core, lean, full, mongo]
+      stacks: [core, lean, full, mongo, reader]
       live: {DuckDb: health}
     clickhouse:
       role: warehouse

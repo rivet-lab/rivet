@@ -88,6 +88,10 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Mongo => "mongo",
+        CdcScout => "cdc-scout",
+        Reader => "reader",
+        CdcSoak => "cdc-soak",
+        Compat => "compat",
     }
 }
 

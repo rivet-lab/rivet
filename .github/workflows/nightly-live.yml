@@ -344,8 +344,8 @@ jobs:
         run: |
           export ${{ matrix.env }}=${{ matrix.tag }}
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile cdc up -d mysql-cdc postgres-cdc
-          python3 -m dev.pytools.compose_up docker compose up -d --wait duckdb
+          uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-scout
+          uv run --frozen python -m dev.release_oracle.stand_stacks up reader
           sudo chmod -R 0777 tests/.live-tmp
       - name: MySQL 5.7 is refused (no binlog_row_metadata), the expected outcome
         if: matrix.engine == 'mysql' && matrix.tag == '5.7'
@@ -417,7 +417,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Start postgres
-        run: python3 -m dev.pytools.compose_up docker compose up -d postgres
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up compat
       - name: Exchange artifacts between the two versions
         # The axis the offline PR gate cannot run: an artifact written by one
         # version consumed by the other. It is where the sealed-plan integrity
@@ -456,7 +456,7 @@ jobs:
           tool: cargo-nextest,uv
       - name: Start CDC stack
         if: steps.day.outputs.sunday == 'yes'
-        run: python3 -m dev.pytools.compose_up docker compose --profile cdc up -d mysql-cdc
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-soak
       - name: Build + soak 45m
         if: steps.day.outputs.sunday == 'yes'
         run: |
