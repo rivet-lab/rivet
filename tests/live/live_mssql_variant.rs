@@ -924,6 +924,8 @@ fn a_columns_text_declaration_on_a_sql_variant_column_still_delivers_the_text_un
     assert_eq!(text_forms(&dir, "v"), vec![None]);
 }
 
+const SQL_VARIANT_LABELLED_FROM: [u64; 3] = [0, 34, 0];
+
 #[test]
 #[ignore = "live: requires docker compose mssql + RIVET_PREV_RELEASE_BIN"]
 fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_keeps_its_text() {
@@ -947,7 +949,12 @@ fn a_sql_variant_column_a_previous_release_wrote_is_not_drift_under_fail_and_kee
     );
     let dir = rig.out_dir();
     assert_variant_values("rivet-mssql-1", &table, &dir);
-    assert_eq!(text_forms(&dir, "v"), vec![None]);
+    let labelled = old.is_release_from(SQL_VARIANT_LABELLED_FROM);
+    assert_eq!(
+        text_forms(&dir, "v"),
+        vec![labelled.then(|| "server_text".to_string())],
+        "the previous release's label on a sql_variant column"
+    );
     for part in files_under(&dir) {
         std::fs::remove_file(part).expect("clear the previous release's parts");
     }
