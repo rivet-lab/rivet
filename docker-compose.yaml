@@ -3,12 +3,36 @@ x-stand:
   services:
     postgres:
       role: batch
-      seed: {files: [dev/postgres/init.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
+      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       live: {Postgres: 5432}
+    postgres-12:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-13:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-14:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-15:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql:
       role: batch
       seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
@@ -35,7 +59,19 @@ x-stand:
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    pg-cdc-primary:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    pg-cdc-standby:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows}
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
@@ -253,6 +289,13 @@ x-oracle-healthcheck: &oracle-healthcheck
   retries: 30
   start_period: 300s
 
+x-pg-seeded-health: &pg-seeded-health
+  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
+  interval: 5s
+  timeout: 3s
+  retries: 10
+  start_period: 600s
+
 x-proxysql-healthcheck: &proxysql-healthcheck
   test: ["CMD-SHELL", "bash -c '(echo > /dev/tcp/127.0.0.1/6033)' || exit 1"]
   interval: 5s
@@ -269,13 +312,10 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_PORT:-5432}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/wide_rows.sql:ro
+    healthcheck: *pg-seeded-health
 
   # ---- Rivet state backend (RIVET_STATE_URL) -----------------------------------
   # Separate from the source `postgres` service so state is never mixed with
@@ -302,8 +342,6 @@ services:
   # ---- Legacy Postgres versions (compatibility testing) ---------------------
   # Opt in via `docker compose --profile legacy up -d`. Each listens on a
   # non-default port so they coexist with the primary `postgres` service.
-  # The same `init.sql` is used — it intentionally avoids features newer than
-  # Postgres 11 so every supported version can run it.
 
   postgres-12:
     image: *img-postgres12
@@ -315,12 +353,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_12_PORT:-5412}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   postgres-13:
     image: *img-postgres13
@@ -332,12 +366,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_13_PORT:-5413}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   postgres-14:
     image: *img-postgres14
@@ -349,12 +379,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_14_PORT:-5414}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   postgres-15:
     image: *img-postgres15
@@ -366,12 +392,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_15_PORT:-5415}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   mysql:
     image: *img-mysql80
@@ -473,11 +495,9 @@ services:
       POSTGRES_DB: rivet
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_CDC_PORT:-5434}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+    volumes:
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   # Opt-in standby pair (profile `cdc-standby`, separate from the `cdc` stack so
   # it never touches it): a primary + its streaming replica, for the one scenario
@@ -500,11 +520,8 @@ services:
     # this init hook adds the replication line so pg_basebackup can connect.
     volumes:
       - ./dev/cdc/primary-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
   pg-cdc-standby:
     image: *img-postgres-cdc
     profiles: ["cdc-standby"]

@@ -21,7 +21,7 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/postgres/init.sql",
+          "seeds/postgres.sql",
           "seeds/generated/postgres.sql",
           "seeds/wide_rows/postgres.sql"
         ],
@@ -30,6 +30,114 @@
       "live": [
         "Postgres"
       ]
+    },
+    "postgres-12": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-12-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5412,
+      "host_port_var": "RIVET_POSTGRES_12_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5412/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "postgres-13": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-13-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5413,
+      "host_port_var": "RIVET_POSTGRES_13_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5413/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "postgres-14": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-14-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5414,
+      "host_port_var": "RIVET_POSTGRES_14_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5414/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "postgres-15": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-15-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5415,
+      "host_port_var": "RIVET_POSTGRES_15_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5415/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
     },
     "mysql": {
       "project": "rivet",
@@ -142,7 +250,66 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "pg-cdc-primary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pg-cdc-primary-1",
+      "profile": "cdc-standby",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5437,
+      "host_port_var": "RIVET_PG_CDC_PRIMARY_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5437/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "pg-cdc-standby": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pg-cdc-standby-1",
+      "profile": "cdc-standby",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "source": true,
+      "host_port": 5436,
+      "host_port_var": "RIVET_PG_CDC_STANDBY_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5436/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": []
     },
     "mysql-cdc": {

@@ -44,6 +44,8 @@ mod init_snowflake_flags;
 mod memory_throttle_wiring;
 #[path = "offline/one_sanitizer_guard.rs"]
 mod one_sanitizer_guard;
+#[path = "offline/one_seed_guard.rs"]
+mod one_seed_guard;
 #[path = "offline/property_no_debris_after_stop.rs"]
 mod property_no_debris_after_stop;
 #[path = "offline/property_no_silent_null_cloud_legs.rs"]

@@ -16,7 +16,7 @@ engines:
   postgres:
     driver: postgres
     url: "postgresql://rivet:rivet@127.0.0.1:%PORT%/rivet"
-    seed: seeds/common/postgres.sql
+    seed: seeds/postgres.sql
     # Three versions, not seven: OLDEST supported, primary target, NEWEST. Seven
     # postgres versions were ~57% of the matrix's cells and every one of them
     # graded the same engine-level golden (docs/release-gate-matrix.yaml keys

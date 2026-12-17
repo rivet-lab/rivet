@@ -20,7 +20,7 @@ If you just want to export one table, start with [Getting Started](../getting-st
 - `rivet --version` works.
 - A writable local path or an S3/GCS bucket for output.
 
-The repo ships a `docker-compose.yaml` with both engines pre-seeded by [`dev/postgres/init.sql`](https://github.com/rivet-lab/rivet/blob/main/dev/postgres/init.sql) / [`dev/mysql/init.sql`](https://github.com/rivet-lab/rivet/blob/main/dev/mysql/init.sql) and the native fixture seed (`seeds/fixture/`, applied by `python3 -m dev.pytools.seed_fixture`). Follow along on that if you don't have a source handy.
+The repo ships a `docker-compose.yaml` with both engines pre-seeded by [`seeds/postgres.sql`](https://github.com/rivet-lab/rivet/blob/main/seeds/postgres.sql) / [`dev/mysql/init.sql`](https://github.com/rivet-lab/rivet/blob/main/dev/mysql/init.sql) and the native fixture seed (`seeds/fixture/`, applied by `python3 -m dev.pytools.seed_fixture`). Follow along on that if you don't have a source handy.
 
 ```bash
 docker compose up -d postgres mysql

@@ -1,4 +1,4 @@
--- Obfuscated GARBAGE-profile fixture (SQL Server) — see dev/garbage/postgres.sql
+-- Obfuscated GARBAGE-profile fixture (SQL Server) — see seeds/postgres.sql
 -- for the rationale. Materialized in a NON-default schema `ext`. ZERO source
 -- identity, ZERO real data. Deterministic + idempotent. Via `make seed-garbage`.
 

@@ -42,7 +42,8 @@ const PORT_LITERAL_PIN: usize = 782; // ratchet-pin: stand-port-literals (review
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
-const CONTAINER_LITERAL_PIN: usize = 228; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 228 -> 226 (2026-12-17): ADR-0043 H14 step 2, the deleted dev/postgres/init.sql and the array_matrix remedy in live_keyset.rs named rivet-postgres-1.
+const CONTAINER_LITERAL_PIN: usize = 226; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.

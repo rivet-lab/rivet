@@ -1,5 +1,5 @@
 # Chunked exports to real GCS bucket rivet_data_test.
-# Uses tables from dev/postgres/init.sql (docker-compose).
+# Uses tables from seeds/postgres.sql (docker-compose).
 #
 # Use url_env (not url:) so `rivet plan` → plan.json can be applied: credentials in
 # URLs are redacted in the artifact; DATABASE_URL must be set for plan and apply.

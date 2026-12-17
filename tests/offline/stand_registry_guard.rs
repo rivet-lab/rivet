@@ -271,7 +271,8 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-const STAND_SOURCE_COUNT: usize = 10; // ratchet-pin: stand-sources (review 2027-02-01) min
+// 10 -> 16 (2026-12-17): ADR-0043 H14 step 2, postgres-12..15, pg-cdc-primary and pg-cdc-standby are stand entries the harness creates test objects on.
+const STAND_SOURCE_COUNT: usize = 16; // ratchet-pin: stand-sources (review 2027-02-01) min
 
 /// Every primary source and every always-on engine entry is a source, and the `source: true` count is the pinned floor.
 #[test]

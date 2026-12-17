@@ -29,7 +29,7 @@
 # ── How a scenario is verified ───────────────────────────────────────────────
 #
 # `dev/pytools/scenario_artifacts.py` runs each scenario against the CANONICAL
-# GOLDEN SEED (`seeds/common/<engine>.sql` — the same fixture the release oracle
+# GOLDEN SEED (the engine's stand seed — the same fixture the release oracle
 # uses, so a scenario cannot drift onto hand-made data the way an ad-hoc test
 # does), then snapshots EVERY artifact class and compares it to the `expect`
 # block below.

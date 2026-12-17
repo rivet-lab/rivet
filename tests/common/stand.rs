@@ -601,6 +601,8 @@ pub struct ComposeService {
     pub init_seeds: Vec<String>,
     /// The healthcheck's test as one text, `None` when the service has none.
     pub healthcheck: Option<String>,
+    /// The image repository without its tag or digest, `None` for a service that builds its image.
+    pub image: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -719,6 +721,10 @@ fn read_service(
         project,
         file: file.to_string(),
         init_seeds: init_seeds(svc),
+        image: svc
+            .get("image")
+            .and_then(scalar)
+            .and_then(|i| i.split([':', '@']).next().map(str::to_string)),
         healthcheck: svc.get("healthcheck").and_then(|h| h.get("test")).map(|t| {
             t.as_sequence().map_or_else(
                 || scalar(t).unwrap_or_default(),

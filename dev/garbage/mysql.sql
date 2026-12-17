@@ -1,4 +1,4 @@
--- Obfuscated GARBAGE-profile fixture (MySQL) — see dev/garbage/postgres.sql for
+-- Obfuscated GARBAGE-profile fixture (MySQL) — see seeds/postgres.sql for
 -- the rationale. Materialized as `ext_`-prefixed tables in the `rivet` database (the rivet
 -- MySQL user cannot CREATE a database; the non-default-schema hazard is PG-
 -- specific anyway — #13 is n/a for MySQL, which resolves the db from the URL).

@@ -17,7 +17,7 @@ to a data check because the data was fine.
 
 Two rules this harness holds itself to, both learned the same day:
 
-* the source is the GOLDEN SEED (`seeds/common/<engine>.sql`, the fixture the
+* the source is the GOLDEN SEED (the engine's stand seed, the fixture the
   oracle already uses), never a table the harness invents. Ad-hoc fixtures are
   why the dev stand drifted twice in one session and why none of those proofs is
   reproducible tomorrow;
@@ -54,7 +54,7 @@ from . import shell
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
 
-# Golden-seed tables, per engine. These come from `seeds/common/<engine>.sql` —
+# Golden-seed tables, per engine. These come from the engine's stand seed —
 # the harness READS them and never writes, so a scenario cannot corrupt the
 # fixture the oracle also depends on.
 GOLDEN = {
@@ -509,7 +509,7 @@ def stand_matches_golden(eng: str, work: Path) -> tuple[bool, str]:
     txt = (r.stdout + r.stderr).lower()
     if "invalid column" in txt or "does not exist" in txt or "unknown column" in txt:
         return False, (
-            f"stand does not match seeds/common/{eng}.sql "
+            f"stand does not match the {eng} seed "
             f"({g['table']}: expected columns missing) — re-seed before trusting this row"
         )
     return False, f"{eng} preflight failed: {(r.stdout + r.stderr).strip()[:120]}"
@@ -1054,7 +1054,7 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
                     if looks_like_stand_drift(detail):
                         rows.append((
                             sc.id, eng, "SKIP",
-                            f"stand does not match seeds/common/{eng}.sql "
+                            f"stand does not match the {eng} seed "
                             f"(a column the golden seed declares is missing) — re-seed",
                         ))
                     else:

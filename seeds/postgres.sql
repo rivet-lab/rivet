@@ -1,9 +1,3 @@
--- seeds/common/postgres.sql — SELF-CONTAINED canonical seed (DDL + data + garbage).
--- Assembled from dev/postgres/init.sql (DDL) + a fast-profile fill + dev/garbage/postgres.sql.
--- Idempotent-ish: run against a fresh 'rivet' DB. Plain SQL.
-
--- Idempotent: drop base tables (+ dependent views) before recreating. The
--- garbage section drops its own `ext` schema (CASCADE).
 DROP VIEW IF EXISTS orders_sparse_for_export CASCADE;
 DROP TABLE IF EXISTS content_items, page_views, events, orders, users,
                      orders_sparse, orders_coalesce CASCADE;
@@ -138,8 +132,8 @@ CREATE INDEX idx_orders_coalesce_created_at ON orders_coalesce(created_at);
 -- ============================================================================
 
 INSERT INTO users (name, email, age, balance, is_active, bio, created_at, updated_at)
-SELECT 'User '||i, 'user'||i||'@example.com', 18+(i%48), round((random()*200000)::numeric,2),
-       (random()>0.1), CASE WHEN random()>0.3 THEN 'seed bio '||i ELSE NULL END,
+SELECT 'User '||i, 'user'||i||'@example.com', 18+(i%48), round(((i*7919)%20000000)::numeric/100,2),
+       (i%10<>0), CASE WHEN i%10>=3 THEN 'seed bio '||i ELSE NULL END,
        timestamp '2023-01-01'+((i%730)*interval '1 hour'),
        timestamp '2023-01-01'+((i%910)*interval '1 hour')
 FROM generate_series(1, 150000) AS i;
@@ -172,9 +166,9 @@ INSERT INTO page_views (
     is_bounce, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
     custom_props, created_at)
 SELECT lpad(to_hex(i),32,'0'),
-       CASE WHEN random()>0.3 THEN 1+(i%2000) ELSE NULL END,
+       CASE WHEN i%10>=3 THEN 1+(i%2000) ELSE NULL END,
        '/page/'||(i%26),
-       CASE WHEN random()>0.4 THEN 'https://google.com' ELSE NULL END,
+       CASE WHEN i%10>=4 THEN 'https://google.com' ELSE NULL END,
        'Mozilla/5.0 seed',
        '192.168.'||(i%255)::text||'.'||((i*3)%254+1)::text,
        (ARRAY['US','GB','DE','FR','CA'])[(i%5)+1],
@@ -220,7 +214,7 @@ SELECT 1 + i*2000000, 's'||i FROM generate_series(0, 2) AS i;
 INSERT INTO orders_coalesce (product, quantity, price, updated_at, created_at)
 SELECT (ARRAY['MacBook Pro 16"','Dell XPS 15','ThinkPad X1 Carbon','Surface Laptop','Ergonomic Chair'])[(i%5)+1],
        1+(i%10), round((5+(i%4995))::numeric,2),
-       CASE WHEN random()<0.35 THEN NULL ELSE timestamp '2025-01-01'+((i%365)*interval '1 day') END,
+       CASE WHEN i%20<7 THEN NULL ELSE timestamp '2025-01-01'+((i%365)*interval '1 day') END,
        timestamp '2024-01-01'+((i%365)*interval '1 day')
 FROM generate_series(1, 150000) AS i;
 
@@ -241,7 +235,7 @@ ANALYZE content_items; ANALYZE orders_sparse; ANALYZE orders_coalesce;
 --
 -- Deterministic + idempotent (DROP + CREATE). Non-default schema `ext` (the field
 -- fleet lives in its own schema, reached via search_path) is itself the profile —
--- it is the #13 chunked-probe-degrade shape. Seeded via `make seed-garbage`.
+-- it is the #13 chunked-probe-degrade shape.
 -- The sweep only drops `_<pid>_<counter>` fixtures, so `ext.*` persists.
 --
 -- Scale: 150K rows/table — deliberately PAST `rivet init`'s 100K keyset/chunked
@@ -261,8 +255,8 @@ CREATE TABLE ext.bigint_pk_dual_ts (
     created_at TIMESTAMP NOT NULL DEFAULT now(),
     updated_at TIMESTAMP
 );
-INSERT INTO ext.bigint_pk_dual_ts (id, payload, updated_at)
-SELECT g, 'row' || g, now() - (g || ' minutes')::interval
+INSERT INTO ext.bigint_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT g, 'row' || g, timestamp '2026-01-01', timestamp '2026-01-01' - g * interval '1 minute'
 FROM generate_series(1, 150000) g;
 
 -- Int-PK minority (the field fleet mixes bigint + int).
@@ -272,8 +266,8 @@ CREATE TABLE ext.int_pk_dual_ts (
     created_at TIMESTAMP NOT NULL DEFAULT now(),
     updated_at TIMESTAMP
 );
-INSERT INTO ext.int_pk_dual_ts (id, payload, updated_at)
-SELECT g, 'row' || g, now() - (g || ' minutes')::interval
+INSERT INTO ext.int_pk_dual_ts (id, payload, created_at, updated_at)
+SELECT g, 'row' || g, timestamp '2026-01-01', timestamp '2026-01-01' - g * interval '1 minute'
 FROM generate_series(1, 150000) g;
 
 -- Sparse key: id span vastly exceeds the row count (gappy field ids). Range
@@ -339,7 +333,7 @@ SELECT (g % 400) + 1, (g / 400) + 1, 'f' || g, 'EUR', CASE WHEN g % 2 = 0 THEN 1
        (ARRAY['pending','done','void'])[1 + g % 3],
        (g % 900000 + 1) / 100.0, (g % 500000 + 1) / 100.0, (g % 300000 + 1) / 100.0, (g % 1200000 + 1) / 100.0,
        'USD', (ARRAY['EUR','USD','PLN'])[1 + g % 3], (ARRAY['a','b'])[1 + g % 2],
-       now() - (g || ' minutes')::interval, now() - (g || ' seconds')::interval
+       timestamp '2026-01-01' - g * interval '1 minute', timestamp '2026-01-01' - g * interval '1 second'
 FROM generate_series(1, 150000) g;
 
 -- Keyed by `order_id` (NOT `id`): a unique index makes it keyset-able on a
@@ -420,18 +414,18 @@ CREATE TABLE array_matrix (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-INSERT INTO array_matrix (bools, i16s, i32s, i64s, f32s, f64s, texts) VALUES
+INSERT INTO array_matrix (bools, i16s, i32s, i64s, f32s, f64s, texts, updated_at) VALUES
     -- ordinary multi-element arrays; distinct values per position so an
     -- element-order or element-index bug cannot hide behind equal elements
     ('{true,false,true}', '{1,2,3}', '{10,20,30}', '{100,200,300}',
-     '{1.5,2.5,3.5}', '{1.25,2.25,3.25}', '{"a","bb","ccc"}'),
+     '{1.5,2.5,3.5}', '{1.25,2.25,3.25}', '{"a","bb","ccc"}', '2026-01-01 00:00:00+00'),
     -- inner NULLs: the element accessors must keep them, not collapse to a value
     ('{true,NULL}', '{1,NULL}', '{10,NULL}', '{100,NULL}',
-     '{1.5,NULL}', '{1.25,NULL}', '{"a",NULL}'),
+     '{1.5,NULL}', '{1.25,NULL}', '{"a",NULL}', '2026-01-01 00:00:00+00'),
     -- EMPTY arrays are not NULL arrays; the canon must tell them apart
-    ('{}', '{}', '{}', '{}', '{}', '{}', '{}'),
+    ('{}', '{}', '{}', '{}', '{}', '{}', '{}', '2026-01-01 00:00:00+00'),
     -- NULL arrays
-    (NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    (NULL, NULL, NULL, NULL, NULL, NULL, NULL, '2026-01-01 00:00:00+00');
 
 ANALYZE array_matrix;
 

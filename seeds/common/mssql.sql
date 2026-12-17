@@ -117,7 +117,7 @@ GO
 
 -- === GARBAGE PROFILE ===
 GO
--- Obfuscated GARBAGE-profile fixture (SQL Server) — see dev/garbage/postgres.sql
+-- Obfuscated GARBAGE-profile fixture (SQL Server) — see seeds/postgres.sql
 -- for the rationale. Materialized in a NON-default schema `ext`. ZERO source
 -- identity, ZERO real data. Deterministic + idempotent. Via `make seed-garbage`.
 
@@ -256,7 +256,7 @@ INSERT INTO ext.wide_cols (id) VALUES (1),(2),(3),(4),(5);
 GO
 
 -- ── row_hash injectivity probe ───────────────────────────────────────────────
--- See seeds/common/postgres.sql for the full rationale. Rows 1 and 2 are the
+-- See seeds/postgres.sql for the full rationale. Rows 1 and 2 are the
 -- pair render id v1 could not tell apart; rows 3 and 4 are absence versus a
 -- PRESENT value of length zero. The gate exports this twice: `row_hash: true`
 -- for digest parity against an independent implementation, and `row_hash: [a,b]`
