@@ -50,6 +50,42 @@ x-stand:
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mongo44-batch:
+      role: batch
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/"
+    mongo50-batch:
+      role: batch
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/"
+    mongo80-batch:
+      role: batch
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/"
+    mongo44-cdc:
+      role: cdc
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/?directConnection=true"
+    mongo50-cdc:
+      role: cdc
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/?directConnection=true"
+    mongo80-cdc:
+      role: cdc
+      seed: {files: [seeds/mongo.js], read_back: rows}
+      source: true
+      engine: mongo
+      dsn: "mongodb://{addr}/?directConnection=true"
     mssql2019-batch:
       role: batch
       seed: {files: [seeds/mssql.sql], read_back: rows}
@@ -177,22 +213,22 @@ x-mssql-seeded: &mssql-seeded
 
 # Standalone mongod health: plain ping (mongosh on 5+, mongo on 4.4).
 x-mongo-health: &mongo-health
-  test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
-  start_period: 30s
+  start_period: 60s
 
 # Replica-set mongod health: idempotently initiate rs0 and report healthy only
 # once THIS node is PRIMARY (else change streams error 13436). Gate on
 # `!rs.status().ok` (4.4's legacy shell RETURNS {ok:0} instead of throwing) and
 # on isMaster().ismaster (hello is 5.0+). Same trick as the canonical compose.
 x-mongo-rs-health: &mongo-rs-health
-  test: ["CMD-SHELL", "mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
-  start_period: 10s
+  start_period: 60s
 
 services:
   # ════════════════════════════ BATCH TIER ═══════════════════════════════
@@ -269,10 +305,7 @@ services:
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
-  # Mongo batch: standalone; heavy PERF collections (orders 200k, events
-  # 500k — deliberately similar in shape/volume to the SQL seed, but not
-  # required to match it row-for-row). Seeded by up.sh: ../../seeds/mongo_seed.py →
-  # mongoimport (no initdb hook so the seed pipeline stays python+bash).
+  # Mongo batch: standalone, the one seed mounted at first boot.
   mongo44-batch:
     image: *img-mongo44
     profiles: ["batch"]
@@ -280,6 +313,7 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO44_BATCH_PORT:-27104}:27017"]
     volumes:
       - mongo44_batch_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck: *mongo-health
 
   mongo50-batch:
@@ -289,6 +323,7 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO50_BATCH_PORT:-27105}:27017"]
     volumes:
       - mongo50_batch_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck: *mongo-health
 
   mongo80-batch:
@@ -298,6 +333,7 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO80_BATCH_PORT:-27108}:27017"]
     volumes:
       - mongo80_batch_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck: *mongo-health
 
   # ════════════════════════════ CDC TIER ═════════════════════════════════
@@ -394,10 +430,7 @@ services:
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
-  # Mongo CDC: single-node replica sets (change streams need one). initdb
-  # scripts can't write before the RS elects a PRIMARY, so the light seed is
-  # applied by up.sh AFTER the healthcheck turns green. Clients connect with
-  # ?directConnection=true.
+  # Mongo CDC: single-node replica sets (change streams need one), the one seed mounted at first boot. Clients connect with ?directConnection=true.
   mongo44-cdc:
     image: *img-mongo44
     profiles: ["cdc"]
@@ -406,6 +439,8 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO44_CDC_PORT:-27204}:27017"]
     volumes:
       - mongo44_cdc_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
     healthcheck: *mongo-rs-health
 
   mongo50-cdc:
@@ -416,6 +451,8 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO50_CDC_PORT:-27205}:27017"]
     volumes:
       - mongo50_cdc_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
     healthcheck: *mongo-rs-health
 
   mongo80-cdc:
@@ -426,6 +463,8 @@ services:
     ports: ["127.0.0.1:${RIVET_MONGO80_CDC_PORT:-27208}:27017"]
     volumes:
       - mongo80_cdc_data:/data/db
+      - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
     healthcheck: *mongo-rs-health
 
 volumes:

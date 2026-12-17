@@ -39,17 +39,20 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
 // 785 -> 782 (2026-12-15): ADR-0043 H7 PR 1, dev/mongo/seed.js and the dev/stand Mongo seed fold into seeds/mongo_seed.py, which takes its URL from the stand.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
-const PORT_LITERAL_PIN: usize = 778; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 778 -> 777 (2026-12-18): ADR-0043 H14 step 2, the deleted seeds/mongo_seed.py and the Mongo seeding of dev/pytools/legacy_stand.py.
+const PORT_LITERAL_PIN: usize = 777; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
 // 228 -> 226 (2026-12-17): ADR-0043 H14 step 2, the deleted dev/postgres/init.sql and the array_matrix remedy in live_keyset.rs named rivet-postgres-1.
 // 226 -> 225 (2026-12-17): ADR-0043 H14 step 2, the deleted mssql seeding of dev/pytools/legacy_stand.py named a stand container.
-const CONTAINER_LITERAL_PIN: usize = 225; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 225 -> 219 (2026-12-18): ADR-0043 H14 step 2, the deleted Mongo seeding of dev/pytools/legacy_stand.py and the Makefile seed-mongo recipe named stand containers.
+const CONTAINER_LITERAL_PIN: usize = 219; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
-const DSN_LITERAL_PIN: usize = 442; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
+// 442 -> 441 (2026-12-18): ADR-0043 H14 step 2, the Makefile seed-mongo recipe no longer spells a DSN.
+const DSN_LITERAL_PIN: usize = 441; // ratchet-pin: stand-dsn-literals (review 2027-02-01)
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 // 1225 -> 1221 (2026-12-15): ADR-0043 H3 PR 1, the type_roundtrip MySQL cells declare their needs; each family PR lowers it.
@@ -648,7 +651,7 @@ fn the_census_reads_only_the_harness_outside_the_offline_fixtures() {
         in_scope("tests/live/a.rs")
             && in_scope("Makefile")
             && in_scope(".github/actions/x/action.yml")
-            && in_scope("seeds/mongo_seed.py")
+            && in_scope("seeds/mongo.js")
             && in_scope("dev/proxysql/proxysql.cnf")
             && in_scope("dev/clickhouse/https.xml")
     );

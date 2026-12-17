@@ -74,14 +74,13 @@ impl Role {
     }
 }
 
-/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, the cells' own objects, or none (an entry that holds no rows).
+/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seed {
     Files {
         files: Vec<String>,
         read_back: ReadBack,
     },
-    Cells,
     NoRows,
 }
 
@@ -1007,8 +1006,7 @@ const ENTRY_KEYS: [&str; 16] = [
     "seed",
     "live",
 ];
-const SEED_CELLS: &str = "cells";
-const SEED_SUFFIXES: [&str; 3] = [".sql", ".py", "/"];
+const SEED_SUFFIXES: [&str; 3] = [".sql", ".js", "/"];
 
 fn bad(service: &str, key: &str, value: &dyn fmt::Debug) -> StandError {
     StandError::BadValue {
@@ -1285,7 +1283,7 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
         return if holds_rows {
             Err(seed_err(
                 name,
-                "an engine entry that holds rows names its seed files and read-back, or `seed: cells`",
+                "an engine entry that holds rows names its seed files and read-back",
             ))
         } else {
             Ok(Seed::NoRows)
@@ -1293,9 +1291,6 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
     };
     if !holds_rows {
         return Err(seed_err(name, "an entry that holds no rows names no seed"));
-    }
-    if value.as_str() == Some(SEED_CELLS) {
-        return Ok(Seed::Cells);
     }
     let map = value.as_mapping().ok_or_else(|| bad(name, "seed", value))?;
     for key in map.keys() {
@@ -1633,7 +1628,6 @@ impl Stand {
                     Seed::Files { files, read_back } => {
                         serde_json::json!({"files": files, "read_back": read_back.label()})
                     }
-                    Seed::Cells => serde_json::json!(SEED_CELLS),
                     Seed::NoRows => serde_json::Value::Null,
                 };
                 (

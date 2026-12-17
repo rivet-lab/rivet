@@ -67,7 +67,7 @@ const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review
 // 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
 const CREATE_DATABASE_PIN: usize = 64; // ratchet-pin: statement-create-database (review 2027-02-01)
 
-// 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo_seed.py into every Mongo container and step 4 clones its collections.
+// 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo.js into every Mongo container and step 4 clones its collections.
 const MONGO_WRITE_PIN: usize = 95; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
 
 /// The pins, in the order of `KINDS`.

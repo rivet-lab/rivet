@@ -640,18 +640,6 @@ STAND_PROFILES: dict[str, tuple[str, ...]] = {
     "all": ("batch", "cdc"),
 }
 
-# (mongo container, orders, events, user_mod) pinned as up.sh had them.
-STAND_MONGO_BATCH: tuple[tuple[str, int, int, int], ...] = (
-    ("stand-mongo44-batch-1", 200000, 500000, 50000),
-    ("stand-mongo50-batch-1", 200000, 500000, 50000),
-    ("stand-mongo80-batch-1", 200000, 500000, 50000),
-)
-STAND_MONGO_CDC: tuple[tuple[str, int, int, int], ...] = (
-    ("stand-mongo44-cdc-1", 10, 10, 10),
-    ("stand-mongo50-cdc-1", 10, 10, 10),
-    ("stand-mongo80-cdc-1", 10, 10, 10),
-)
-
 HEALTH_TRIES = 180
 HEALTH_DELAY = 5.0
 
@@ -737,100 +725,8 @@ def _wait_for_health(profiles: Sequence[str]) -> list[str]:
     return last
 
 
-def mongo_eval(container: str, js: str) -> str:
-    """`mongosh` on 5.0+, the legacy `mongo` shell on 4.4 — the same two-shell
-    fallback the compose healthchecks use.
-
-    DEVIATION 8: the shell discarded mongosh's stderr and, if BOTH shells failed,
-    left an empty string that the caller compared against a count.
-    """
-    first = docker_exec(container, "mongosh", "--quiet", "--eval", js, timeout=600)
-    if first.ok:
-        return first.stdout
-    second = docker_exec(container, "mongo", "--quiet", "--eval", js, timeout=600)
-    if second.ok:
-        return second.stdout
-    raise Fail(
-        f"{container}: neither mongosh nor mongo could run the probe: {_tail(second)}",
-        hint=f"docker exec {container} mongosh --eval 'db.runCommand({{ping:1}})'",
-    )
-
-
-def _mongo_value(text: str) -> str:
-    """The shell squeezed the WHOLE output through `tr -d '[:space:]'`, so any
-    banner or warning line was concatenated onto the number and the idempotency
-    check could never match — re-seeding 700k documents on every run. Take the
-    last non-blank line instead, which is the shell's `print()` output."""
-    for line in reversed(text.splitlines()):
-        s = "".join(line.split())
-        if s:
-            return s
-    return ""
-
-
-def _mongoimport(container: str, collection: str, count: int, user_mod: int) -> None:
-    """`mongo_seed.py <coll> <count> <mod> | docker exec -i <c> mongoimport …`.
-
-    Streamed through a pipe rather than materialised: the batch tier's `events`
-    collection is 500k documents, ~45 MB of Extended JSON, and holding that in a
-    Python string to hand to `run(stdin=…)` would be gratuitous.
-
-    Both stages' exit codes are checked. Under bash only `pipefail` made the
-    generator's failure visible at all, and `$?` after a pipeline reads the LAST
-    stage — a generator that died half-way would otherwise import a truncated
-    collection and report success.
-    """
-    gen = [sys.executable, str(ROOT / "seeds" / "mongo_seed.py"),
-           collection, str(count), str(user_mod)]
-    imp = ["docker", "exec", "-i", container, "mongoimport", "--quiet",
-           "-d", "rivet", "-c", collection, "--drop"]
-    with subprocess.Popen(gen, stdout=subprocess.PIPE, cwd=str(STAND_DIR)) as g:
-        assert g.stdout is not None
-        with subprocess.Popen(imp, stdin=g.stdout, stderr=subprocess.PIPE, text=True) as i:
-            g.stdout.close()  # so the generator sees EPIPE if mongoimport dies
-            _, err = i.communicate()
-            import_rc = i.returncode
-        gen_rc = g.wait()
-    if gen_rc != 0:
-        raise Fail(f"mongo_seed.py {collection} {count} failed: exit {gen_rc}")
-    if import_rc != 0:
-        tail = [ln for ln in (err or "").splitlines() if ln.strip()]
-        raise Fail(
-            f"mongoimport {collection} into {container} failed: "
-            f"{tail[-1] if tail else f'exit {import_rc}'}"
-        )
-
-
-def seed_mongo(container: str, orders: int, events: int, user_mod: int) -> None:
-    """Idempotent: compare the (orders/events) doc counts, seed only on a miss.
-
-    The seed is generated on the HOST by `seeds/mongo_seed.py` (stdlib only) and
-    loaded by `mongoimport` INSIDE the container: no driver on the host, no JS
-    seed files, and the `$number*` wrappers pin identical BSON types on every
-    mongo version.
-    """
-    have = _mongo_value(
-        mongo_eval(
-            container,
-            'print(db.getSiblingDB("rivet").orders.countDocuments({}) + "/" '
-            '+ db.getSiblingDB("rivet").events.countDocuments({}))',
-        )
-    )
-    if have == f"{orders}/{events}":
-        say(f"{container} already seeded ({have})")
-        return
-    say(f"seeding {container} (orders {orders}, events {events})")
-    _mongoimport(container, "orders", orders, user_mod)
-    _mongoimport(container, "events", events, user_mod)
-    mongo_eval(
-        container,
-        'var d=db.getSiblingDB("rivet"); d.orders.createIndex({user_id:1}); '
-        'd.events.createIndex({user_id:1}); d.events.createIndex({occurred_at:1});',
-    )
-
-
 def stand_up(tier: str = "all") -> int:
-    """Compose up, wait for health, then seed the Mongo instances (a CDC replica set has no PRIMARY at initdb time); idempotent."""
+    """Compose up and wait for health; every container seeds itself at first boot; idempotent."""
     profiles = STAND_PROFILES.get(tier)
     if profiles is None:
         say("usage: stand-up [batch|cdc|all]")
@@ -861,13 +757,6 @@ def stand_up(tier: str = "all") -> int:
         for p in problems:
             say(f"  {p}")
         return 1
-
-    if tier != "cdc":
-        for container, orders, events, umod in STAND_MONGO_BATCH:
-            seed_mongo(container, orders, events, umod)
-    if tier != "batch":
-        for container, orders, events, umod in STAND_MONGO_CDC:
-            seed_mongo(container, orders, events, umod)
 
     say("== done; run python3 -m dev.pytools.legacy_stand stand-verify to cross-check the seeds")
     return 0

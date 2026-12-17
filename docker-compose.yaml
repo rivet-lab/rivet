@@ -188,7 +188,7 @@ x-stand:
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
-      seed: {files: [seeds/mongo_seed.py], read_back: rows}
+      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js], read_back: rows}
       source: true
       primary: true
       engine: mongo
@@ -196,8 +196,9 @@ x-stand:
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       source: true
+      stream: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_RS_PORT
@@ -206,7 +207,7 @@ x-stand:
       live: {MongoRs: 27017}
     mongo-auth:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin"
       gate: mongo-auth
@@ -214,7 +215,7 @@ x-stand:
       live: {MongoAuth: 27017}
     mongo-auth-rs:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin&directConnection=true"
       gate: mongo-auth-rs
@@ -222,7 +223,7 @@ x-stand:
       live: {MongoAuthRs: 27017}
     mongos:
       role: shard-router
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
@@ -230,6 +231,21 @@ x-stand:
       gate: shard
       stacks: [lean, full]
       live: {MongoShard: 27017}
+    mongo-rs2-a:
+      role: scratch
+      engine: mongo
+    mongo-rs2-b:
+      role: scratch
+      engine: mongo
+    mongo-shard-cfg:
+      role: scratch
+      engine: mongo
+    mongo-shard-a:
+      role: scratch
+      engine: mongo
+    mongo-shard-b:
+      role: scratch
+      engine: mongo
     postgres-state:
       role: state
       engine: postgres
@@ -1167,12 +1183,16 @@ services:
     image: *img-mongo
     ports:
       - "127.0.0.1:${RIVET_MONGO_PORT:-27017}:27017"
+    volumes:
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ./seeds/wide_rows/mongo.js:/docker-entrypoint-initdb.d/02-wide_rows.js:ro
     healthcheck:
       # `mongosh` on 5.0+, `mongo` on 4.x — try mongosh, fall back to mongo.
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
       interval: 5s
       timeout: 3s
       retries: 30
+      start_period: 60s
 
   # Single-node replica set for change-stream CDC (a change stream cannot run on
   # a standalone mongod). The healthcheck initiates the set idempotently. Clients
@@ -1183,6 +1203,9 @@ services:
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "127.0.0.1:${MONGO_RS_HOST_PORT:-27018}:27017"
+    volumes:
+      - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck:
       # Healthy ONLY when this node is an elected PRIMARY, so `--wait` blocks until
       # `db.watch()` can actually run (else error 13436 NotPrimaryOrSecondary).
@@ -1191,11 +1214,11 @@ services:
       # `catch`-based initiate never fires and the RS is never initiated (verified on
       # a real mongo:4.4). `hello` is 5.0+, so gate on `isMaster().ismaster`
       # (cross-version 4.4→8.0). `mongo` is the 4.4 fallback (no mongosh there).
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 5s
       retries: 30
-      start_period: 10s
+      start_period: 60s
 
   # A two-member replica set whose SECONDARY rivet reads (the "only a replica" topology).
   # Separate from mongo-rs, whose single member is addressed as localhost and cannot take
@@ -1240,11 +1263,13 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     volumes:
       - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/init-auth.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
       interval: 5s
       timeout: 3s
       retries: 30
+      start_period: 60s
 
   # Auth-enabled single-node replica set (keyFile) for `columns_from: grants` change streams.
   mongo-auth-rs:
@@ -1255,12 +1280,15 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     ports:
       - "127.0.0.1:${MONGO_AUTH_RS_HOST_PORT:-27021}:27017"
+    volumes:
+      - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 10s
       retries: 30
-      start_period: 10s
+      start_period: 60s
 
   # Two-shard cluster behind mongos :27991 (profile `shard`).
   mongo-shard-cfg:
@@ -1302,20 +1330,33 @@ services:
   mongos:
     image: *img-mongo
     profiles: ["shard"]
-    command: ["mongos", "--configdb", "shardcfg/mongo-shard-cfg:27017", "--bind_ip_all"]
+    entrypoint:
+      - bash
+      - -c
+      - |
+        mongos --configdb shardcfg/mongo-shard-cfg:27017 --bind_ip_all & pid=$$!
+        trap 'kill $$pid' TERM INT
+        run() { mongosh --quiet "$$@" || mongo --quiet "$$@"; }
+        until run --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; do sleep 1; done
+        run --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf("sharda")<0){sh.addShard("sharda/mongo-shard-a:27017")}; if(n.indexOf("shardb")<0){sh.addShard("shardb/mongo-shard-b:27017")}'
+        run /seed/mongo.js && touch /tmp/seeded
+        wait $$pid
     ports:
       - "127.0.0.1:${RIVET_MONGOS_PORT_27017:-27991}:27017"
+    volumes:
+      - ./seeds/mongo.js:/seed/mongo.js:ro
     tmpfs: ["/data/db", "/data/configdb"]
     depends_on:
       mongo-shard-cfg: {condition: service_healthy}
       mongo-shard-a: {condition: service_healthy}
       mongo-shard-b: {condition: service_healthy}
     healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf(\"sharda\")<0){sh.addShard(\"sharda/mongo-shard-a:27017\")}; if(n.indexOf(\"shardb\")<0){sh.addShard(\"shardb/mongo-shard-b:27017\")}; db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)' || mongo --quiet --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf(\"sharda\")<0){sh.addShard(\"sharda/mongo-shard-a:27017\")}; if(n.indexOf(\"shardb\")<0){sh.addShard(\"shardb/mongo-shard-b:27017\")}; db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)'"]
+      test: ["CMD-SHELL", "test -f /tmp/seeded && { mongosh --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)' || mongo --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 10s
       retries: 30
-      start_period: 5s
+      start_period: 120s
+
   # ---- MySQL statement-truth stand: dev/pytools/statement_truth.py (docs/statement-truth.md) ----
   mysql-stmt-80: &mysql-stmt
     image: *img-mysql80

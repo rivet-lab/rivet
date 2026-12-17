@@ -221,8 +221,7 @@ behind the port). _Avoid_: liveness, reachable, up.
 
 **Seed**:
 What an entry holds before a cell runs, named by the entry: seed files (native SQL, or
-`seeds/mongo_seed.py` for Mongo) and a read-back, or `cells` when every object a cell
-reads is created by the cell. _Avoid_: fixture (a fixture is a cell's own object), init script.
+`seeds/mongo.js` for Mongo) and a read-back. _Avoid_: fixture (a fixture is a cell's own object), init script.
 
 **Read-back**:
 The grade of a seed: the rows each seeded table holds on the server, counted by the

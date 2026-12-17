@@ -2663,17 +2663,12 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
 
 
 def seed_engine(engine: str, tag: str, url: str) -> str:
-    """Seed one engine. Returns an error summary ("" when clean).
-
-    Mongo is the ONLY engine seeded FROM THE HOST (pymongo); the SQL engines seed
-    inside the container. That asymmetry is why the pymongo preflight exists —
-    without it a host python lacking pymongo made every mongo version read
-    NOT-RELEASABLE with no hint that the cause was the environment."""
+    """Seed one engine through its own client inside the container; returns an error summary ("" when clean)."""
     from .core import docker_exec
 
     name = engine_container(engine, tag)
     seed = ROOT / scenarios.cfg("seed", engine)
-    body = seed.read_text(encoding="utf-8") if engine != "mongo" else ""
+    body = seed.read_text(encoding="utf-8")
     if engine in typed_seed.ENGINES:
         body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
         body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
@@ -2694,9 +2689,8 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
             docker("cp", str(Path(tmp) / "s.sql"), f"{name}:/tmp/s.sql")
         p = docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-w", "2000",
                         "-P", "Rivet_Passw0rd!", "-d", "rivet", "-i", "/tmp/s.sql", timeout=900)
-    else:  # mongo — from the host
-        p = run(["python3", str(seed)], timeout=1800,
-                env={"RIVET_MONGO_URI": url, "RIVET_SEED_USERS": "150000", "RIVET_SEED_ORDERS": "150000"})
+    else:
+        p = docker_exec(name, "sh", "-c", "mongosh --quiet || mongo --quiet", stdin=body, timeout=1800)
 
     hay = p.out.lower()
     hits = [ln for ln in p.out.splitlines() if "error" in ln.lower() or "msg " in ln.lower()][:3]
@@ -2940,10 +2934,6 @@ def main(argv: list[str] | None = None) -> int:
     if not have("duckdb"):
         print("the pinned duckdb package is not importable — run the gate through `uv run` (make does)", file=sys.stderr)
         return 2
-    # Fail LOUD on the host-side mongo seed dependency, and only when mongo is in
-    # scope: a python3 that cannot import pymongo otherwise turns every mongo
-    # version into a cryptic "seed had errors" and the gate into NOT-RELEASABLE,
-    # with nothing pointing at the environment as the cause.
     engines_wanted = live_modules.engines_arg(ns.engines)
     if (not engines_wanted or "postgres" in engines_wanted) and "psql" in find_keg_tools():
         print("the postgres cells shell to `psql` and none is on PATH or in a Homebrew keg (libpq) — install libpq "
@@ -2952,7 +2942,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if (not engines_wanted or "mongo" in engines_wanted) and not run(["python3", "-c", "import pymongo"]).ok:
         exe = shutil.which("python3") or "python3"
-        print(f"mongo seed needs pymongo but `{exe}` can't import it — `pip install pymongo`, "
+        print(f"the mongo cells need pymongo but `{exe}` can't import it — `pip install pymongo`, "
               "or fix PATH (a login shell may shadow a pyenv shim with /usr/local/bin/python3).",
               file=sys.stderr)
         return 2

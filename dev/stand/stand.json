@@ -823,7 +823,8 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "seeds/mongo_seed.py"
+          "seeds/mongo.js",
+          "seeds/wide_rows/mongo.js"
         ],
         "read_back": "rows"
       },
@@ -841,7 +842,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
-      "stream_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 27018,
       "host_port_var": "MONGO_RS_HOST_PORT",
@@ -855,7 +856,12 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "MongoRs"
       ]
@@ -884,7 +890,12 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "MongoAuth"
       ]
@@ -913,7 +924,12 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "MongoAuthRs"
       ]
@@ -941,10 +957,130 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "MongoShard"
       ]
+    },
+    "mongo-rs2-a": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-rs2-a-1",
+      "profile": "replica",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 27022,
+      "host_port_var": "RIVET_MONGO_RS2_A_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-rs2-b": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-rs2-b-1",
+      "profile": "replica",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 27023,
+      "host_port_var": "RIVET_MONGO_RS2_B_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-cfg": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-cfg-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-a": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-a-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-b": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-b-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
     },
     "postgres-state": {
       "project": "rivet",
@@ -1384,6 +1520,174 @@
       "seed": {
         "files": [
           "seeds/mysql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo44-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo44-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27104,
+      "host_port_var": "RIVET_MONGO44_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27104/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo50-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo50-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27105,
+      "host_port_var": "RIVET_MONGO50_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27105/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo80-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo80-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27108,
+      "host_port_var": "RIVET_MONGO80_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27108/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo44-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo44-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27204,
+      "host_port_var": "RIVET_MONGO44_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27204/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo50-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo50-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27205,
+      "host_port_var": "RIVET_MONGO50_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27205/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mongo80-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo80-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27208,
+      "host_port_var": "RIVET_MONGO80_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27208/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
         ],
         "read_back": "rows"
       },

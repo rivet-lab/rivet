@@ -71,21 +71,14 @@ The cells read the sharded cluster at `RIVET_TEST_MONGO_SHARD_PORT` (default 279
   Every value is a pure function of the row number, so the instances of an engine hold the
   same rows; `stand-verify` asserts identical count/sum tuples (sums in integer cents to dodge
   client decimal formatting) for PostgreSQL and MySQL, and for SQL Server in a group of its own.
-- `seeds/mongo_seed.py` at the repo root (host python3, stdlib only for this use), the one Mongo
-  seed — `{orders|events} COUNT USER_MOD` prints deterministic Extended JSON;
-  `stand-up` pipes it into `mongoimport` inside each mongo container.
-  Heavy perf collections `orders` 200k + `events` 500k docs on the batch
-  instances (same shape/volume class; Mongo is volume-parity, not
-  row-parity). `$numberInt`/`$numberLong` wrappers pin identical BSON types
-  on every mongo version — no JS seed files, the shells don't get a vote.
-- `cdc/*` — same schemas + formulas, 10 rows per table; MySQL variant also
-  grants REPLICATION SLAVE/CLIENT; enabling MSSQL CDC (`sp_cdc_enable_db`)
-  is left to tests (the Agent is running).
+- `seeds/mongo.js` (and `seeds/wide_rows/mongo.js` on the root `mongo` container), the one Mongo
+  seed, a mongosh script of deterministic documents: users, orders, content_items (5000) and
+  events of 150000 each. It runs at first boot of every Mongo container (`*.js` in
+  `docker-entrypoint-initdb.d`; the `mongos` router, which has no initdb, runs it from its
+  entrypoint once the shards are added). `RIVET_SEED_SIZES` (JSON) overrides the collection sizes.
 
-PG / MySQL seed on FIRST boot of an empty volume
-(`docker-entrypoint-initdb.d`); MSSQL (no initdb hook) and ALL Mongo
-instances (CDC ones have no PRIMARY during initdb) are seeded by `stand-up`,
-idempotently.
+Every container seeds itself on the FIRST boot of an empty volume and reports healthy only once its seed
+is loaded; `python3 -m dev.pytools.stand_seed --read-back-seeded` grades what the server holds.
 
 ## Notes
 

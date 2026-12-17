@@ -52,7 +52,7 @@ engines:
   mongo:
     driver: mongo
     url: "mongodb://127.0.0.1:%PORT%/rivet"
-    seed: seeds/mongo_seed.py
+    seed: seeds/mongo.js
     versions:
       - { tag: "4.4", image: "mongo:4.4.30-focal@sha256:4be76f674fc4b27859816811b8baa3c51830eb1dbf4ca81a51e26b79edd662ef", port: 55044 }
       - { tag: "5",   image: "mongo:5.0.31-focal@sha256:54bcd8da3ea5eec561b68c605046c55c6b304387dc4c2bf5b3a5f5064fbb7495",   port: 55005 }

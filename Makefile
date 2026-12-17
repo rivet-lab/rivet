@@ -164,11 +164,9 @@ seed-mssql:
 typed-seed-coverage:
 	$(PY) -m dev.release_oracle.typed_seed_coverage
 
-# The one Mongo seed (seeds/mongo_seed.py) at demo sizes, loaded into the stand's `mongo` entry and read back.
-MONGO_SEED_SIZES := RIVET_SEED_USERS=1000 RIVET_SEED_ORDERS=5000 RIVET_SEED_CONTENT_ITEMS=500 RIVET_SEED_WIDE_ROWS=20
 seed-mongo:
-	$(MONGO_SEED_SIZES) RIVET_MONGO_URI="$$($(PY) -m dev.pytools.stand_seed --url mongo)" $(PY) seeds/mongo_seed.py
-	$(MONGO_SEED_SIZES) $(PY) -m dev.pytools.stand_seed --read-back mongo
+	$(PY) -m dev.pytools.stand_seed --load-absent mongo
+	$(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # The BARE target ADDS no baseline of its own, so it must GIVE UP the
 # prev-release comparison BY NAME. Since a missing `RIVET_PREV_RELEASE_BIN`

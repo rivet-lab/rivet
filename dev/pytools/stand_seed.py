@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import importlib.util
 import json
 import os
 import re
@@ -18,7 +17,6 @@ from urllib.parse import urlsplit
 from dev.pytools import registry
 
 ROOT = registry.ROOT
-CELLS = "cells"
 READ_BACKS = ("rows",)
 _IDENT = r"(?:`[^`]+`|\"[^\"]+\"|\[[^\]]+\]|[\w$#]+)"
 _LIT = r"'(?:[^']|'')*'"
@@ -37,6 +35,11 @@ _END_LOOP = re.compile(r"^\s*end\s+loop\s*$", re.I)
 _FOR_LOOP = re.compile(r"\s*(?:begin\s+)?for\s+\w+\s+in\s+(\d+)\s*\.\.\s*(\d+)\s+loop\s+", re.I)
 _TRANSACTION = re.compile(r"^\s*(?:begin|start|commit|rollback)(?:\s+(?:work|transaction))?\s*$", re.I)
 _SEPARATOR = re.compile(r"^[ \t]*(?:go|/)[ \t]*$", re.I | re.M)
+_JS_FILL = re.compile(r"""\bfill\(\s*(["'])(\w+)\1\s*,\s*(?:SIZES\.(\w+)|(\d+))\s*,""")
+_JS_WRITE = re.compile(r"\b(?:insert(?:One|Many)?|bulkWrite|create(?:Collection|View)|renameCollection|save|drop)\s*\(")
+_JS_SIZES = re.compile(r"\bvar\s+SIZES\s*=\s*\{([^}]*)\}")
+_JS_HELPER = re.compile(r"\bfunction\s+fill\s*\(")
+SIZES_ENV = "RIVET_SEED_SIZES"
 _TOP_WORDS = ("where", "join", "group", "having", "union", "limit", "fetch", "offset", "distinct", "intersect", "except", "minus")
 
 
@@ -376,16 +379,68 @@ def sql_rows(text: str, file: str, backslash: bool, seeded: Seeded | None = None
     return seeded
 
 
-def seed_module(path: Path):
-    """A Python seed loaded by path; it names its tables and counts in `plan()`."""
-    spec = importlib.util.spec_from_file_location(f"seed_{path.stem}", path)
-    if spec is None or spec.loader is None:
-        raise SeedFault(f"{path}: not a Python seed")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    if not callable(getattr(module, "plan", None)):
-        raise SeedFault(f"{path}: a Python seed names its tables and counts in `plan()`")
-    return module
+def js_mask(text: str, strings: bool) -> str:
+    """`text` with every comment blanked and, unless `strings`, every string literal's inside replaced by `x`, same length, so offsets index the original."""
+    out, i, n = list(text), 0, len(text)
+    while i < n:
+        c, two = text[i], text[i : i + 2]
+        if two == "//":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = " " * (j - i)
+            i = j
+        elif two == "/*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out[i:j] = [ch if ch == "\n" else " " for ch in text[i:j]]
+            i = j
+        elif c in "\"'`":
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+            if not strings:
+                out[i + 1 : min(j, n)] = "x" * (min(j, n) - i - 1)
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def size_overrides() -> dict[str, int]:
+    """The document counts the operator overrides, from the JSON object in `RIVET_SEED_SIZES`; empty when it is unset."""
+    raw = os.environ.get(SIZES_ENV, "")
+    try:
+        got = json.loads(raw) if raw else {}
+    except ValueError:
+        got = None
+    if not isinstance(got, dict) or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in got.values()):
+        raise SeedFault(f"{SIZES_ENV} is not a JSON object of non-negative integers: {raw[:80]!r}")
+    return got
+
+
+def js_rows(text: str, file: str, seeded: Seeded | None = None) -> Seeded:
+    """Run one mongosh seed file over `seeded` statically: the collections it fills are its `fill("name", SIZES.key, ...)` calls, counted by `var SIZES` and `RIVET_SEED_SIZES`; a write outside the `fill` helper is refused."""
+    seeded = seeded or Seeded()
+    plain, code = js_mask(text, True), js_mask(text, False)
+    if helper := _JS_HELPER.search(code):
+        depth, end = 0, code.index("{", helper.end())
+        for end in range(end, len(code)):
+            depth += (code[end] == "{") - (code[end] == "}")
+            if depth == 0:
+                break
+        plain, code = (s[: helper.start()] + " " * (end + 1 - helper.start()) + s[end + 1 :] for s in (plain, code))
+    if write := _JS_WRITE.search(code):
+        raise SeedFault(f"{file}: a write the read-back cannot derive: {text[write.start() : write.start() + 60]!r}")
+    block = _JS_SIZES.search(plain)
+    sizes = {k: int(v) for k, v in re.findall(r"(\w+)\s*:\s*(\d+)", block.group(1))} if block else {}
+    sizes |= {k: v for k, v in size_overrides().items() if k in sizes}
+    for m in _JS_FILL.finditer(plain):
+        key, count, literal = m.group(2).lower(), m.group(3), m.group(4)
+        if literal is None and count not in sizes:
+            raise SeedFault(f"{file}: collection {key}: the count SIZES.{count} is not declared in `var SIZES`")
+        seeded.tables[key] = Table(m.group(2), int(literal) if literal is not None else sizes[count], None)
+        seeded.created.add(key)
+    return seeded
 
 
 def seed_paths(files: list[str]) -> list[Path]:
@@ -404,16 +459,18 @@ def label(path: Path) -> str:
     return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
 
 
+def read_file(path: Path, engine: str, seeded: Seeded) -> Seeded:
+    """One seed file run over `seeded` statically: a `.js` file by its `load` calls, any other by its SQL statements."""
+    text = path.read_text(encoding="utf-8")
+    return js_rows(text, label(path), seeded) if path.suffix == ".js" else sql_rows(text, label(path), engine == "mysql", seeded)
+
+
 def expected_rows(files: list[str], engine: str) -> dict[str, tuple[str, int]]:
     """Table key -> (query name, rows) every table the seed files insert into must hold, derived from the files alone."""
-    seeded, plans = Seeded(default=default_schema(engine)), {}
+    seeded = Seeded(default=default_schema(engine))
     for path in seed_paths(files):
-        if path.suffix == ".py":
-            plans.update({k: (k, int(v)) for k, v in seed_module(path).plan().items()})
-        else:
-            sql_rows(path.read_text(encoding="utf-8"), label(path), engine == "mysql", seeded)
+        read_file(path, engine, seeded)
     out = {k: (t.name, t.rows) for k, t in seeded.tables.items()}
-    out.update(plans)
     if not out:
         raise SeedFault(f"{', '.join(files)}: the seed fills no table, so there is nothing to read back")
     return out
@@ -432,13 +489,10 @@ def roles(files: list[str], engine: str) -> list[Role]:
     """The role of each seed file in load order; a file that neither creates nor fills a table is a SeedFault."""
     out = []
     for f in files:
-        seeded, fills = Seeded(default=default_schema(engine)), {}
+        seeded = Seeded(default=default_schema(engine))
         for path in seed_paths([f]):
-            if path.suffix == ".py":
-                fills.update({k: k for k in seed_module(path).plan()})
-            else:
-                sql_rows(path.read_text(encoding="utf-8"), label(path), engine == "mysql", seeded)
-        fills.update({k: t.name for k, t in seeded.tables.items()})
+            read_file(path, engine, seeded)
+        fills = {k: t.name for k, t in seeded.tables.items()}
         if not seeded.created and not fills:
             raise SeedFault(f"{f}: the seed file creates and fills no table")
         out.append(Role(f, seeded.created, fills))
@@ -483,15 +537,15 @@ def files_to_load(plan: list[Role], absent: Callable[[list[str]], bool]) -> list
     return [r.file for r in plan if whole or r.file in gone or r.creates & wanted]
 
 
-def seed_of(service: str, entries: dict[str, dict] | None = None) -> dict | None:
-    """The `seed` of a stand entry when it names files and a read-back; None when its cells seed their own objects."""
+def seed_of(service: str, entries: dict[str, dict] | None = None) -> dict:
+    """The `seed` of a stand entry: its files and read-back."""
     entries = registry.stand_entries() if entries is None else entries
     if service not in entries:
         raise SeedFault(f"`{service}` is not a stand entry")
     seed = entries[service].get("seed")
     if seed is None:
         raise SeedFault(f"{service}: the entry holds no rows of its own and names no seed")
-    return None if seed == CELLS else seed
+    return seed
 
 
 Rows = Callable[[str, str, str], "int | None"]
@@ -506,8 +560,6 @@ def read_back(service: str, rows: Rows, entries: dict[str, dict] | None = None, 
     """Count each table the entry's seed fills on the server and compare with the rows derived from the seed; the differences, empty when every count holds."""
     entries = registry.stand_entries() if entries is None else entries
     seed = seed_of(service, entries)
-    if seed is None:
-        return []
     entry = entries[service]
     engine = entry["subject"]["engine"]
     url = url or registry.url_of(entry)
@@ -544,13 +596,17 @@ def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running
 Loader = Callable[[str, str, Path], bool]
 
 
+def with_sizes(text: str, path: Path) -> str:
+    """The text a loader sends for `path`: a `.js` seed behind the `var RIVET_SEED_SIZES` the operator's overrides spell, any other file as it is."""
+    sizes = size_overrides() if path.suffix == ".js" else {}
+    return f"var {SIZES_ENV} = {json.dumps(sizes)};\n{text}" if sizes else text
+
+
 def run_loader(engine: str, url: str, path: Path) -> bool:
-    """Load one seed file into the server behind `url`: SQL through the engine's own client, a Python seed with its URI in the environment."""
-    if path.suffix == ".py":
-        return subprocess.run([sys.executable, str(path)], env={**os.environ, "RIVET_MONGO_URI": url}, cwd=ROOT, check=False).returncode == 0
+    """Load one seed file into the server behind `url` through the engine's own client; a `.js` file after the sizes `RIVET_SEED_SIZES` overrides."""
     from dev.release_oracle import engines
 
-    p = engines.sql(engine, url, path.read_text(encoding="utf-8"))
+    p = engines.sql(engine, url, with_sizes(path.read_text(encoding="utf-8"), path))
     if not p.ok:
         print(f"{path.name}: refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
     return p.ok
@@ -657,6 +713,54 @@ def _counts(text: str, backslash: bool = False, engine: str = "postgres") -> dic
     return {k: t.rows for k, t in sql_rows(text, "fixture.sql", backslash, Seeded(default=default_schema(engine))).tables.items()}
 
 
+def self_test_js() -> None:
+    """Grade the mongosh seed derivation: the counts, the overrides, the refusals, and RED/GREEN of a server missing one document."""
+    helper = "function fill(n, c, m, b) { var x = db.getCollection(n); x.drop(); x.bulkWrite([]); }\n"
+
+    def counts(text: str) -> dict[str, int]:
+        """Collection -> documents of a fixture mongosh seed."""
+        return {k: t.rows for k, t in js_rows(text, "fixture.js").tables.items()}
+
+    assert counts(f'var SIZES = {{a: 3, b: 4}};\n{helper}fill("a", SIZES.a, f, 1);\nfill("B", SIZES.b, f, 1);\nfill("c", 7, f, 1); // fill("z", 9, f, 1);\n') == {"a": 3, "b": 4, "c": 7}
+    kept = os.environ.pop(SIZES_ENV, None)
+    try:
+        os.environ[SIZES_ENV] = '{"a": 10, "zz": 5}'
+        assert counts(f'var SIZES = {{a: 3, b: 4}};\n{helper}fill("a", SIZES.a, f, 1);\nfill("b", SIZES.b, f, 1);\n') == {"a": 10, "b": 4}, "RED: an operator size override does not reach the count"
+        assert with_sizes("x", Path("a.js")).startswith('var RIVET_SEED_SIZES = {"a": 10, "zz": 5};') and with_sizes("x", Path("a.sql")) == "x", "RED: a size override does not reach the text a loader sends"
+        for bad in ("[1]", "{bad", '{"a": -1}', '{"a": true}', '{"a": 1.5}'):
+            os.environ[SIZES_ENV] = bad
+            try:
+                size_overrides()
+                raise AssertionError(f"a malformed size override passes: {bad}")
+            except SeedFault:
+                pass
+    finally:
+        os.environ.pop(SIZES_ENV, None)
+        if kept is not None:
+            os.environ[SIZES_ENV] = kept
+    for refused in (
+        f'{helper}fill("a", 1, f, 1);\ndb.users.bulkWrite([{{}}]);',
+        f'{helper}fill("a", SIZES.q, f, 1);',
+        f'{helper}db.getCollection("a").drop();',
+        f'{helper}db.createView("a", "b", []);',
+    ):
+        try:
+            js_rows(refused, "fixture.js")
+            raise AssertionError(f"the derivation accepts a mongosh seed it cannot derive: {refused!r}")
+        except SeedFault:
+            pass
+    files = ["seeds/mongo.js", "seeds/wide_rows/mongo.js"]
+    real = {k: n for k, (_, n) in expected_rows(files, "mongo").items()}
+    assert {"users", "orders", "content_items", "events", "wide_rows"} <= set(real) and all(n > 0 for n in real.values()), f"the Mongo seed derives {real}"
+    mongo = registry.stand_entries()
+    assert mongo["mongo"]["seed"]["files"] == files, f"the mongo entry names {mongo['mongo']['seed']['files']}"
+    assert read_back("mongo", lambda e, u, t: real[t.lower()], mongo, "mongodb://fixture") == [], "GREEN: a server holding every seeded document is graded good"
+    short = read_back("mongo", lambda e, u, t: real[t.lower()] - (t == "events"), mongo, "mongodb://fixture")
+    assert len(short) == 1 and "events" in short[0], f"RED: a server missing one document passes the read-back: {short}"
+    loads = {r.file: (r.creates, set(r.fills)) for r in roles(files, "mongo")}
+    assert loads["seeds/wide_rows/mongo.js"] == ({"wide_rows"}, {"wide_rows"}) and "users" in loads["seeds/mongo.js"][0], f"the roles of the Mongo seed files are {loads}"
+
+
 def self_test() -> None:
     """Grade the derivation on every row source the seeds use, the refusals, and RED/GREEN: a server missing one seeded row passes the loader-exit grade and fails the read-back."""
     assert _counts("INSERT INTO t (a, b) VALUES (1, 'x;y'), (2, 'a''),(b'), (3, NULL);") == {"t": 3}
@@ -717,10 +821,14 @@ def self_test() -> None:
         raise AssertionError("an unknown service passes")
     except SeedFault:
         pass
-    assert seed_of("pg", {"pg": {**entries["pg"], "seed": CELLS}}) is None
+    try:
+        seed_of("pg", {"pg": {**entries["pg"], "seed": None}})
+        raise AssertionError("an entry that names no seed passes")
+    except SeedFault:
+        pass
     assert any("does not exist" in p for p in check(_fixture_entries(["seeds/never.sql"]))), "a seed file that does not exist passes the check"
     assert any("read-back" in p for p in check({"pg": {**entries["pg"], "seed": {"files": files, "read_back": "hash"}}})), "an unknown read-back passes the check"
-    two = {"a": entries["pg"], "b": {**entries["pg"], "url": "fixture://b"}, "c": {**entries["pg"], "seed": CELLS}}
+    two = {"a": entries["pg"], "b": {**entries["pg"], "url": "fixture://b"}, "c": {**entries["pg"], "seed": None}}
     calls = []
 
     def seen(engine: str, url: str, table: str) -> int:
@@ -784,8 +892,7 @@ def self_test() -> None:
     assert any("wide_rows" in m and "cell" in m for m in requirement_problems(short, required)), "RED: a required table no seed file creates passes"
     assert requirement_problems(registry.stand_entries()) == [], f"a stand entry's files miss a table a cell requires: {requirement_problems(registry.stand_entries())}"
     assert required_tables().get("memory_within_budget") == ("wide_rows",), "the memory cell's requirement is not read"
-    mongo = seed_module(ROOT / "seeds" / "mongo_seed.py").plan()
-    assert mongo and all(isinstance(n, int) and n > 0 for n in mongo.values()), f"the Mongo seed's plan is empty: {mongo}"
+    self_test_js()
     print("stand_seed self-test ok")
 
 
@@ -803,7 +910,7 @@ def main(argv: list[str]) -> int:
     if "--expect" in argv:
         service = argv[argv.index("--expect") + 1]
         seed = seed_of(service)
-        for _, (name, n) in sorted(expected_rows(seed["files"], registry.engine_of(service)).items() if seed else []):
+        for _, (name, n) in sorted(expected_rows(seed["files"], registry.engine_of(service)).items()):
             print(f"{service}: {name} {n}")
         return 0
     if "--load-absent" in argv:

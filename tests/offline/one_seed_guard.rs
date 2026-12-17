@@ -1,4 +1,4 @@
-//! ADR-0043 H14 step 2, one seed per engine: four counts, each zero, of the seed files and stand entries that are not the one seed.
+//! ADR-0043 H14 step 2, one seed per engine: three counts, each zero, of the seed files and stand entries that are not the one seed.
 
 use super::stand::{ComposeService, Seed, Stand, Subject, read_services, stand, tracked_paths};
 use regex::Regex;
@@ -36,6 +36,25 @@ fn created_tables(text: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// Every collection a mongosh text creates, lowercased: a `fill("name", ...)` of the seed helper, a `createCollection("name")`, or an insert into `name`.
+fn created_collections(text: &str) -> BTreeSet<String> {
+    static COMMENT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/|//[^\n]*").expect("comment regex"));
+    static MADE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"\b(?:fill|createCollection)\(\s*["'](\w+)["']"#,
+            r#"|\bgetCollection\(\s*["'](\w+)["']\s*\)\s*\.\s*(?:insert\w*|bulkWrite|save)\("#,
+            r"|\.\s*(\w+)\s*\.\s*(?:insert\w*|bulkWrite|save)\(",
+        ))
+        .expect("collection regex")
+    });
+    let code = COMMENT.replace_all(text, "");
+    MADE.captures_iter(&code)
+        .filter_map(|c| (1..=3).find_map(|i| c.get(i)))
+        .map(|m| m.as_str().to_lowercase())
+        .collect()
+}
+
 /// The databases and schemas a SQL text creates, lowercased.
 fn own_namespaces(text: &str) -> BTreeSet<String> {
     static OWN: LazyLock<Regex> = LazyLock::new(|| {
@@ -55,7 +74,18 @@ fn creates_shared_table(text: &str) -> bool {
         .any(|(schema, table)| SHARED_TABLES.contains(&table.as_str()) && !own.contains(&schema))
 }
 
-/// The engines that have their one `seeds/<engine>.sql`.
+/// Whether a seed-shaped file creates `users`, `orders` or `events`: a mongosh file as collections, any other as SQL tables.
+fn creates_shared(path: &str, text: &str) -> bool {
+    if path.ends_with(".js") {
+        created_collections(text)
+            .iter()
+            .any(|c| SHARED_TABLES.contains(&c.as_str()))
+    } else {
+        creates_shared_table(text)
+    }
+}
+
+/// The engines that have their one `seeds/<engine>.sql` or `seeds/<engine>.js`.
 fn folded(paths: &[String]) -> Vec<SourceType> {
     SourceType::ALL
         .iter()
@@ -92,15 +122,15 @@ fn linked_engines(
     })
 }
 
-/// Every tracked `.sql` file outside the engines' seeds that creates `users`, `orders` or `events` for a folded engine.
+/// Every tracked `.sql` or `.js` file outside the engines' seeds that creates `users`, `orders` or `events` for a folded engine.
 fn shared_table_files(root: &Path, stand: &Stand) -> Vec<String> {
-    let paths = sql_paths(root);
+    let paths = seed_shaped_paths(root);
     let (folded, named) = (folded(&paths), file_engines(stand));
     paths
         .iter()
         .filter(|p| seed_engine(p).is_none())
         .filter(|p| linked_engines(p, &named, &folded).is_none_or(|engines| !engines.is_empty()))
-        .filter(|p| std::fs::read_to_string(root.join(p)).is_ok_and(|t| creates_shared_table(&t)))
+        .filter(|p| std::fs::read_to_string(root.join(p)).is_ok_and(|t| creates_shared(p, &t)))
         .cloned()
         .collect()
 }
@@ -131,31 +161,37 @@ fn included_paths(rust_path: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The tracked `.sql` files a Rust test reads as input text: a fixture the stand never loads, so not a seed.
+/// The tracked `.sql` and `.js` files a Rust test reads as input text: a fixture the stand never loads, so not a seed.
 fn test_inputs(root: &Path, paths: &[String]) -> BTreeSet<String> {
     paths
         .iter()
         .filter(|p| p.ends_with(".rs"))
         .filter_map(|p| std::fs::read_to_string(root.join(p)).ok().map(|t| (p, t)))
         .flat_map(|(p, t)| included_paths(p, &t))
-        .filter(|p| p.ends_with(".sql"))
+        .filter(|p| is_seed_shaped(p))
         .collect()
 }
 
-/// Every tracked `.sql` path under `root` that no Rust test reads as input text.
-fn sql_paths(root: &Path) -> Vec<String> {
+/// Whether a path is SQL or mongosh text, the two forms a seed takes.
+fn is_seed_shaped(path: &str) -> bool {
+    path.ends_with(".sql") || path.ends_with(".js")
+}
+
+/// Every tracked `.sql` or `.js` path under `root` that no Rust test reads as input text.
+fn seed_shaped_paths(root: &Path) -> Vec<String> {
     let all = tracked_paths(root);
     let inputs = test_inputs(root, &all);
     all.into_iter()
-        .filter(|p| p.ends_with(".sql") && !inputs.contains(p))
+        .filter(|p| is_seed_shaped(p) && !inputs.contains(p))
         .collect()
 }
 
-/// The engine a `seeds/<engine>.sql` path is the one seed of.
+/// The engine a `seeds/<engine>.sql` or `seeds/<engine>.js` path is the one seed of.
 fn seed_engine(path: &str) -> Option<SourceType> {
     let name = path
         .strip_prefix("seeds/")?
         .strip_suffix(".sql")
+        .or_else(|| path.strip_prefix("seeds/")?.strip_suffix(".js"))
         .filter(|e| !e.contains('/'))?;
     SourceType::ALL.iter().copied().find(|e| e.label() == name)
 }
@@ -186,8 +222,12 @@ fn qualified_tables(engine: SourceType, text: &str) -> BTreeSet<(String, String)
         .collect()
 }
 
-/// Whether a file's text recreates a table the engine's seed text creates; a table in a database or schema only the file creates is another object.
+/// Whether a file's text recreates a table or collection the engine's seed text creates; a table in a database or schema only the file creates is another object.
 fn recreates_seed_table(engine: SourceType, seed: &str, text: &str) -> bool {
+    if engine == SourceType::Mongo {
+        let seeded = created_collections(seed);
+        return created_collections(text).iter().any(|c| seeded.contains(c));
+    }
     let seed_own = own_namespaces(seed);
     let own: BTreeSet<String> = own_namespaces(text)
         .difference(&seed_own)
@@ -199,9 +239,9 @@ fn recreates_seed_table(engine: SourceType, seed: &str, text: &str) -> bool {
         .any(|t| seeded.contains(t) && !own.contains(&t.0))
 }
 
-/// Every `file (engine seed)` pair where a tracked `.sql` file outside every engine's one seed recreates a table that engine's seed creates; a file no entry names is not compared, and one the stand names as seed files of other engines only is not compared.
+/// Every `file (engine seed)` pair where a tracked `.sql` or `.js` file outside every engine's one seed recreates a table that engine's seed creates; a file no entry names is not compared, and one the stand names as seed files of other engines only is not compared.
 fn seed_tables_created_elsewhere(root: &Path, stand: &Stand) -> Vec<String> {
-    let paths = sql_paths(root);
+    let paths = seed_shaped_paths(root);
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
     let seeds: Vec<(SourceType, String)> = paths
         .iter()
@@ -221,17 +261,6 @@ fn seed_tables_created_elsewhere(root: &Path, stand: &Stand) -> Vec<String> {
                 .map(|(engine, _)| format!("{p} ({} seed)", engine.label()))
                 .collect::<Vec<_>>()
         })
-        .collect()
-}
-
-/// The entries of a folded engine whose cells create every object they read.
-fn cells_entries(stand: &Stand, folded: &[SourceType]) -> Vec<String> {
-    stand
-        .entries()
-        .iter()
-        .filter(|e| e.seed == Seed::Cells)
-        .filter(|e| matches!(e.subject, Subject::Engine(engine) if folded.contains(&engine)))
-        .map(|e| e.service.clone())
         .collect()
 }
 
@@ -304,22 +333,21 @@ fn verdict(what: &str, got: &[String]) -> Option<String> {
     })
 }
 
-/// The four counts are empty over the SQL files no test reads as input text: SQL files creating `users`/`orders`/`events`, SQL files recreating a seed's table, `seed: cells` entries, and row-holding containers that name no seed.
+/// The three counts are empty over the SQL and mongosh files no test reads as input text: files creating `users`/`orders`/`events`, files recreating a seed's table or collection, and row-holding containers that name no seed.
 #[test]
 fn every_engine_with_its_one_seed_has_nothing_else_creating_its_tables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let stand = stand();
-    let engines = folded(&sql_paths(root));
+    let engines = folded(&seed_shaped_paths(root));
     let problems: Vec<String> = [
         verdict(
-            "SQL files that create users/orders/events",
+            "files that create users/orders/events",
             &shared_table_files(root, stand),
         ),
         verdict(
-            "SQL files outside an engine's seeds/<engine>.sql that create a table it creates",
+            "files outside an engine's one seed that create a table or collection it creates",
             &seed_tables_created_elsewhere(root, stand),
         ),
-        verdict("`seed: cells` entries", &cells_entries(stand, &engines)),
         verdict(
             "row-holding containers that name no seed",
             &unseeded(stand, &stand_files(root, stand), &engines),
@@ -349,18 +377,16 @@ fn a_shared_table_counts_unless_it_lives_in_the_files_own_database() {
     assert!(!creates_shared_table("INSERT INTO users VALUES (1);"));
 }
 
-/// A container of a row-holding image counts unless its entry names seed files or holds no rows.
+/// A container of a row-holding image counts unless its entry names seed files or holds no rows; an entry that holds rows without seed files does not parse.
 #[test]
 fn a_row_holding_container_without_seed_files_counts() {
-    let compose = "x-stand:\n  project: p\n  services:\n    pg:\n      role: batch\n      seed: {files: [seeds/postgres.sql], read_back: rows}\n      engine: postgres\n    pgc:\n      role: cdc\n      seed: cells\n      engine: postgres\n    bouncer:\n      role: pooler\n      engine: postgres\nservices:\n  pg: {image: \"postgres:16\"}\n  pgc: {image: \"postgres:16@sha256:ab\"}\n  bare: {image: postgres}\n  bouncer: {image: postgres}\n  other: {image: \"redis:7\"}\n";
+    let compose = "x-stand:\n  project: p\n  services:\n    pg:\n      role: batch\n      seed: {files: [seeds/postgres.sql], read_back: rows}\n      engine: postgres\n    bouncer:\n      role: pooler\n      engine: postgres\nservices:\n  pg: {image: \"postgres:16\"}\n  pgc: {image: \"postgres:16@sha256:ab\"}\n  bare: {image: postgres}\n  bouncer: {image: postgres}\n  other: {image: \"redis:7\"}\n";
     let stand = Stand::parse(&[("c.yaml", compose)]).expect("fixture stand parses");
     let files = vec![("c.yaml".to_string(), read_services(compose, "c.yaml"))];
     let pg = [SourceType::Postgres];
     assert_eq!(unseeded(&stand, &files, &pg), ["c.yaml:pgc", "c.yaml:bare"]);
-    assert_eq!(cells_entries(&stand, &pg), ["pgc"]);
     let mysql = [SourceType::Mysql];
     assert!(unseeded(&stand, &files, &mysql).is_empty());
-    assert!(cells_entries(&stand, &mysql).is_empty());
 }
 
 /// Whatever the path, a file that creates a table the engine's one seed creates counts, in any create spelling, bare or qualified by the default schema; one in a namespace only the file creates does not.
@@ -430,4 +456,56 @@ fn a_file_is_attributed_by_the_entries_that_name_it() {
     );
     assert_eq!(linked_engines("b.sql", &named, &folded), Some(vec![]));
     assert_eq!(linked_engines("c.sql", &named, &folded), None);
+}
+
+/// A mongosh text creates the collections it loads through the seed helper, creates, or inserts into, by any spelling; a comment or another call does not.
+#[test]
+fn a_collection_counts_in_any_mongosh_spelling() {
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        created_collections("fill(\"Users\", SIZES.users, f, 1);\nfill('orders', 5, f, 1);"),
+        set(&["users", "orders"])
+    );
+    assert_eq!(
+        created_collections(
+            "db.createCollection(\"events\");\nD.users.insertMany([{}]);\ndb.getCollection('orders').insertOne({});"
+        ),
+        set(&["events", "users", "orders"])
+    );
+    assert_eq!(
+        created_collections("db.getSiblingDB(\"harmdb\").t.insertMany([{}]);"),
+        set(&["t"])
+    );
+    assert!(
+        created_collections("// fill(\"users\", 1, f, 1)\n/* db.users.insertOne({}) */\ndb.users.find({});\ndb.users.drop();").is_empty()
+    );
+    assert!(creates_shared(
+        "x.js",
+        "db.getSiblingDB('rivet').events.insertOne({});"
+    ));
+    assert!(!creates_shared(
+        "x.js",
+        "db.getSiblingDB('rivet').audit.insertOne({});"
+    ));
+    assert!(creates_shared("x.sql", "CREATE TABLE users (id INT);"));
+    assert!(!creates_shared("x.sql", "db.users.insertOne({});"));
+}
+
+/// A mongosh file that loads a collection the Mongo seed loads counts; one that loads others does not; a SQL seed is compared as SQL.
+#[test]
+fn a_collection_of_the_mongo_seed_created_elsewhere_counts() {
+    assert_eq!(seed_engine("seeds/mongo.js"), Some(SourceType::Mongo));
+    assert_eq!(seed_engine("seeds/wide_rows/mongo.js"), None);
+    assert_eq!(seed_engine("seeds/fixture.js"), None);
+    let seed = "fill(\"users\", 1, f, 1);\nfill(\"content_items\", 1, f, 1);";
+    let counts = |text: &str| recreates_seed_table(SourceType::Mongo, seed, text);
+    assert!(counts("db.content_items.insertMany([{}]);"));
+    assert!(counts("D.createCollection(\"users\");"));
+    assert!(!counts("db.getSiblingDB(\"harmdb\").t.insertMany([{}]);"));
+    assert!(!counts("db.users.find({});"));
+    assert!(!recreates_seed_table(
+        SourceType::Postgres,
+        "CREATE TABLE users (id INT);",
+        "db.users.insertMany([{}]);"
+    ));
 }
