@@ -16,6 +16,10 @@ const LAYERS: &[(&str, &str)] = &[
         "seeded",
         "feature-gated defect switches the seeded-recall harness arms",
     ),
+    (
+        "test_log",
+        "the WARN capture of tests whose only observable is a warning",
+    ),
     ("test_num", "integer to float conversions for tests"),
     (
         "test_budget",
@@ -224,6 +228,10 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     (
         "test_budget",
         "2026-12-14: testkit module; config, load, pipeline, source and state tests use it",
+    ),
+    (
+        "test_log",
+        "2026-12-17: testkit module; config, pipeline, plan and state tests assert on warnings with it",
     ),
     (
         "test_num",

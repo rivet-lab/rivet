@@ -3577,4 +3577,62 @@ mod tests {
             "{said}"
         );
     }
+
+    /// The warnings logged for `export` about stored progress that predates stream or query tracking.
+    fn predates(export: &str) -> Vec<String> {
+        rivet_core::test_log::captured_warnings_mentioning(&format!(
+            "export '{export}': its stored progress"
+        ))
+        .into_iter()
+        .filter(|l| l.contains("predates"))
+        .collect()
+    }
+
+    /// The claimed key of `export`, reading `orders` through `SPENT_1`.
+    fn tracked(export: &str) -> ProgressKey {
+        ProgressKey {
+            export_name: export.into(),
+            ..reading("orders", "", SPENT_1)
+        }
+    }
+
+    /// A claim warns once for progress written before its stream or its query was recorded, and never for progress that records both.
+    #[test]
+    fn a_claim_warns_once_for_progress_that_predates_tracking_and_never_for_tracked_progress() {
+        rivet_core::test_log::install_warn_capture();
+        let s = store();
+        for (export, untracked, said) in [
+            ("warn_tracked", None, None),
+            (
+                "warn_stream",
+                Some("stream"),
+                Some("predates stream tracking"),
+            ),
+            (
+                "warn_query",
+                Some("population"),
+                Some("predates query tracking"),
+            ),
+        ] {
+            s.update_with_column(&tracked(export), "10").unwrap();
+            if let Some(column) = untracked {
+                s.execute(
+                    &format!("UPDATE export_state SET {column} = NULL WHERE export_name = ?1"),
+                    &[export.into()],
+                )
+                .unwrap();
+            }
+            for claim in 1..=2 {
+                s.claim(tracked(export)).unwrap();
+                let lines = predates(export);
+                match said {
+                    None => assert!(lines.is_empty(), "{export} claim {claim}: {lines:?}"),
+                    Some(want) => assert!(
+                        lines.len() == 1 && lines[0].contains(want),
+                        "{export} claim {claim}: {want} once in {lines:?}"
+                    ),
+                }
+            }
+        }
+    }
 }
