@@ -138,71 +138,6 @@ const CORE_OPEN: &[(&str, &str)] = &[
     // ratchet-pin: core-open-edges (review 2027-02-01) strings
 ]; // ratchet-pin: end
 
-/// The test-only rivet-core items and modules that modules outside rivet-core use, as (path, dated reason); each sits behind the rivet-core `testkit` feature. Shrink-only.
-const CORE_TEST_ITEMS: &[(&str, &str)] = &[
-    // ratchet-pin: core-test-items (review 2027-02-01) strings
-    (
-        "error::assert_coded",
-        "2026-12-14: tests of cli, config, connect, destination, enrich, format, init, load, manifest, mcp, pipeline, plan, preflight, quality, source and state assert coded errors with it",
-    ),
-    (
-        "gcp_auth::TEST_RSA_PKCS8_PEM",
-        "2026-12-14: load::bigquery and load::snowflake_rest tests build service-account credentials with it",
-    ),
-    (
-        "gcp_auth::isolated_loader_for_test",
-        "2026-12-14: load::bq_rest token-endpoint tests mint through it",
-    ),
-    (
-        "host_env::remove",
-        "2026-12-14: config, destination, load, notify and source tests unset env reads through it",
-    ),
-    (
-        "host_env::set",
-        "2026-12-14: config, destination, load, notify and source tests overlay env reads through it",
-    ),
-    (
-        "object_name",
-        "2026-12-15: testkit module; source::postgres::cdc live tests mint their slot, database and role names with it",
-    ),
-    (
-        "redact::routed_logger_for_test",
-        "2026-12-14: cli::logger_tests build the logger through it",
-    ),
-    (
-        "skip_log",
-        "2026-12-14: testkit module; load, pipeline, source and state live tests record skips with it",
-    ),
-    (
-        "test_arrow",
-        "2026-12-14: testkit module; enrich, load, pipeline and source tests use it",
-    ),
-    (
-        "test_budget",
-        "2026-12-14: testkit module; config, load, pipeline, source and state tests use it",
-    ),
-    (
-        "test_num",
-        "2026-12-14: testkit module; pipeline, plan and source tests use it",
-    ),
-    (
-        "test_stub",
-        "2026-12-14: testkit module; connect, destination, load, notify, pipeline, plan and source tests use it",
-    ),
-    (
-        "types::characterization",
-        "2026-12-14: the four engines' type_table.rs tests build their cases from it",
-    ),
-    (
-        "types::kind::assert_engine_only_rows_are_declared",
-        "2026-12-14: the four engines' arrow_convert tests call it",
-    ),
-    (
-        "url_text::corpus",
-        "2026-12-14: config, connect and source tests read its URL shapes",
-    ),
-]; // ratchet-pin: end
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
@@ -1612,55 +1547,6 @@ fn core_verdict(
     errors
 }
 
-/// Every `#[cfg(test)]` rivet-core item a module outside `core` uses that `pinned` does not list, and every stale or malformed pin.
-fn core_test_item_verdict(
-    refs: &[Reference],
-    core: &[&str],
-    pinned: &[(&str, &str)],
-) -> Vec<String> {
-    test_item_verdict(refs, "rivet-core", "CORE_TEST_ITEMS", core, pinned)
-}
-
-/// Every `#[cfg(test)]` item of `krate` (its modules `own`) a module outside it uses that `pinned` (the list named `list`) does not list, and every stale or malformed pin.
-fn test_item_verdict(
-    refs: &[Reference],
-    krate: &str,
-    list: &str,
-    own: &[&str],
-    pinned: &[(&str, &str)],
-) -> Vec<String> {
-    let mut errors = Vec::new();
-    if pinned.windows(2).any(|w| w[0].0 >= w[1].0) {
-        errors.push(format!("{list} must be sorted and free of duplicates"));
-    }
-    for (item, reason) in pinned.iter().filter(|(_, reason)| !dated(reason)) {
-        errors.push(format!(
-            "{list} row `{item}`: the reason starts with `YYYY-MM-DD: `, not `{reason}`"
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    let outside = refs
-        .iter()
-        .filter(|r| !own.contains(&r.from.as_str()) && own.contains(&r.to.as_str()));
-    for r in outside {
-        let Some(item) = &r.test_only else { continue };
-        if seen.insert(item.as_str()) && !pinned.iter().any(|(p, _)| p == item) {
-            errors.push(format!(
-                "{}: `{}` uses `{item}`, a `#[cfg(test)]` item of {krate} that a crate above it cannot reach: \
-                 put it behind the {krate} testkit seam and pin it in {list} with a dated reason",
-                place(r),
-                r.from
-            ));
-        }
-    }
-    for (item, _) in pinned.iter().filter(|(p, _)| !seen.contains(p)) {
-        errors.push(format!(
-            "stale {list} row `{item}`: no module outside {krate} uses it, delete its row"
-        ));
-    }
-    errors
-}
-
 /// Every `#[cfg(test)]` item of `krate` (its modules `own`) a module outside it uses that the crate's `testkit` feature does not gate: the feature declares the rest, so no list pins them.
 fn testkit_item_verdict(refs: &[Reference], krate: &str, own: &[&str]) -> Vec<String> {
     let mut seen = BTreeSet::new();
@@ -2073,34 +1959,13 @@ fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
 }
 
 #[test]
-fn no_module_outside_rivet_core_uses_a_test_only_core_item_except_the_pinned_ones() {
-    let (refs, unread) = all_references(&src_files());
-    assert_eq!(unread, Vec::<String>::new());
-    let placements = tree_placements();
-    let core = core_of(&placements);
-    for r in refs.iter().filter(|r| {
-        r.test_only.is_some() && !core.contains(&r.from.as_str()) && core.contains(&r.to.as_str())
-    }) {
-        println!(
-            "core-test-item | {} | {}",
-            r.test_only.as_deref().unwrap_or(""),
-            place(r)
-        );
-    }
-    assert_eq!(
-        core_test_item_verdict(&refs, &core, CORE_TEST_ITEMS),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn no_module_outside_a_crate_above_rivet_core_uses_its_test_only_items() {
+fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_gate() {
     let (refs, unread) = all_references(&src_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
     let deps = crate_dependencies();
     let mut errors = Vec::new();
-    for krate in deps.keys().filter(|k| *k != "rivet-core") {
+    for krate in deps.keys() {
         let own = modules_of(&placements, krate);
         errors.extend(testkit_item_verdict(&refs, krate, &own));
     }
@@ -2180,61 +2045,7 @@ fn a_placement_table_missing_doubling_or_inventing_a_module_fails() {
 }
 
 #[test]
-fn a_test_only_core_item_used_from_above_is_named_and_a_stale_row_fails() {
-    let files = [
-        (
-            "lib.rs",
-            "pub mod low;\npub mod high;\n#[cfg(test)]\nmod kit;\n",
-        ),
-        (
-            "low.rs",
-            "pub fn a() {}\n#[cfg(test)]\npub(crate) fn helper() {}\n#[cfg(test)]\npub(crate) mod corpus { pub fn urls() {} }\n",
-        ),
-        ("kit.rs", "pub fn k() {}\n"),
-        (
-            "high.rs",
-            "pub fn up() { crate::low::a(); }\n#[cfg(test)]\nmod tests {\n    use crate::low::helper;\n    fn t() { helper(); crate::low::corpus::urls(); crate::kit::k(); }\n}\n",
-        ),
-    ];
-    let (refs, unread) = all_references(&in_memory_files(&files));
-    assert_eq!(unread, Vec::<String>::new());
-    let core = ["kit", "low"];
-    let errors = core_test_item_verdict(&refs, &core, &[]);
-    assert_eq!(errors.len(), 3, "{errors:?}");
-    assert!(
-        errors[0]
-            .starts_with("high -> low::helper at src/high.rs:4 (test): `high` uses `low::helper`"),
-        "{errors:?}"
-    );
-    assert!(errors[1].contains("uses `low::corpus`"), "{errors:?}");
-    assert!(errors[2].contains("uses `kit`"), "{errors:?}");
-    let pinned = [
-        ("kit", "2026-12-14: testkit"),
-        ("low::corpus", "2026-12-14: corpus"),
-        ("low::helper", "2026-12-14: helper"),
-    ];
-    assert_eq!(
-        core_test_item_verdict(&refs, &core, &pinned),
-        Vec::<String>::new()
-    );
-    let stale = [
-        pinned[0],
-        pinned[1],
-        pinned[2],
-        ("low::z", "2026-12-14: gone"),
-    ];
-    assert_eq!(
-        core_test_item_verdict(&refs, &core, &stale),
-        vec![
-            "stale CORE_TEST_ITEMS row `low::z`: no module outside rivet-core uses it, delete its row"
-        ]
-    );
-    let malformed = [pinned[1], pinned[0], ("low::helper", "undated")];
-    assert_eq!(core_test_item_verdict(&refs, &core, &malformed).len(), 2);
-}
-
-#[test]
-fn a_test_item_of_a_crate_above_core_used_from_above_is_declared_by_its_testkit_gate() {
+fn a_test_item_used_from_another_crate_is_declared_by_its_testkit_gate() {
     let files = [
         (
             "lib.rs",
@@ -2258,11 +2069,13 @@ fn a_test_item_of_a_crate_above_core_used_from_above_is_declared_by_its_testkit_
         Vec::<String>::new()
     );
     let mut ungated = files;
+    ungated[0].1 = "pub mod low;\npub mod high;\n#[cfg(test)]\nmod kit;\n";
     ungated[1].1 = "pub fn a() {}\n#[cfg(test)]\npub fn shared() {}\n";
     let (refs, _) = all_references(&in_memory_files(&ungated));
     let errors = testkit_item_verdict(&refs, "rivet-low", &own);
-    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors[0].contains("uses `low::shared`"), "{errors:?}");
+    assert!(errors[1].contains("uses `kit`"), "{errors:?}");
 }
 
 #[test]
