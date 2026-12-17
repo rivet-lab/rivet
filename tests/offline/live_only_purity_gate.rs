@@ -113,10 +113,28 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/load/bigquery/mod.rs::append_changelog", 0, 0, 1, 0),
     ("src/load/bigquery/mod.rs::compact", 0, 0, 0, 1),
     ("src/load/bigquery/mod.rs::rebuild_changelog", 0, 0, 0, 1),
-    ("src/source/mysql/cdc.rs::fill", 0, 0, 3, 0),
-    ("src/source/postgres/cdc.rs::fill", 1, 1, 3, 1),
+    (
+        "crates/rivet-source/src/source/mysql/cdc.rs::fill",
+        0,
+        0,
+        3,
+        0,
+    ),
+    (
+        "crates/rivet-source/src/source/postgres/cdc.rs::fill",
+        1,
+        1,
+        3,
+        1,
+    ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
-    ("src/source/mssql/cdc.rs::fill", 0, 0, 1, 0),
+    (
+        "crates/rivet-source/src/source/mssql/cdc.rs::fill",
+        0,
+        0,
+        1,
+        0,
+    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
     // The three big-table runners each own their execution loop, and each loop
     // is dense with pagination/plan arithmetic. These are the ceilings most
@@ -127,14 +145,38 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
-    ("src/source/mssql/mod.rs::introspect_mssql_on", 0, 0, 1, 0),
-    ("src/source/oracle/mod.rs::export_within_budget", 1, 0, 1, 1),
+    (
+        "crates/rivet-source/src/source/mssql/mod.rs::introspect_mssql_on",
+        0,
+        0,
+        1,
+        0,
+    ),
+    (
+        "crates/rivet-source/src/source/oracle/mod.rs::export_within_budget",
+        1,
+        0,
+        1,
+        1,
+    ),
     // Excluded 2026-10-06 (its Ok(vec![]) stub only) at its existing per-column refusals; shrink as they are extracted.
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
-    ("src/source/oracle/cdc.rs::resolve_tables", 0, 0, 0, 0),
+    (
+        "crates/rivet-source/src/source/oracle/cdc.rs::resolve_tables",
+        0,
+        0,
+        0,
+        0,
+    ),
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
-    ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
+    (
+        "crates/rivet-source/src/source/mssql/mod.rs::export",
+        2,
+        1,
+        1,
+        4,
+    ),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
     (
         "crates/rivet-state/src/state/load_lease.rs::drop",
@@ -206,9 +248,21 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // contract than this ceiling, which existed because they could not be.
     ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
     ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
-    ("src/source/postgres/mod.rs::pg_run_export", 0, 0, 1, 2),
+    (
+        "crates/rivet-source/src/source/postgres/mod.rs::pg_run_export",
+        0,
+        0,
+        1,
+        2,
+    ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
-    ("src/source/mysql/mod.rs::mysql_run_export", 1, 0, 1, 2),
+    (
+        "crates/rivet-source/src/source/mysql/mod.rs::mysql_run_export",
+        1,
+        0,
+        1,
+        2,
+    ),
     // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
     (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
@@ -851,7 +905,7 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
 ///
 /// * `let _mutant = true && false;` into the clean body of
 ///   `refuse_compressed_binlog` — fails with
-///   `src/source/mysql/cdc.rs::refuse_compressed_binlog: and=1 … — NOT in the
+///   `crates/rivet-source/src/source/mysql/cdc.rs::refuse_compressed_binlog: and=1 … — NOT in the
 ///   ratchet at all`;
 /// * `let _mutant = if 1 > 0 {…}` into the LISTED body of
 ///   `run_with_reconnect` — fails with `cmp=2 > ceiling … cmp=1`.

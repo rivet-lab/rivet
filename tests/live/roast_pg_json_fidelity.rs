@@ -1,5 +1,5 @@
 //! ROAST-RED live-pg-json-fidelity: PG json/jsonb cells are decoded via a
-//! `serde_json::Value` round-trip (`src/source/postgres/arrow_convert.rs`,
+//! `serde_json::Value` round-trip (`crates/rivet-source/src/source/postgres/arrow_convert.rs`,
 //! `Type::JSON | Type::JSONB` arm of `build_pg_text_array`), which destroys
 //! byte fidelity:
 //!

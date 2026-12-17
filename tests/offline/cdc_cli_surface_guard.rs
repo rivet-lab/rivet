@@ -88,7 +88,7 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         .map(|v| v.as_str().unwrap_or("").to_string())
         .collect();
     // DERIVED, like the flags above and like cdc_evidence's engine columns: every
-    // `src/source/<engine>/cdc.rs` in the tree. `assert_eq!(len, 4)` was a
+    // `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree. `assert_eq!(len, 4)` was a
     // typed-in count — a fifth CDC engine would have arrived with no column
     // asking about it (matrix audit, 2026-08-29).
     let derived_engines: BTreeSet<String> = {
@@ -107,7 +107,7 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         engines.iter().cloned().collect::<BTreeSet<_>>(),
         derived_engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
+         crates/rivet-source/src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
          a new engine"
     );
     for r in rows(&m) {

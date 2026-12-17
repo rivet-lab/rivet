@@ -1,7 +1,7 @@
 //! Regression: MySQL `BIGINT UNSIGNED` with a `decimal(p,s)` column override
 //! must materialize the source values, not silently NULL them.
 //!
-//! Pre-fix, [src/source/mysql/arrow_convert.rs] had a `mysql_decimal_to_*`
+//! Pre-fix, [crates/rivet-source/src/source/mysql/arrow_convert.rs] had a `mysql_decimal_to_*`
 //! helper that only handled `Value::Bytes` (text-protocol DECIMAL); when the
 //! source column came back as `Value::UInt(u64)` the row fell into a default
 //! `_ => append_null()` arm. The user-facing symptom: a YAML override like

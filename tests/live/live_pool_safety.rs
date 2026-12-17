@@ -426,7 +426,7 @@ fn mssql_direct_connection_classified_as_direct() {
     // classifier returns `Direct`. No open-source SQL Server statement-level
     // multiplexer exists to exercise the `Multiplexed` path live; that variant
     // (and `AzureGateway`) is covered by the pure-classifier unit tests in
-    // `src/source/mssql/proxy.rs`.
+    // `crates/rivet-source/src/source/mssql/proxy.rs`.
     require_alive(LiveService::Mssql);
 
     let source =

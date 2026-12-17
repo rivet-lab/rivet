@@ -465,7 +465,7 @@ fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
     // recount.
     //
     // The window is constructed by the PRODUCT's own pause hook
-    // (`pg_after_snapshot_open`, src/source/postgres/mod.rs), not by racing it.
+    // (`pg_after_snapshot_open`, crates/rivet-source/src/source/postgres/mod.rs), not by racing it.
     // This fixture's history is the argument for the hook: a 600 ms sleep in the
     // writer lost to rivet's startup on a loaded box (rows landed BEFORE the
     // snapshot, export read 250, no mismatch); the pg_stat_activity rewrite that

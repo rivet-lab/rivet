@@ -3918,6 +3918,7 @@ dependencies = [
  "rivet-config",
  "rivet-core",
  "rivet-scenarios",
+ "rivet-source",
  "rivet-state",
  "rsa",
  "rusqlite",
@@ -4009,6 +4010,45 @@ name = "rivet-scenarios"
 version = "0.0.0"
 dependencies = [
  "rivet-cli",
+]
+
+[[package]]
+name = "rivet-source"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "arrow-schema",
+ "bigdecimal",
+ "byteorder",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "libc",
+ "log",
+ "mongodb",
+ "mysql",
+ "mysql_common",
+ "oracledb",
+ "parquet",
+ "postgres",
+ "postgres-types",
+ "proptest",
+ "rand 0.10.3",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "simdutf8",
+ "tempfile",
+ "tiberius",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

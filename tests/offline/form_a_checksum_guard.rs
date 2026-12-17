@@ -15,7 +15,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The concatenated non-test Rust source of `src/source/<engine>` (dir) or `src/source/<engine>.rs`.
+/// The concatenated non-test Rust source of `crates/rivet-source/src/source/<engine>` (dir) or `crates/rivet-source/src/source/<engine>.rs`.
 fn engine_source(engine: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
     let mut out = String::new();

@@ -71,7 +71,7 @@ class Engine:
     url: str  # what rivet connects to (the CDC stand; batch and CDC share it)
     init_table: str
     sql: bool = True
-    incremental: bool = True  # rivet's mongo source is full-only (src/source/mongo/mod.rs)
+    incremental: bool = True  # rivet's mongo source is full-only (crates/rivet-source/src/source/mongo/mod.rs)
     proxy: tuple[str, int, str] | None = None  # (toxiproxy name, listen port, upstream) for --chaos net
     proxy_url: str | None = None
     proxy_owned: bool = False  # the harness creates (and deletes) the proxy

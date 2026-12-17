@@ -114,6 +114,18 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
     ),
     (
+        "crates/rivet-source/src/source/cdc/value.rs::FixRefusal",
+        "2026-12-17: a type the compiler keeps `pub` because a used `pub` method exposes it (`MysqlCellFix::apply_with` and `CellRefusal::refused`, called by `pipeline::cdc::sink`)",
+    ),
+    (
+        "crates/rivet-source/src/source/mssql/mod.rs::MssqlCdcProbe",
+        "2026-12-17: a type the compiler keeps `pub` because a used `pub` method exposes it (`MssqlSource::cdc_health`, read by `preflight::cdc_health`)",
+    ),
+    (
+        "crates/rivet-source/src/source/postgres/cdc.rs::Domains",
+        "2026-12-17: a type the compiler keeps `pub` because a used `pub` function exposes it (`parse_test_decoding`, called by `fuzz`)",
+    ),
+    (
         "crates/rivet-state/src/state/copy.rs::CopyReport",
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
     ),

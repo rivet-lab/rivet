@@ -241,7 +241,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 
     use super::*;
-    use crate::source::value_checksum::tests::schema3;
+    use crate::source::value_checksum::schema3;
     use crate::source::value_checksum::{arrow_batch_checksums, arrow_batch_checksums_keyed};
 
     fn csv_manifest(parts: Vec<crate::manifest::ManifestPart>) -> crate::manifest::RunManifest {

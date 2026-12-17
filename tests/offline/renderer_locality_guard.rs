@@ -1,5 +1,5 @@
 //! ADR-0038 locality metric: every `TextForm` renders in ONE place, `crates/rivet-core/src/types/delivery.rs`.
-//! Production code under `src/source/` that builds a form's text itself is a local renderer;
+//! Production code under `crates/rivet-source/src/source/` that builds a form's text itself is a local renderer;
 //! the set per form may only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,7 +90,7 @@ const ENGINE_PRODUCED: &[&str] = &[
     "server_text",
 ];
 
-/// Local renderers measured 2026-10-01 (`src/source/`-relative `file::fn`). Shrink-only.
+/// Local renderers measured 2026-10-01 (`crates/rivet-source/src/source/`-relative `file::fn`). Shrink-only.
 const CEILING: &[(&str, &[&str])] = &[
     // ratchet-pin: local-renderers (review 2027-02-01) strings
     (
@@ -317,7 +317,7 @@ fn fn_name(line: &str) -> Option<String> {
     None
 }
 
-/// form label -> local renderer sites found under `src/source/`.
+/// form label -> local renderer sites found under `crates/rivet-source/src/source/`.
 fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
     let mut found: BTreeMap<&str, BTreeSet<String>> = CANONICAL
         .iter()

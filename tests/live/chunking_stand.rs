@@ -2498,7 +2498,7 @@ fn stand_environment_profile_mssql() {
 ///   1. the scalar is NULL — the table really is empty, one empty window is right;
 ///   2. the text does not parse as `i64` — a DECIMAL/NUMERIC/float key;
 ///   3. `query_scalar` cannot render the type at all — PostgreSQL's
-///      (src/source/postgres/mod.rs) tries i64, i32, f64, timestamp, date, uuid,
+///      (crates/rivet-source/src/source/postgres/mod.rs) tries i64, i32, f64, timestamp, date, uuid,
 ///      String and falls through to `Ok(None)`; NUMERIC matches no arm.
 ///
 /// With min = max = 0 the plan is the single window `(0, 0)` and the runner
@@ -2686,8 +2686,8 @@ fn seed_partial_unique(eng: Eng, dups: i64, live: i64) -> (String, StandCleanup)
 /// `WHERE k > <last> ORDER BY k LIMIT n` cannot skip a row sharing the boundary
 /// key. The introspection that is supposed to supply that guarantee asks
 /// `i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull` on PostgreSQL
-/// (src/source/postgres/mod.rs:380) and `i.is_unique = 1 AND c.is_nullable = 0`
-/// on SQL Server (src/source/mssql/mod.rs:1132). Neither excludes a PARTIAL /
+/// (crates/rivet-source/src/source/postgres/mod.rs:380) and `i.is_unique = 1 AND c.is_nullable = 0`
+/// on SQL Server (crates/rivet-source/src/source/mssql/mod.rs:1132). Neither excludes a PARTIAL /
 /// FILTERED index — `i.indpred IS NOT NULL` on PG, `i.has_filter = 1` on MSSQL —
 /// and PG additionally never checks `i.indisvalid`.
 ///

@@ -7,7 +7,7 @@
 //! (the `PROBE_BATCH_SIZE = 500` probe). When those rows are all NULL the
 //! schema freezes at scale 0 and every later non-null value goes through
 //! `rescale_i128`'s silent integer division: 123.45 exports as 123 — cents
-//! gone, no error (`src/source/mssql/arrow_convert.rs`, `mod.rs`).
+//! gone, no error (`crates/rivet-source/src/source/mssql/arrow_convert.rs`, `mod.rs`).
 //!
 //! This test seeds 600 leading-NULL rows (> the 500-row probe) followed by one
 //! `123.45` and asserts the exported Parquet still carries exactly 123.45.

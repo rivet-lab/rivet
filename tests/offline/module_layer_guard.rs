@@ -203,6 +203,39 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     ),
 ]; // ratchet-pin: end
 
+/// The test-only rivet-source items and modules that modules outside rivet-source use, as (path, dated reason); each sits behind the rivet-source `testkit` feature. Shrink-only.
+const SOURCE_TEST_ITEMS: &[(&str, &str)] = &[
+    // ratchet-pin: source-test-items (review 2027-02-01) strings
+    (
+        "connect::postgres::wire_recorder",
+        "2026-12-17: testkit module; mcp tests record what the pinned PostgreSQL read sends with it (ADR-0044 step 3)",
+    ),
+    (
+        "source::catalog::scripted",
+        "2026-12-17: testkit module; init tests hand a scripted catalog to the scaffold with it (ADR-0044 step 3)",
+    ),
+    (
+        "source::keyset_key::samples",
+        "2026-12-17: testkit module; init tests sweep every Rivet type with its samples (ADR-0044 step 3)",
+    ),
+    (
+        "source::mysql::fake_server",
+        "2026-12-17: testkit module; pipeline repair and validate tests dial its answering MySQL server (ADR-0044 step 3)",
+    ),
+    (
+        "source::value_checksum::schema3",
+        "2026-12-17: pipeline::value_readback tests build their batches on it (ADR-0044 step 3)",
+    ),
+]; // ratchet-pin: end
+
+/// The pinned test-only items of `krate` and the name of their list; a crate with no list pins none.
+fn test_items_of(krate: &str) -> (&'static str, &'static [(&'static str, &'static str)]) {
+    match krate {
+        "rivet-source" => ("SOURCE_TEST_ITEMS", SOURCE_TEST_ITEMS),
+        _ => ("no list", &[]),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
@@ -2060,7 +2093,8 @@ fn no_module_outside_a_crate_above_rivet_core_uses_its_test_only_items() {
     let mut errors = Vec::new();
     for krate in deps.keys().filter(|k| *k != "rivet-core") {
         let own = modules_of(&placements, krate);
-        errors.extend(test_item_verdict(&refs, krate, "no list", &own, &[]));
+        let (list, pinned) = test_items_of(krate);
+        errors.extend(test_item_verdict(&refs, krate, list, &own, pinned));
     }
     assert_eq!(errors, Vec::<String>::new());
 }

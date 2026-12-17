@@ -52,7 +52,7 @@ d03_dest_s3 check/stderr + AWS_ACCESS_KEY_ID
 #     fixtures use `url_env:`, which is the RECOMMENDED form; scolding an
 #     operator who already moved the secret out of the file is a false alarm,
 #     and the code says so at the match arm.
-#   * TLS — src/source/mod.rs::warn_if_tls_disabled exempts loopback hosts,
+#   * TLS — crates/rivet-source/src/source/mod.rs::warn_if_tls_disabled exempts loopback hosts,
 #     because on 127.0.0.1 the bytes never leave the box. The matrix connects
 #     to 127.0.0.1. It still fails OPEN: a URL it cannot resolve warns anyway,
 #     so the CWE-319 signal survives for every remote host.

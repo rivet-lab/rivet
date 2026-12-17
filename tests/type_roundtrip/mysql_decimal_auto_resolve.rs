@@ -2,7 +2,7 @@
 //! wire column definition — no `columns:` override needed — matching
 //! PostgreSQL's catalog-hint path.
 //!
-//! Before, [src/source/mysql/arrow_convert.rs] mapped DECIMAL/NEWDECIMAL to
+//! Before, [crates/rivet-source/src/source/mysql/arrow_convert.rs] mapped DECIMAL/NEWDECIMAL to
 //! `Unsupported` (a stale comment claimed the mysql crate didn't expose
 //! precision/scale on `Column`). In fact `column_length()` is the display
 //! width and `decimals()` is the scale, so `derive_decimal_ps` recovers exact

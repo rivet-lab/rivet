@@ -11,7 +11,7 @@
 // 553 -> 458 (2026-10-15): every error site under `src/load/` carries a registered code (-95).
 // 458 -> 338 (2026-10-15): every error site under `src/pipeline/`, the rebuilt resolve_url error in
 // `src/plan/build.rs`, and the two test-hook faults carry a registered code (-120).
-// 338 -> 152 (2026-10-15): every error site under `src/source/` (the five engines and the shared
+// 338 -> 152 (2026-10-15): every error site under `crates/rivet-source/src/source/` (the five engines and the shared
 // CDC, spill, checksum and validate modules) carries a registered code (-186).
 // 152 -> 0 (2026-10-15): every remaining site (cli, destination, plan, init, state, preflight,
 // enrich, format, manifest, mcp, types, connect, scalar, workers) carries a

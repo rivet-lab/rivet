@@ -1,7 +1,7 @@
 //! The file-name sanitizer must exist ONCE — a SOURCE lint, because no test of
 //! the function's output can see a second implementation of it.
 //!
-//! History this gate exists for: `src/source/cdc/sink.rs` carried `run_token`, a
+//! History this gate exists for: `crates/rivet-source/src/source/cdc/sink.rs` carried `run_token`, a
 //! byte-identical copy of `manifest::file_token`, from the day CDC part naming
 //! landed until 2026-09-21. Part names (`cdc-<token>-NNNN`) and the manifest
 //! sidecar beside them must sanitize identically, so the two copies agreeing was

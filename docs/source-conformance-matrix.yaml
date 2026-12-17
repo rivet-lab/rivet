@@ -1,4 +1,4 @@
-# Source conformance matrix — every method of the `Source` trait (src/source/mod.rs),
+# Source conformance matrix — every method of the `Source` trait (crates/rivet-source/src/source/mod.rs),
 # per engine, called DIRECTLY on a live source.
 #
 # Why it exists: a unit mutation sweep of src/source (2026-10-12/13, 4268 mutants)

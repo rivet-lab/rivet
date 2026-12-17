@@ -95,7 +95,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     // Not a coverage ledger in the same sense as its siblings: its cells grade
     // whether the evidence would BITE, so its ratchet counts UNSOUND cells rather
-    // than gaps, and its columns are derived from src/source/*/cdc.rs instead of a
+    // than gaps, and its columns are derived from crates/rivet-source/src/source/*/cdc.rs instead of a
     // declared list.
     (
         "docs/cdc-evidence-matrix.yaml",
