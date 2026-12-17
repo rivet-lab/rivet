@@ -1,17 +1,58 @@
-//! Cross-crate `pub` items of rivet-core: rustc reports no unused `pub` item, so every one must be named outside rivet-core or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 step 1, ADR-0042 *What the crate graph does not hold*).
+//! Cross-crate `pub` items of each extracted crate under `crates/`: rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The `src/` of rivet-core, repo-relative.
-const CORE_SRC: &str = "crates/rivet-core/src";
-
-/// The trees outside rivet-core that may name a rivet-core item: the `rivet` crate, its tests, benches and fuzz targets.
+/// The trees outside the extracted crates that may name their items: the `rivet` crate, its tests, benches and fuzz targets.
 const OUTSIDE: &[&str] = &["src", "tests", "benches", "fuzz", "examples"];
 
-/// `pub` items of rivet-core that no file outside it names, as (`file::item`, dated reason). Shrink-only.
+/// `pub` items of an extracted crate that no file outside it names, as (`file::item`, dated reason). Shrink-only.
 const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     // ratchet-pin: core-pub-unnamed (review 2027-02-01) strings
+    (
+        "crates/rivet-config/src/config/cdc.rs::AutoWord",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` variant exposes it (`CdcBackfill::Auto`)",
+    ),
+    (
+        "crates/rivet-config/src/config/cdc.rs::CdcBackfill",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`CdcExportConfig::backfill`)",
+    ),
+    (
+        "crates/rivet-config/src/config/export.rs::SettleConfig",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::settle`)",
+    ),
+    (
+        "crates/rivet-config/src/config/export.rs::chunk_dense",
+        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
+    ),
+    (
+        "crates/rivet-config/src/config/export.rs::query_as_written",
+        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
+    ),
+    (
+        "crates/rivet-config/src/config/export.rs::query_file",
+        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
+    ),
+    (
+        "crates/rivet-config/src/config/format.rs::CompressionProfile",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::compression_profile`)",
+    ),
+    (
+        "crates/rivet-config/src/config/load.rs::LoadOverride",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::load`)",
+    ),
+    (
+        "crates/rivet-config/src/journal.rs::JournalEntry",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field and methods exposes it (`RunJournal::entries`, `RunJournal::files` and the other readers)",
+    ),
+    (
+        "crates/rivet-config/src/tuning/profile.rs::ResourceSummary",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`SourceTuning::resource_summary`)",
+    ),
+    (
+        "crates/rivet-config/src/tuning/profile.rs::max_value_mb",
+        "2026-12-16: a field the compiler keeps `pub` because `tests/live` (`TuningConfig`) builds the struct by a literal with `..`, which names only the fields it sets",
+    ),
     (
         "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_CASE",
         "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
@@ -71,6 +112,22 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     (
         "crates/rivet-core/src/url_text.rs::Authority",
         "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
+    ),
+    (
+        "crates/rivet-state/src/state/copy.rs::CopyReport",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
+    ),
+    (
+        "crates/rivet-state/src/state/mod.rs::ShapeWarning",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`; the re-export of the type)",
+    ),
+    (
+        "crates/rivet-state/src/state/run_status_store.rs::RunStatusRow",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::recent_run_status`)",
+    ),
+    (
+        "crates/rivet-state/src/state/shape.rs::ShapeWarning",
+        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`)",
     ),
 ]; // ratchet-pin: end
 
@@ -263,7 +320,7 @@ fn verdict(found: &[String], pinned: &[(&str, &str)]) -> Vec<String> {
     for item in found {
         if !pinned.iter().any(|(p, _)| p == item) {
             errors.push(format!(
-                "{item}: a `pub` item of rivet-core that nothing outside rivet-core names: make it `pub(crate)`, \
+                "{item}: a `pub` item of an extracted crate that nothing outside it names: make it `pub(crate)`, \
                  or pin it in PUB_UNNAMED_OUTSIDE with a dated reason"
             ));
         }
@@ -271,7 +328,7 @@ fn verdict(found: &[String], pinned: &[(&str, &str)]) -> Vec<String> {
     for (item, _) in pinned {
         if !found.iter().any(|f| f == item) {
             errors.push(format!(
-                "stale PUB_UNNAMED_OUTSIDE row `{item}`: it is named outside rivet-core or no longer `pub`, delete its row"
+                "stale PUB_UNNAMED_OUTSIDE row `{item}`: it is named outside its crate or no longer `pub`, delete its row"
             ));
         }
     }
@@ -289,43 +346,58 @@ fn files_under(repo: &Path, dir: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn every_pub_item_of_rivet_core_is_named_outside_it_or_pinned() {
+fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
     let repo = super::nonvacuity::repo_root();
-    let core = files_under(&repo, CORE_SRC);
-    let mut outside = BTreeSet::new();
-    let mut read = 0;
-    for dir in OUTSIDE {
-        for (_, text) in files_under(&repo, dir) {
-            names_in(&text, &mut outside);
-            read += 1;
+    let crates: Vec<String> = super::module_layer_guard::src_roots()
+        .into_iter()
+        .filter(|r| r.starts_with("crates/"))
+        .collect();
+    super::nonvacuity::require_enumerated(
+        crates.len(),
+        3,
+        "extracted crates under crates/",
+        "src_roots no longer lists crates/",
+    );
+    let mut found = Vec::new();
+    for src in &crates {
+        let inside = files_under(&repo, src);
+        let mut outside = BTreeSet::new();
+        let mut read = 0;
+        let others = crates.iter().filter(|c| *c != src).map(String::as_str);
+        for dir in OUTSIDE.iter().copied().chain(others) {
+            for (_, text) in files_under(&repo, dir) {
+                names_in(&text, &mut outside);
+                read += 1;
+            }
         }
-    }
-    super::nonvacuity::require_enumerated(
-        read,
-        500,
-        "files outside rivet-core",
-        "OUTSIDE no longer reads the tree",
-    );
-    let mut every = 0;
-    for (_, text) in &core {
-        let mut names = Vec::new();
-        pub_names(
-            &syn::parse_file(text)
-                .expect("a rivet-core file parses")
-                .items,
-            &mut names,
+        super::nonvacuity::require_enumerated(
+            read,
+            500,
+            &format!("files outside {src}"),
+            "OUTSIDE no longer reads the tree",
         );
-        every += names.len();
+        let mut every = 0;
+        for (rel, text) in &inside {
+            let mut names = Vec::new();
+            pub_names(
+                &syn::parse_file(text)
+                    .unwrap_or_else(|e| panic!("{rel} does not parse: {e}"))
+                    .items,
+                &mut names,
+            );
+            every += names.len();
+        }
+        super::nonvacuity::require_enumerated(
+            every,
+            30,
+            &format!("pub items of {src}"),
+            "pub_names no longer reads the crate",
+        );
+        found.extend(unnamed(&inside, &outside));
     }
-    super::nonvacuity::require_enumerated(
-        every,
-        300,
-        "pub items of rivet-core",
-        "pub_names no longer reads rivet-core",
-    );
-    let found = unnamed(&core, &outside);
+    found.sort();
     for item in &found {
-        println!("core-pub-unnamed | {item}");
+        println!("crate-pub-unnamed | {item}");
     }
     assert_eq!(verdict(&found, PUB_UNNAMED_OUTSIDE).join("\n"), "");
 }
@@ -364,9 +436,9 @@ fn an_unnamed_pub_item_is_reported_and_test_items_crate_items_and_named_ones_are
         ),
         vec![
             "PUB_UNNAMED_OUTSIDE row `crates/rivet-core/src/low.rs::lonely`: the reason starts with `YYYY-MM-DD: `",
-            "crates/rivet-core/src/low.rs::unread: a `pub` item of rivet-core that nothing outside rivet-core names: \
+            "crates/rivet-core/src/low.rs::unread: a `pub` item of an extracted crate that nothing outside it names: \
              make it `pub(crate)`, or pin it in PUB_UNNAMED_OUTSIDE with a dated reason",
-            "stale PUB_UNNAMED_OUTSIDE row `crates/rivet-core/src/low.rs::gone`: it is named outside rivet-core or no \
+            "stale PUB_UNNAMED_OUTSIDE row `crates/rivet-core/src/low.rs::gone`: it is named outside its crate or no \
              longer `pub`, delete its row",
         ]
     );

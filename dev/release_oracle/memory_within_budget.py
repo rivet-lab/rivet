@@ -71,8 +71,8 @@ def probe_rows() -> int:
 
 
 def profile_budgets() -> set[int]:
-    """The `batch_size_memory_mb` every tuning profile sets by itself, read from src/tuning/profile.rs."""
-    product = (ROOT / "src/tuning/profile.rs").read_text().split("#[cfg(test)]")[0]
+    """The `batch_size_memory_mb` every tuning profile sets by itself, read from crates/rivet-config/src/tuning/profile.rs."""
+    product = (ROOT / "crates/rivet-config/src/tuning/profile.rs").read_text().split("#[cfg(test)]")[0]
     return {int(n) for n in re.findall(r"batch_size_memory_mb: Some\((\d+)\)", product)}
 
 

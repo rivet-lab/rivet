@@ -215,7 +215,7 @@ fn bench_compression(c: &mut Criterion) {
 // ── §4.4 row group sizing: computation cost ───────────────────────────────────
 
 /// Simulate `ParquetConfig::effective_row_group_rows()` at different targets.
-/// The real implementation is in src/config/models.rs; we reproduce the
+/// The real implementation is in crates/rivet-config/src/config/models.rs; we reproduce the
 /// computation here to avoid needing a live config object.
 fn compute_rows_per_group(schema: &Schema, target_mb: u64) -> usize {
     let estimated_row_bytes: u64 = schema

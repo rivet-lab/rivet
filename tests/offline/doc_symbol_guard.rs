@@ -331,7 +331,7 @@ static CODE_SPAN: LazyLock<Regex> =
 
 static QUALIFIED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"((?:src|tests|dev)/[A-Za-z0-9_/]+\.(?:rs|py))::({W}+)"
+        r"((?:crates/[A-Za-z0-9_-]+/src|src|tests|dev)/[A-Za-z0-9_/]+\.(?:rs|py))::({W}+)"
     ))
     .expect("qualified")
 });
@@ -406,7 +406,7 @@ fn defined_symbols(
 ) -> Defined {
     let base = root();
     let mut files = Vec::new();
-    for dir in ["src", "tests", "dev", ".github"] {
+    for dir in ["src", "crates", "tests", "dev", ".github"] {
         visit(&base.join(dir), &mut files);
     }
     files.push(base.join("Cargo.toml"));
@@ -613,13 +613,13 @@ fn a_qualified_reference_must_resolve_to_a_definition_in_that_file() {
     let defs = defined(&["refusal"]);
     let bad = stale_in(
         "m.yaml",
-        "see src/config/capability.rs::refusal and src/config/capability.rs::until_current",
+        "see crates/rivet-config/src/config/capability.rs::refusal and crates/rivet-config/src/config/capability.rs::until_current",
         &defs,
         &|_| Some(defs.clone()),
     );
     assert_eq!(
         bad,
-        vec!["m.yaml: `src/config/capability.rs::until_current` names nothing in src".to_string(),]
+        vec!["m.yaml: `crates/rivet-config/src/config/capability.rs::until_current` names nothing in src".to_string(),]
     );
 }
 
