@@ -17,8 +17,8 @@ use crate::error_code_ratchet::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
 
-// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^src/
-// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^src/
+// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^[^#[:space:]]+\.rs::
+// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^[^#[:space:]]+\.rs::
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[

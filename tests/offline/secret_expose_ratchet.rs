@@ -3,7 +3,7 @@
 use std::path::Path;
 
 // Ceilings frozen at 2026-11-10 (fix/secret-newtype): each is a connect or request site that sends the credential. A raise names the new site in its PR body.
-// ratchet-pin: secret-expose-sites (review 2027-02-01) count src/ \.expose\(\)
+// ratchet-pin: secret-expose-sites (review 2027-02-01) sum
 const CEILINGS: &[(&str, usize)] = &[
     ("src/bin/rivet-mcp.rs", 2),
     ("src/cli/dispatch.rs", 1),
@@ -36,7 +36,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-state/src/state/copy.rs", 5),
     ("crates/rivet-state/src/state/load_lease.rs", 1),
     ("crates/rivet-state/src/state/mod.rs", 5),
-];
+]; // ratchet-pin: end
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read src dir") {
