@@ -83,7 +83,7 @@ jobs:
             | grep '^>' | awk '{print $2}' || true)
           FAIL=0
           for key in $NEW_KEYS; do
-            if ! git grep -q -- "$key" -- tests/ src/config/tests/; then
+            if ! git grep -q -- "$key" -- tests/ crates/rivet-config/src/config/tests/; then
               echo "::error::new config key '$key' has no test naming it — add a test covering the key AND its interaction with at least one crash/empty/second-run case"
               FAIL=1
             fi

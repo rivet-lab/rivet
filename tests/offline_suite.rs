@@ -254,6 +254,8 @@ mod state_compat;
 mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
+#[path = "offline/statement_census_ratchet.rs"]
+mod statement_census_ratchet;
 #[path = "offline/test_checks_guard.rs"]
 mod test_checks_guard;
 #[path = "offline/test_process_helpers.rs"]

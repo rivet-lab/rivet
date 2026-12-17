@@ -108,7 +108,7 @@ SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
 REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
     ("src/cli/", "a command"),
-    ("src/config/", "a config field"),
+    ("crates/rivet-config/src/config/", "a config field"),
     ("src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
     ("src/destination/", "a destination or an output sink"),
@@ -358,16 +358,16 @@ def denies(entries: list[tuple[str, int]]) -> bool:
     return bool(entries) and all(level in DENY_LEVELS for level, _ in entries)
 
 
-def cargo_manifests(rev: str | None) -> dict[str, str]:
+def cargo_manifests(rev: str | None, cwd: Path | str | None = None) -> dict[str, str]:
     """Every Cargo.toml in the tree at `rev` (the index when None): path to text, so a member or a new crate is read like the root."""
-    listing = git("ls-tree", "-r", "--name-only", "-z", rev) if rev else git("ls-files", "-z")
+    listing = git("ls-tree", "-r", "--name-only", "-z", rev, cwd=cwd) if rev else git("ls-files", "-z", cwd=cwd)
     names = [n for n in listing.split("\0") if n == "Cargo.toml" or n.endswith("/Cargo.toml")]
-    return {n: git("show", f"{rev or ''}:{n}") for n in names}
+    return {n: git("show", f"{rev or ''}:{n}", cwd=cwd) for n in names}
 
 
-def denied_lints(rev: str) -> frozenset[str]:
+def denied_lints(rev: str, cwd: Path | str | None = None) -> frozenset[str]:
     """The clippy lints the root Cargo.toml denies at `rev` (what the clippy rules start from)."""
-    root = git("show", f"{rev}:Cargo.toml")
+    root = git("show", f"{rev}:Cargo.toml", cwd=cwd)
     return frozenset(name for name, entries in lint_table(root, root).items() if denies(entries))
 
 
@@ -402,9 +402,20 @@ def lowered_row(base_rev: str, head_rev: str) -> tuple[str, str, str]:
     return ("denied lints stay denied", "FAIL" if bad else "PASS", "; ".join(bad) or "no denied clippy lint lowered or overridden")
 
 
-def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None) -> list[str]:
-    """ADDED_LINE_RULES over the lines a unified diff ADDS, a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
-    lines, out, links = added_lines(diff)
+def merge_own_lines(own, parents: list) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
+    """`own` (added_lines of a diff against one parent) cut to what every other parent's diff also adds, keyed by path and text: what a merge brings from a parent is not the merge's own."""
+    lines, notes, links = own
+    for other_lines, other_notes, other_links in parents:
+        seen = {(path, text) for path, _, text in other_lines}
+        lines = [row for row in lines if (row[0], row[2]) in seen]
+        notes = [n for n in notes if n in other_notes]
+        links = links & other_links
+    return lines, notes, links
+
+
+def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None, against: tuple[str, ...] = ()) -> list[str]:
+    """ADDED_LINE_RULES over the lines a unified diff ADDS (only those every diff in `against` also adds), a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
+    lines, out, links = merge_own_lines(added_lines(diff), [added_lines(d) for d in against])
     numbers: dict[str, set[int]] = {}
     for path, number, text in lines:
         if number is not None:
@@ -421,6 +432,24 @@ def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=
         else:
             out.append(f"{path}: cannot read the file to grade its attributes")
     return out
+
+
+def merge_parents(cwd: Path | str | None = None) -> list[str]:
+    """The merge parents besides HEAD while a merge is in progress (every line of MERGE_HEAD), else none."""
+    path = Path(git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD", cwd=cwd).strip())
+    return path.read_text().split() if path.is_file() else []
+
+
+def staged_violations(cwd: Path | str | None = None) -> list[str]:
+    """The refusals for the staged change: its added lines and manifests, and during a merge only those that hold against every parent."""
+    parents = merge_parents(cwd)
+    bad = added_line_violations(
+        git(*DIFF, "--cached", cwd=cwd), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
+        tuple(git(*DIFF, "--cached", sha, cwd=cwd) for sha in parents),
+    )
+    staged = cargo_manifests(None, cwd)
+    manifests = [lint_table_violations(cargo_manifests(rev, cwd), staged) for rev in ["HEAD", *parents]]
+    return bad + [v for v in manifests[0] if all(v in m for m in manifests[1:])]
 
 
 def commit_violations(rng: str) -> list[str]:
@@ -1124,8 +1153,7 @@ def run_text(args: argparse.Namespace) -> int:
     if args.message:
         bad = text_violations(Path(args.message).read_text(), "commit message", message=True)
     elif args.staged:
-        bad = added_line_violations(git(*DIFF, "--cached"), denied_lints("HEAD"), lambda p: git("show", f":{p}", check=False))
-        bad += lint_table_violations(cargo_manifests("HEAD"), cargo_manifests(None))
+        bad = staged_violations()
     else:
         bad = commit_violations(args.commits)
     for b in bad:
@@ -1379,6 +1407,72 @@ def self_test() -> int:
     assert product_moves("main...HEAD", in_repo) == [("src/core.rs", "crates/c/src/core.rs")]
     found = added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text())
     assert [v.split(": ")[0] for v in found] == ["crates/c/src/core.rs:23"], f"a crate move grades only the lines it adds: {found}"
+    shutil.rmtree(repo)
+
+    manifest = '[package]\nname = "t"\nversion = "0.0.0"\n\n[lints.clippy]\nas_conversions = "deny"\nunwrap_used = "deny"\n'
+    attr = "#[expect(clippy::as_conversions)]\nfn h() -> u8 { 2u16 as u8 }\n"
+
+    def merging(main_edit, merge_edit=None) -> str:
+        """A temp repo with `main_edit` committed on main, an unrelated commit on a branch, and `git merge --no-commit` of main in progress after `merge_edit`."""
+        repo = tempfile.mkdtemp(prefix="pr-ready-self-test-")
+        git_in = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", *a, cwd=repo)
+        git_in("init", "-q", "-b", "main")
+        for rel, body in {"Cargo.toml": manifest, "src/core.rs": kept, "src/lib.rs": "fn a() {}\n"}.items():
+            Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+            Path(repo, rel).write_text(body)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "base")
+        git_in("checkout", "-q", "-b", "branch")
+        Path(repo, "src/lib.rs").write_text("fn a() {}\nfn b() {}\n")
+        git_in("commit", "-q", "-am", "branch")
+        git_in("checkout", "-q", "main")
+        Path(repo, "main.txt").write_text("main\n")
+        main_edit(repo, git_in)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "main")
+        git_in("checkout", "-q", "branch")
+        git_in("merge", "-q", "--no-commit", "--no-ff", "main")
+        if merge_edit:
+            merge_edit(repo, git_in)
+            git_in("add", "-A")
+        return repo
+
+    def move_core(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git_in("mv", "src/core.rs", "crates/c/src/core.rs")
+
+    repo = merging(move_core)
+    assert merge_parents(repo), "a merge in progress names its parent"
+    assert added_line_violations(git(*DIFF, "--cached", cwd=repo), denied, lambda p: git("show", f":{p}", check=False, cwd=repo)), \
+        "against HEAD alone the merge's moved attribute is an added line"
+    assert not staged_violations(repo), f"a line main moved is not the merge's own: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+
+    def add_attr(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src/new.rs").write_text(attr)
+
+    repo = merging(move_core, add_attr)
+    found = staged_violations(repo)
+    assert [v.split(": ")[0] for v in found] == ["crates/c/src/new.rs:1"], f"an attribute the merge itself adds is refused: {found}"
+    shutil.rmtree(repo)
+
+    def lower_in_merge(repo: str, git_in) -> None:
+        Path(repo, "Cargo.toml").write_text(manifest.replace('as_conversions = "deny"\n', ""))
+
+    repo = merging(lower_in_merge)
+    assert not staged_violations(repo), "a lint main lowered is not the merge's own"
+    shutil.rmtree(repo)
+    repo = merging(lambda repo, git_in: None, lower_in_merge)
+    assert any("lowers the denied clippy lint as_conversions" in v for v in staged_violations(repo)), "a lint the merge itself lowers is refused"
+    shutil.rmtree(repo)
+
+    repo = merging(lambda repo, git_in: None)
+    Path(repo, "src/new.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "merge", cwd=repo)
+    Path(repo, "src/more.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    assert merge_parents(repo) == [] and [v.split(": ")[0] for v in staged_violations(repo)] == ["src/more.rs:1"], "a normal commit grades every added line"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:

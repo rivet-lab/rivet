@@ -2913,12 +2913,12 @@ seeds:
     switch: snowflake-cdc-base-without-baseline-accepted
     engines:
       bigquery:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
       snowflake:
         cells:
           - "lib:a_snowflake_cdc_stream_without_a_baseline_is_refused_at_config_load"
       clickhouse:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
 
   - name: snowflake-probe-counts-by-count-if
     class: "a catalog probe sums COUNT_IF terms, which are NULL over zero rows, so a free table name has no kind and the load stops before any write"
@@ -2970,12 +2970,12 @@ seeds:
     switch: snowflake-connection-line-ignored-at-config-load
     engines:
       bigquery:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
       snowflake:
         cells:
           - "lib:a_snowflake_load_that_names_a_snow_cli_connection_is_refused_with_the_fields_that_replace_it"
       clickhouse:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
 
   - name: snowflake-add-column-per-column-keyword
     class: "the ALTER that reconciles a change log repeats ADD COLUMN per column, a syntax error on Snowflake"
@@ -6064,7 +6064,7 @@ seeds:
 
   - name: config-knob-range-unchecked
     class: "a count or ratio knob is read without its range: a `chunk_size` of 2^63 or more wraps to a zero window and the run ends exit 0 with 0 rows, `--rollover 0`, Mongo `page_size: 0` and a `quality.null_ratio_max` of NaN, infinity or outside 0 to 1 are accepted"
-    history: "2026-11-03 - found by the seam packaging (HCF-1, HCF-3, HCF-4): chunk_size 2^63 planned 0 windows and exited 0 with 0 rows on every SQL engine; fixed by src/config/quantity.rs::Knob"
+    history: "2026-11-03 - found by the seam packaging (HCF-1, HCF-3, HCF-4): chunk_size 2^63 planned 0 windows and exited 0 with 0 rows on every SQL engine; fixed by crates/rivet-config/src/config/quantity.rs::Knob"
     scope: source
     switch: config-knob-range-unchecked
     engines:
@@ -9346,4 +9346,4 @@ seeds:
           - "lib:a_state_host_that_cannot_resolve_exits_as_a_source_host_does"
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
-        na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"
+        na: "the seed edits the PostgreSQL state backend's connect (crates/rivet-state/src/state/mod.rs connect_pg); a SQLite state file names no host"

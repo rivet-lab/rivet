@@ -136,7 +136,13 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
     ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
-    ("src/state/load_lease.rs::drop", 0, 0, 0, 0),
+    (
+        "crates/rivet-state/src/state/load_lease.rs::drop",
+        0,
+        0,
+        0,
+        0,
+    ),
     (
         "src/pipeline/mongo_parallel.rs::run_mongo_parallel",
         0,
@@ -216,6 +222,14 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         0,
         3,
+        0,
+    ),
+    // 2026-12-16: a test helper that was `#[cfg(test)]` (never mutated) and is now behind the rivet-state `testkit` feature; its skip check is test code (ADR-0044 step 2).
+    (
+        "crates/rivet-state/src/state/run_status_store.rs::postgres_for_test",
+        0,
+        0,
+        1,
         0,
     ),
 ]; // ratchet-pin: end

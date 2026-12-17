@@ -17,8 +17,8 @@ use crate::error_code_ratchet::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
 
-// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^src/
-// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^src/
+// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^[^#[:space:]]+\.rs::
+// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^[^#[:space:]]+\.rs::
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
@@ -32,7 +32,7 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
 /// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
 const ENGINE_INTERFACE_HOMES: &[&str] = &[
     "crates/rivet-core/src/sql/dialect.rs",
-    "src/config/capability.rs",
+    "crates/rivet-config/src/config/capability.rs",
 ];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.

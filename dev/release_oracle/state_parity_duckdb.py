@@ -123,7 +123,7 @@ def _self_test() -> None:
     assert references("export_load_spec_run", run_cols, keys) == {"spec_id": "load_spec_version"}
     assert references("load_spec_version", ["spec_id"], keys) == {}, "an owner resolves nothing"
     assert references("export_metrics", ["id"], keys) == {}, "an ambiguous key is excluded, not joined"
-    src = Path(__file__).resolve().parents[2] / "src" / "state" / "migrations.rs"
+    src = Path(__file__).resolve().parents[2] / "crates" / "rivet-state" / "src" / "state" / "migrations.rs"
     assert {"id", "spec_id"} <= set(_SQLITE_SURROGATE.findall(src.read_text())), \
         "the surrogate pattern no longer matches rivet's own migrations"
 
