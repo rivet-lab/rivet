@@ -2615,13 +2615,14 @@ def _mssql_server_cast_text_self_test() -> None:
 def _oracle_declared_scale_self_test() -> None:
     """A NUMBER declared with a negative scale is spelled with it (NUMBER(5,-2) is no NUMBER(5)), a positive one as before, a zero one bare."""
     import sqlite3
+    from contextlib import closing
 
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE all_tab_cols (owner TEXT, table_name TEXT, column_name TEXT, data_type TEXT, data_precision INT, data_scale INT, hidden_column TEXT)")
-    cols = [("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", None, 0), ("E", "VARCHAR2", None, None)]
-    db.executemany("INSERT INTO all_tab_cols VALUES ('U', 'T', ?, ?, ?, ?, 'NO')", cols)
-    got = dict(db.execute(oracle_declared_sql("owner = 'U'", "t")).fetchall())
-    assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE all_tab_cols (owner TEXT, table_name TEXT, column_name TEXT, data_type TEXT, data_precision INT, data_scale INT, hidden_column TEXT)")
+        cols = [("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", None, 0), ("E", "VARCHAR2", None, None)]
+        db.executemany("INSERT INTO all_tab_cols VALUES ('U', 'T', ?, ?, ?, ?, 'NO')", cols)
+        got = dict(db.execute(oracle_declared_sql("owner = 'U'", "t")).fetchall())
+        assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
 
 
 def _pg_server_text_datum_self_test() -> None:
