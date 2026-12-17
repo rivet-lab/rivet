@@ -338,12 +338,15 @@ impl ProgressClaim<'_> {
 
     /// The stored cursor, refused when it was written for another progress column.
     pub fn cursor(&self) -> Result<CursorState> {
-        #[expect(clippy::expect_used)]
-        let column = self
-            .key
-            .column
-            .as_deref()
-            .expect("a strategy that needs cursor state has a cursor identity");
+        let Some(column) = self.key.column.as_deref() else {
+            return Err(crate::error::coded(
+                crate::error::codes::INTERNAL_STATE_INVARIANT,
+                format!(
+                    "export '{}' reads its stored cursor but its progress key names no cursor column",
+                    self.key.export_name
+                ),
+            ));
+        };
         self.state
             .get_owned(&self.key.export_name, &self.key.source, column)
     }
@@ -1340,6 +1343,17 @@ mod tests {
         );
         s.reset("orders", "pg/db").unwrap();
         assert!(s.claim(as_mode("incremental", "pg/db")).is_ok());
+    }
+
+    /// A claim whose key names no cursor column is refused with the state-invariant code, never a panic.
+    #[test]
+    fn a_claim_without_a_cursor_column_refuses_to_read_a_cursor() {
+        let s = store();
+        let claim = s
+            .claim(ProgressKey::chunked("orders", "pg/db"))
+            .expect("a chunked key claims");
+        let err = claim.cursor().expect_err("no cursor column to read");
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_STATE_INVARIANT", 6);
     }
 
     #[test]
