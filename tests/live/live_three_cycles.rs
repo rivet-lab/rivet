@@ -6,7 +6,6 @@
 //! not use.
 
 use crate::common::*;
-use rivet::capability_for_tests::{CellRefusal, capability_cells};
 use rivet::config::{ExportMode, SourceType};
 use rivet::types::target::ExportTarget;
 
@@ -294,23 +293,11 @@ fn cdc_cycles(target: ExportTarget, kind: SourceType) {
     }
 }
 
-/// The capability seam's refusal to load `kind`'s CDC stream, or `None` when the stream loads.
-fn cdc_load_refusal(kind: SourceType) -> Option<CellRefusal> {
-    capability_cells()
-        .into_iter()
-        .find(|c| c.engine == kind.key_name() && c.capability == "cdc_load")
-        .and_then(|c| c.refusal)
-}
-
-/// A CDC stream of `kind`, three cycles into `warehouse`; a stream the seam refuses to load into it grades that refusal.
+/// A CDC stream of `kind`, three cycles into `warehouse`.
 fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
     let Some(mut w) = Warehouse::of(warehouse, "cyc_cdc") else {
         return;
     };
-    if w.loads() && cdc_load_refusal(kind).is_some() {
-        refuse_cdc_load(w, kind);
-        return;
-    }
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
     let mut scn = cdc_scenario(kind, &shape);
     let table = scn.table.clone();
@@ -399,16 +386,11 @@ fn three_cdc_cycles(kind: SourceType, warehouse: WarehouseKind) {
 }
 
 #[cfg(feature = "oracle")]
-/// The body of a fail-loud CDC cell: `load:` into `target` over a stream of `kind` the seam refuses to load, graded by `refuse_cdc_load`; built where its generated cells are.
+/// The body of a fail-loud CDC cell: `load:` into `target` over a stream of `kind` is refused when the config is read, with the code and reason main graded (a preview until ADR-0037), on every attempt, with no part, no run and no warehouse object written.
 fn cdc_load_refused(target: ExportTarget, kind: SourceType) {
-    if let Some(w) = Warehouse::of(WarehouseKind::from(target), "cyc_cdc") {
-        refuse_cdc_load(w, kind);
-    }
-}
-
-/// `load:` into `w` over a stream of `kind` the seam refuses to load is refused when the config is read, by the seam's code and reason, on every attempt, with no part, no run and no warehouse object written.
-fn refuse_cdc_load(mut w: Warehouse, kind: SourceType) {
-    let refusal = cdc_load_refusal(kind).expect("called only where the seam refuses cdc_load");
+    let Some(mut w) = Warehouse::of(WarehouseKind::from(target), "cyc_cdc") else {
+        return;
+    };
     let shape = |rig: Rig, pk: &str| w.shape(rig.cdc("initial: snapshot"), pk);
     let scn = cdc_scenario(kind, &shape);
     let table = &scn.table;
@@ -417,12 +399,15 @@ fn refuse_cdc_load(mut w: Warehouse, kind: SourceType) {
     let before = w.fingerprint(&scn.rig, table);
     for attempt in 1..=2 {
         let out = scn.rig.run_args(&[]);
-        assert_refused(&out, Refused::by_code(refusal.code, 1));
+        assert_refused(
+            &out,
+            Refused::by_code("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED", 1),
+        );
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
-            said.contains(&refusal.why),
-            "attempt {attempt}: the refusal carries the seam's reason `{}`:\n{said}",
-            refusal.why
+            said.contains("loading an Oracle CDC stream is not supported yet")
+                && said.contains("ADR-0037"),
+            "attempt {attempt}: the refusal names the preview and its ADR:\n{said}"
         );
     }
     assert!(
@@ -451,38 +436,38 @@ fn refuse_cdc_load(mut w: Warehouse, kind: SourceType) {
 // @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn full_into_duckdb_three_cycles_postgres() {
     batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + DuckDb"]
 fn full_into_duckdb_three_cycles_mysql() {
     batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + DuckDb"]
 fn full_into_duckdb_three_cycles_mssql() {
     batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + DuckDb"]
 fn full_into_duckdb_three_cycles_oracle() {
     batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mongo + DuckDb"]
 fn full_into_duckdb_three_cycles_mongo() {
     batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + BigQuery creds"]
 fn full_into_bigquery_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Full,
@@ -492,32 +477,32 @@ fn full_into_bigquery_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + BigQuery creds"]
 fn full_into_bigquery_three_cycles_mysql() {
     batch_cycles(ExportMode::Full, ExportTarget::BigQuery, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + BigQuery creds"]
 fn full_into_bigquery_three_cycles_mssql() {
     batch_cycles(ExportMode::Full, ExportTarget::BigQuery, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn full_into_bigquery_three_cycles_oracle() {
     batch_cycles(ExportMode::Full, ExportTarget::BigQuery, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mongo + BigQuery creds"]
 fn full_into_bigquery_three_cycles_mongo() {
     batch_cycles(ExportMode::Full, ExportTarget::BigQuery, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + Snowflake creds"]
 fn full_into_snowflake_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Full,
@@ -527,20 +512,20 @@ fn full_into_snowflake_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + Snowflake creds"]
 fn full_into_snowflake_three_cycles_mysql() {
     batch_cycles(ExportMode::Full, ExportTarget::Snowflake, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + Snowflake creds"]
 fn full_into_snowflake_three_cycles_mssql() {
     batch_cycles(ExportMode::Full, ExportTarget::Snowflake, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + Snowflake creds"]
 fn full_into_snowflake_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Full,
@@ -550,13 +535,13 @@ fn full_into_snowflake_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mongo + Snowflake creds"]
 fn full_into_snowflake_three_cycles_mongo() {
     batch_cycles(ExportMode::Full, ExportTarget::Snowflake, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + ClickHouse"]
 fn full_into_clickhouse_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Full,
@@ -566,7 +551,7 @@ fn full_into_clickhouse_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + ClickHouse"]
 fn full_into_clickhouse_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Full,
@@ -576,7 +561,7 @@ fn full_into_clickhouse_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + ClickHouse"]
 fn full_into_clickhouse_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Full,
@@ -587,7 +572,7 @@ fn full_into_clickhouse_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + ClickHouse"]
 fn full_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Full,
@@ -597,7 +582,7 @@ fn full_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mongo + ClickHouse"]
 fn full_into_clickhouse_three_cycles_mongo() {
     batch_cycles(
         ExportMode::Full,
@@ -607,7 +592,7 @@ fn full_into_clickhouse_three_cycles_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn incremental_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -617,7 +602,7 @@ fn incremental_into_duckdb_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + DuckDb"]
 fn incremental_into_duckdb_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -627,7 +612,7 @@ fn incremental_into_duckdb_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + DuckDb"]
 fn incremental_into_duckdb_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -638,7 +623,7 @@ fn incremental_into_duckdb_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + DuckDb"]
 fn incremental_into_duckdb_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Incremental,
@@ -648,7 +633,7 @@ fn incremental_into_duckdb_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + BigQuery creds"]
 fn incremental_into_bigquery_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -658,7 +643,7 @@ fn incremental_into_bigquery_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + BigQuery creds"]
 fn incremental_into_bigquery_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -668,7 +653,7 @@ fn incremental_into_bigquery_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + BigQuery creds"]
 fn incremental_into_bigquery_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -679,7 +664,7 @@ fn incremental_into_bigquery_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn incremental_into_bigquery_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Incremental,
@@ -689,7 +674,7 @@ fn incremental_into_bigquery_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + Snowflake creds"]
 fn incremental_into_snowflake_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -699,7 +684,7 @@ fn incremental_into_snowflake_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + Snowflake creds"]
 fn incremental_into_snowflake_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -709,7 +694,7 @@ fn incremental_into_snowflake_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + Snowflake creds"]
 fn incremental_into_snowflake_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -720,7 +705,7 @@ fn incremental_into_snowflake_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + Snowflake creds"]
 fn incremental_into_snowflake_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Incremental,
@@ -730,7 +715,7 @@ fn incremental_into_snowflake_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + ClickHouse"]
 fn incremental_into_clickhouse_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Incremental,
@@ -740,7 +725,7 @@ fn incremental_into_clickhouse_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + ClickHouse"]
 fn incremental_into_clickhouse_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -750,7 +735,7 @@ fn incremental_into_clickhouse_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + ClickHouse"]
 fn incremental_into_clickhouse_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Incremental,
@@ -761,7 +746,7 @@ fn incremental_into_clickhouse_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + ClickHouse"]
 fn incremental_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Incremental,
@@ -771,7 +756,7 @@ fn incremental_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn chunked_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -781,20 +766,20 @@ fn chunked_into_duckdb_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + DuckDb"]
 fn chunked_into_duckdb_three_cycles_mysql() {
     batch_cycles(ExportMode::Chunked, ExportTarget::DuckDb, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + DuckDb"]
 fn chunked_into_duckdb_three_cycles_mssql() {
     batch_cycles(ExportMode::Chunked, ExportTarget::DuckDb, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + DuckDb"]
 fn chunked_into_duckdb_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
@@ -804,7 +789,7 @@ fn chunked_into_duckdb_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -814,7 +799,7 @@ fn chunked_into_bigquery_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -824,7 +809,7 @@ fn chunked_into_bigquery_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -835,7 +820,7 @@ fn chunked_into_bigquery_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn chunked_into_bigquery_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
@@ -845,7 +830,7 @@ fn chunked_into_bigquery_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + Snowflake creds"]
 fn chunked_into_snowflake_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -855,7 +840,7 @@ fn chunked_into_snowflake_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + Snowflake creds"]
 fn chunked_into_snowflake_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -865,7 +850,7 @@ fn chunked_into_snowflake_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + Snowflake creds"]
 fn chunked_into_snowflake_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -876,7 +861,7 @@ fn chunked_into_snowflake_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + Snowflake creds"]
 fn chunked_into_snowflake_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
@@ -886,7 +871,7 @@ fn chunked_into_snowflake_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + ClickHouse"]
 fn chunked_into_clickhouse_three_cycles_postgres() {
     batch_cycles(
         ExportMode::Chunked,
@@ -896,7 +881,7 @@ fn chunked_into_clickhouse_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + ClickHouse"]
 fn chunked_into_clickhouse_three_cycles_mysql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -906,7 +891,7 @@ fn chunked_into_clickhouse_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + ClickHouse"]
 fn chunked_into_clickhouse_three_cycles_mssql() {
     batch_cycles(
         ExportMode::Chunked,
@@ -917,7 +902,7 @@ fn chunked_into_clickhouse_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + ClickHouse"]
 fn chunked_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::Chunked,
@@ -927,7 +912,7 @@ fn chunked_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + DuckDb"]
 fn time_window_into_duckdb_three_cycles_postgres() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -937,7 +922,7 @@ fn time_window_into_duckdb_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + DuckDb"]
 fn time_window_into_duckdb_three_cycles_mysql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -947,7 +932,7 @@ fn time_window_into_duckdb_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + DuckDb"]
 fn time_window_into_duckdb_three_cycles_mssql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -958,7 +943,7 @@ fn time_window_into_duckdb_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + DuckDb"]
 fn time_window_into_duckdb_three_cycles_oracle() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -968,7 +953,7 @@ fn time_window_into_duckdb_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + BigQuery creds"]
 fn time_window_into_bigquery_three_cycles_postgres() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -978,7 +963,7 @@ fn time_window_into_bigquery_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + BigQuery creds"]
 fn time_window_into_bigquery_three_cycles_mysql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -988,7 +973,7 @@ fn time_window_into_bigquery_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + BigQuery creds"]
 fn time_window_into_bigquery_three_cycles_mssql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -999,7 +984,7 @@ fn time_window_into_bigquery_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn time_window_into_bigquery_three_cycles_oracle() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1009,7 +994,7 @@ fn time_window_into_bigquery_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + Snowflake creds"]
 fn time_window_into_snowflake_three_cycles_postgres() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1019,7 +1004,7 @@ fn time_window_into_snowflake_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + Snowflake creds"]
 fn time_window_into_snowflake_three_cycles_mysql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1029,7 +1014,7 @@ fn time_window_into_snowflake_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + Snowflake creds"]
 fn time_window_into_snowflake_three_cycles_mssql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1040,7 +1025,7 @@ fn time_window_into_snowflake_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + Snowflake creds"]
 fn time_window_into_snowflake_three_cycles_oracle() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1050,7 +1035,7 @@ fn time_window_into_snowflake_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Postgres + ClickHouse"]
 fn time_window_into_clickhouse_three_cycles_postgres() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1060,7 +1045,7 @@ fn time_window_into_clickhouse_three_cycles_postgres() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mysql + ClickHouse"]
 fn time_window_into_clickhouse_three_cycles_mysql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1070,7 +1055,7 @@ fn time_window_into_clickhouse_three_cycles_mysql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Mssql + ClickHouse"]
 fn time_window_into_clickhouse_three_cycles_mssql() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1081,7 +1066,7 @@ fn time_window_into_clickhouse_three_cycles_mssql() {
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + ClickHouse"]
 fn time_window_into_clickhouse_three_cycles_oracle() {
     batch_cycles(
         ExportMode::TimeWindow,
@@ -1091,125 +1076,125 @@ fn time_window_into_clickhouse_three_cycles_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs PostgresCdc + DuckDb"]
 fn cdc_into_duckdb_three_cycles_postgres() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MysqlCdc + DuckDb"]
 fn cdc_into_duckdb_three_cycles_mysql() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MssqlCdc + DuckDb"]
 fn cdc_into_duckdb_three_cycles_mssql() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + DuckDb"]
 fn cdc_into_duckdb_three_cycles_oracle() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MongoRs + DuckDb"]
 fn cdc_into_duckdb_three_cycles_mongo() {
     cdc_cycles(ExportTarget::DuckDb, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs PostgresCdc + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_postgres() {
     cdc_cycles(ExportTarget::BigQuery, SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MysqlCdc + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_mysql() {
     cdc_cycles(ExportTarget::BigQuery, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MssqlCdc + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_mssql() {
     cdc_cycles(ExportTarget::BigQuery, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_oracle() {
     cdc_load_refused(ExportTarget::BigQuery, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MongoRs + BigQuery creds"]
 fn cdc_into_bigquery_three_cycles_mongo() {
     cdc_cycles(ExportTarget::BigQuery, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs PostgresCdc + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_postgres() {
     cdc_cycles(ExportTarget::Snowflake, SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MysqlCdc + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_mysql() {
     cdc_cycles(ExportTarget::Snowflake, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MssqlCdc + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_mssql() {
     cdc_cycles(ExportTarget::Snowflake, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_oracle() {
     cdc_load_refused(ExportTarget::Snowflake, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MongoRs + Snowflake creds"]
 fn cdc_into_snowflake_three_cycles_mongo() {
     cdc_cycles(ExportTarget::Snowflake, SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs PostgresCdc + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_postgres() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MysqlCdc + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_mysql() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MssqlCdc + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_mssql() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs Oracle + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_oracle() {
     cdc_load_refused(ExportTarget::ClickHouse, SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: needs MongoRs + ClickHouse"]
 fn cdc_into_clickhouse_three_cycles_mongo() {
     cdc_cycles(ExportTarget::ClickHouse, SourceType::Mongo)
 }

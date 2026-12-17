@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.pytools.contract_cells import engines, features  # noqa: E402
+from dev.pytools.registry import stand_entries  # noqa: E402
 
 MATRIX = "docs/cycle-matrix.yaml"
 CELLS = "tests/live/live_three_cycles.rs"
@@ -36,7 +37,6 @@ TARGET_TABLE = ("crates/rivet-core/src/types/target.rs", "pub fn label")
 SELF_ARM = re.compile(r'Self::(\w+) => "(\w+)"')
 BEGIN = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix"
 END = "// @generated end"
-REASON = "live: requires docker compose stand"
 FN_CALL_WIDTH = 60
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*fn (\w+)\(", re.M)
 
@@ -82,7 +82,26 @@ def named(labels: list[str], table: dict[str, str], what: str) -> list[tuple[str
     return [(label, table[label]) for label in labels]
 
 
-def cells(root: Path, axes: dict) -> list[dict]:
+def source_entry(stand: dict[str, dict], key: str, stream: bool) -> str:
+    """The stand service a cell of engine `key` reads: its `cdc` source for a stream, else (and where it has none) its primary source."""
+    mine = {n: e for n, e in stand.items() if e["source"] and e["subject"].get("engine") == key}
+    found = [n for n, e in mine.items() if e["role"] == "cdc"] if stream else []
+    found = found or [n for n, e in mine.items() if e["primary_source"]]
+    if len(found) != 1:
+        raise AxisError(f"engine {key}: the stand holds {found or 'no'} {'cdc' if stream else 'primary'} source entry")
+    return found[0]
+
+
+def reason(axes: dict, stand: dict[str, dict], key: str, stream: bool, target: str, target_v: str) -> str:
+    """The cell's ignore reason: the need markers (tests/common/need.rs) of its source entry and of its target's stand entry, or the target's credentials when the stand holds none."""
+    marker = {service: name for name, service in axes["stand_needs"]}
+    src = source_entry(stand, key, stream)
+    if src not in marker or (target in stand and target not in marker):
+        raise AxisError(f"no need marker in tests/common/need.rs for {src if src not in marker else target}")
+    return f"live: needs {marker[src]} + {marker[target] if target in stand else target_v + ' creds'}"
+
+
+def cells(root: Path, axes: dict, stand: dict[str, dict] | None = None) -> list[dict]:
     """Every row: its id, the capability it needs and its cells as `(key, variant, mode, target, fail_loud, gated)`."""
     modes = named(axes["modes"], variants(root, MODE_TABLE), "modes")
     targets = named(axes["targets"], variants(root, TARGET_TABLE), "targets")
@@ -90,6 +109,7 @@ def cells(root: Path, axes: dict) -> list[dict]:
     kinds = named(axes["engines"], keyed, "engines")
     gated = features(root)
     refused = {(r["engine"], r["capability"]) for r in axes["refused"]}
+    stand = stand_entries() if stand is None else stand
     rows = []
     for mode, mode_v in modes:
         for target, target_v in targets:
@@ -111,6 +131,7 @@ def cells(root: Path, axes: dict) -> list[dict]:
                         "args": [*args, f"ExportTarget::{target_v}", f"SourceType::{kind_v}"],
                         "fail_loud": fail_loud,
                         "gated": key in gated,
+                        "reason": reason(axes, stand, key, stream, target, target_v),
                     }
                 )
             rows.append(row)
@@ -144,7 +165,7 @@ def region_text(rows: list[dict]) -> str:
     for row in rows:
         for c in row["cells"]:
             gate = f'#[cfg(feature = "{c["key"]}")]\n' if c["gated"] else ""
-            out.append(f'{gate}#[test]\n#[ignore = "{REASON}"]\nfn {c["name"]}() {{\n{call(c["body"], c["args"])}\n}}\n')
+            out.append(f'{gate}#[test]\n#[ignore = "{c["reason"]}"]\nfn {c["name"]}() {{\n{call(c["body"], c["args"])}\n}}\n')
     return "\n".join(out)
 
 
@@ -205,6 +226,7 @@ FIXTURE_AXES = {
     "load_targets": ["bigquery"],
     "engines": ["postgres", "oracle"],
     "refused": [{"engine": "oracle", "capability": "cdc_load"}, {"engine": "oracle", "capability": "mode_full"}],
+    "stand_needs": [["Postgres", "postgres"], ["PostgresCdc", "postgres-cdc"], ["Oracle", "oracle"], ["DuckDb", "duckdb"]],
 }
 FIXTURE_RS = "use crate::common::*;\n\n/// A body.\nfn batch_cycles(m: ExportMode, t: ExportTarget, k: SourceType) {}\n"
 
@@ -244,8 +266,10 @@ def self_test() -> None:
         assert "full_into_duckdb_three_cycles_oracle" not in matrix, "a cell the seam refuses is absent"
         text = (root / CELLS).read_text()
         assert text.startswith(FIXTURE_RS), text
-        cell = '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: requires docker compose stand"]\nfn cdc_into_bigquery_three_cycles_oracle() {\n'
+        cell = '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: needs Oracle + BigQuery creds"]\nfn cdc_into_bigquery_three_cycles_oracle() {\n'
         assert cell + "    cdc_load_refused(ExportTarget::BigQuery, SourceType::Oracle)\n}\n" in text, text
+        assert '#[ignore = "live: needs Postgres + DuckDb"]\nfn full_into_duckdb_three_cycles_postgres()' in text, text
+        assert '#[ignore = "live: needs PostgresCdc + DuckDb"]\nfn cdc_into_duckdb_three_cycles_postgres()' in text, text
         assert "fn cdc_into_duckdb_three_cycles_oracle() {\n    cdc_cycles(ExportTarget::DuckDb, SourceType::Oracle)\n}\n" in text, text
         wide = "    batch_cycles(\n        ExportMode::Full,\n        ExportTarget::BigQuery,\n        SourceType::Postgres,\n    )\n}\n"
         assert "fn full_into_bigquery_three_cycles_postgres() {\n" + wide in text, text
@@ -263,6 +287,7 @@ def self_test() -> None:
         "a mode with no label arm": dict(FIXTURE_AXES, modes=["full", "chunked"]),
         "a target with no label arm": dict(FIXTURE_AXES, targets=["snowflake"]),
         "an engine that is not a SourceType": dict(FIXTURE_AXES, engines=["postgres", "db2"]),
+        "a stand entry with no need marker": dict(FIXTURE_AXES, stand_needs=[["Postgres", "postgres"], ["Oracle", "oracle"], ["DuckDb", "duckdb"]]),
     }
     for case, axes in refused.items():
         with tempfile.TemporaryDirectory() as tmp:

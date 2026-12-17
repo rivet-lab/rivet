@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 /// The variable that makes `the_cycle_matrix_is_the_generators_output` rewrite the matrix and its cells.
 const WRITE_ENV: &str = "RIVET_CYCLE_MATRIX_WRITE";
 
-/// The axes the generator reads, from each enum's `ALL` and the capability seam's refusals.
+/// The axes the generator reads, from each enum's `ALL`, the capability seam's refusals and the need markers of tests/common/need.rs.
 fn axes() -> serde_json::Value {
     let refused: Vec<serde_json::Value> = capability_cells()
         .into_iter()
@@ -23,6 +23,7 @@ fn axes() -> serde_json::Value {
         "load_targets": LoadTargetKind::ALL.map(LoadTargetKind::label),
         "engines": SourceType::ALL.map(SourceType::key_name),
         "refused": refused,
+        "stand_needs": crate::need::ENTRIES,
     })
 }
 
