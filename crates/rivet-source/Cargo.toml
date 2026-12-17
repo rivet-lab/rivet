@@ -52,6 +52,7 @@ serde_yaml_ng = "0.10"
 tempfile = "3"
 
 [features]
+default = ["oracle"]
 oracle = ["dep:oracledb", "dep:rustls", "rivet-core/oracle"]
 seeded = ["rivet-config/seeded", "rivet-core/seeded"]
 testkit = ["dep:mysql_common", "rivet-config/testkit", "rivet-core/testkit"]

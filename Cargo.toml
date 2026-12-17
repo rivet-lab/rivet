@@ -26,7 +26,7 @@ path = "src/bin/rivet-mcp.rs"
 anyhow = "1"
 rivet-config = { path = "crates/rivet-config", version = "=0.34.0" }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0" }
+rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
 # integrity can be verified against the object's listing metadata with no
@@ -155,7 +155,7 @@ default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rive
 atoi = "3"
 rivet-config = { path = "crates/rivet-config", version = "=0.34.0", features = ["testkit"] }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-source = { path = "crates/rivet-source", version = "=0.34.0", features = ["testkit"] }
+rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0", features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
 percent-encoding = "2"
