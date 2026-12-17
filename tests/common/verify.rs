@@ -1729,9 +1729,9 @@ pub(crate) fn oracle_python() -> &'static str {
 /// The exit status the rig oracle ends with when its own transport failed on every try (`stand_health.UNAVAILABLE_EXIT`).
 const ORACLE_UNAVAILABLE_EXIT: i32 = 75;
 
-/// The panic head of an oracle that did not answer: `oracle error` (INFRA) when it timed out or its transport was unavailable, `oracle crashed` (a harness defect, FAIL) for any other end.
+/// The panic head of an oracle that did not answer: `oracle error` (UNREADABLE) when it timed out, was killed by a signal or its transport was unavailable, `oracle crashed` (a harness defect, FAIL) when it exited with any other status.
 fn oracle_failure_class(timed_out: bool, code: Option<i32>) -> &'static str {
-    if timed_out || code == Some(ORACLE_UNAVAILABLE_EXIT) {
+    if timed_out || code.is_none_or(|c| c == ORACLE_UNAVAILABLE_EXIT) {
         "oracle error: dev/release_oracle/rig_oracle.py"
     } else {
         "oracle crashed: dev/release_oracle/rig_oracle.py"
@@ -1949,7 +1949,10 @@ fn a_grade_that_panics_keeps_rivets_exit_and_stderr() {
 #[test]
 fn an_oracle_that_crashed_is_not_an_oracle_that_was_unavailable() {
     assert!(oracle_failure_class(false, Some(1)).starts_with("oracle crashed:"));
-    assert!(oracle_failure_class(false, None).starts_with("oracle crashed:"));
+    assert!(
+        oracle_failure_class(false, None).starts_with("oracle error:"),
+        "an oracle killed by a signal graded nothing"
+    );
     assert!(
         oracle_failure_class(false, Some(ORACLE_UNAVAILABLE_EXIT)).starts_with("oracle error:")
     );

@@ -28,13 +28,37 @@ SECRET_SHAPES = [
     (re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"), "<MASKED:email>"),
     (re.compile(r"(?i)(sig|signature|x-goog-signature|x-amz-signature)=[A-Za-z0-9%+/=_\-]{16,}"), r"\1=<MASKED:signature>"),
 ]
+KEYED_SECRET = re.compile(r"(?i)\b(password|passwd|pwd|secret|token)(\s*[=:]\s*)[^\s;&,\"']+")
 PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
+
+
+def url_passwords(text: str) -> str:
+    """The text with the password of every `scheme://user:password@host` replaced, up to the last `@` before the next URL or line end, in one pass."""
+    out, done, at = [], 0, text.find("://")
+    nl = -1
+    while at >= 0:
+        start = at + 3
+        nxt = text.find("://", start)
+        if nl < start:
+            nl = text.find("\n", start)
+            nl = len(text) if nl < 0 else nl
+        end = min(nl, len(text) if nxt < 0 else nxt)
+        user = start
+        while user < end and text[user] not in "/:@" and not text[user].isspace():
+            user += 1
+        last = text.rfind("@", user + 1, end) if user < end and text[user] == ":" else -1
+        if last > user + 1:
+            out.append(text[done : user + 1] + "<MASKED:password>")
+            done = last
+        at = nxt
+    return "".join(out) + text[done:]
 
 
 def mask(text: str, secrets: tuple[str, ...] = ()) -> str:
     """The text with every known secret value and every credential shape replaced, before anything is cut from it."""
     for s in sorted((s for s in secrets if s and len(s) >= 6), key=len, reverse=True):
         text = text.replace(s, "<MASKED:secret>")
+    text = KEYED_SECRET.sub(r"\1\2<MASKED:password>", url_passwords(text))
     for shape, repl in SECRET_SHAPES:
         text = shape.sub(repl, text)
     return text

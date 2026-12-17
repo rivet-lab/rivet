@@ -606,6 +606,27 @@ def source_parity(binary: str | Path | None = None) -> int:
     return 0
 
 
+def masked_url_text_in_one_pass() -> None:
+    """The URL password scan reads a megabyte of each hostile shape inside a watchdog budget and gives the exact output."""
+    import threading
+
+    from dev.release_oracle.cloud_replay import url_passwords
+
+    shapes = {
+        "x://u:" * 200_000: "x://u:" * 200_000,
+        "x://u:" * 200_000 + "p@h": "x://u:" * 199_999 + "x://u:<MASKED:password>@h",
+        "a" * 1_000_000 + "://u:p@h": "a" * 1_000_000 + "://u:<MASKED:password>@h",
+        "x://u:" + "@" * 1_000_000: "x://u:<MASKED:password>@",
+    }
+    for text, want in shapes.items():
+        got: list[str] = []
+        worker = threading.Thread(target=lambda t=text: got.append(url_passwords(t)), daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), f"url_passwords took over 5 s on a megabyte of {text[:12]!r}"
+        assert got == [want], f"url_passwords on a megabyte of {text[:12]!r}"
+
+
 def self_test() -> int:
     """A failed rivet run is a failed run with its exit code and masked stderr tail, a divergence is corruption, and the Rust cell reads both by the words this module prints."""
     import contextlib
@@ -623,8 +644,15 @@ def self_test() -> int:
             cdc_run(t, fake, engine, url, "slot: s", work / "out")
         said = seen.getvalue()
         assert (t.failed, t.run_failed) == (0, 1), f"a failed run is not a value divergence: {t}"
-        assert "rivet run FAILED (exit 3)" in said and f"connecting to {engine}://sa:***@h/db failed" in said, said
+        assert "rivet run FAILED (exit 3)" in said and f"connecting to {engine}://sa:<MASKED:password>@h/db failed" in said, said
         assert "Hunter2pw" not in said, "the password reached the report"
+        for url, secret in (("postgres://u:p@ss@h/db", "ss"), ("postgres://u:a/b@h/db", "a/b"), ("mysql://u:p w@h", "p w"), ("mssql://u:x;password=Zq9@h", "Zq9")):
+            report = shell.failure_report("rivet run", shell.Proc((), 1, "", f"Error: connecting to {url} failed\n"))
+            assert secret not in report.split("connecting to ", 1)[1].replace("<MASKED:password>", ""), f"{url}: {report}"
+        key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END PRIVATE KEY-----\n"
+        report = shell.failure_report("rivet run", shell.Proc((), 1, "", key), tail=15)
+        assert "KEYLINE" not in report, f"a credential cut before it was masked: {report}"
+        masked_url_text_in_one_pass()
         for tally, want in ((Tally(run_failed=1), "RIVET-RUN-FAILED"), (Tally(failed=1), "SILENT-CORRUPTION DETECTED"), (Tally(failed=1, run_failed=1), "SILENT-CORRUPTION DETECTED")):
             try:
                 with contextlib.redirect_stdout(io.StringIO()):

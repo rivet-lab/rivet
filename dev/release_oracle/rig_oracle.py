@@ -86,7 +86,9 @@ SCANNER_SETTINGS = {
     "mysql": {"mysql_tinyint1_as_boolean": False, "mysql_session_time_zone": "+00:00"},
 }
 #: The ledger's `render.canon` names this module grades; any other fails loudly.
-CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros")
+CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros", "tagged_number")
+#: The prefix a `tagged_number` server render puts before the text of a value whose base type is a number.
+NUMBER_TAG = "\x1f"
 #: Oracle catalog types whose python-oracledb value is a number (read as exact text, compared by value).
 ORACLE_NUMERIC = ("NUMBER", "FLOAT", "BINARY_FLOAT", "BINARY_DOUBLE")
 TS_RANK = {
@@ -260,6 +262,11 @@ def _ledger_doc() -> dict:
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
         return yaml.safe_load(f)
+
+
+def server_text(engine: str) -> str | None:
+    """The engine's own server-side text of `{c}` as its ledger `renders.server_text` spells it, none where the ledger declares none."""
+    return (((_ledger_doc().get("engines") or {}).get(engine) or {}).get("renders") or {}).get("server_text", {}).get("server")
 
 
 def pg_text() -> str:
@@ -878,6 +885,17 @@ def _numtext(v: object) -> object:
     return v
 
 
+def _tagged_number(v: object) -> object:
+    """A value the server render tagged numeric (NUMBER_TAG) as its plain decimal text, no exponent and no trailing fraction zero; any other value unchanged."""
+    import decimal
+
+    if not (isinstance(v, str) and v.startswith(NUMBER_TAG)):
+        return v
+    t = format(decimal.Decimal(v[len(NUMBER_TAG):].strip()), "f")
+    t = t.rstrip("0").rstrip(".") if "." in t else t
+    return "0" if t == "-0" else t
+
+
 def compare(
     ora,
     src: str,
@@ -930,7 +948,7 @@ def compare(
     out = {"pairs": pairs, "missing": missing, "dst_cols": dcols}
     out["src_count"], out["src_stats"] = stats("s")
     out["dst_count"], out["dst_stats"] = stats("d")
-    # A number's text compares by value only when the SOURCE is a number: '02134' text is not 2134.
+    # A number's text compares by value only when the SOURCE is a number ('02134' text is not 2134); a `tagged_number` column only where the render tagged the value.
     numeric = {i for i, (s, st, _, dt) in enumerate(pairs) if _is_num(st) or s in numbers}
     exact = {i for i, (s, st, _, dt) in enumerate(pairs) if s in verbatim and st == dt == "VARCHAR"}
     bit = {i for i, p in enumerate(pairs) if p[0] in bits or (p[1] == "BLOB" and p[3] in INT_BITS)}
@@ -963,6 +981,8 @@ def compare(
     def text(i: int, v: object) -> str:
         if i in exact:
             return json.dumps(v)
+        if how.get(i) == "tagged_number":
+            return json.dumps(_tagged_number(v), default=str)
         return json.dumps(canon(cell(i, v)), default=str, sort_keys=True)
 
     # A column with defect samples is graded on its own; the row multiset is over every other column.
@@ -1735,9 +1755,10 @@ def duplicate_deliveries(ora, rel: str, key: list[str], graded: list[str]) -> li
 def _prep(engine: str, cdc: bool) -> tuple[dict, set[str], dict, dict]:
     """(ledger rows, TEXT forms, source-side renders, DuckDB config) for one session over `engine`."""
     rows, forms = ledger(engine, "cdc" if cdc else "batch")
+    as_text = server_text(engine)
     renders = {
         n: _render(r).get("server")
-        or (pg_text() if engine == "postgres" and (r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses")) else None)
+        or (as_text if r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses") else None)
         for n, r in rows.items()
     }
     renders = {n: e for n, e in renders.items() if e}
@@ -2493,6 +2514,7 @@ def _self_test() -> None:
     _oracle_declared_scale_self_test()
     _mssql_server_cast_text_self_test()
     _pg_server_text_datum_self_test()
+    _mssql_variant_tagged_number_self_test()
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
@@ -2617,12 +2639,34 @@ def _oracle_declared_scale_self_test() -> None:
     import sqlite3
     from contextlib import closing
 
+    cols = (("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", "NULL", 0), ("E", "VARCHAR2", "NULL", "NULL"))
+    rows = ", ".join(f"('U', 'T', '{c}', '{t}', {p}, {s}, 'NO')" for c, t, p, s in cols)
+    catalog = f"WITH all_tab_cols(owner, table_name, column_name, data_type, data_precision, data_scale, hidden_column) AS (VALUES {rows}) "
     with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE all_tab_cols (owner TEXT, table_name TEXT, column_name TEXT, data_type TEXT, data_precision INT, data_scale INT, hidden_column TEXT)")
-        cols = [("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", None, 0), ("E", "VARCHAR2", None, None)]
-        db.executemany("INSERT INTO all_tab_cols VALUES ('U', 'T', ?, ?, ?, ?, 'NO')", cols)
-        got = dict(db.execute(oracle_declared_sql("owner = 'U'", "t")).fetchall())
-        assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
+        got = dict(db.execute(catalog + oracle_declared_sql("owner = 'U'", "t")).fetchall())
+    assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
+
+
+def _mssql_variant_tagged_number_self_test() -> None:
+    """A SQL_VARIANT compares by value only where its base type is a number: a varchar '007' delivered as '7' is a difference, a float in any spelling is not."""
+    rows, _ = ledger("mssql", "batch")
+    render = _render(rows["SQL_VARIANT"])
+    canons = {"v": render["canon"]}
+    assert render["server"].count(f"NCHAR({ord(NUMBER_TAG)}) + FORMAT(") == 2, "the float and real branches carry the number tag"
+
+    def diff(src: str, dst: str) -> tuple[int, int]:
+        with _Mem() as ora:
+            ora.db.sql(f"CREATE TABLE a AS SELECT {_lit(src)}::VARCHAR AS v")
+            ora.db.sql(f"CREATE TABLE b AS SELECT {_lit(dst)}::VARCHAR AS v")
+            f = compare(ora, "a", "b", canons=canons)
+            return f["only_src"], f["only_dst"]
+
+    for text, delivered in (("007", "7"), ("1e2", "100"), ("7", "7.0")):
+        assert diff(text, delivered) == (1, 1), f"varchar variant {text!r} delivered as {delivered!r} must be a difference"
+    for number, delivered in (("1E+2", "100"), ("0.1", "0.1"), ("1.7976931348623157E+308", "17976931348623157" + "0" * 292), ("1E-07", "0.0000001")):
+        assert diff(NUMBER_TAG + number, delivered) == (0, 0), f"float variant {number!r} delivered as {delivered!r} is the same value"
+    assert diff(NUMBER_TAG + "0.5", "0.25") == (1, 1), "a different float is a difference"
+    assert diff("abc", "abc") == (0, 0)
 
 
 def _pg_server_text_datum_self_test() -> None:
