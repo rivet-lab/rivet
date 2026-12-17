@@ -203,7 +203,15 @@ x-stand:
       engine: mysql
       dsn: "mysql://root@{addr}"
       gate: mysql-stmt
-      stacks: [lean, full]
+      stacks: [lean, full, mysql-stmt]
+    mysql-stmt-80:
+      role: member
+      port: 3306
+      stacks: [mysql-stmt]
+    mysql-stmt-84:
+      role: member
+      port: 3306
+      stacks: [mysql-stmt]
     postgres-state:
       role: member
       port: 5432

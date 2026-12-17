@@ -92,6 +92,7 @@ labelled_enum! {
         Reader => "reader",
         CdcSoak => "cdc-soak",
         Compat => "compat",
+        MysqlStmt => "mysql-stmt",
     }
 }
 

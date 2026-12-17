@@ -478,10 +478,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Start the statement-truth stand
-        run: python3 dev/pytools/statement_truth.py mysql up
-      - name: Regenerate the corpus from the servers and diff it against the fixtures
-        run: python3 dev/pytools/statement_truth.py mysql check
+      - uses: ./.github/actions/free-disk
+
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
@@ -489,6 +487,10 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+      - name: Start the statement-truth stand
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt
+      - name: Regenerate the corpus from the servers and diff it against the fixtures
+        run: python3 dev/pytools/statement_truth.py mysql check
       - name: Run the statement-seam cells against each stand
         run: |
           for port in 3331 3332 3333; do

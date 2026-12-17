@@ -747,7 +747,8 @@
       "gate": "mysql-stmt",
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "mysql-stmt"
       ],
       "half": null,
       "seed_sql": null,
@@ -757,6 +758,54 @@
         ],
         "read_back": "rows"
       },
+      "live": []
+    },
+    "mysql-stmt-80": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-80-1",
+      "profile": "mysql-stmt",
+      "role": "member",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "source": false,
+      "host_port": 3331,
+      "host_port_var": "RIVET_MYSQL_STMT_80_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "mysql-stmt"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mysql-stmt-84": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-84-1",
+      "profile": "mysql-stmt",
+      "role": "member",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "source": false,
+      "host_port": 3332,
+      "host_port_var": "RIVET_MYSQL_STMT_84_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "mysql-stmt"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
       "live": []
     },
     "postgres-state": {

@@ -129,6 +129,8 @@ stand_entries! {
     MongoAuth => "mongo-auth",
     MongoAuthRs => "mongo-auth-rs",
     MongoShard => "mongos",
+    MysqlStmt80 => "mysql-stmt-80",
+    MysqlStmt84 => "mysql-stmt-84",
     MysqlStmt84Lctn1 => "mysql-stmt-84-lctn1",
     Pg18Batch => "pg18-batch",
     PostgresState => "postgres-state",

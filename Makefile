@@ -51,8 +51,8 @@ affected-crates:  ## The workspace packages the diff from the merge base with BA
 
 STMT_ENGINE ?= mysql
 .PHONY: statement-truth-up statement-truth-down statement-truth-generate statement-truth-check
-statement-truth-up:  ## Start the statement-truth stand of STMT_ENGINE and wait until it is healthy (docs/statement-truth.md).
-	python3 dev/pytools/statement_truth.py $(STMT_ENGINE) up
+statement-truth-up:  ## Start the `mysql-stmt` stack of the stand and wait until it is healthy (docs/statement-truth.md).
+	python3 -m dev.release_oracle.stand_stacks up mysql-stmt
 
 statement-truth-down:  ## Remove the statement-truth stand containers (the stand services only).
 	python3 dev/pytools/statement_truth.py $(STMT_ENGINE) down

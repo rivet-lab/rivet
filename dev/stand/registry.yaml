@@ -16,6 +16,7 @@ stacks:
   reader: {wait: true}
   cdc-soak: {wait: false}
   compat: {wait: false}
+  mysql-stmt: {wait: true}
 
 # Persistent databases on every source: `rivet` (tests, gate) and `rivet_bench` (the seeded
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
