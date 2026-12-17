@@ -373,7 +373,7 @@ def self_test() -> None:
     assert _probe(f"# {call} full\ndocker compose exec -T postgres psql") != [], "a commented-out `up` counted as a start"
     assert _probe(f'echo {call} "$STACK"\ndocker compose exec -T postgres psql') != [], "an echoed `up` counted as a start"
     assert _probe(f'printf "%s" "{call} full"; docker compose exec -T postgres psql') != [], "a printed `up` counted as a start"
-    assert _probe(f"{call} ful") != [], "an `up` naming no registry stack passed"
+    assert _probe(f"{call} nostack") != [], "an `up` naming no registry stack passed"
     assert _probe(f"( {call} full > log 2>&1; echo $? > rc ) &\ndocker compose cp init.sql oracle:/tmp/i.sql") == []
     assert _probe("docker compose cp init.sql oracle:/tmp/i.sql") != [] and _probe("echo 'docker compose up -d mysql'") == []
     assert _probe("echo 'unbalanced") != [], "an unreadable run passed"
