@@ -1,6 +1,6 @@
 """The engine cells of a scenario matrix, generated from its rows (ADR-0042 D8, ADR-0043 H9): one `#[test]` per engine a row grades.
 
-A row that grades two or more engines names its body, `body: <fn>`, a plain `fn <fn>(kind: SourceType)` under tests/. Each
+A row whose cells are generated names its body, `body: <fn>`, a plain `fn <fn>(kind: SourceType)` under tests/. Each
 engine of `SourceType` (the product's `key_name` table) whose cell is `test: <fn>_<engine>` gets one generated cell in the
 body's file, between the region markers, that calls the body with the engine as a value. A cell of an engine behind a cargo
 feature of the same name carries that feature's `cfg`. `na`, `gap` and an absent cell (a capability the row `needs:` refuses)
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
-MATRICES = ("docs/operator-contract-matrix.yaml",)
+MATRICES = ("docs/operator-contract-matrix.yaml", "docs/sabotage-matrix.yaml")
 BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
@@ -60,7 +60,9 @@ class Cell(NamedTuple):
         call = f"    {self.body}(SourceType::{self.variant})"
         if len(call) > MAX_WIDTH:
             call = f"    {self.body}(\n        SourceType::{self.variant},\n    )"
-        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\nfn {self.name}() {{\n{call}\n}}\n'
+        sig = f"fn {self.name}()"
+        head = f"{sig} {{" if len(sig) + 2 <= MAX_WIDTH else f"{sig}\n{{" if len(sig) <= MAX_WIDTH else f"{sig}\n {{"
+        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{call}\n}}\n'
 
 
 def engines(root: Path) -> list[tuple[str, str]]:
@@ -77,7 +79,7 @@ def features(root: Path) -> set[str]:
 
 def body_files(root: Path, body: str) -> list[Path]:
     """The files under tests/ that define `fn <body>(kind: SourceType)`."""
-    head = re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(kind: SourceType\)", re.M)
+    head = re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(\s*kind: SourceType,?\s*\)", re.M)
     return sorted(p for p in (root / "tests").rglob("*.rs") if head.search(p.read_text()))
 
 
@@ -86,8 +88,6 @@ def row_cells(root: Path, rel: str, row: dict, keyed: list[tuple[str, str]], gat
     tests = {k: c["test"] for k, c in row.items() if isinstance(c, dict) and "test" in c}
     body = row.get("body")
     if body is None:
-        if len(tests) >= 2:
-            raise MatrixError(f"{rel} row {row['id']}: grades {len(tests)} engines by hand cells; name its `body:`")
         return []
     unknown = set(tests) - {k for _, k in keyed}
     if unknown:
@@ -155,12 +155,12 @@ def write(root: Path = ROOT) -> None:
 
 
 def hand(root: Path = ROOT) -> list[str]:
-    """The `#[test]` fns outside a generated region that a row grading two or more engines names."""
+    """The `#[test]` fns outside a generated region that a row naming a `body:` still names."""
     names = set()
     for rel in MATRICES:
         for row in yaml.safe_load((root / rel).read_text())["scenarios"]:
             tests = {c["test"] for c in row.values() if isinstance(c, dict) and "test" in c}
-            if len(tests) >= 2:
+            if row.get("body") and len(tests) >= 2:
                 names |= tests
     found = []
     for path in sorted((root / "tests").rglob("*.rs")):
@@ -201,6 +201,8 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "tests/live/a.rs").write_text(FIXTURE_RS)
     (root / "docs").mkdir()
     (root / MATRICES[0]).write_text(yaml_text)
+    for rel in MATRICES[1:]:
+        (root / rel).write_text("scenarios: []\n")
 
 
 def self_test() -> None:
@@ -226,7 +228,6 @@ def self_test() -> None:
         write(root)
         assert (root / "tests/live/a.rs").read_text() == FIXTURE_RS
     refused = {
-        "no body": good.replace("    body: holds\n", ""),
         "no cell": good.replace("    oracle: { test: holds_oracle }\n", ""),
         "a cell named otherwise": good.replace("holds_oracle", "holds_it_oracle"),
         "an engine that is not a SourceType": good + "    mongo: { test: holds_mongo }\n",
@@ -243,6 +244,8 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, good.replace("    body: holds\n", ""))
+        assert generated(root) == {} and hand(root) == [], "a row with no `body:` generates nothing and names no hand cell"
+        (root / MATRICES[0]).write_text(good)
         (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn holds_oracle() {\n    holds(k)\n}\n')
         assert hand(root) == ["tests/live/a.rs::holds_oracle"], hand(root)
     wide = Cell("b" * 80, "postgres", "Postgres", REASON, None).render()

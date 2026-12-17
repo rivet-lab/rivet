@@ -127,7 +127,7 @@ SCRUB = re.compile(
 FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
 GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
-GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
+GENERATED_CELL = re.compile(r"^fn (\w+)\(\)\s*\{\n    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
