@@ -1,10 +1,12 @@
 """The engine cells of a scenario matrix, generated from its rows (ADR-0042 D8, ADR-0043 H9): one `#[test]` per engine a row grades.
 
-A row that grades two or more engines names its body, `body: <fn>`, a plain `fn <fn>(kind: SourceType)` under tests/. Each
-engine of `SourceType` (the product's `key_name` table) whose cell is `test: <fn>_<engine>` gets one generated cell in the
-body's file, between the region markers, that calls the body with the engine as a value. A cell of an engine behind a cargo
-feature of the same name carries that feature's `cfg`. `na`, `gap` and an absent cell (a capability the row `needs:` refuses)
-get none. A row without a body that grades two or more engines is refused unless its matrix lists it under `hand_rows:`, the
+A row that grades two or more engines names its body, `body: <fn>`, a plain `fn <fn>(..)` under tests/ whose first parameter
+is the engine (`SourceType`, or `SqlEngine`, reached through `sql(kind)`) or that takes none, and fixed `args: [..]` that
+follow the engine. An arg is a bool, an int, a path (`Remedy::Reset`, `KEYSET_RUN`, `None`), `{ str: text }` or `{ some: arg }`;
+any other value, or an arity the body does not have, is refused. Each engine of `SourceType` (the product's `key_name` table)
+whose cell is `test: <name>_<engine>` gets one generated cell of that name in the body's file, between the region markers,
+that calls the body; a cell may name its own `body:` and `args:`. A cell of an engine behind a cargo feature of the same name
+carries that feature's `cfg`. `na`, `gap` and an absent cell (a capability the row `needs:` refuses) get none. A row without a body that grades two or more engines is refused unless its matrix lists it under `hand_rows:`, the
 debt the `harness-hand-cells` ceiling counts; a listed row that names a body, or a listed id no row holds, is refused too.
 A cell's ignore reason is the stand, or under the matrix's `ignore_reason: service` the engine's primary stand service and the
 row's `state:`.
@@ -37,6 +39,9 @@ BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
 MAX_WIDTH = 100
+FN_CALL_WIDTH = 60
+PATH = re.compile(r"^[A-Za-z_]\w*(::[A-Za-z_]\w*)*$")
+ENGINE_ARG = {"SourceType": "SourceType::{variant}", "SqlEngine": "sql(SourceType::{variant})"}
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
 
 
@@ -45,26 +50,23 @@ class MatrixError(ValueError):
 
 
 class Cell(NamedTuple):
-    """One generated cell: its body, the engine's key and `SourceType` variant, its ignore reason and feature gate."""
+    """One generated cell: its test name, body and call arguments, ignore reason and feature gate."""
 
+    name: str
     body: str
-    key: str
-    variant: str
+    args: tuple[str, ...]
     reason: str
     feature: str | None
-
-    @property
-    def name(self) -> str:
-        """The cell's test name: the body's name and the engine's key."""
-        return f"{self.body}_{self.key}"
 
     def render(self) -> str:
         """The cell as rustfmt writes it."""
         gate = f'#[cfg(feature = "{self.feature}")]\n' if self.feature else ""
-        call = f"    {self.body}(SourceType::{self.variant})"
-        if len(call) > MAX_WIDTH:
-            call = f"    {self.body}(\n        SourceType::{self.variant},\n    )"
-        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\nfn {self.name}() {{\n{call}\n}}\n'
+        inline = ", ".join(self.args)
+        call = f"    {self.body}({inline})"
+        if len(call) > MAX_WIDTH or len(inline) > FN_CALL_WIDTH:
+            call = f"    {self.body}(\n" + "".join(f"        {a},\n" for a in self.args) + "    )"
+        head = f"fn {self.name}() {{" if len(f"fn {self.name}() {{") <= MAX_WIDTH else f"fn {self.name}()\n{{"
+        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{call}\n}}\n'
 
 
 def engines(root: Path) -> list[tuple[str, str]]:
@@ -101,15 +103,64 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str]) -> str:
     return f"live: requires {served[key]} + {state}" if state else f"live: requires docker compose {served[key]}"
 
 
+def fn_head(body: str) -> re.Pattern[str]:
+    """The line that opens `fn <body>(`."""
+    return re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(", re.M)
+
+
 def body_files(root: Path, body: str) -> list[Path]:
-    """The files under tests/ that define `fn <body>(kind: SourceType)`."""
-    head = re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(kind: SourceType\)", re.M)
-    return sorted(p for p in (root / "tests").rglob("*.rs") if head.search(p.read_text()))
+    """The files under tests/ that define `fn <body>(`."""
+    return sorted(p for p in (root / "tests").rglob("*.rs") if fn_head(body).search(p.read_text()))
 
 
-def row_cells(rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
-    """The cells of one row: every engine whose cell is a `test:` named after the row's body; a row without one is listed in the matrix's `hand_rows`."""
-    tests = {k: c["test"] for k, c in row.items() if isinstance(c, dict) and "test" in c}
+def param_types(text: str, body: str) -> list[str]:
+    """The parameter types of `fn <body>(..)` in `text`, split where no `<>`, `()` or `[]` is open."""
+    start = fn_head(body).search(text).end()
+    params, depth, here = [], 1, ""
+    for ch in text[start:]:
+        depth += ch in "(<[" or -(ch in ")>]")
+        if depth == 0:
+            break
+        if ch == "," and depth == 1:
+            params.append(here)
+            here = ""
+        else:
+            here += ch
+    params.append(here)
+    return [p.split(":", 1)[1].strip() for p in params if p.strip()]
+
+
+def rust_arg(rel: str, value: object) -> str:
+    """One fixed arg of a body call as Rust: a bool, an int, a path, `{ str: text }` or `{ some: arg }`; anything else is refused."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and PATH.match(value):
+        return value
+    if isinstance(value, dict) and set(value) == {"str"} and isinstance(value["str"], str) and not re.search(r'["\\\n]', value["str"]):
+        return f'"{value["str"]}"'
+    if isinstance(value, dict) and set(value) == {"some"}:
+        return f"Some({rust_arg(rel, value['some'])})"
+    raise MatrixError(f"{rel}: an arg of type {type(value).__name__} is not a bool, int, path, `str` or `some`: {value!r}")
+
+
+def call_args(rel: str, row: dict, cell: dict, variant: str, home: Path, text: str) -> tuple[str, tuple[str, ...]]:
+    """The body a cell calls and its arguments: the engine when the body's first parameter takes one, then the fixed `args:`."""
+    body = cell.get("body", row["body"])
+    if not fn_head(body).search(text):
+        raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is not defined in {home.name}, the file of the row's body")
+    types = param_types(text, body)
+    engine = [ENGINE_ARG[types[0]].format(variant=variant)] if types and types[0] in ENGINE_ARG else []
+    args = [rust_arg(f"{rel} row {row['id']}", a) for a in cell.get("args", row.get("args", []))]
+    if len(types) != len(engine) + len(args):
+        raise MatrixError(f"{rel} row {row['id']}: `{body}` takes {len(types)} parameters, the cell passes {len(engine) + len(args)}")
+    return body, tuple(engine + args)
+
+
+def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
+    """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>`; a row without a body is listed in the matrix's `hand_rows`."""
+    tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
     body = row.get("body")
     listed = row["id"] in matrix.get("hand_rows", ())
     if body is not None and listed:
@@ -121,16 +172,21 @@ def row_cells(rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], g
     unknown = set(tests) - {k for _, k in keyed}
     if unknown:
         raise MatrixError(f"{rel} row {row['id']}: cells of no SourceType: {sorted(unknown)}")
+    homes = body_files(root, body)
+    if len(homes) != 1:
+        raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is defined in {len(homes)} files under tests/")
+    text = homes[0].read_text()
     cells = []
     for variant, key in keyed:
         if key not in row and not row.get("needs"):
             raise MatrixError(f"{rel} row {row['id']}: no cell for engine {key}; give it a test, na or gap")
         if key not in tests:
             continue
-        cell = Cell(body, key, variant, reason(matrix, row, key, served), key if key in gated else None)
-        if tests[key] != cell.name:
-            raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{tests[key]}`, the body's cell is `{cell.name}`")
-        cells.append(cell)
+        name = tests[key]["test"]
+        if not name.endswith(f"_{key}"):
+            raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
+        called, args = call_args(rel, row, tests[key], variant, homes[0], text)
+        cells.append(Cell(name, called, args, reason(matrix, row, key, served), key if key in gated else None))
     return cells
 
 
@@ -144,13 +200,9 @@ def generated(root: Path = ROOT) -> dict[Path, str]:
         if gone:
             raise MatrixError(f"{rel}: `hand_rows` lists rows the file does not hold: {gone}")
         for row in matrix["scenarios"]:
-            cells = row_cells(rel, matrix, row, keyed, gated, served)
-            if not cells:
-                continue
-            files = body_files(root, row["body"])
-            if len(files) != 1:
-                raise MatrixError(f"{rel} row {row['id']}: `fn {row['body']}(kind: SourceType)` is defined in {len(files)} files under tests/")
-            out.setdefault(files[0], []).extend(c.render() for c in cells)
+            cells = row_cells(root, rel, matrix, row, keyed, gated, served)
+            if cells:
+                out.setdefault(body_files(root, row["body"])[0], []).extend(c.render() for c in cells)
     return {path: "\n".join(cells) for path, cells in out.items()}
 
 
@@ -222,6 +274,16 @@ FIXTURE_RS = """use crate::common::*;
 fn holds(kind: SourceType) {
     let _ = kind;
 }
+
+/// A body that takes a SQL engine and a fixed arg.
+fn takes(engine: SqlEngine, remedy: Remedy) {
+    let _ = (engine, remedy);
+}
+
+/// A body that takes no engine.
+fn bare(flag: bool, name: Option<&str>) {
+    let _ = (flag, name);
+}
 """
 
 
@@ -262,10 +324,20 @@ def self_test() -> None:
         assert stale(root) == ["tests/live/a.rs"], "a deleted row leaves the region stale"
         write(root)
         assert (root / "tests/live/a.rs").read_text() == FIXTURE_RS
+    args_row = (
+        "scenarios:\n  - id: a\n    body: takes\n    args: [Remedy::Reset]\n    postgres: { test: a_postgres }\n"
+        "    oracle: { test: a_oracle, body: bare, args: [true, { some: { str: x y } }] }\n"
+    )
     refused = {
         "no body": good.replace("    body: holds\n", ""),
         "no cell": good.replace("    oracle: { test: holds_oracle }\n", ""),
-        "a cell named otherwise": good.replace("holds_oracle", "holds_it_oracle"),
+        "a cell not named for its engine": good.replace("holds_oracle", "holds_orcl"),
+        "an arg that is a float": args_row.replace("Remedy::Reset", "1.5"),
+        "an arg that is a list": args_row.replace("Remedy::Reset", "[Remedy::Reset]"),
+        "an arg that is a map of another type": args_row.replace("Remedy::Reset", "{ raw: x }"),
+        "an arg that is text, not a path": args_row.replace("Remedy::Reset", '"two words"'),
+        "an arg count the body lacks": args_row.replace("[Remedy::Reset]", "[]"),
+        "a cell body outside the row's file": args_row.replace("body: bare", "body: nowhere"),
         "an engine that is not a SourceType": good + "    mongo: { test: holds_mongo }\n",
         "a body no file defines": good.replace("body: holds", "body: elsewhere").replace("holds_", "elsewhere_"),
     }
@@ -283,6 +355,13 @@ def self_test() -> None:
         (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn holds_oracle() {\n    holds(k)\n}\n')
         assert hand(root) == ["tests/live/a.rs::holds_oracle"], hand(root)
     hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fixture(root, args_row)
+        write(root)
+        text = (root / "tests/live/a.rs").read_text()
+        assert "fn a_postgres() {\n    takes(sql(SourceType::Postgres), Remedy::Reset)\n}" in text, text
+        assert 'fn a_oracle() {\n    bare(true, Some("x y"))\n}' in text, text
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, "hand_rows: [h]\nscenarios:\n" + hand_row)
@@ -315,8 +394,12 @@ def self_test() -> None:
         (root / MATRICES[0]).write_text("ignore_reason: service\n" + good)
         write(root)
         assert f'#[ignore = "live: requires docker compose {orcl}"]\nfn holds_oracle()' in (root / "tests/live/a.rs").read_text()
-    wide = Cell("b" * 80, "postgres", "Postgres", REASON, None).render()
+    wide = Cell("t_postgres", "b" * 80, ("SourceType::Postgres",), REASON, None).render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
+    long = Cell("n" * 100 + "_postgres", "b", ("1", "2"), REASON, None).render()
+    assert f"fn {'n' * 100}_postgres()\n{{\n    b(1, 2)\n}}\n" in long, long
+    many = Cell("t_postgres", "b", ("x" * 30, "y" * 31), REASON, None).render()
+    assert many.endswith(f"    b(\n        {'x' * 30},\n        {'y' * 31},\n    )\n}}\n"), many
     print("contract_cells self-test: ok")
 
 

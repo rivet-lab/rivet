@@ -482,6 +482,9 @@ struct Scenario {
     /// The state backend a body row runs on; `dev/pytools/contract_cells.py` names it in the cells' ignore reason.
     #[serde(default, rename = "state")]
     _state: Option<String>,
+    /// The fixed args a row's body call takes after the engine; `dev/pytools/contract_cells.py` types and renders them.
+    #[serde(default, rename = "args")]
+    _args: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
