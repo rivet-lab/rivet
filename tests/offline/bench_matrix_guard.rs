@@ -130,6 +130,21 @@ fn tool_knobs(command: &str) -> BTreeSet<String> {
     .collect()
 }
 
+/// The knobs of the seed tool that a tier of `TIERS` sets to 0, as `--flag` spellings: the seed accepts 0 there.
+fn tool_zero_knobs(command: &str) -> BTreeSet<String> {
+    let module = Regex::new(r"-m\s+([\w.]+)")
+        .unwrap()
+        .captures(command)
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("`{command}` runs no `python3 -m <module>`"));
+    python_lines(
+        "import importlib,sys\nm=importlib.import_module(sys.argv[1])\nfor k in m.KNOBS:\n    if any(t[k]==0 for t in m.TIERS.values()): print(k.replace('_','-'))",
+        &module,
+    )
+    .into_iter()
+    .collect()
+}
+
 /// The collections `seeds/mongo_seed.py` writes (its `plan()`) and the `RIVET_SEED_*` env knobs its source reads.
 fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
     let collections = python_lines(
@@ -151,6 +166,7 @@ fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
 struct SeedSurface {
     flags: BTreeSet<String>,
     knobs: BTreeSet<String>,
+    zero_knobs: BTreeSet<String>,
     collections: BTreeSet<String>,
     env_knobs: BTreeSet<String>,
 }
@@ -161,6 +177,7 @@ fn seed_surface(command: &str) -> SeedSurface {
     SeedSurface {
         flags: tool_flags(command),
         knobs: tool_knobs(command),
+        zero_knobs: tool_zero_knobs(command),
         collections,
         env_knobs,
     }
@@ -174,11 +191,20 @@ fn sizes_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a serde_yaml_ng::Mappin
         .filter(|m| !m.is_empty())
 }
 
-/// The entries of the size mapping `at` whose value is no positive integer.
-fn size_value_problems(at: &str, sizes: &serde_yaml_ng::Mapping) -> Vec<String> {
+/// The entries of the size mapping `at` whose value is no positive integer (0 passes for a knob in `zero_ok`).
+fn size_value_problems(
+    at: &str,
+    sizes: &serde_yaml_ng::Mapping,
+    zero_ok: &BTreeSet<String>,
+) -> Vec<String> {
     sizes
         .iter()
-        .filter(|(_, n)| n.as_u64().is_none_or(|n| n == 0))
+        .filter(|(k, n)| {
+            let zero = k
+                .as_str()
+                .is_some_and(|k| zero_ok.contains(&k.replace('_', "-")));
+            n.as_u64().is_none_or(|n| n == 0 && !zero)
+        })
         .map(|(k, n)| {
             format!(
                 "{at} '{}' is {}, not a positive integer: no seed takes it",
@@ -259,7 +285,12 @@ fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
         ));
     }
     for (at, sizes) in blocks.iter().filter_map(|(at, m)| m.map(|m| (at, m))) {
-        problems.extend(size_value_problems(at, sizes));
+        let zero_ok = if at.ends_with("sizes") {
+            &take.zero_knobs
+        } else {
+            &BTreeSet::new()
+        };
+        problems.extend(size_value_problems(at, sizes, zero_ok));
     }
     problems
 }
@@ -479,6 +510,16 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
         smoke,
     );
     assert_eq!(seed_problems(&sound, &take), Vec::<String>::new());
+    assert!(
+        take.zero_knobs.contains("sparse-rows") && !take.zero_knobs.contains("users"),
+        "{:?}",
+        take.zero_knobs
+    );
+    let zero = doc(
+        &format!("seed:\n  tool: x\n{full}  sizes: {{ users: 1, sparse_rows: 0 }}\n"),
+        smoke,
+    );
+    assert_eq!(seed_problems(&zero, &take), Vec::<String>::new());
     for (seed, smoke, want) in [
         (
             "  sizes: { users: -1 }\n",
@@ -489,6 +530,11 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
             "  sizes: { users: abc }\n",
             smoke,
             "seed.sizes 'users' is abc, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: 1, sparse_rows: -1 }\n",
+            smoke,
+            "seed.sizes 'sparse_rows' is -1, not a positive integer: no seed takes it",
         ),
         (
             "  sizes: { users: 0 }\n",
