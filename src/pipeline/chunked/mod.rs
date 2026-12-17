@@ -14,8 +14,8 @@ mod sequential_checkpoint;
 pub(crate) use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
+pub(crate) use math::chunk_plan_fingerprint;
 pub use math::generate_chunks;
-pub(crate) use math::{chunk_plan_fingerprint, strip_select_star_from};
 pub(in crate::pipeline) use parallel_checkpoint::run_chunked_parallel_checkpoint;
 pub(crate) use resume_m8::Listed;
 #[cfg(test)]
