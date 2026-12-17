@@ -132,7 +132,7 @@ fn the_seeds_not_yet_one_per_engine_never_grow() {
     .into_iter()
     .flatten()
     .collect();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert_eq!(problems.join("\n"), "", "a step-2 count moved");
 }
 
 /// A table of the shared names counts bare, quoted or under a schema the text does not create; one in the text's own database does not.
