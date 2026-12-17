@@ -10,7 +10,7 @@ that calls the body; a cell may name its own `body:` and `args:`. A row that gra
 engine parameter, and a cell name generated twice. A cell of an engine behind a cargo feature of the same name
 carries that feature's `cfg`. `na`, `gap` and an absent cell (a capability the row `needs:` refuses) get none. A row without a body that grades two or more engines is refused unless its matrix lists it under `hand_rows:`, the
 debt the `harness-hand-cells` ceiling counts; a listed row that names a body, or a listed id no row holds, is refused too.
-A cell's ignore reason is the stand, or under the matrix's `ignore_reason: service` the engine's primary stand service and the
+A cell's own `ignore:` is refused unless its matrix declares `own_ignore_reasons: true`. A cell's ignore reason is the stand, or under the matrix's `ignore_reason: service` the engine's primary stand service and the
 row's `state:`; a body that reaches `second_database(` of an engine `SECOND_DATABASE_SERVICES` lists is `live+gate-only` and
 names that service.
 
@@ -22,6 +22,7 @@ names that service.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import sys
@@ -44,9 +45,13 @@ REASON = "live: requires docker compose stand"
 MAX_WIDTH = 100
 FN_CALL_WIDTH = 60
 PATH = re.compile(r"^[A-Za-z_]\w*(::[A-Za-z_]\w*)*$")
-ENGINE_ARG = {"SourceType": "SourceType::{variant}", "SqlEngine": "sql(SourceType::{variant})"}
 ENGINE_PARAM = re.compile(r"(&\s*)?(?:'\w+\s+)?(?:\w+::)*(\w+)")
-ENGINE_ALIAS = re.compile(r"\b(SourceType|SqlEngine)\s+as\s+(\w+)|^\s*(?:pub(?:\([^)]*\))? )?type\s+(\w+)\s*=\s*(?:\w+::)*(SourceType|SqlEngine)\s*;", re.M)
+TYPE_DEF = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:enum|struct)\s+(\w+)[^{;(]*([{(;])", re.M)
+TYPE_ALIAS = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?type\s+(\w+)\s*=\s*([^;]+);", re.M)
+USE_AS = re.compile(r"\b(\w+)\s+as\s+(\w+)\b")
+SQL_BINDER = re.compile(r"\bfn sql\(\s*\w+:\s*(\w+)\s*\)\s*->\s*(\w+)")
+CALLED = re.compile(r"(\w+)\(")
+KEY_OWNER = re.compile(r"impl\s+(\w+)\s*\{")
 SECOND_DATABASES = "tests/common/sql_engine.rs"
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
 
@@ -92,14 +97,14 @@ def services() -> dict[str, str]:
     return {e["subject"]["engine"]: name for name, e in registry.stand_entries().items() if e.get("primary_source")}
 
 
-def second_databases(root: Path) -> dict[str, str]:
-    """`SqlEngine` variant -> the compose service of its second database, read from `SECOND_DATABASE_SERVICES`."""
+def second_databases(root: Path) -> list[tuple[str, str, str]]:
+    """`(SqlEngine variant, compose service, URL accessor)` rows of `SECOND_DATABASE_SERVICES`."""
     text = (root / SECOND_DATABASES).read_text()
     table = text.split("pub const SECOND_DATABASE_SERVICES", 1)[1].split("&[", 1)[1].split("];", 1)[0]
     quoted = table.split('"')[1::2]
     if not quoted or len(quoted) % 3:
         raise MatrixError(f"{SECOND_DATABASES}: SECOND_DATABASE_SERVICES rows are (variant, service, accessor) triples: {quoted}")
-    return {quoted[i]: quoted[i + 1] for i in range(0, len(quoted), 3)}
+    return [(quoted[i], quoted[i + 1], quoted[i + 2]) for i in range(0, len(quoted), 3)]
 
 
 def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: str | None) -> str:
@@ -150,19 +155,111 @@ def param_types(text: str, body: str) -> list[str]:
     return [p.split(":", 1)[1].strip() for p in params if p.strip()]
 
 
-def fn_text(text: str, body: str) -> str:
-    """The source of `fn <body>(..)` in `text`, up to the first closing brace at column 0."""
-    start = fn_head(body).search(text).start()
-    end = text.find("\n}\n", start)
-    return text[start : end if end >= 0 else len(text)]
+@functools.lru_cache(maxsize=None)
+def fn_graph(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Every top-level `fn` of `text` with its text up to the next top-level `fn`, and the fns of `text` each calls, as the skip-policy guard reads them."""
+    out: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        head = line.removeprefix("pub ")
+        if head.startswith("fn "):
+            out.append((re.match(r"\w*", head[3:])[0], ""))
+        if out:
+            out[-1] = (out[-1][0], out[-1][1] + line + "\n")
+    bodies = dict(out)
+    return bodies, {n: [c for c in set(CALLED.findall(b)) if c in bodies] for n, b in bodies.items()}
 
 
-def engine_types(text: str) -> dict[str, str]:
-    """The names `text` gives the engine types: themselves, their `use .. as` renames and their `type` aliases."""
-    names = {w: w for w in ENGINE_ARG}
-    for m in ENGINE_ALIAS.finditer(text):
-        names[m[2] or m[3]] = m[1] or m[4]
-    return names
+def reached(text: str, start: str) -> list[str]:
+    """The text of fn `start` and of every fn of `text` it calls, transitively: the reach the skip-policy guard grades."""
+    bodies, callees = fn_graph(text)
+    seen, todo, out = set(), [start], []
+    while todo:
+        name = todo.pop()
+        if name in bodies and name not in seen:
+            seen.add(name)
+            out.append(bodies[name])
+            todo += callees[name]
+    return out
+
+
+def second_service(seconds: list[tuple[str, str, str]], text: str, body: str, variant: str) -> str | None:
+    """The compose service of the second database a cell of `variant` reaches through `body`, by the skip-policy guard's rule, or None."""
+    texts = reached(text, body)
+    found = sorted({service for v, service, accessor in seconds if (v == variant and any(".second_database(" in t for t in texts)) or any(f"{accessor}(" in t for t in texts)})
+    if len(found) > 1:
+        raise MatrixError(f"`{body}` reaches the second databases of {found}; a cell names one service")
+    return found[0] if found else None
+
+
+def definition(text: str, at: int, opener: str) -> str:
+    """The text of a type definition from its opener at `at` to the matching close, without line comments."""
+    if opener == ";":
+        return ""
+    closer = {"{": "}", "(": ")"}[opener]
+    depth = 0
+    for end in range(at, len(text)):
+        depth += (text[end] == opener) - (text[end] == closer)
+        if depth == 0:
+            break
+    return re.sub(r"//[^\n]*", "", text[at:end])
+
+
+@functools.lru_cache(maxsize=None)
+def engine_owner(root: Path) -> str:
+    """The enum that owns `key_name`: the engine type the product keys its tables by."""
+    text = (root / ENGINE_TABLE).read_text()
+    owners = KEY_OWNER.findall(text[: text.find("fn key_name")])
+    if not owners:
+        raise MatrixError(f"{ENGINE_TABLE}: `fn key_name` sits in no `impl <type> {{`")
+    return owners[-1]
+
+
+def engine_binders(root: Path, corpus: list[str]) -> dict[str, str]:
+    """The engine types bound through a seam fn: the return type of `fn sql(kind: <owner>) -> <type>` as `sql(<owner>::<variant>)`."""
+    owner = engine_owner(root)
+    return {ret: f"sql({owner}::{{variant}})" for text in corpus for arg, ret in SQL_BINDER.findall(text) if arg == owner}
+
+
+@functools.lru_cache(maxsize=None)
+def type_facts(root: Path, text: str) -> tuple[dict[str, str], list[tuple[str, str]], dict[str, str]]:
+    """The type definitions, the `type` and `use .. as` aliases and the binders read from `text`."""
+    defs = {m[1]: definition(text, m.end() - 1, m[2]) for m in TYPE_DEF.finditer(text)}
+    aliases = [(m[1], m[2].strip()) for m in TYPE_ALIAS.finditer(text)] + [(m[2], m[1]) for m in USE_AS.finditer(text)]
+    return defs, aliases, engine_binders(root, [text])
+
+
+@functools.lru_cache(maxsize=None)
+def common_facts(root: Path) -> tuple[dict[str, str], list[tuple[str, str]], dict[str, str]]:
+    """`type_facts` over every file of tests/common, merged."""
+    defs: dict[str, str] = {}
+    aliases: list[tuple[str, str]] = []
+    binders: dict[str, str] = {}
+    for p in sorted((root / "tests/common").rglob("*.rs")):
+        d, a, b = type_facts(root, p.read_text())
+        defs |= d
+        aliases += a
+        binders |= b
+    return defs, aliases, binders
+
+
+@functools.lru_cache(maxsize=None)
+def engine_types(root: Path, text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Every name that holds an engine in the body file `text` or tests/common: the bindable engine enums, each type whose definition names one (transitively), and each `type` alias or `use .. as` rename of one, mapped to the engine type it stands for, and the binders of the enums the generator binds."""
+    here, there = type_facts(root, text), common_facts(root)
+    defs, aliases = {**there[0], **here[0]}, there[1] + here[1]
+    binders = {engine_owner(root): engine_owner(root) + "::{variant}", **there[2], **here[2]}
+    names = {b: b for b in binders}
+    while True:
+        before = len(names)
+        for name, body in defs.items():
+            if name not in names and any(w in names for w in re.findall(r"\w+", body)):
+                names[name] = name
+        for alias, target in aliases:
+            words = re.findall(r"\w+", target)
+            if alias not in names and any(w in names for w in words):
+                names[alias] = names.get(words[-1], alias) if re.fullmatch(r"(?:\w+::)*\w+", target) else alias
+        if len(names) == before:
+            return names, binders
 
 
 def rust_arg(rel: str, value: object, names: dict[str, str]) -> str:
@@ -182,25 +279,24 @@ def rust_arg(rel: str, value: object, names: dict[str, str]) -> str:
     raise MatrixError(f"{rel}: an arg of type {type(value).__name__} is not a bool, int, path, `str` or `some`: {value!r}")
 
 
-def engine_expr(rel: str, body: str, index: int, ty: str, names: dict[str, str], variant: str) -> str | None:
+def engine_expr(rel: str, body: str, index: int, ty: str, names: dict[str, str], binders: dict[str, str], variant: str) -> str | None:
     """The engine argument for parameter `index` of type `ty`: None when `ty` names no engine type, a refusal when it names one the generator cannot bind."""
     if not any(w in names for w in re.findall(r"\w+", ty)):
         return None
     m = ENGINE_PARAM.fullmatch(ty.strip())
-    if index or not m or m[2] not in names:
-        raise MatrixError(f"{rel}: `{body}` parameter {index + 1} is `{ty}`; an engine type is bound only as the whole first parameter, by value or `&`")
-    return ("&" if m[1] else "") + ENGINE_ARG[names[m[2]]].format(variant=variant)
+    if index or not m or names.get(m[2]) not in binders:
+        raise MatrixError(f"{rel}: `{body}` parameter {index + 1} is `{ty}`; an engine type is bound only as the whole first parameter, by value or `&`, and only a type the generator binds")
+    return ("&" if m[1] else "") + binders[names[m[2]]].format(variant=variant)
 
 
-def call_args(rel: str, row: dict, cell: dict, variant: str, text: str, graded: int) -> tuple[str, tuple[str, ...]]:
+def call_args(rel: str, row: dict, cell: dict, variant: str, text: str, graded: int, names: dict[str, str], binders: dict[str, str]) -> tuple[str, tuple[str, ...]]:
     """The body a cell calls and its arguments: the engine its first parameter takes, then the fixed `args:`; a row of two or more engines needs a body that takes the engine."""
     body = cell.get("body", row["body"])
     where = f"{rel} row {row['id']}"
     if not fn_head(body).search(text):
         raise MatrixError(f"{where}: `fn {body}(` is not defined in the file of the row's body")
-    names = engine_types(text)
     types = param_types(text, body)
-    exprs = [engine_expr(where, body, i, t, names, variant) for i, t in enumerate(types)]
+    exprs = [engine_expr(where, body, i, t, names, binders, variant) for i, t in enumerate(types)]
     engine = [exprs[0]] if exprs and exprs[0] else []
     if graded >= 2 and not engine:
         raise MatrixError(f"{where}: `{body}` takes no engine as its first parameter, so its cell for {variant} is not bound to the engine it runs")
@@ -213,6 +309,9 @@ def call_args(rel: str, row: dict, cell: dict, variant: str, text: str, graded: 
 def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
     """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>`; a row without a body is listed in the matrix's `hand_rows`."""
     tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
+    own = sorted(k for k, c in row.items() if isinstance(c, dict) and "ignore" in c)
+    if own and not matrix.get("own_ignore_reasons"):
+        raise MatrixError(f"{rel} row {row['id']}: the {own} cells carry an `ignore:`; this matrix derives every reason (only a matrix with `own_ignore_reasons: true` takes one)")
     body = row.get("body")
     listed = row["id"] in matrix.get("hand_rows", ())
     if body is not None and listed:
@@ -229,6 +328,7 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is defined in {len(homes)} files under tests/")
     text = homes[0].read_text()
     seconds = second_databases(root)
+    names, binders = engine_types(root, text)
     cells = []
     for variant, key in keyed:
         if key not in row and not row.get("needs"):
@@ -238,8 +338,8 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         name = tests[key]["test"]
         if not name.endswith(f"_{key}"):
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
-        called, args = call_args(rel, row, tests[key], variant, text, len(tests))
-        second = seconds.get(variant) if "second_database(" in fn_text(text, called) else None
+        called, args = call_args(rel, row, tests[key], variant, text, len(tests), names, binders)
+        second = second_service(seconds, text, called, variant)
         cells.append(Cell(name, called, args, reason(matrix, row, key, served, second), key if key in gated else None))
     return cells
 
@@ -383,17 +483,57 @@ fn maybe(engine: Option<SourceType>) {
 fn twin(engine: SqlEngine) {
     let _other = engine.second_database("x");
 }
+
+/// A helper that reaches a second database.
+fn helper(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
+/// A body that reaches a second database through a helper.
+fn through(engine: SqlEngine) {
+    helper(engine);
+}
+
+/// A body that reads the URL of a second database.
+fn by_url(engine: SqlEngine) {
+    let _ = (engine, oracle_latin1_url());
+}
+
+/// A body that takes a type holding an engine as its first parameter.
+fn sourced(source: LiveSource) {
+    let _ = source;
+}
+
+/// A body that takes a type holding an engine after the engine.
+fn held(engine: SqlEngine, holder: Holder) {
+    let _ = (engine, holder);
+}
+
+/// A body that takes an alias of the engine declared in tests/common.
+fn aliased(engine: Eng) {
+    let _ = engine;
+}
+
+/// A body that takes a type holding no engine.
+fn plain(engine: SqlEngine, with: Plain) {
+    let _ = (engine, with);
+}
 """
 
-SECOND_RS = 'pub const SECOND_DATABASE_SERVICES: &[(&str, &str, &str)] =\n    &[("Oracle", "oracle-latin1", "oracle_latin1_url")];\n'
+SECOND_RS = (
+    'pub const SECOND_DATABASE_SERVICES: &[(&str, &str, &str)] =\n    &[("Oracle", "oracle-latin1", "oracle_latin1_url")];\n'
+    "pub enum SqlEngine {\n    Pg,\n    Oracle,\n}\npub enum LiveSource {\n    Sql(SqlEngine),\n    Mongo,\n}\n"
+    "pub type Eng = SqlEngine;\npub struct Outer {\n    pub inner: Holder,\n}\npub struct Holder {\n    pub source: LiveSource,\n}\npub struct Plain {\n    pub n: u8,\n}\n"
+    "pub fn sql(kind: SourceType) -> SqlEngine {\n    stop(kind)\n}\n"
+)
 
 
 def fixture(root: Path, yaml_text: str) -> None:
     """A tree at `root` with two engines, an `oracle` feature, one body file and the matrix `yaml_text`."""
     (root / "crates/rivet-core/src").mkdir(parents=True)
     (root / ENGINE_TABLE).write_text(
-        'fn key_name(self) -> &str {\n        match self {\n            SourceType::Postgres => "postgres",\n'
-        '            SourceType::Oracle => "oracle",\n        }\n    }\n'
+        'impl SourceType {\n    fn key_name(self) -> &str {\n        match self {\n            SourceType::Postgres => "postgres",\n'
+        '            SourceType::Oracle => "oracle",\n        }\n    }\n}\n'
     )
     (root / "Cargo.toml").write_text('[features]\ndefault = ["oracle"]\noracle = []\n')
     (root / "tests/live").mkdir(parents=True)
@@ -432,35 +572,55 @@ def self_test() -> None:
         "    oracle: { test: a_oracle, body: bare, args: [true, { some: { str: x y } }] }\n"
     )
     one = "scenarios:\n  - id: s\n    body: {body}\n    args: {args}\n    postgres: {{ test: s_postgres }}\n    oracle: {{ na: none }}\n"
+    hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
+    ARG, WHOLE, FIRST = "an arg of type", "names an engine type", "bound only as the whole first parameter"
     refused = {
-        "no body": good.replace("    body: holds\n", ""),
-        "no cell": good.replace("    oracle: { test: holds_oracle }\n", ""),
-        "a cell not named for its engine": good.replace("holds_oracle", "holds_orcl"),
-        "an arg that is a float": args_row.replace("Remedy::Reset", "1.5"),
-        "an arg that is a list": args_row.replace("Remedy::Reset", "[Remedy::Reset]"),
-        "an arg that is a map of another type": args_row.replace("Remedy::Reset", "{ raw: x }"),
-        "an arg that is text, not a path": args_row.replace("Remedy::Reset", '"two words"'),
-        "an arg count the body lacks": args_row.replace("[Remedy::Reset]", "[]"),
-        "a cell body outside the row's file": args_row.replace("body: bare", "body: nowhere"),
-        "an engine that is not a SourceType": good + "    mongo: { test: holds_mongo }\n",
-        "an arg that is a SourceType path": args_row.replace("Remedy::Reset", "SourceType::Kind"),
-        "an arg that is a SqlEngine path": args_row.replace("Remedy::Reset", "SqlEngine::Kind"),
-        "an arg that is a qualified engine path": args_row.replace("Remedy::Reset", "crate::common::SqlEngine::Kind"),
-        "an arg that is an engine path inside some": args_row.replace("[Remedy::Reset]", "[{ some: SourceType::Kind }]"),
-        "a body that takes no engine in a row of two": args_row.replace("body: bare, args: [true,", "body: loose, args: [true,"),
-        "a body with the engine after another parameter": one.format(body="late", args="[true, x]"),
-        "a body with a second engine": one.format(body="twice", args="[x]"),
-        "a body that borrows the engine mutably": one.format(body="mutable", args="[]"),
-        "a body that wraps the engine": one.format(body="maybe", args="[]"),
-        "a cell name generated by two rows": good + "  - id: again\n    body: holds\n    postgres: { test: holds_postgres }\n    oracle: { na: none }\n",
-        "a body no file defines": good.replace("body: holds", "body: elsewhere").replace("holds_", "elsewhere_"),
+        "no body": (good.replace("    body: holds\n", ""), "name its `body:`"),
+        "no cell": (good.replace("    oracle: { test: holds_oracle }\n", ""), "no cell for engine oracle"),
+        "a cell not named for its engine": (good.replace("holds_oracle", "holds_orcl"), "a generated cell is named"),
+        "an arg that is a float": (args_row.replace("Remedy::Reset", "1.5"), ARG + " float"),
+        "an arg that is a list": (args_row.replace("Remedy::Reset", "[Remedy::Reset]"), ARG + " list"),
+        "an arg that is a map of another type": (args_row.replace("Remedy::Reset", "{ raw: x }"), ARG + " dict"),
+        "an arg that is text, not a path": (args_row.replace("Remedy::Reset", '"two words"'), ARG + " str"),
+        "an arg count the body lacks": (args_row.replace("[Remedy::Reset]", "[]"), "takes 2 parameters, the cell passes 1"),
+        "a cell body outside the row's file": (args_row.replace("body: bare", "body: nowhere"), "is not defined in the file"),
+        "an engine that is not a SourceType": (good + "    mongo: { test: holds_mongo }\n", "cells of no SourceType"),
     }
-    for case, text in refused.items():
+    refused |= {
+        "an arg that is a SourceType path": (args_row.replace("Remedy::Reset", "SourceType::Kind"), WHOLE),
+        "an arg that is a SqlEngine path": (args_row.replace("Remedy::Reset", "SqlEngine::Kind"), WHOLE),
+        "an arg that is a qualified engine path": (args_row.replace("Remedy::Reset", "crate::common::SqlEngine::Kind"), WHOLE),
+        "an arg that is an engine path inside some": (args_row.replace("[Remedy::Reset]", "[{ some: SourceType::Kind }]"), WHOLE),
+        "an arg that is a LiveSource path": (args_row.replace("Remedy::Reset", "LiveSource::Mongo"), WHOLE),
+        "an arg that is a path of a type holding a type that holds an engine, declared after it": (args_row.replace("Remedy::Reset", "Outer::New"), WHOLE),
+        "an arg that is a path of an alias declared in tests/common": (args_row.replace("Remedy::Reset", "Eng::Pg"), WHOLE),
+        "a body that takes no engine in a row of two": (args_row.replace("body: bare, args: [true,", "body: loose, args: [true,"), "takes no engine as its first parameter"),
+        "a body with the engine after another parameter": (one.format(body="late", args="[true, x]"), FIRST),
+        "a body with a second engine": (one.format(body="twice", args="[x]"), FIRST),
+        "a body that borrows the engine mutably": (one.format(body="mutable", args="[]"), FIRST),
+        "a body that wraps the engine": (one.format(body="maybe", args="[]"), FIRST),
+    }
+    refused |= {
+        "a body that takes the LiveSource holding an engine first": (one.format(body="sourced", args="[]"), FIRST),
+        "a body that takes a struct holding an engine": (one.format(body="held", args="[x]"), FIRST),
+        "a cell name generated by two rows": (good + "  - id: again\n    body: holds\n    postgres: { test: holds_postgres }\n    oracle: { na: none }\n", "is also generated by"),
+        "a body no file defines": (good.replace("body: holds", "body: elsewhere").replace("holds_", "elsewhere_"), "is defined in 0 files"),
+        "a hand `ignore:` in a matrix that derives every reason": (good.replace("holds_oracle }", 'holds_oracle, ignore: "live: x" }'), "this matrix derives every reason"),
+    }
+    refused |= {
+        "an unlisted hand row": ("scenarios:\n" + hand_row, "name its `body:`"),
+        "a listed row that names its body": ("hand_rows: [r]\n" + good, "is still listed"),
+        "a listed row the matrix does not hold": ("hand_rows: [gone]\n" + good, "lists rows the file does not hold"),
+        "an unknown ignore_reason": ("ignore_reason: compose\n" + good, "neither stand nor service"),
+        "a state row without ignore_reason service": (good + "    state: postgres-state\n", "needs `ignore_reason: service`"),
+    }
+    for case, (text, expect) in refused.items():
         with tempfile.TemporaryDirectory() as tmp:
             fixture(Path(tmp), text)
             try:
                 generated(Path(tmp))
-            except MatrixError:
+            except MatrixError as e:
+                assert expect in str(e), f"{case}: refused for another reason: {e}"
                 continue
             raise AssertionError(f"{case}: generated without a refusal")
     with tempfile.TemporaryDirectory() as tmp:
@@ -468,7 +628,6 @@ def self_test() -> None:
         fixture(root, good.replace("    body: holds\n", ""))
         (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn holds_oracle() {\n    holds(k)\n}\n')
         assert hand(root) == ["tests/live/a.rs::holds_oracle"], hand(root)
-    hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, args_row)
@@ -490,7 +649,7 @@ def self_test() -> None:
         write(root)
         assert "fn b_postgres() {\n    borrowed(&sql(SourceType::Postgres))\n}" in (root / "tests/live/a.rs").read_text()
         fixture_text = (root / "tests/live/a.rs").read_text()
-        (root / "tests/live/a.rs").write_text(fixture_text.replace("fn borrowed", "use crate::common::SqlEngine as Eng;\nfn borrowed").replace("&SqlEngine", "&Eng"))
+        (root / "tests/live/a.rs").write_text(fixture_text.replace("fn borrowed", "use crate::common::SqlEngine as Mine;\nfn borrowed").replace("&SqlEngine", "&Mine"))
         assert stale(root) == [], stale(root)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -506,27 +665,20 @@ def self_test() -> None:
         text = (root / "tests/live/a.rs").read_text()
         assert '#[ignore = "live+gate-only: requires the oracle-latin1 service"]\nfn t_oracle()' in text, text
         assert '#[ignore = "live: requires docker compose stand"]\nfn t_postgres()' in text, text
+    for reach, body in (("helper", "through"), ("url", "by_url")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root, f"scenarios:\n  - id: r\n    body: {body}\n    postgres: {{ test: r_postgres }}\n    oracle: {{ test: r_oracle }}\n")
+            write(root)
+            text = (root / "tests/live/a.rs").read_text()
+            assert '#[ignore = "live+gate-only: requires the oracle-latin1 service"]\nfn r_oracle()' in text, (reach, text)
+            assert ('#[ignore = "live: requires docker compose stand"]\nfn r_postgres()' in text) == (reach == "helper"), (reach, text)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, "hand_rows: [h]\nscenarios:\n" + hand_row)
         (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn h_oracle() {\n    holds(k)\n}\n')
         assert stale(root) == [] and hand(root) == [], (stale(root), hand(root))
         assert counts(root)["hand_rows"] == 1, counts(root)
-    listed = {
-        "an unlisted hand row": "scenarios:\n" + hand_row,
-        "a listed row that names its body": "hand_rows: [r]\n" + good,
-        "a listed row the matrix does not hold": "hand_rows: [gone]\n" + good,
-        "an unknown ignore_reason": "ignore_reason: compose\n" + good,
-        "a state row without ignore_reason service": good + "    state: postgres-state\n",
-    }
-    for case, text in listed.items():
-        with tempfile.TemporaryDirectory() as tmp:
-            fixture(Path(tmp), text)
-            try:
-                generated(Path(tmp))
-            except MatrixError:
-                continue
-            raise AssertionError(f"{case}: generated without a refusal")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, "ignore_reason: service\n" + good + "    state: postgres-state\n")
