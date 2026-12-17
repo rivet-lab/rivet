@@ -30,6 +30,8 @@ mod ci_gate_steps_guard;
 mod connect_error_hints;
 #[path = "offline/contract_cells_guard.rs"]
 mod contract_cells_guard;
+#[path = "offline/cycle_matrix_guard.rs"]
+mod cycle_matrix_guard;
 #[path = "offline/dead_upstream.rs"]
 mod dead_upstream;
 #[path = "offline/field_state_guard.rs"]

@@ -1,6 +1,6 @@
 """Census of the hand-kept engine knowledge in the harness (ADR-0043 H9): what the one cell generator replaces.
 
-Seven numbers, each measured over the tracked and untracked, not ignored, files of `tests/` and `dev/` by this file alone, the last two read from the coverage ledgers `docs/*-matrix.yaml`:
+Ten numbers, each measured over the tracked and untracked, not ignored, files of `tests/` and `dev/` by this file alone (`engine_named_fns` over every tracked `.rs` and `.py` file), the ledger ones read from the coverage ledgers `docs/*-matrix.yaml`:
 
   cell_macros      `macro_rules!` cell generators under tests/ outside tests/offline: named `*cells`, `*cell` or `*axis`, or emitting a
                    test attribute (itself or through the macros it calls) over a `$(..)` repetition or from two or more call sites.
@@ -14,6 +14,9 @@ Seven numbers, each measured over the tracked and untracked, not ignored, files 
   phase_na_cells   `na:` cells of the `batch_crash_*` rows of docs/resilience-matrix.yaml: the runners the product refuses.
   prose_na_cells   `na` cells of a ledger row over three or more columns that holds at most one other cell: a row whose axis is not
                    its columns', written out by hand.
+  engine_named_fns `fn` (Rust) and `def` (Python) names ending `_<engine>` in every tracked `.rs` and `.py` file outside a
+                   `// @generated` region, the engine words read from the product's `SourceType::key_name` and
+                   `ExportTarget::label` tables (design rules 20 and 24).
   hand_cells       `#[test]` fns under tests/ outside a `// @generated` region that a row of a `docs/*-matrix.yaml` keyed
                    `axis: SourceType` names under two or more engines: the engine cells no generator emits.
 
@@ -40,8 +43,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from dev.pytools.cycle_matrix import TARGET_TABLE, variants  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, source_keys  # noqa: E402
 from dev.pytools.ledger_cells import ledger_axis, row_cells, varies_over_nothing  # noqa: E402
+from dev.pytools.workspace import product_src  # noqa: E402
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", "dev/")
@@ -487,6 +492,33 @@ def hand_cells(rust: dict[str, str], names: set[str]) -> list[str]:
     return [f"{p}::{n}" for p, text in sorted(rust.items()) for n in TEST_FN.findall(GENERATED.sub("", text)) if n in names]
 
 
+def engine_words(root: Path = ROOT) -> set[str]:
+    """The key name of every `SourceType` and the label of every `ExportTarget`, read from the product's tables."""
+    return {*source_keys(root), *variants(root, TARGET_TABLE)}
+
+
+def engine_named_fns(files: dict[str, str], words: set[str]) -> list[str]:
+    """`path::name` of each Rust `fn` and Python `def` named `<anything>_<engine>`, outside a `// @generated` region."""
+    alt = "|".join(sorted(re.escape(w) for w in words))
+    heads = {".rs": re.compile(rf"fn (\w+_(?:{alt}))\b"), ".py": re.compile(rf"def (\w+_(?:{alt}))\b")}
+    return [
+        f"{p}::{n}"
+        for p, text in sorted(files.items())
+        for n in heads[Path(p).suffix].findall(GENERATED.sub("", text) if p.endswith(".rs") else text)
+    ]
+
+
+def fn_scope(root: Path = ROOT) -> list[str]:
+    """Tracked and untracked, not ignored, present `.rs` and `.py` files of the tree; every product source root of the workspace must hold one."""
+    git = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    out = subprocess.run(git, cwd=root, capture_output=True, text=True, check=True).stdout.split("\0")
+    paths = sorted({p for p in out if p and Path(p).suffix in (".rs", ".py") and (root / p).is_file()})
+    empty = [r for r in product_src(root) if not any(p.startswith(r) for p in paths)]
+    if empty:
+        raise SystemExit(f"harness_census: no .rs file under {empty}; the engine-named fn count would see nothing there")
+    return paths
+
+
 def sibling_families(paths: list[str], table: dict[str, str]) -> list[str]:
     """The family keys (`dir/stem-without-engine`) shared by files of two or more different engines."""
     fam: dict[str, set[str]] = collections.defaultdict(set)
@@ -558,6 +590,8 @@ def measure(
     ledgers: dict[str, dict] | None = None,
     bodies: dict[str, list[Tok]] | None = None,
     matrices: list[str] | None = None,
+    fn_files: dict[str, str] | None = None,
+    words: set[str] | None = None,
 ) -> tuple[dict[str, int], list[str]]:
     """The numbers and the sites behind them."""
     table = table or engines()
@@ -589,6 +623,8 @@ def measure(
     matrices = sorted(str(p.relative_to(ROOT)) for p in ROOT.glob(MATRIX_GLOB)) if matrices is None else matrices
     hand = hand_cells(rust, engine_axis_names({m: read(m) for m in matrices}))
     detail += [f"hand cell: {h}" for h in hand]
+    fns = engine_named_fns({p: read(p) for p in fn_scope()} if fn_files is None else fn_files, engine_words() if words is None else words)
+    detail += [f"engine-named fn: {f}" for f in fns]
     return {
         "cell_macros": len(macros),
         "engine_lists": lists + len(branches),
@@ -599,6 +635,7 @@ def measure(
         "phase_na_cells": len(na),
         "prose_na_cells": prose,
         "hand_cells": len(hand),
+        "engine_named_fns": len(fns),
     }, detail
 
 
@@ -672,8 +709,16 @@ def self_test() -> None:
         "dev/m.yaml": yaml_text,
         "dev/m.json": json_text,
     }
-    numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table, ledgers={}, bodies={}, matrices=[])
-    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0, "prose_na_cells": 0, "hand_cells": 0}
+    fns = {
+        "tests/live/a.rs": "#[test]\nfn one_postgres() {}\npub async fn two_mysql() {}\nfn postgres_helper() {}\nfn plain() {}\n// @generated begin: x\nfn gen_postgres() {}\n// @generated end\nfn after_mysql() {}\n",
+        "dev/tool.py": "def run_postgres():\n    pass\n\n\ndef run_mongo():\n    pass\n\n\n# fn in_a_py_comment_mysql\n",
+        "crates/a/src/lib.rs": "fn check_oracle() {}\n",
+    }
+    got = engine_named_fns(fns, {"postgres", "mysql", "oracle"})
+    assert got == ["crates/a/src/lib.rs::check_oracle", "dev/tool.py::run_postgres", "tests/live/a.rs::one_postgres", "tests/live/a.rs::two_mysql", "tests/live/a.rs::after_mysql"], got
+    assert engine_named_fns({"tests/live/a.rs": "// @generated begin: x\nfn gen_postgres() {}\n"}, {"postgres"}) == ["tests/live/a.rs::gen_postgres"], "an unclosed generated region hides nothing"
+    numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table, ledgers={}, bodies={}, matrices=[], fn_files=fns, words={"postgres", "mysql", "oracle"})
+    want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0, "prose_na_cells": 0, "hand_cells": 0, "engine_named_fns": 5}
     assert numbers == want, numbers
 
     with tempfile.TemporaryDirectory() as d:
@@ -687,6 +732,15 @@ def self_test() -> None:
         git("add", "tests/live/kept.rs", "tests/live/gone.rs")
         (root / "tests/live/gone.rs").unlink()
         assert in_scope(root) == ["tests/live/kept.rs", "tests/live/new.rs"], in_scope(root)
+        (root / "Cargo.toml").write_text('[package]\nname = "t"\n\n[workspace]\nmembers = ["."]\n')
+        try:
+            fn_scope(root)
+            raise AssertionError("a product source root with no .rs file must refuse, not scan nothing")
+        except SystemExit:
+            pass
+        (root / "src").mkdir()
+        (root / "src/lib.rs").write_text("fn f() {}\n")
+        assert fn_scope(root) == ["src/lib.rs", "tests/fixtures/f.rs", "tests/live/kept.rs", "tests/live/new.rs"], fn_scope(root)
         (root / ENGINE_TABLE).parent.mkdir(parents=True)
         (root / ENGINE_TABLE).write_text('impl SourceType {\n    pub(crate) fn key_name(self) -> &\'static str {\n        match self {\n            SourceType::Pg => "postgres",\n            SourceType::My => "mysql",\n        }\n    }\n}\n')
         assert source_keys(root) == ("postgres", "mysql"), source_keys(root)

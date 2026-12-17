@@ -124,9 +124,7 @@ def export_parquet(t: Tally, rivet: Path, engine: str, url: str, query: str, out
         "    format: parquet\n"
         f'    destination: {{ type: local, path: "{out}" }}\n',
     )
-    if not shell.run([str(rivet), "run", "--config", str(cfg)], cwd=ROOT, timeout=None).ok:
-        print("  rivet FAILED")
-        t.failed += 1
+    cdc_soak.run_rivet(t, rivet, cfg)
 
 
 def _unavailable(engine: str, proc: shell.Proc, hint: str) -> str:
@@ -321,11 +319,7 @@ def source_parity(binary: str | Path | None = None) -> int:
         shutil.rmtree(out, ignore_errors=True)
 
     print("###############################################")
-    print(f"BATCH: {t.match}/{t.total} independent checks matched the source ({t.failed} failed)")
-    # Corruption outranks an incomplete sweep: a mismatch that DID happen is a
-    # finding regardless of which other engine was down.
-    if t.failed:
-        raise shell.Fail("SILENT-CORRUPTION DETECTED")
+    cdc_soak.verdict(t, "BATCH")
     if missing:
         raise shell.Fail("sweep INCOMPLETE: " + "; ".join(missing), code=2)
     return 0
