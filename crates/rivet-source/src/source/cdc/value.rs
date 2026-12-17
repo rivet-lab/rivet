@@ -202,7 +202,7 @@ pub struct CellRefusal {
 
 /// Why an engine cell fix cannot read a wire value, optionally with the engine's own code.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FixRefusal {
+pub(crate) struct FixRefusal {
     pub reason: String,
     pub code: Option<crate::error::Code>,
     pub by_value: bool,
@@ -265,7 +265,7 @@ impl CellRefusal {
     }
 
     /// A refusal of `value` at `row` as worded, and coded, by the fix that met it.
-    pub fn refused(row: usize, value: &RivetValue, r: FixRefusal) -> Self {
+    pub(crate) fn refused(row: usize, value: &RivetValue, r: FixRefusal) -> Self {
         Self {
             row,
             value: value.clone(),
@@ -1161,8 +1161,20 @@ impl MysqlCellFix {
         })
     }
 
+    /// [`Self::apply_with`] for the cell of `row`, a refusal carrying its row and value.
+    pub fn apply_cell(
+        &self,
+        row: usize,
+        v: &RivetValue,
+        wire: Option<&WireLabels>,
+        table: &str,
+    ) -> Result<RivetValue, CellRefusal> {
+        self.apply_with(v, wire, table)
+            .map_err(|r| CellRefusal::refused(row, v, r))
+    }
+
     /// [`Self::apply`] with the labels `wire` carries from the event's binlog table map: listed labels replace the catalog's, an unlisted column refuses a label the catalog spelled with `?`.
-    pub fn apply_with(
+    pub(crate) fn apply_with(
         &self,
         v: &RivetValue,
         wire: Option<&WireLabels>,
@@ -1191,7 +1203,7 @@ impl MysqlCellFix {
         self.apply_labels(Ok(listed), v)
     }
 
-    pub fn apply(&self, v: &RivetValue) -> Result<RivetValue, FixRefusal> {
+    pub(crate) fn apply(&self, v: &RivetValue) -> Result<RivetValue, FixRefusal> {
         use RivetValue as V;
         Ok(match (self, v) {
             (_, V::Null) => V::Null,

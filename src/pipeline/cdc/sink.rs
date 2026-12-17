@@ -802,9 +802,9 @@ fn column_cells(
             image_cell(e, i, &m.column_name, schema_names, memo)
                 .map(|v| {
                     let fixed = match fix {
-                        Some(fix) => fix
-                            .apply_with(v, wire_labels(e, &m.column_name), &e.table)
-                            .map_err(|r| value::CellRefusal::refused(row, v, r))?,
+                        Some(fix) => {
+                            fix.apply_cell(row, v, wire_labels(e, &m.column_name), &e.table)?
+                        }
                         None => v.clone(),
                     };
                     Ok(match iso {

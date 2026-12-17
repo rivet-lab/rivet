@@ -203,39 +203,6 @@ const CORE_TEST_ITEMS: &[(&str, &str)] = &[
     ),
 ]; // ratchet-pin: end
 
-/// The test-only rivet-source items and modules that modules outside rivet-source use, as (path, dated reason); each sits behind the rivet-source `testkit` feature. Shrink-only.
-const SOURCE_TEST_ITEMS: &[(&str, &str)] = &[
-    // ratchet-pin: source-test-items (review 2027-02-01) strings
-    (
-        "connect::postgres::wire_recorder",
-        "2026-12-17: testkit module; mcp tests record what the pinned PostgreSQL read sends with it (ADR-0044 step 3)",
-    ),
-    (
-        "source::catalog::scripted",
-        "2026-12-17: testkit module; init tests hand a scripted catalog to the scaffold with it (ADR-0044 step 3)",
-    ),
-    (
-        "source::keyset_key::samples",
-        "2026-12-17: testkit module; init tests sweep every Rivet type with its samples (ADR-0044 step 3)",
-    ),
-    (
-        "source::mysql::fake_server",
-        "2026-12-17: testkit module; pipeline repair and validate tests dial its answering MySQL server (ADR-0044 step 3)",
-    ),
-    (
-        "source::value_checksum::schema3",
-        "2026-12-17: pipeline::value_readback tests build their batches on it (ADR-0044 step 3)",
-    ),
-]; // ratchet-pin: end
-
-/// The pinned test-only items of `krate` and the name of their list; a crate with no list pins none.
-fn test_items_of(krate: &str) -> (&'static str, &'static [(&'static str, &'static str)]) {
-    match krate {
-        "rivet-source" => ("SOURCE_TEST_ITEMS", SOURCE_TEST_ITEMS),
-        _ => ("no list", &[]),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Tok {
     Ident(String),
@@ -401,13 +368,14 @@ struct PathRef {
     bind: Option<String>,
 }
 
-/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`, `test_items` the named items it declares.
+/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`, `test_items` the named items it declares, `kit_paths` those test-gated modules and items that the `testkit` feature also gates.
 #[derive(Default)]
 struct FileScan {
     paths: Vec<PathRef>,
     gated: Vec<FileScan>,
     test_mods: Vec<Vec<String>>,
     test_items: Vec<Vec<String>>,
+    kit_paths: Vec<Vec<String>>,
     inline_mods: Vec<Vec<String>>,
     macros: Vec<String>,
     scoped_macros: Vec<String>,
@@ -474,6 +442,12 @@ pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
         _ if all => Some(true),
         _ => None,
     }
+}
+
+/// Whether a test gate also names the `testkit` feature, so the item is reachable from a crate that turns the feature on.
+fn testkit_gate(attr: &[(Tok, usize)]) -> bool {
+    attr.iter()
+        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()))
 }
 
 /// Attributes that change neither which items exist, where a module's file is, nor which macros a module owns.
@@ -836,6 +810,7 @@ fn scan_file(text: &str, base: &[String], lexer: fn(&str) -> Toks) -> FileScan {
 fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
     out.test_mods.append(&mut sub.test_mods);
     out.test_items.append(&mut sub.test_items);
+    out.kit_paths.append(&mut sub.kit_paths);
     out.unread.append(&mut sub.unread);
     out.macros.append(&mut sub.macros);
     out.scoped_macros.append(&mut sub.scoped_macros);
@@ -978,6 +953,9 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     }
                     Some(true) if inner && i < lead => {
                         out.test_mods.push(base.to_vec());
+                        if testkit_gate(attr) {
+                            out.kit_paths.push(base.to_vec());
+                        }
                         keep_gated(&mut out, scan_tokens(&t[(close + 1).min(t.len())..], base));
                         return out;
                     }
@@ -985,11 +963,17 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         if let Some(name) = mod_declaration(t, close + 1) {
                             let mut path = ctx(&mods);
                             path.push(name);
+                            if testkit_gate(attr) {
+                                out.kit_paths.push(path.clone());
+                            }
                             out.test_mods.push(path);
                         }
                         if let Some(name) = declared_name(t, close + 1) {
-                            out.test_items
-                                .push(chained(&ctx(&mods), &[name.to_string()]));
+                            let path = chained(&ctx(&mods), &[name.to_string()]);
+                            if testkit_gate(attr) {
+                                out.kit_paths.push(path.clone());
+                            }
+                            out.test_items.push(path);
                         }
                         let end = skip_item(t, close + 1);
                         let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
@@ -1219,6 +1203,7 @@ struct Reference {
     line: usize,
     test: bool,
     test_only: Option<String>,
+    kit: bool,
 }
 
 impl Reference {
@@ -1288,6 +1273,11 @@ fn all_references_with(
         .filter(library)
         .flat_map(|u| u.found.test_mods.iter().chain(&u.found.test_items))
         .map(Vec::as_slice)
+        .collect();
+    let kit_paths: BTreeSet<&[String]> = units
+        .iter()
+        .filter(library)
+        .flat_map(|u| u.found.kit_paths.iter().map(Vec::as_slice))
         .collect();
     let lib: Vec<&Unit> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
@@ -1369,9 +1359,9 @@ fn all_references_with(
             });
             let mut push = |target: Vec<String>, line: usize| {
                 if target[0] != u.layer {
-                    let test_only = (1..=target.len())
-                        .find(|k| test_items.contains(&target[..*k]))
-                        .map(|k| target[..k].join("::"));
+                    let test_only = (1..=target.len()).find(|k| test_items.contains(&target[..*k]));
+                    let kit = test_only.is_some_and(|k| kit_paths.contains(&target[..k]));
+                    let test_only = test_only.map(|k| target[..k].join("::"));
                     refs.push(Reference {
                         from: u.layer.clone(),
                         to: target[0].clone(),
@@ -1380,6 +1370,7 @@ fn all_references_with(
                         line,
                         test,
                         test_only,
+                        kit,
                     });
                 }
             };
@@ -1668,6 +1659,24 @@ fn test_item_verdict(
         ));
     }
     errors
+}
+
+/// Every `#[cfg(test)]` item of `krate` (its modules `own`) a module outside it uses that the crate's `testkit` feature does not gate: the feature declares the rest, so no list pins them.
+fn testkit_item_verdict(refs: &[Reference], krate: &str, own: &[&str]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    refs.iter()
+        .filter(|r| !own.contains(&r.from.as_str()) && own.contains(&r.to.as_str()) && !r.kit)
+        .filter_map(|r| Some((r, r.test_only.as_ref()?)))
+        .filter(|(_, item)| seen.insert(item.as_str()))
+        .map(|(r, item)| {
+            format!(
+                "{}: `{}` uses `{item}`, a `#[cfg(test)]` item of {krate} that a crate above it cannot reach: \
+                 gate it `#[cfg(any(test, feature = \"testkit\"))]` so the {krate} testkit feature declares it",
+                place(r),
+                r.from
+            )
+        })
+        .collect()
 }
 
 /// The ADR-0044 placement rows as (module, crate): the first cell names the modules (`m.rs` or `m/`), the crate is the first name in backticks of the second.
@@ -2093,8 +2102,7 @@ fn no_module_outside_a_crate_above_rivet_core_uses_its_test_only_items() {
     let mut errors = Vec::new();
     for krate in deps.keys().filter(|k| *k != "rivet-core") {
         let own = modules_of(&placements, krate);
-        let (list, pinned) = test_items_of(krate);
-        errors.extend(test_item_verdict(&refs, krate, list, &own, pinned));
+        errors.extend(testkit_item_verdict(&refs, krate, &own));
     }
     assert_eq!(errors, Vec::<String>::new());
 }
@@ -2223,6 +2231,38 @@ fn a_test_only_core_item_used_from_above_is_named_and_a_stale_row_fails() {
     );
     let malformed = [pinned[1], pinned[0], ("low::helper", "undated")];
     assert_eq!(core_test_item_verdict(&refs, &core, &malformed).len(), 2);
+}
+
+#[test]
+fn a_test_item_of_a_crate_above_core_used_from_above_is_declared_by_its_testkit_gate() {
+    let files = [
+        (
+            "lib.rs",
+            "pub mod low;\npub mod high;\n#[cfg(any(test, feature = \"testkit\"))]\nmod kit;\n",
+        ),
+        (
+            "low.rs",
+            "pub fn a() {}\n#[cfg(test)]\npub(crate) fn helper() {}\n#[cfg(any(test, feature = \"testkit\"))]\npub fn shared() {}\n",
+        ),
+        ("kit.rs", "pub fn k() {}\n"),
+        (
+            "high.rs",
+            "pub fn up() { crate::low::a(); }\n#[cfg(test)]\nmod tests {\n    fn t() { crate::low::shared(); crate::kit::k(); }\n}\n",
+        ),
+    ];
+    let (refs, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread, Vec::<String>::new());
+    let own = ["kit", "low"];
+    assert_eq!(
+        testkit_item_verdict(&refs, "rivet-low", &own),
+        Vec::<String>::new()
+    );
+    let mut ungated = files;
+    ungated[1].1 = "pub fn a() {}\n#[cfg(test)]\npub fn shared() {}\n";
+    let (refs, _) = all_references(&in_memory_files(&ungated));
+    let errors = testkit_item_verdict(&refs, "rivet-low", &own);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("uses `low::shared`"), "{errors:?}");
 }
 
 #[test]
@@ -3460,6 +3500,7 @@ fn the_first_reference_of_a_direction_is_the_lowest_line_not_the_smallest_text()
         line,
         test: false,
         test_only: None,
+        kit: false,
     };
     let refs = [
         at("a", "b", 10),

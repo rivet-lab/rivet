@@ -283,8 +283,8 @@ in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` 
 `rivet-source` may reference only its own crate's modules and those of the crates its
 manifest's `[dependencies]` name, directly or through another extracted crate (code and
 test alike). A module outside such a crate that names a `#[cfg(test)]` item of it fails
-unless the crate's list pins it (path, dated reason): `SOURCE_TEST_ITEMS` for
-`rivet-source`, under the shrink-only pin `source-test-items`; the other crates pin none.
+unless that item is gated `#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit`
+feature declares it, so no list pins it.
 `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
 a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
 pins it with a dated reason.
