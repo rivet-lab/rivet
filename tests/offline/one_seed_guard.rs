@@ -40,9 +40,7 @@ fn shared_table_files(root: &Path) -> Vec<String> {
     tracked_paths(root)
         .into_iter()
         .filter(|p| p.ends_with(".sql"))
-        .filter(|p| {
-            std::fs::read_to_string(root.join(p)).is_ok_and(|t| creates_shared_table(&t))
-        })
+        .filter(|p| std::fs::read_to_string(root.join(p)).is_ok_and(|t| creates_shared_table(&t)))
         .collect()
 }
 
@@ -108,7 +106,11 @@ fn verdict(what: &str, got: &[String], pin: usize) -> Option<String> {
         std::cmp::Ordering::Greater => "grew: fold the new site into the engine's one seed",
         std::cmp::Ordering::Less => "shrank: lower the pin in this diff",
     };
-    Some(format!("{what}: {} against pin {pin} ({verb}): {}", got.len(), got.join(", ")))
+    Some(format!(
+        "{what}: {} against pin {pin} ({verb}): {}",
+        got.len(),
+        got.join(", ")
+    ))
 }
 
 /// The three counts equal their pins: SQL files creating `users`/`orders`/`events`, `seed: cells` entries, and row-holding containers that name no seed.
@@ -122,7 +124,11 @@ fn the_seeds_not_yet_one_per_engine_never_grow() {
             &shared_table_files(root),
             SHARED_TABLE_FILES_PIN,
         ),
-        verdict("`seed: cells` entries", &cells_entries(stand), SEED_CELLS_PIN),
+        verdict(
+            "`seed: cells` entries",
+            &cells_entries(stand),
+            SEED_CELLS_PIN,
+        ),
         verdict(
             "row-holding containers that name no seed",
             &unseeded(stand, &stand_files(root, stand)),
@@ -139,13 +145,17 @@ fn the_seeds_not_yet_one_per_engine_never_grow() {
 #[test]
 fn a_shared_table_counts_unless_it_lives_in_the_files_own_database() {
     assert!(creates_shared_table("CREATE TABLE users (id INT);"));
-    assert!(creates_shared_table("create table if not exists `orders`(id int);"));
+    assert!(creates_shared_table(
+        "create table if not exists `orders`(id int);"
+    ));
     assert!(creates_shared_table("CREATE TABLE dbo.events (id INT);"));
     assert!(creates_shared_table("CREATE TABLE [dbo].[users] (id INT);"));
     assert!(!creates_shared_table(
         "CREATE DATABASE st_ascii;\nCREATE TABLE `st_ascii`.`orders` (id INT);"
     ));
-    assert!(!creates_shared_table("CREATE TABLE users_archive (id INT);"));
+    assert!(!creates_shared_table(
+        "CREATE TABLE users_archive (id INT);"
+    ));
     assert!(!creates_shared_table("INSERT INTO users VALUES (1);"));
 }
 
