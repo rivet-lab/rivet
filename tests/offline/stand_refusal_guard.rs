@@ -396,6 +396,16 @@ fn entries_that_collide_are_refused_across_the_stand() {
     };
     let both = Stand::parse(&[("a.yaml", &primary("pa")), ("b.yaml", &primary("pb"))]);
     assert!(matches!(both, Err(E::Primary { .. })), "{both:?}");
+    let stream = |name: &str| {
+        live(name, "Pg")
+            .replace(
+                "      role: batch\n",
+                "      role: cdc\n      source: true\n      stream: true\n",
+            )
+            .replace("live: {Pg: 5432}", &format!("live: {{V{name}: 5432}}"))
+    };
+    let two = Stand::parse(&[("a.yaml", &stream("pa")), ("b.yaml", &stream("pb"))]);
+    assert!(matches!(two, Err(E::Stream { .. })), "{two:?}");
     let gated = |name: &str| {
         live(name, "Pg").replace(
             "live: {Pg: 5432}",
@@ -412,6 +422,16 @@ fn entries_that_collide_are_refused_across_the_stand() {
             "primary on a cdc entry",
             add("primary: true").replace("role: batch", "role: cdc"),
             is(|e| matches!(e, E::Primary { .. })),
+        ),
+        (
+            "stream on a batch entry",
+            add("source: true\n      stream: true"),
+            is(|e| matches!(e, E::Stream { .. })),
+        ),
+        (
+            "stream on a cdc entry that is no source",
+            add("stream: true").replace("role: batch", "role: cdc"),
+            is(|e| matches!(e, E::Stream { .. })),
         ),
         (
             "source on a store entry",

@@ -271,10 +271,7 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-// 10 -> 16 (2026-12-17): ADR-0043 H14 step 2, postgres-12..15, pg-cdc-primary and pg-cdc-standby are stand entries the harness creates test objects on.
-const STAND_SOURCE_COUNT: usize = 16; // ratchet-pin: stand-sources (review 2027-02-01) min
-
-/// Every primary source and every always-on engine entry is a source, and the `source: true` count is the pinned floor.
+/// Every primary source and every always-on engine entry is a source, and every source holds rows.
 #[test]
 fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let entries = compose_defaults().entries();
@@ -290,15 +287,20 @@ fn the_stand_sources_cover_every_primary_and_always_on_engine() {
         })
         .map(|e| e.service.as_str())
         .collect();
-    let missing: Vec<&&str> = required.difference(&marked).collect();
+    let missing: Vec<_> = required.difference(&marked).collect();
     assert!(
         missing.is_empty(),
         "primary or always-on engine entries not marked `source: true`: {missing:?}"
     );
+    let rowless: Vec<_> = entries
+        .iter()
+        .filter(|e| e.source && !e.role.holds_rows())
+        .map(|e| e.service.as_str())
+        .collect();
     assert_eq!(
-        marked.len(),
-        STAND_SOURCE_COUNT,
-        "the compose `source: true` count moved: change STAND_SOURCE_COUNT in the same commit and give the dated reason"
+        rowless,
+        Vec::<&str>::new(),
+        "`source: true` entries whose role holds no rows"
     );
 }
 

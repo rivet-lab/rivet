@@ -83,10 +83,14 @@ def named(labels: list[str], table: dict[str, str], what: str) -> list[tuple[str
 
 
 def source_entry(stand: dict[str, dict], key: str, stream: bool) -> str:
-    """The stand service a cell of engine `key` reads: its `cdc` source for a stream (the one in the `cdc` profile where it holds several), else (and where it has none) its primary source."""
+    """The stand service a cell of engine `key` reads: its cdc source for a stream (the one marked `stream: true` where it holds several), else (and where it has none) its primary source."""
     mine = {n: e for n, e in stand.items() if e["source"] and e["subject"].get("engine") == key}
     found = [n for n, e in mine.items() if e["role"] == "cdc"] if stream else []
-    found = [n for n in found if mine[n]["profile"] == "cdc"] if len(found) > 1 else found
+    if len(found) > 1:
+        marked = [n for n in found if mine[n]["stream_source"]]
+        if len(marked) != 1:
+            raise AxisError(f"engine {key}: cdc sources {found} hold {len(marked)} entries marked `stream: true`, want exactly 1")
+        found = marked
     found = found or [n for n, e in mine.items() if e["primary_source"]]
     if len(found) != 1:
         raise AxisError(f"engine {key}: the stand holds {found or 'no'} {'cdc' if stream else 'primary'} source entry")
@@ -298,6 +302,23 @@ def self_test() -> None:
             except AxisError:
                 continue
             raise AssertionError(f"{case}: generated without a refusal")
+    entry = lambda role, **kw: {"source": True, "subject": {"engine": "pg"}, "role": role, "primary_source": False, "stream_source": False, "profile": "", **kw}  # noqa: E731
+    base = {"batch": entry("batch", primary_source=True), "c1": entry("cdc", profile="cdc"), "c2": entry("cdc", profile="cdc-standby")}
+    assert source_entry(base, "pg", stream=False) == "batch"
+    assert source_entry({"batch": base["batch"], "c1": base["c1"]}, "pg", stream=True) == "c1", "one cdc source needs no mark"
+    assert source_entry({"batch": base["batch"]}, "pg", stream=True) == "batch", "no cdc source falls back to the primary"
+    assert source_entry({**base, "c2": entry("cdc", stream_source=True)}, "pg", stream=True) == "c2", "the mark decides, not the profile"
+    stream_refused = {
+        "several cdc sources, none marked, one in profile cdc": base,
+        "several cdc sources, none marked, none in profile cdc": {**base, "c1": entry("cdc")},
+        "several cdc sources, two marked": {**base, "c1": entry("cdc", stream_source=True), "c2": entry("cdc", stream_source=True)},
+    }
+    for case, stand in stream_refused.items():
+        try:
+            source_entry(stand, "pg", stream=True)
+        except AxisError:
+            continue
+        raise AssertionError(f"{case}: a stream source was picked")
     print("cycle_matrix self-test: ok")
 
 

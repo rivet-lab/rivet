@@ -1,5 +1,3 @@
--- Garbage-profile fixture (Oracle), ext_ tables.
---
 -- Deviations from dev/garbage/mysql.sql (Oracle has no exact equivalent):
 --   * BIGINT → NUMBER(19), INT → NUMBER(10), SMALLINT → NUMBER(5). The signed
 --     ranges of MySQL's fixed-width ints are NOT enforced (NUMBER(10) admits

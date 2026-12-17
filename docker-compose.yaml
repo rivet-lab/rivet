@@ -61,6 +61,7 @@ x-stand:
       role: cdc
       seed: {files: [seeds/postgres.sql], read_back: rows}
       source: true
+      stream: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     pg-cdc-primary:

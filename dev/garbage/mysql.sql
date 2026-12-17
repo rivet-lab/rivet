@@ -1,5 +1,3 @@
--- Garbage-profile fixture (MySQL), ext_ tables.
-
 DROP TABLE IF EXISTS ext_bigint_pk_dual_ts;
 CREATE TABLE ext_bigint_pk_dual_ts (
     id BIGINT PRIMARY KEY,

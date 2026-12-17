@@ -321,6 +321,10 @@ pub enum StandError {
         service: String,
         why: String,
     },
+    Stream {
+        service: String,
+        why: String,
+    },
     Source {
         service: String,
     },
@@ -394,7 +398,9 @@ impl fmt::Display for StandError {
             StandError::SchemeMismatch { service, url } => {
                 write!(f, "{service}: dsn `{url}` is not the subject's URL scheme")
             }
-            StandError::Primary { service, why } => write!(f, "{service}: {why}"),
+            StandError::Primary { service, why } | StandError::Stream { service, why } => {
+                write!(f, "{service}: {why}")
+            }
             StandError::Source { service } => {
                 write!(f, "{service}: only an engine entry can be a source")
             }
@@ -902,6 +908,8 @@ pub struct Entry {
     pub role: Role,
     pub subject: Subject,
     pub primary_source: bool,
+    /// The cdc source of its engine a stream cell reads.
+    pub stream_source: bool,
     /// The server the harness creates test objects on (the sweep and the live cells read it).
     pub source: bool,
     pub primary: Option<Endpoint>,
@@ -971,9 +979,10 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 15] = [
+const ENTRY_KEYS: [&str; 16] = [
     "role",
     "primary",
+    "stream",
     "source",
     "engine",
     "destination",
@@ -1351,6 +1360,16 @@ fn entry_of(
             why: "only a batch engine entry can be the primary source".to_string(),
         });
     }
+    let stream_source = f.flag("stream")?;
+    if stream_source
+        && (role != Role::Cdc || !matches!(subject, Subject::Engine(_)) || !f.flag("source")?)
+    {
+        return Err(StandError::Stream {
+            service: name.to_string(),
+            why: "only a cdc engine entry marked `source: true` can be the stream source"
+                .to_string(),
+        });
+    }
     let source = f.flag("source")?;
     if source && !matches!(subject, Subject::Engine(_)) {
         return Err(StandError::Source {
@@ -1378,6 +1397,7 @@ fn entry_of(
         role,
         subject,
         primary_source,
+        stream_source,
         source,
         primary,
         port_env: f.word("port_env", is_env_name)?.map(str::to_string),
@@ -1481,6 +1501,16 @@ fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
             return Err(StandError::Primary {
                 service: entry.service.clone(),
                 why: "a second primary source for the same engine".to_string(),
+            });
+        }
+        if entry.stream_source
+            && before
+                .iter()
+                .any(|e| e.stream_source && e.subject == entry.subject)
+        {
+            return Err(StandError::Stream {
+                service: entry.service.clone(),
+                why: "a second stream source for the same engine".to_string(),
             });
         }
     }
@@ -1606,6 +1636,7 @@ impl Stand {
                         "role": e.role.label(),
                         "subject": {kind: name},
                         "primary_source": e.primary_source,
+                        "stream_source": e.stream_source,
                         "source": e.source,
                         "host_port": endpoint.map(|p| p.host_port),
                         "host_port_var": endpoint.and_then(|p| p.host_port_var.clone()),

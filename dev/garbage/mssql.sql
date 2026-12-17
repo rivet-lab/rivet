@@ -1,5 +1,3 @@
--- Garbage-profile fixture (SQL Server), schema ext.
-
 IF SCHEMA_ID('ext') IS NOT NULL
 BEGIN
     DECLARE @drop NVARCHAR(MAX) = N'';
