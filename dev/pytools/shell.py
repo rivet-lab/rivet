@@ -31,6 +31,7 @@ inside minimal containers, so a pip install is not available to them.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -114,6 +115,21 @@ class Proc:
             tail = detail[-1] if detail else f"exit {self.returncode}"
             raise Fail(f"{what} failed: {tail}")
         return self
+
+
+URL_PASSWORD = re.compile(r"(://[^/\s:@]*:)[^@\s/]+@")
+KEYED_SECRET = re.compile(r"(?i)\b(password|passwd|pwd|secret|token)(\s*[=:]\s*)[^\s;&,\"']+")
+
+
+def mask_credentials(text: str) -> str:
+    """`text` with the password of every URL and every `password=`-style pair replaced by `***`."""
+    return KEYED_SECRET.sub(r"\1\2***", URL_PASSWORD.sub(r"\1***@", text))
+
+
+def failure_report(what: str, proc: "Proc", tail: int = 15) -> str:
+    """One report of a failed process: what ran, its exit code and the last `tail` lines of its stderr (stdout when stderr is empty), credentials masked."""
+    lines = (proc.stderr or proc.stdout).strip().splitlines()[-tail:]
+    return mask_credentials(f"{what} FAILED (exit {proc.returncode}):\n" + "\n".join(f"    {ln}" for ln in lines))
 
 
 def run(

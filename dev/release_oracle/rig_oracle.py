@@ -85,8 +85,6 @@ SCANNER_SETTINGS = {
     "postgres": {"pg_use_text_protocol": True},
     "mysql": {"mysql_tinyint1_as_boolean": False, "mysql_session_time_zone": "+00:00"},
 }
-#: PostgreSQL's own output-function text of `{c}` (`::text` would add an inet's netmask).
-PG_TEXT = "CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END"
 #: The ledger's `render.canon` names this module grades; any other fails loudly.
 CANONS = ("number", "timestamp", "float32", "float64", "interval", "round_micros")
 #: Oracle catalog types whose python-oracledb value is a number (read as exact text, compared by value).
@@ -254,13 +252,24 @@ def arrow_to_duck(delivery: str, text_forms: set[str]) -> str | None:
     return f"{inner}[]" if inner else None
 
 
-def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
-    """The type ledger's rows for `engine` x `mode` keyed by normalized native type, and its TEXT form names; the change stream's rows are those whose `cdc:` verdict is `exact`."""
+@functools.cache
+def _ledger_doc() -> dict:
+    """The parsed type ledger (`docs/type-capability-matrix.yaml`)."""
     import yaml
 
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     with open(os.path.join(root, "docs", "type-capability-matrix.yaml")) as f:
-        doc = yaml.safe_load(f)
+        return yaml.safe_load(f)
+
+
+def pg_text() -> str:
+    """PostgreSQL's own output-function text of `{c}` as the ledger's `server_text` render spells it (`::text` would add an inet's netmask)."""
+    return _ledger_doc()["engines"]["postgres"]["renders"]["server_text"]["server"]
+
+
+def ledger(engine: str, mode: str) -> tuple[dict, set[str]]:
+    """The type ledger's rows for `engine` x `mode` keyed by normalized native type, and its TEXT form names; the change stream's rows are those whose `cdc:` verdict is `exact`."""
+    doc = _ledger_doc()
     forms = set(doc.get("forms") or {})
     eng = (doc.get("engines") or {}).get(engine) or {}
     rows, by_delivery = [r for r in eng.get("rows") or [] if not isinstance(r, dict) or r.get("delivery")], eng.get("renders") or {}
@@ -373,7 +382,7 @@ def _pg_projection(table: str, native: dict, renders: dict, enum_arrays: frozens
     cols = []
     for name, nat in native.items():
         q = _qi(name)
-        expr = renders.get(nat) or (PG_TEXT if nat == "NUMERIC[]" or re.fullmatch(r"NUMERIC(\(.*\))?", nat) else "{c}::text[]" if name in enum_arrays else "{c}")
+        expr = renders.get(nat) or (pg_text() if nat == "NUMERIC[]" or re.fullmatch(r"NUMERIC(\(.*\))?", nat) else "{c}::text[]" if name in enum_arrays else "{c}")
         cols.append(f"{expr.replace('{c}', q)} AS {q}")
     return f"postgres_query('pg', {_lit('SELECT ' + ', '.join(cols) + ' FROM ' + table)})"
 
@@ -531,6 +540,11 @@ MSSQL_TEXT_RENDER = {"DATETIME": "CONVERT(varchar(23), {c}, 121)"}
 MSSQL_SCALED_TYPES = ("datetime2", "datetimeoffset", "time")
 
 
+def mssql_server_cast_text(native: str) -> bool:
+    """Whether a SQL Server text type is read through the server's own NVARCHAR cast: CHAR/NCHAR keep their padding, a code-page type is decoded by the server and not handed to DuckDB as raw bytes."""
+    return native.startswith(("CHAR(", "NCHAR(", "VARCHAR(", "TEXT(")) or native == "VARCHAR"
+
+
 def _mssql_column_renders(native: dict, renders: dict, overrides: dict) -> dict:
     """`{column: server-side render}` of the columns the ledger renders, a column declared `text` over a native type of MSSQL_TEXT_RENDER read as the server's own text."""
     text = {c.upper() for c, t in overrides.items() if override_duck(t or "") == "VARCHAR"}
@@ -556,6 +570,17 @@ def _mssql_query_native(ora, query: str) -> dict:
     return {n: norm_native(t) for n, t in ora.rows(f"SELECT * FROM mssql_scan('ms', {_lit(described)})")}
 
 
+def oracle_declared_sql(owner: str, leaf: str) -> str:
+    """The catalog query answering each column's declared Oracle type in the ledger's spelling; a NUMBER keeps a negative scale, which is a different type."""
+    return (
+        "SELECT column_name, CASE WHEN data_type = 'NUMBER' AND data_precision IS NOT NULL THEN "
+        "'NUMBER(' || data_precision || CASE WHEN data_scale <> 0 THEN ',' || data_scale ELSE '' END || ')' "
+        "WHEN data_type = 'NUMBER' AND data_scale = 0 THEN 'NUMBER(38)' "
+        "ELSE data_type END AS t FROM all_tab_cols "
+        f"WHERE {owner} AND table_name = {_lit(leaf.upper())} AND hidden_column = 'NO'"
+    )
+
+
 def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
     """(source relation, primary key columns, declared type per column in the ledger's spelling) for the spec's engine."""
     from .value_diff import oracle_rows
@@ -573,14 +598,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         from .value_diff import oracle_table_select
 
         owner = f"owner = {_lit(schema.upper())}" if schema else "owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
-        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(
-            spec["url"],
-            "SELECT column_name, CASE WHEN data_type = 'NUMBER' AND data_precision IS NOT NULL THEN "
-            "'NUMBER(' || data_precision || CASE WHEN data_scale > 0 THEN ',' || data_scale END || ')' "
-            "WHEN data_type = 'NUMBER' AND data_scale = 0 THEN 'NUMBER(38)' "
-            "ELSE data_type END AS t FROM all_tab_cols "
-            f"WHERE {owner} AND table_name = {_lit(leaf.upper())} AND hidden_column = 'NO'",
-        )}
+        declared = {} if query else {r["COLUMN_NAME"]: norm_native(r["T"]) for r in oracle_rows(spec["url"], oracle_declared_sql(owner, leaf))}
         if not query and not declared:
             raise LookupError(f"table {table} does not exist (no column in all_tab_columns)")
         overrides = spec.get("overrides") or {}
@@ -602,7 +620,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
                     for n, _, _ in cols
                 ]
                 sql = f"SELECT {', '.join(proj)} FROM ({sql})"
-        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON"), zoned)}
+        native = {c: "NUMBER (by value)" for c in _oracle_register(ora, spec["url"], sql, frozenset(c for c, t in declared.items() if t == "JSON" and not by_col.get(c)), zoned)}
         native.update(declared)
         rel = "ora_src"
         key = [r["COLUMN_NAME"] for r in oracle_rows(
@@ -732,8 +750,7 @@ def _source(ora, spec: dict, renders: dict) -> tuple[str, list[str], dict]:
         )}
         partial = bool(readable) and any(c not in readable for c in native)
         native = {c: n for c, n in native.items() if c in readable} if partial else native
-        # The scanner trims CHAR/NCHAR padding; the server's own cast keeps it.
-        renders = {**{n: "CAST({c} AS NVARCHAR(MAX))" for n in native.values() if n.startswith(("CHAR(", "NCHAR("))}, **renders}
+        renders = {**{n: "CAST({c} AS NVARCHAR(MAX))" for n in native.values() if mssql_server_cast_text(n)}, **renders}
         col_renders = _mssql_column_renders(native, renders, spec.get("overrides") or {})
         if not partial and not col_renders:
             return f"ms.{sch}.{leaf}", key, native
@@ -1720,7 +1737,7 @@ def _prep(engine: str, cdc: bool) -> tuple[dict, set[str], dict, dict]:
     rows, forms = ledger(engine, "cdc" if cdc else "batch")
     renders = {
         n: _render(r).get("server")
-        or (PG_TEXT if engine == "postgres" and (r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses")) else None)
+        or (pg_text() if engine == "postgres" and (r.get("delivery") in forms or r.get("delivery") == "server_text" or r.get("refuses")) else None)
         for n, r in rows.items()
     }
     renders = {n: e for n, e in renders.items() if e}
@@ -2473,6 +2490,9 @@ def _self_test() -> None:
     _mssql_query_projection_self_test()
     _mysql_server_render_self_test()
     _mssql_scaled_native_self_test()
+    _oracle_declared_scale_self_test()
+    _mssql_server_cast_text_self_test()
+    _pg_server_text_datum_self_test()
     _mysql_text_decimal_self_test()
     _mysql_source_text_decimal_self_test()
     _numeric_cursor_bound_self_test()
@@ -2583,6 +2603,33 @@ def _mssql_scaled_native_self_test() -> None:
         assert scaled, f"the mssql {mode} ledger has no scaled temporal row"
         bare = {n for n in scaled if n.split("(")[0].lower() not in MSSQL_SCALED_TYPES}
         assert not bare, f"mssql {mode} ledger rows the catalog read does not spell with a scale: {sorted(bare)}"
+
+
+def _mssql_server_cast_text_self_test() -> None:
+    """Every SQL Server code-page text type is read through the server's cast, a Unicode or binary type is not."""
+    cast = {"CHAR(8)", "NCHAR(8)", "VARCHAR(20)", "VARCHAR", "TEXT(2147483647)"}
+    plain = {"NVARCHAR(20)", "NVARCHAR", "NTEXT(1073741823)", "VARBINARY(4)", "INT", "XML"}
+    assert {n for n in cast | plain if mssql_server_cast_text(n)} == cast, "a code-page text type must be decoded by the server, not read as raw bytes"
+
+
+def _oracle_declared_scale_self_test() -> None:
+    """A NUMBER declared with a negative scale is spelled with it (NUMBER(5,-2) is no NUMBER(5)), a positive one as before, a zero one bare."""
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE all_tab_cols (owner TEXT, table_name TEXT, column_name TEXT, data_type TEXT, data_precision INT, data_scale INT, hidden_column TEXT)")
+    cols = [("A", "NUMBER", 5, -2), ("B", "NUMBER", 10, 2), ("C", "NUMBER", 18, 0), ("D", "NUMBER", None, 0), ("E", "VARCHAR2", None, None)]
+    db.executemany("INSERT INTO all_tab_cols VALUES ('U', 'T', ?, ?, ?, ?, 'NO')", cols)
+    got = dict(db.execute(oracle_declared_sql("owner = 'U'", "t")).fetchall())
+    assert got == {"A": "NUMBER(5,-2)", "B": "NUMBER(10,2)", "C": "NUMBER(18)", "D": "NUMBER(38)", "E": "VARCHAR2"}, got
+
+
+def _pg_server_text_datum_self_test() -> None:
+    """The PostgreSQL server-text render answers NULL for a NULL datum only: a composite ROW(NULL,NULL) is non-null, so `IS NOT NULL` (row-wise) must not decide it."""
+    rows, _ = ledger("postgres", "batch")
+    served = {n: _render(r)["server"] for n, r in rows.items() if r.get("delivery") == "server_text"}
+    assert served and all("num_nonnulls({c})" in e and "IS NOT NULL" not in e for e in served.values()), served
+    assert pg_text() in served.values(), "the fallback text is the ledger's"
 
 
 def _mysql_server_render_self_test() -> None:
@@ -3158,8 +3205,15 @@ def verdict_of(run, spec: dict) -> dict:
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["grade"], ["grade-load"], ["grade-stdout"], ["image"], ["pairs"]):
+        from . import duck
+        from .stand_health import UNAVAILABLE_EXIT
+
         spec = json.load(sys.stdin)
         run = {"grade": grade, "grade-load": grade_load, "grade-stdout": grade_stdout, "image": take_image, "pairs": pairs}[sys.argv[1]]
-        sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
+        try:
+            sys.stdout.write(json.dumps(verdict_of(run, spec), default=str))
+        except duck.OracleUnavailable as e:
+            print(f"OracleUnavailable: {e}", file=sys.stderr)
+            sys.exit(UNAVAILABLE_EXIT)
     else:
         _self_test()

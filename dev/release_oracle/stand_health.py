@@ -43,6 +43,7 @@ DOWN_CLASS = "57"
 WATCH = "stand:"
 TCP_DEADLINE = 6.0
 HTTP_DEADLINE = 15.0
+UNAVAILABLE_EXIT = 75
 ORACLE_PANIC_TEXTS = ("oracle error: ", "rig oracle printed no JSON verdict", "oracle verdict ", "the rig oracle's pairs: ")
 PANIC = re.compile(r"live test requires (?:\w+ reachable on |`[^`]+` healthy|the stand at )")
 ORACLE_PANIC = re.compile(r"^[ \t]*(?:" + "|".join(map(re.escape, ORACLE_PANIC_TEXTS)) + r").*", re.M)
@@ -468,6 +469,10 @@ def self_test() -> None:
         assert from_text(verdict).alive, f"a finding or a product io error is a verdict: {verdict}"
     verify_rs = (Path(__file__).resolve().parents[2] / "tests" / "common" / "verify.rs").read_text()
     assert all(text in verify_rs for text in ORACLE_PANIC_TEXTS), "tests/common/verify.rs no longer panics with every text the classifier reads"
+    assert f"const ORACLE_UNAVAILABLE_EXIT: i32 = {UNAVAILABLE_EXIT};" in verify_rs, "verify.rs and stand_health.UNAVAILABLE_EXIT name different exit statuses"
+    assert from_text("oracle crashed: dev/release_oracle/rig_oracle.py grade exited exit status: 1 after 1.2s: _duckdb.InvalidInputException").alive, \
+        "an oracle that crashed on a stand that answered is a finding about the harness, never INFRA"
+    assert "oracle crashed: " in verify_rs and "oracle crashed: " not in "".join(ORACLE_PANIC_TEXTS)
 
     ticks = [0.0]
     book = Book(lambda: ticks[0])
