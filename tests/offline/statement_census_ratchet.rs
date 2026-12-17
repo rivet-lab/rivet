@@ -236,6 +236,12 @@ fn the_statement_census_never_grows() {
         "seed tables",
         "stand_seed --tables lost the seeded entries",
     );
+    super::nonvacuity::require_enumerated(
+        seed.qualifiers.len(),
+        20,
+        "seed databases and schemas",
+        "stand_seed --tables lost the qualifiers of the seeded entries",
+    );
     let files = read_scope(&seed.files);
     super::nonvacuity::require_enumerated(
         files.len(),
@@ -368,7 +374,7 @@ const SHAPES: [Shape; 33] = [
         1,
     ),
     (
-        "bare part of a qualified key",
+        "bare part of a qualified key the table set does not hold",
         "DELETE FROM p WHERE id = 1",
         [0; 6],
         0,

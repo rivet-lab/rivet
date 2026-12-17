@@ -119,20 +119,25 @@ def unquote(part: str) -> str:
     return part[1:-1] if part[:1] in "`\"[" else part
 
 
-def table_name(spelled: str) -> tuple[str, str]:
-    """`(key, query name)` of a table as written: the key is its parts unquoted and lowercased, SQL Server's default `dbo` schema dropped from both."""
+def default_schema(engine: str, url: str = "") -> str:
+    """The schema an unqualified table lands in: Postgres `public`, SQL Server `dbo`, Oracle the URL user's own schema, "" on MySQL and Mongo where the database is the qualifier."""
+    return {"postgres": "public", "mssql": "dbo", "oracle": (urlsplit(url).username or "").lower(), "mysql": "", "mongo": ""}[engine]
+
+
+def table_name(spelled: str, default: str = "") -> tuple[str, str]:
+    """`(key, query name)` of a table as written: the key is its parts unquoted and lowercased, the engine's `default` schema dropped from both."""
     parts = [p.strip() for p in re.findall(_IDENT, spelled)]
-    if len(parts) > 1 and unquote(parts[0]).lower() == "dbo":
+    if len(parts) > 1 and default and unquote(parts[0]).lower() == default:
         parts = parts[1:]
     return ".".join(unquote(p).lower() for p in parts), ".".join(parts)
 
 
-def name_at(masked: str, original: str, at: int) -> tuple[str, str, int]:
+def name_at(masked: str, original: str, at: int, default: str = "") -> tuple[str, str, int]:
     """The table name that starts at `at`: its key, its query name and the offset after it."""
     m = _NAME.match(masked, at)
     if not m:
         raise SeedFault(f"no table name at {original[at:at + 40]!r}")
-    key, query = table_name(original[m.start(1) : m.end(1)])
+    key, query = table_name(original[m.start(1) : m.end(1)], default)
     return key, query, m.end()
 
 
@@ -257,10 +262,11 @@ class Seeded:
     tables: dict[str, Table] = dataclasses.field(default_factory=dict)
     columns: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     created: set[str] = dataclasses.field(default_factory=set)
+    default: str = ""
 
     def insert(self, masked: str, original: str, file: str, times: int = 1) -> None:
         """One INSERT run `times` times: a VALUES list adds its tuples, a SELECT the rows its source derives; a trailing `RETURNING ... INTO` is read past."""
-        key, query, at = name_at(masked, original, _INSERT.match(masked).end())
+        key, query, at = name_at(masked, original, _INSERT.match(masked).end(), self.default)
         rest_m, rest_o = masked[at:], original[at:]
         lead = len(rest_m) - len(rest_m.lstrip())
         rest_m, rest_o = rest_m[lead:], rest_o[lead:]
@@ -283,7 +289,7 @@ class Seeded:
 
     def delete(self, masked: str, original: str, file: str) -> None:
         """A DELETE of a seeded table: only `WHERE column = 'literal'` over rows that are all literal derives."""
-        key, query, at = name_at(masked, original, _DELETE.search(masked).end())
+        key, query, at = name_at(masked, original, _DELETE.search(masked).end(), self.default)
         table = self.tables.get(key)
         if table is None:
             return
@@ -299,7 +305,7 @@ class Seeded:
     def create(self, masked: str, original: str) -> None:
         """A CREATE TABLE: the table starts empty and its column order is kept for a DELETE to read."""
         found = _CREATE_TABLE.search(masked)
-        key, _, at = name_at(masked, original, found.end())
+        key, _, at = name_at(masked, original, found.end(), self.default)
         self.created.add(key)
         if re.search(r"\bif\s+not\s+exists\s*$", found.group(0), re.I) and key in self.tables:
             return
@@ -315,18 +321,18 @@ class Seeded:
     def drop(self, masked: str, original: str) -> None:
         """A DROP TABLE of one or more tables, or a DROP DATABASE of every table in it."""
         if m := _DROP_SCHEMA.search(masked):
-            key, _, _ = name_at(masked, original, m.end())
+            key, _, _ = name_at(masked, original, m.end(), self.default)
             for t in [t for t in self.tables if t.startswith(key + ".")]:
                 del self.tables[t]
             return
         at = _DROP_TABLE.search(masked).end()
         for part_m, part_o in split_top(masked[at:], original[at:]):
-            key, _, _ = name_at(part_m, part_o, 0)
+            key, _, _ = name_at(part_m, part_o, 0, self.default)
             self.tables.pop(key, None)
 
     def truncate(self, masked: str, original: str) -> None:
         """A TRUNCATE empties a seeded table."""
-        key, query, _ = name_at(masked, original, _TRUNCATE.search(masked).end())
+        key, query, _ = name_at(masked, original, _TRUNCATE.search(masked).end(), self.default)
         if key in self.tables:
             self.tables[key] = Table(query)
 
@@ -396,7 +402,7 @@ def label(path: Path) -> str:
 
 def expected_rows(files: list[str], engine: str) -> dict[str, tuple[str, int]]:
     """Table key -> (query name, rows) every table the seed files insert into must hold, derived from the files alone."""
-    seeded, plans = Seeded(), {}
+    seeded, plans = Seeded(default=default_schema(engine)), {}
     for path in seed_paths(files):
         if path.suffix == ".py":
             plans.update({k: (k, int(v)) for k, v in seed_module(path).plan().items()})
@@ -422,7 +428,7 @@ def roles(files: list[str], engine: str) -> list[Role]:
     """The role of each seed file in load order; a file that neither creates nor fills a table is a SeedFault."""
     out = []
     for f in files:
-        seeded, fills = Seeded(), {}
+        seeded, fills = Seeded(default=default_schema(engine)), {}
         for path in seed_paths([f]):
             if path.suffix == ".py":
                 fills.update({k: k for k in seed_module(path).plan()})
@@ -436,8 +442,8 @@ def roles(files: list[str], engine: str) -> list[Role]:
 
 
 def qualifiers(files: list[str], engine: str, url: str) -> set[str]:
-    """The databases and schemas one entry's seed loads into: its URL's database, each one a SQL seed file `USE`s, and each qualifier of a table it creates."""
-    out = {urlsplit(url).path.strip("/").lower()} - {""}
+    """The databases and schemas one entry's seed loads into: its URL's database, its engine's default schema, each one a SQL seed file `USE`s, and each qualifier of a table it creates."""
+    out = {urlsplit(url).path.strip("/").lower(), default_schema(engine, url)} - {""}
     for path in seed_paths(files):
         if path.suffix != ".sql":
             continue
@@ -452,7 +458,7 @@ def qualifiers(files: list[str], engine: str, url: str) -> set[str]:
 
 
 def seed_tables(entries: dict[str, dict] | None = None) -> dict[str, list[str]]:
-    """The seed files every seeded entry loads, one per file as `seed_paths` expands them, every table they create and every database or schema they load into."""
+    """The seed files every seeded entry loads, one per file as `seed_paths` expands them, every table they create (a qualified one also by its bare name) and every database or schema they load into."""
     entries = registry.stand_entries() if entries is None else entries
     files, tables, schemas = set(), set(), set()
     for _, entry in sorted(entries.items()):
@@ -460,7 +466,7 @@ def seed_tables(entries: dict[str, dict] | None = None) -> dict[str, list[str]]:
         if not isinstance(seed, dict):
             continue
         files |= {label(p) for p in seed_paths(seed["files"])}
-        tables |= {t for r in roles(seed["files"], entry["subject"]["engine"]) for t in r.creates}
+        tables |= {n for r in roles(seed["files"], entry["subject"]["engine"]) for t in r.creates for n in {t, t.rsplit(".", 1)[-1]}}
         schemas |= qualifiers(seed["files"], entry["subject"]["engine"], entry["url"])
     return {"files": sorted(files), "tables": sorted(tables), "qualifiers": sorted(schemas)}
 
@@ -642,9 +648,9 @@ def _refuses(text: str, backslash: bool = False) -> bool:
     return False
 
 
-def _counts(text: str, backslash: bool = False) -> dict[str, int]:
-    """Table key -> rows of a fixture seed."""
-    return {k: t.rows for k, t in sql_rows(text, "fixture.sql", backslash).tables.items()}
+def _counts(text: str, backslash: bool = False, engine: str = "postgres") -> dict[str, int]:
+    """Table key -> rows of a fixture seed on `engine`."""
+    return {k: t.rows for k, t in sql_rows(text, "fixture.sql", backslash, Seeded(default=default_schema(engine))).tables.items()}
 
 
 def self_test() -> None:
@@ -657,7 +663,8 @@ def self_test() -> None:
     assert _counts("INSERT INTO t WITH RECURSIVE s AS (SELECT 1 n UNION ALL SELECT n+1 FROM s WHERE n <= 9) SELECT n FROM s;") == {"t": 10}
     assert _counts("INSERT INTO `a`.`T` SELECT n FROM (WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 5) SELECT n FROM s) q;") == {"a.t": 5}
     assert _counts("INSERT INTO t (id) SELECT n FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 300);") == {"t": 300}
-    assert _counts("INSERT INTO dbo.t (id) SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM sys.all_objects a CROSS JOIN sys.all_objects b;\nGO\n") == {"t": 500}
+    assert _counts("INSERT INTO dbo.t (id) SELECT TOP (500) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM sys.all_objects a CROSS JOIN sys.all_objects b;\nGO\n", engine="mssql") == {"t": 500}
+    assert table_name("public.t", default_schema("postgres")) == ("t", "t") and table_name("dbo.t", default_schema("postgres"))[0] == "dbo.t", "RED: the default schema is not the engine's own"
     assert _counts("INSERT INTO t VALUES (1);\nDROP TABLE IF EXISTS t;\nCREATE TABLE t (id int);\nINSERT INTO t VALUES (2), (3);") == {"t": 2}
     assert _counts("INSERT INTO t VALUES (1);\nTRUNCATE TABLE t;") == {"t": 0}
     assert _counts("INSERT INTO s.t VALUES (1);\nDROP DATABASE IF EXISTS `s`;\nINSERT INTO u VALUES (1);") == {"u": 1}
@@ -750,9 +757,12 @@ def self_test() -> None:
         order.clear()
         assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["pg"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
         assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
-        assert seed_tables(split) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"], "qualifiers": []}, f"the seed tables are not the tables the seed files create: {seed_tables(split)}"
+        split_db = {"pg": {**split["pg"], "url": "fixture://pg:1/Db"}}
+        assert seed_tables(split_db) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"], "qualifiers": ["db", "public"]}, f"the seed tables are not the tables the seed files create and the schemas they load into: {seed_tables(split_db)}"
         assert qualifiers(["dev/mssql/init.sql"], "mssql", "fixture://h") == {"rivet", "dbo"}, "RED: the database a seed file USEs or a qualifier of a table it creates is not a qualifier"
-        assert qualifiers([str(wide)], "postgres", "fixture://h:1/Db") == {"db"}, "RED: the database of the entry's URL is not a qualifier"
+        assert qualifiers([str(wide)], "postgres", "fixture://h:1/Db") == {"db", "public"}, "RED: the database of the entry's URL or the engine's default schema is not a qualifier"
+        assert "dbo" in qualifiers(["seeds/generated/mssql.sql"], "mssql", "fixture://h") and "rivet" in qualifiers(["seeds/common/oracle.sql"], "oracle", registry.stand_entries()["oracle"]["url"]), "RED: the engine's default schema is not a qualifier where no seed file spells it"
+        assert {"st_ascii.audit_log", "audit_log"} <= set(seed_tables({"st": {"subject": {"engine": "mysql"}, "url": "fixture://h", "seed": {"files": ["dev/stmt_truth/mysql/seed/"]}}})["tables"]), "RED: a qualified seed table is not also a seed table by its bare name"
         assert {"st_probe", "st_ascii"} <= qualifiers(["dev/stmt_truth/mysql/seed/"], "mysql", "fixture://h"), "RED: the database of a quoted qualified seed table is not a qualifier"
         noop = _fixture_entries([str(empty), str(fill)])
         assert any("creates and fills no table" in m for m in load_absent(record, gone, noop)[0]), "a seed file that creates and fills no table is not a SeedFault"
