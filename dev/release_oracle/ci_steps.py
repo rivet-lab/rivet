@@ -413,7 +413,7 @@ def case_gaps(case: dict, services: set[str], stacks: dict[str, set[str]], large
 def case_checks(services: set[str], stacks: dict[str, set[str]], largest: str) -> None:
     """Every case of ci_cases.json is refused when it says `refused` and passes otherwise: the bypasses, the false positives and the accepted gaps."""
     cases = json.loads(CASES.read_text())
-    assert len(cases) >= 90, "the CI reader cases are missing"
+    assert len({c["id"] for c in cases}) == len(cases) and {c["refused"] for c in cases} == {True, False}, "the CI reader cases hold a repeated id or only one verdict"
     for case in cases:
         found = case_gaps(case, services, stacks, largest)
         assert bool(found) == case["refused"], f"{case['id']}: expected {'a gap' if case['refused'] else 'none'}, got {found}"

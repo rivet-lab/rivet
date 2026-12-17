@@ -665,7 +665,7 @@ def self_test_reads() -> None:
     assert ("docker", "compose", "up") in words('case "$X" in a) docker compose up ;; esac')
     special = {"docker", "bash"}
     assert inert_prefix("rivet-v1-$T", special) and inert_prefix("./tools/mybin-$T", special)
-    assert not inert_prefix("dock$X", special) and not inert_prefix("$X", special) and not inert_prefix("ba$X", special)
+    assert not inert_prefix("dock$X", special) and not inert_prefix("$X", special) and not inert_prefix("bas$X", special)
     assert make_expand("$(call F,a)", {"F": "x $(1)"}, 0, []) == "x a"
 
 

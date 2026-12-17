@@ -1,5 +1,8 @@
 """The services a CI stack starts, read from the stand view (dev/stand/stand.json): every entry whose `stacks` names the stack.
 
+A running service of the stack that was started from another checkout is refused before anything is recreated (`STAND-STACK-FOREIGN-CHECKOUT`,
+naming that checkout and the one command that fixes it); a stand with nothing running starts as before.
+
 A workflow, the live-stack action and the jobs of nightly-live name a stack and call `up STACK`; no step starts a compose service by
 name. `up` starts every root-compose entry of the stack in one `compose_up` (the compose profiles come from the entries, `--wait` from
 the stack's `wait` in dev/stand/registry.yaml), then brings the stack's gate profiles up and checks them. The CI files are read by
@@ -20,8 +23,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from pathlib import Path
 from unittest import mock
 
 import yaml
@@ -34,6 +42,22 @@ from .core import ROOT
 COMPOSE = ROOT / "docker-compose.yaml"
 LIVE_STACKS = ("lean", "full")
 MODULE = ci_steps.STACK_MODULE
+PROJECT_LABEL = "com.docker.compose.project"
+SERVICE_LABEL = "com.docker.compose.service"
+DIR_LABEL = "com.docker.compose.project.working_dir"
+FOREIGN = "STAND-STACK-FOREIGN-CHECKOUT"
+
+
+@dataclass(frozen=True)
+class Placed:
+    """A running container of the stand project: its compose service and the checkout it was started from."""
+
+    service: str
+    checkout: str
+
+
+class Unreadable(Exception):
+    """Docker could not say which containers run."""
 
 
 def stacks_spec(spec: dict | None = None) -> dict[str, dict]:
@@ -72,14 +96,65 @@ def compose_args(stack: str, entries: dict[str, dict] | None = None, spec: dict 
     return ["docker", "compose", *flags, "up", "-d", *(["--wait"] if waits(stack, spec) else []), *members]
 
 
-def up(stack: str) -> int:
-    """Start the stack's entries, then its gate profiles; 0 when every one is up, 1 with the refusal text when one is not, 2 for an unknown stack."""
+def project_name() -> str:
+    """The compose project of the stand: `COMPOSE_PROJECT_NAME`, else `rivet`."""
+    return os.environ.get("COMPOSE_PROJECT_NAME") or "rivet"
+
+
+def parse_placed(text: str) -> list[Placed]:
+    """The `service<TAB>checkout` rows of a `docker ps` listing."""
+    rows = [line.split("\t") for line in text.splitlines() if line.strip()]
+    return [Placed(r[0], r[1] if len(r) > 1 else "") for r in rows]
+
+
+def running_placed(project: str) -> list[Placed]:
+    """Every running container of the compose project with the checkout it was started from, read from its compose labels."""
+    fmt = f'{{{{.Label "{SERVICE_LABEL}"}}}}\t{{{{.Label "{DIR_LABEL}"}}}}'
+    try:
+        p = subprocess.run(["docker", "ps", "--filter", f"label={PROJECT_LABEL}={project}", "--format", fmt], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unreadable(f"docker ps: {type(e).__name__}: {e}") from e
+    if p.returncode:
+        raise Unreadable(f"docker ps exited {p.returncode}: {p.stderr.strip()[-200:]}")
+    return parse_placed(p.stdout)
+
+
+def foreign_checkouts(services: Collection[str], placed: list[Placed], here: Path = ROOT) -> dict[str, list[str]]:
+    """checkout -> the stack's services running from it, for every checkout other than `here`."""
+    found: dict[str, list[str]] = {}
+    for item in placed:
+        if item.service in services and os.path.realpath(item.checkout) != os.path.realpath(here):
+            found.setdefault(item.checkout, []).append(item.service)
+    return {c: sorted(s) for c, s in sorted(found.items())}
+
+
+def foreign_refusal(stack: str, project: str, foreign: dict[str, list[str]], here: Path = ROOT) -> str:
+    """The coded refusal naming each other checkout the stack's running services were started from and the remedy; "" when there is none."""
+    if not foreign:
+        return ""
+    parts = []
+    for checkout, services in foreign.items():
+        remedy = f"run `python3 -m {MODULE} up {stack}` from {checkout}" if Path(checkout).is_dir() else f"{checkout} is gone: `docker compose -p {project} down`, then run it again"
+        parts.append(f"{', '.join(services)} run from {checkout} ({remedy})")
+    return f"{FOREIGN}: stack {stack}: nothing was recreated, this checkout is {here}: " + "; ".join(parts)
+
+
+def up(stack: str, running: Callable[[str], list[Placed]] = running_placed) -> int:
+    """Start the stack's entries, then its gate profiles; 0 when every one is up, 1 with the refusal text when one is not or a running service of the stack was started from another checkout, 2 for an unknown stack."""
     try:
         profiles = profiles_of(stack)
         args = compose_args(stack)
     except ValueError as e:
         print(e, flush=True)
         return 2
+    project = project_name()
+    try:
+        text = foreign_refusal(stack, project, foreign_checkouts(stack_services(stack), running(project)))
+    except Unreadable as e:
+        text = f"stack {stack}: cannot learn which checkout the running services were started from: {e}"
+    if text:
+        print(text, flush=True)
+        return 1
     started = subprocess.run([sys.executable, "-m", "dev.pytools.compose_up", *args], cwd=ROOT, check=False).returncode
     if started:
         print(f"stack {stack}: `{' '.join(args)}` exited {started}", flush=True)
@@ -165,8 +240,45 @@ def up_cases() -> None:
     for code, down, want in ((0, {}, 0), (3, {}, 1), (0, {"mysql-stmt": "down"}, 1)):
         ran.clear()
         with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", return_value=down), contextlib.redirect_stdout(io.StringIO()):
-            assert up("mysql-stmt") == want, f"`up` exited wrongly for compose_up {code}, profiles down {down}"
+            assert up("mysql-stmt", lambda project: []) == want, f"`up` exited wrongly for compose_up {code}, profiles down {down}"
         assert ran == [[sys.executable, "-m", "dev.pytools.compose_up", *compose_args("mysql-stmt")]], f"`up` did not start the stack through compose_up: {ran}"
+
+
+def foreign_cases() -> None:
+    """A running service of the stack started from another checkout is refused before anything is recreated; a fresh stand, this checkout and a service outside the stack are not."""
+    here = ROOT
+    services = set(stack_services("mysql-stmt"))
+    one = sorted(services)[0]
+    placed = [Placed(one, "/other/checkout"), Placed("not-in-the-stack", "/third"), Placed(one, str(here)), Placed("blank", "")]
+    assert foreign_checkouts(services, placed, here) == {"/other/checkout": [one]}
+    assert foreign_checkouts(services, [], here) == {} and foreign_checkouts(services, [Placed(one, str(here))], here) == {}
+    assert parse_placed(f"{one}\t/a\n\nb\t\n") == [Placed(one, "/a"), Placed("b", "")]
+    with tempfile.TemporaryDirectory() as tmp:
+        live = foreign_refusal("lean", "rivet", {tmp: ["postgres", "duckdb"]}, here)
+        assert live.startswith(f"{FOREIGN}: stack lean: nothing was recreated") and f"postgres, duckdb run from {tmp}" in live and f"run `python3 -m {MODULE} up lean` from {tmp}" in live, live
+    gone = foreign_refusal("lean", "rivet", {"/no/such/checkout": ["postgres"]}, here)
+    assert "/no/such/checkout is gone" in gone and "docker compose -p rivet down" in gone, gone
+    assert foreign_refusal("lean", "rivet", {}, here) == ""
+    for running, want, started in (([], 0, True), ([Placed(one, str(here))], 0, True), ([Placed(one, "/other/checkout")], 1, False)):
+        ran: list[list[str]] = []
+        brought: list[object] = []
+
+        def fake(cmd: list[str], **_: object) -> mock.Mock:
+            """Records the command and exits 0."""
+            ran.append(cmd)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", lambda profiles: brought.append(profiles) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
+            assert up("mysql-stmt", lambda project: running) == want, f"`up` exited wrongly with {running} running"
+        assert bool(ran) == started and bool(brought) == started, f"`up` recreated or started something past a foreign checkout: {ran}"
+        assert (FOREIGN in out.getvalue()) == (not started), out.getvalue()
+
+    def unreadable(project: str) -> list[Placed]:
+        """A docker that cannot say."""
+        raise Unreadable("daemon down")
+
+    with mock.patch.object(subprocess, "run", side_effect=AssertionError("started past an unreadable docker")), contextlib.redirect_stdout(io.StringIO()) as out:
+        assert up("mysql-stmt", unreadable) == 1 and "daemon down" in out.getvalue()
 
 
 def tree_cases() -> None:
@@ -188,6 +300,7 @@ def self_test() -> None:
     """The stack derivation, `up`, the CI reader (shell, live-run filter, judge and its cases) and this checkout's CI files are all checked."""
     unit_cases()
     up_cases()
+    foreign_cases()
     ci_shell.self_test()
     live_run.self_test()
     ci_steps.self_test(set(yaml.safe_load(COMPOSE.read_text())["services"]), stack_sets(), LIVE_STACKS[-1])
