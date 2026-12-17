@@ -25,6 +25,7 @@ COMMENT_EDGE = re.compile(r"/\*|\*/")
 STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*', re.S)
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*?|[^\\'])'")
 NOT_NEWLINE = re.compile(r"[^\n]")
+CONVERSION_ARM = re.compile(r"\s*([A-Z][A-Za-z0-9_]*)::([A-Z][A-Za-z0-9_]*)\s*")
 KEYWORDS = frozenset({"if", "while", "for", "match", "fn", "return", "loop", "in", "else", "let", "mut", "move", "unsafe", "as", "ref", "where", "impl", "dyn", "pub", "crate", "super", "self"})
 
 
@@ -229,7 +230,7 @@ class Graph:
     def needs(self, root: Fn) -> frozenset[str]:
         """The needs `root` carries over the calls its own naming of enum variants leaves reachable.
 
-        A match arm whose pattern names `Enum::Variant` is skipped when `root`, or a function of its own file that it calls, names some other variant of that enum and not this one.
+        A match arm whose pattern names `Enum::Variant` is skipped when `root`, or a function of its own file that it calls, names some other variant of that enum and not this one; a reachable conversion adds the variants it yields from the named ones.
         """
         local, stack = {root}, [root]
         while stack:
@@ -238,6 +239,15 @@ class Graph:
                     local.add(callee)
                     stack.append(callee)
         mentioned = frozenset().union(*(f.variants for f in local))
+        while True:
+            got, seen = self._reach(root, mentioned)
+            implied = mentioned.union(*(self.converted(fn, mentioned) for fn in seen))
+            if implied == mentioned:
+                return frozenset(got)
+            mentioned = implied
+
+    def _reach(self, root: Fn, mentioned: frozenset[tuple[str, str]]) -> tuple[set[str], set[Fn]]:
+        """The needs and the functions reachable from `root` over the arms `mentioned` leaves open."""
         enums = {e for e, _ in mentioned}
         got: set[str] = set()
         seen, stack = {root}, [root]
@@ -248,7 +258,21 @@ class Graph:
                 if callee not in seen and all(any(e not in enums or (e, v) in mentioned for e, v in alts) for alts in guards):
                     seen.add(callee)
                     stack.append(callee)
-        return frozenset(got)
+        return got, seen
+
+    def converted(self, fn: Fn, mentioned: frozenset[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+        """The variants `fn` yields from `mentioned` when it is a conversion: a body that calls nothing and whose every arm is `Enum::Variant => Enum::Variant`."""
+        spans = arms(fn.body)
+        if not spans or self.edges(fn):
+            return frozenset()
+        out: set[tuple[str, str]] = set()
+        for s, e, alts in spans:
+            yields = CONVERSION_ARM.fullmatch(fn.body[s:e])
+            if not alts or yields is None:
+                return frozenset()
+            if alts & mentioned:
+                out.add((yields[1], yields[2]))
+        return frozenset(out)
 
 
 def sources_of(root: Path) -> dict[str, str]:
@@ -286,6 +310,15 @@ pub fn of(kind: Kind) {
     }
 }
 pub fn quiet() { /* Need::Credential */ let _s = "Need::MacOs"; }
+pub enum Tag { Plain, Cloud }
+impl From<Tag> for Kind {
+    fn from(t: Tag) -> Self {
+        match t {
+            Tag::Plain => Kind::Plain,
+            Tag::Cloud => Kind::Cloud,
+        }
+    }
+}
 pub fn run(x: u8) { if x > 0 { run(x - 1) } }
 """
     live = """
@@ -298,6 +331,9 @@ fn own() { token(); }
 #[test] fn cloud_kind() { of(Kind::Cloud); }
 #[test] fn unnamed_kind() { of(pick()); }
 #[test] fn mentions_both() { let _ = Kind::Plain; of(Kind::Cloud); }
+#[test] fn plain_tag() { of(Kind::from(Tag::Plain)); }
+#[test] fn cloud_tag() { of(Kind::from(Tag::Cloud)); }
+#[test] fn unnamed_tag() { of(Kind::from(tag())); }
 #[test] fn comment_and_string_only() { quiet(); run(3); }
 #[test] fn shadowed_method() { Thing.of(1); }
 struct Thing;
@@ -313,6 +349,9 @@ impl Thing { fn of(&self, _n: u8) {} }
         "cloud_kind": {"Credential"},
         "unnamed_kind": {"Credential"},
         "mentions_both": {"Credential"},
+        "plain_tag": set(),
+        "cloud_tag": {"Credential"},
+        "unnamed_tag": {"Credential"},
         "comment_and_string_only": set(),
         "shadowed_method": set(),
     }
