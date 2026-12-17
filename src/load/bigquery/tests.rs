@@ -1169,7 +1169,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         false,
     );
     let view_sql = crate::load::cdc::inc_dedup_view_sql(
-        crate::load::cdc::Warehouse::BigQuery,
+        &crate::load::bigquery::BigQuery,
         &fq,
         &changes_fq,
         &["id"],
@@ -1659,7 +1659,7 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert_eq!(
         insert,
         crate::load::cdc::absent_as_deleted_sql(
-            crate::load::cdc::Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],

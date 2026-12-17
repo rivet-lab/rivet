@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::cdc::{self, Warehouse};
+use super::cdc;
+use super::target::Warehouse;
 use super::{GcsStore, ObjectKind, TargetLoader};
 use crate::types::target::{ChType, TargetColumnSpec, TargetType};
 
@@ -155,7 +156,7 @@ impl ClickhouseLoader {
     }
 
     fn quoted(&self, table: &str) -> String {
-        Warehouse::ClickHouse.quote_fqtn(&TargetLoader::fqtn(self, table))
+        ClickHouse.quote_fqtn(&TargetLoader::fqtn(self, table))
     }
 
     fn store(&self) -> Result<&GcsStore> {
@@ -292,7 +293,7 @@ impl ClickhouseLoader {
         if held > 0 {
             return Ok(DatabaseState::Held);
         }
-        let db = Warehouse::ClickHouse.quote_ident(&self.database);
+        let db = ClickHouse.quote_ident(&self.database);
         let refused = |r: ServerRefusal| match r.exception {
             Some(UNKNOWN_DATABASE) => {
                 Ok(DatabaseState::Missing(super::warehouse_http_code(r.status)))
@@ -579,8 +580,8 @@ impl TargetLoader for ClickhouseLoader {
         )
     }
 
-    fn warehouse(&self) -> Warehouse {
-        Warehouse::ClickHouse
+    fn warehouse(&self) -> &'static dyn Warehouse {
+        &crate::load::clickhouse::ClickHouse
     }
 
     fn create_view(&self, _table: &str, view_sql: &str) -> Result<()> {
@@ -594,12 +595,12 @@ impl TargetLoader for ClickhouseLoader {
         order: &cdc::CompactOrder,
     ) -> Result<()> {
         let sql = match order {
-            cdc::CompactOrder::Cdc(_) => cdc::clickhouse_final_view(
+            cdc::CompactOrder::Cdc(_) => clickhouse_final_view(
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
             ),
             cdc::CompactOrder::Cursor(column) => cdc::inc_dedup_view_sql(
-                Warehouse::ClickHouse,
+                &crate::load::clickhouse::ClickHouse,
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
                 pk,
@@ -802,7 +803,7 @@ fn unsafe_column(cols: &[String]) -> Option<&String> {
 
 /// A change log's columns: rivet's meta columns, then the data columns.
 fn changelog_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
-    let mut full = cdc::meta_column_specs(Warehouse::ClickHouse);
+    let mut full = cdc::meta_column_specs(&crate::load::clickhouse::ClickHouse);
     full.extend(
         specs
             .iter()
@@ -1047,7 +1048,7 @@ pub(crate) fn partition_expr(
              a Date32 or DateTime64 column by time"
         );
     };
-    let c = Warehouse::ClickHouse.quote_ident(column);
+    let c = ClickHouse.quote_ident(column);
     let expr = match granularity {
         Granularity::Hour if !matches!(ch, ChType::DateTime64(..)) => crate::rivet_bail!(
             crate::error::codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
@@ -1191,7 +1192,7 @@ impl PartRead {
             .then(|| {
                 let quoted: Vec<String> = specs
                     .iter()
-                    .map(|s| Warehouse::ClickHouse.quote_ident(&s.column_name))
+                    .map(|s| ClickHouse.quote_ident(&s.column_name))
                     .collect();
                 let select = specs
                     .iter()
@@ -1256,10 +1257,7 @@ fn order_by(cols: &[String]) -> String {
     if cols.is_empty() {
         return "tuple()".to_string();
     }
-    let quoted: Vec<String> = cols
-        .iter()
-        .map(|c| Warehouse::ClickHouse.quote_ident(c))
-        .collect();
+    let quoted: Vec<String> = cols.iter().map(|c| ClickHouse.quote_ident(c)).collect();
     format!("({})", quoted.join(", "))
 }
 
@@ -1408,6 +1406,162 @@ fn trim_ch_error(text: &str) -> String {
         .chars()
         .take(4000)
         .collect()
+}
+
+/// The ClickHouse target.
+#[derive(Debug)]
+pub(crate) struct ClickHouse;
+
+impl Warehouse for ClickHouse {
+    fn label(&self) -> &'static str {
+        "ClickHouse"
+    }
+
+    fn except_keyword(&self) -> &'static str {
+        "EXCEPT"
+    }
+
+    fn quote_fqtn(&self, fqtn: &str) -> String {
+        fqtn.split('.')
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    fn quote_ident(&self, col: &str) -> String {
+        format!("`{col}`")
+    }
+
+    fn position_order(&self, _engine: cdc::SourceEngine) -> Vec<String> {
+        vec!["__ver".into()]
+    }
+
+    fn sorts_null_first_descending(&self) -> bool {
+        false
+    }
+
+    fn meta_types(&self) -> (TargetType, TargetType) {
+        (ChType::String.into(), ChType::Int64.into())
+    }
+
+    fn flag_type(&self) -> TargetType {
+        ChType::Bool.into()
+    }
+
+    fn shape_unverified_note(&self, fqtn: &str) -> String {
+        format!(
+            "  note: `{fqtn}` — ClickHouse re-creates a whole-table load in the declared shape and \
+             refuses a change log whose declared partition differs; `cluster_by` is not compared \
+             with an existing change log"
+        )
+    }
+
+    fn keeps_a_full_table_as_baseline(&self) -> bool {
+        false
+    }
+
+    fn partition_expr(
+        &self,
+        export: &str,
+        spec: &crate::config::load::PartitionSpec,
+        column_type: &dyn Fn(&str) -> Result<TargetType>,
+    ) -> Result<(crate::load::plan::PartitionKey, String)> {
+        partition_expr(export, spec, column_type)
+    }
+
+    fn cluster_limit(&self) -> Option<usize> {
+        None
+    }
+
+    fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
+        None
+    }
+
+    fn dedups_within_a_partition_only(&self) -> bool {
+        true
+    }
+
+    fn caps_partitions_per_table(&self) -> bool {
+        false
+    }
+
+    fn orchestrated_ranges(
+        &self,
+    ) -> &'static [(
+        crate::types::target::TemporalKind,
+        crate::types::target::ValueRange,
+    )] {
+        &[]
+    }
+
+    fn refuses_null_lists(&self) -> bool {
+        false
+    }
+
+    fn asks_with_the_destination_credential(&self) -> bool {
+        false
+    }
+}
+
+/// The ClickHouse loader the load and the check both build from a `load:` block.
+pub(crate) fn clickhouse_loader(
+    url: &crate::secret::Secret,
+    database: &str,
+    user: &str,
+    password_env: &str,
+    ca_file: &Option<String>,
+    allow_plaintext: bool,
+    destination: crate::config::DestinationConfig,
+) -> ClickhouseLoader {
+    ClickhouseLoader::new(url.expose(), database, user, password_env, destination)
+        .ca_file(ca_file.clone())
+        .allow_plaintext(allow_plaintext)
+}
+
+/// The refusal of a ClickHouse `database` the server does not hold, or holds and hides from the user.
+pub(crate) fn refused_clickhouse_database(
+    state: DatabaseState,
+    database: &str,
+    user: &str,
+) -> Option<crate::load::Missing> {
+    match state {
+        DatabaseState::Held => None,
+        DatabaseState::Missing(code) => Some(crate::load::Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` does not exist, so `rivet load` would fail its \
+                 first statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create \
+                 it (`CREATE DATABASE {database}`) and grant user `{user}` the privileges the load \
+                 needs, then re-run `rivet check`"
+            ),
+        }),
+        DatabaseState::Denied(code) => Some(crate::load::Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` exists but user `{user}` holds no grant on it \
+                 (the server answers `ACCESS_DENIED`), so `rivet load` would fail its first \
+                 statement with the same refusal; the database is not missing and `CREATE \
+                 DATABASE` is not the remedy. Grant the user the privileges the load needs \
+                 (`GRANT SELECT, INSERT, ALTER ADD COLUMN, CREATE TABLE, DROP TABLE, CREATE VIEW, \
+                 DROP VIEW ON {database}.* TO {user}`), then re-run `rivet check`"
+            ),
+        }),
+    }
+}
+
+/// The ClickHouse current-state view: `FINAL` across partitions, pinned against a profile (ADR-0035 CH5, CH8).
+pub(crate) fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
+    let wh = ClickHouse;
+    format!(
+        "CREATE OR REPLACE VIEW {view} AS\n\
+         SELECT * EXCEPT (__op, __pos, __seq, __ver),\n\
+         \x20      ifNull(__op = 'delete', false) AS {flag}\n\
+         FROM {changes} FINAL\n\
+         SETTINGS do_not_merge_across_partitions_select_final = 0",
+        view = wh.quote_fqtn(view_fqtn),
+        changes = wh.quote_fqtn(changes_fqtn),
+        flag = cdc::DELETE_FLAG_COLUMN,
+    )
 }
 
 #[cfg(test)]

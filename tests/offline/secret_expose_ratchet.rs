@@ -16,8 +16,8 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-core/src/gcp_auth.rs", 10),
     ("src/init/yaml_scaffold.rs", 1),
     ("src/load/bq_rest.rs", 1),
-    ("src/load/clickhouse.rs", 3),
-    ("src/load/mod.rs", 1),
+    // 2026-12-17 raise 3 to 4: the url expose moved from src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
+    ("src/load/clickhouse.rs", 4),
     ("src/load/snowflake_rest.rs", 4),
     ("src/notify.rs", 1),
     ("src/pipeline/apply_cmd.rs", 1),
