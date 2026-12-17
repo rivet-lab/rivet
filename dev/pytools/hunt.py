@@ -394,8 +394,8 @@ def validate_verdicts(obj: object, ids: list[str]) -> list[str]:
 
 
 def severity(path: str) -> int:
-    """Severity hint of a violated site: product 3, harness 2, anything else 1."""
-    return 3 if path.startswith("src/") else 2 if path.startswith(("tests/", "dev/")) else 1
+    """Severity hint of a violated site: product (any workspace member's src/) 3, harness 2, anything else 1."""
+    return 3 if path.startswith(seams.SRC_ROOTS) else 2 if path.startswith(("tests/", "dev/")) else 1
 
 
 def site_rank(s: dict) -> tuple:
@@ -1639,6 +1639,7 @@ def self_test() -> int:
     assert list(rules) == [seams.norm("A lock is keyed by exactly what it protects"), seams.norm("An empty source is a result, never a failure")]
     assert rules[seams.norm("a lock is keyed by exactly what it protects")][1] == "The lease key names the export."
     assert slug("Load & types: BigQuery!") == "load-types-bigquery"
+    assert [severity(p) for p in ("src/a.rs", "crates/rivet-state/src/state/lock.rs", "crates/rivet-config/src/config/mod.rs", "tests/a.rs", "docs/a.md")] == [3, 3, 3, 2, 1]
     assert extract_claims("x\nKEY CLAIM: a src/a.rs:3 b.\n**KEY CLAIM:** c.\n- KEY CLAIM - d\n") == ["a src/a.rs:3 b.", "c.", "d"]
     assert claim_files("see src/a.rs:3 and ./dev/x.py and src/a.rs:9") == ["src/a.rs", "dev/x.py"]
     assert [engine_bound(e) for e in ({"name": "lock keys"}, {"name": "warehouse targets (files)"}, {"name": "x", "engines": "state"}, {"name": "state backends (x)", "engines": ""})] == [False, True, True, False]
@@ -1748,8 +1749,9 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         repo = t / "repo"
-        (repo / "src" / "state").mkdir(parents=True)
-        (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name() }\nfn other() { let lock_id = 1; }\nfn f() {}\n")
+        (repo / "crates" / "rivet-state" / "src" / "state").mkdir(parents=True)
+        (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name() }\nfn other() { let lock_id = 1; }\nfn f() {}\n")
+        (repo / "src").mkdir()
         (repo / "src" / "other.py").write_text("x = 1\n")
         (repo / ".gitignore").write_text("target/\n")
         git = lambda *a: subprocess.run([GIT, "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=repo, capture_output=True, text=True, check=True)
@@ -1933,7 +1935,7 @@ def self_test() -> int:
             fp = json.loads(first.path("plan.json").read_text())
             assert fp["rules"] == defaults[:first.rule_cap()] and fp["first"] and fp["since"] is None, fp
             assert any(x["head"].startswith(f"Predicate 1: {defaults[0]}") for x in calls()), "the first auto round swept no default rule"
-            (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export) }\n")
+            (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export) }\n")
             git("commit", "-qam", "change lock")
             second = auto()
             assert [x.name for x in second.lenses] == [LENS_ORDER[2], LENS_ORDER[3]], "the rotation did not advance"
@@ -1943,7 +1945,7 @@ def self_test() -> int:
             assert json.loads(second.path("plan.json").read_text())["rules"] == [title]
             assert any(x["head"].startswith(f"Predicate 1: {title}") for x in calls()), "the changed-seam rule was not swept"
             assert load_state(repo)["last_lens"] == 3 and load_state(repo)["last_rev"] == git("rev-parse", "HEAD").stdout.strip()
-            (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export, source) }\n")
+            (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export, source) }\n")
             git("commit", "-qam", "fix lock")
             pre = auto()
             assert pre.plan() and pre.titles == [title], "a changed lock rule was not planned before the close"
