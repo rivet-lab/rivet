@@ -83,6 +83,6 @@ fn chunked_min_max_count_do_not_materialise_wrapped_subquery() {
         "chunked min/max/COUNT wrap regressed: temp_bytes delta = {delta} \
          vs budget {budget} (1.5 × heap_bytes {heap_bytes}). \
          If this fails, check that \
-         `crate::pipeline::chunked::strip_select_star_from` still gates the wrap."
+         `crate::sql::strip_select_star_from` still gates the wrap."
     );
 }
