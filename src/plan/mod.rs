@@ -12,8 +12,6 @@ pub mod reconcile;
 pub mod repair;
 pub mod rollover;
 pub mod validate;
-#[cfg(test)]
-pub(crate) mod warn_capture;
 pub(crate) mod waves;
 
 #[allow(unused_imports)]

@@ -1,4 +1,4 @@
-//! Loopback stub listeners whose accept loops end, and whose sockets close, with the test thread that bound them.
+//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand and a WARN log capture.
 
 use std::cell::RefCell;
 use std::io;
@@ -298,5 +298,50 @@ mod tests {
             Vec::<String>::new(),
             "bind through crate::test_stub::bind"
         );
+    }
+}
+
+/// The process logger for tests: it keeps every WARN and ERROR record, so a test can read what was warned.
+pub mod warn_log {
+    use std::sync::Mutex;
+
+    /// Keeps WARN and ERROR records in `LINES`.
+    struct Capture;
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static CAPTURE: Capture = Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Warn
+        }
+        fn log(&self, r: &log::Record) {
+            if r.level() <= log::Level::Warn {
+                LINES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(r.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    /// Installs the capture as the process logger, once per process.
+    pub fn install_warn_capture() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_logger(&CAPTURE);
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+    }
+
+    /// The captured WARN and ERROR lines that contain `needle`.
+    pub fn captured_warnings_mentioning(needle: &str) -> Vec<String> {
+        LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|l| l.contains(needle))
+            .cloned()
+            .collect()
     }
 }

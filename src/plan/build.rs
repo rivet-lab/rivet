@@ -3415,7 +3415,7 @@ mod tests {
 
     #[test]
     fn full_strategy_warns_only_for_a_mongo_full_export_with_parallel_above_one_and_no_page_size() {
-        use crate::plan::warn_capture::{captured_warnings_mentioning, install_warn_capture};
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let warned = |name: &str, source: &str, parallel: u32| {
             let yaml = format!(
