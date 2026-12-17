@@ -31,7 +31,7 @@ from dev.pytools.contract_cells import engines, features  # noqa: E402
 MATRIX = "docs/cycle-matrix.yaml"
 CELLS = "tests/live/live_three_cycles.rs"
 STREAM_MODE = "cdc"
-MODE_TABLE = ("src/config/export.rs", "fn as_str")
+MODE_TABLE = ("crates/rivet-config/src/config/export.rs", "fn as_str")
 TARGET_TABLE = ("crates/rivet-core/src/types/target.rs", "pub fn label")
 SELF_ARM = re.compile(r'Self::(\w+) => "(\w+)"')
 BEGIN = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix"
@@ -212,7 +212,7 @@ FIXTURE_RS = "use crate::common::*;\n\n/// A body.\nfn batch_cycles(m: ExportMod
 def fixture(root: Path) -> None:
     """A tree at `root` with two modes, two targets, two engines, an `oracle` feature and a cell file without a region."""
     (root / "crates/rivet-core/src/types").mkdir(parents=True)
-    (root / "src/config").mkdir(parents=True)
+    (root / "crates/rivet-config/src/config").mkdir(parents=True)
     (root / "crates/rivet-core/src/engine.rs").write_text(
         'fn key_name(self) -> &str {\n        match self {\n            SourceType::Postgres => "postgres",\n'
         '            SourceType::Oracle => "oracle",\n        }\n    }\n'
