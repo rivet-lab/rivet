@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
 MATRICES = ("docs/operator-contract-matrix.yaml",)
+LEDGERS = ("docs/mode-transition-matrix.yaml",)
 BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
@@ -82,11 +83,11 @@ def body_files(root: Path, body: str) -> list[Path]:
 
 
 def row_cells(root: Path, rel: str, row: dict, keyed: list[tuple[str, str]], gated: set[str]) -> list[Cell]:
-    """The cells of one row: every engine whose cell is a `test:` named after the row's body."""
+    """The cells of one row: every engine whose cell is a `test:` named after the row's body; a `LEDGERS` row without a body is a hand row."""
     tests = {k: c["test"] for k, c in row.items() if isinstance(c, dict) and "test" in c}
     body = row.get("body")
     if body is None:
-        if len(tests) >= 2:
+        if len(tests) >= 2 and rel not in LEDGERS:
             raise MatrixError(f"{rel} row {row['id']}: grades {len(tests)} engines by hand cells; name its `body:`")
         return []
     unknown = set(tests) - {k for _, k in keyed}
@@ -109,7 +110,7 @@ def generated(root: Path = ROOT) -> dict[Path, str]:
     """Each body file and the region the matrices generate into it."""
     keyed, gated = engines(root), features(root)
     out: dict[Path, list[str]] = {}
-    for rel in MATRICES:
+    for rel in MATRICES + LEDGERS:
         for row in yaml.safe_load((root / rel).read_text())["scenarios"]:
             cells = row_cells(root, rel, row, keyed, gated)
             if not cells:
@@ -175,7 +176,7 @@ def counts(root: Path = ROOT) -> dict[str, int]:
     want = generated(root)
     cells = sum(len(TEST_FN.findall(text)) for text in want.values())
     rows = 0
-    for rel in MATRICES:
+    for rel in MATRICES + LEDGERS:
         rows += sum(1 for row in yaml.safe_load((root / rel).read_text())["scenarios"] if row.get("body"))
     return {"generated_cells": cells, "body_rows": rows, "hand_cells": len(hand(root))}
 
@@ -201,6 +202,7 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "tests/live/a.rs").write_text(FIXTURE_RS)
     (root / "docs").mkdir()
     (root / MATRICES[0]).write_text(yaml_text)
+    (root / LEDGERS[0]).write_text("scenarios: []\n")
 
 
 def self_test() -> None:
@@ -245,6 +247,21 @@ def self_test() -> None:
         fixture(root, good.replace("    body: holds\n", ""))
         (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn holds_oracle() {\n    holds(k)\n}\n')
         assert hand(root) == ["tests/live/a.rs::holds_oracle"], hand(root)
+    hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fixture(root, "scenarios: []\n")
+        (root / LEDGERS[0]).write_text(good + hand_row)
+        write(root)
+        assert "fn holds_postgres()" in (root / "tests/live/a.rs").read_text() and "h_postgres" not in (root / "tests/live/a.rs").read_text()
+        assert stale(root) == [], "a hand row of a ledger is left to its own cells"
+        (root / MATRICES[0]).write_text("scenarios:\n" + hand_row)
+        try:
+            generated(root)
+        except MatrixError:
+            pass
+        else:
+            raise AssertionError("a hand row of a matrix generated without a refusal")
     wide = Cell("b" * 80, "postgres", "Postgres", REASON, None).render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
     print("contract_cells self-test: ok")
