@@ -12,44 +12,44 @@ axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 ignore_reason: service
 hand_rows:
-  - full_then_incremental
-  - time_window_then_incremental
-  - range_chunked_then_incremental
-  - keyset_then_incremental_same_key
-  - keyset_checkpoint_then_incremental_same_key
-  - parallel_keyset_then_incremental_same_key
-  - keyset_then_incremental_other_column
-  - keyset_incremental_key_change
-  - incremental_then_keyset_incremental_same_key
-  - incremental_cursor_change
-  - incremental_single_to_coalesce
-  - incremental_adding_settle
-  - legacy_keyset_state_then_other_column
-  - legacy_incremental_state_then_other_column
-  - resumed_parallel_keyset_then_incremental
-  - incremental_source_url_respelled
-  - incremental_query_filter_edited
-  - incremental_query_filter_edited_refusal
-  - incremental_query_cosmetic_edit_accepted
-  - incremental_query_param_value_changes
-  - incremental_repointed_at_another_table
-  - incremental_query_repointed_at_another_table
-  - keyset_incremental_repointed_at_another_table
-  - parallel_keyset_incremental_repointed_at_another_table
-  - shared_name_another_table
-  - crashed_keyset_then_incremental_finish_the_run
-  - crashed_keyset_then_incremental_reset
-  - crashed_range_chunk_then_incremental_finish_the_run
-  - crashed_range_chunk_then_incremental_reset
-  - crashed_range_chunk_then_checkpoint_removed_finish_the_run
-  - crashed_range_chunk_then_checkpoint_removed_reset
-  - a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run
-  - a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
-  - crashed_keyset_then_checkpoint_removed_finish_the_run
-  - crashed_keyset_then_checkpoint_removed_reset
-  - crashed_parallel_keyset_then_checkpoint_removed_finish_the_run
-  - crashed_parallel_keyset_then_checkpoint_removed_reset
-  - range_chunk_shared_name_another_source
+  - full_then_incremental  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - time_window_then_incremental  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - range_chunked_then_incremental  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - keyset_then_incremental_same_key  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - keyset_checkpoint_then_incremental_same_key  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - parallel_keyset_then_incremental_same_key  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - keyset_then_incremental_other_column  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - keyset_incremental_key_change  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_then_keyset_incremental_same_key  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_cursor_change  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_single_to_coalesce  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_adding_settle  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - legacy_keyset_state_then_other_column  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - legacy_incremental_state_then_other_column  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - resumed_parallel_keyset_then_incremental  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_source_url_respelled  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_query_filter_edited  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_query_filter_edited_refusal  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_query_cosmetic_edit_accepted  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_query_param_value_changes  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_repointed_at_another_table  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - incremental_query_repointed_at_another_table  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - keyset_incremental_repointed_at_another_table  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - parallel_keyset_incremental_repointed_at_another_table  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - shared_name_another_table  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_keyset_then_incremental_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_keyset_then_incremental_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_range_chunk_then_incremental_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_range_chunk_then_incremental_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_range_chunk_then_checkpoint_removed_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_range_chunk_then_checkpoint_removed_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_keyset_then_checkpoint_removed_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_keyset_then_checkpoint_removed_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_parallel_keyset_then_checkpoint_removed_finish_the_run  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - crashed_parallel_keyset_then_checkpoint_removed_reset  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
+  - range_chunk_shared_name_another_source  # 2026-12-17: hand cells in live_mode_transition.rs; closed when the row names a body
 
 scenarios:
   - id: full_then_incremental

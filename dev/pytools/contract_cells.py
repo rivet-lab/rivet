@@ -29,10 +29,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from dev.pytools import registry  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
 MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml")
-STAND = "dev/stand/stand.json"
 BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
@@ -79,10 +79,9 @@ def features(root: Path) -> set[str]:
     return set(tomllib.loads((root / "Cargo.toml").read_text()).get("features", {}))
 
 
-def services(root: Path) -> dict[str, str]:
+def services() -> dict[str, str]:
     """The compose service of each engine key: the stand entry that is the engine's primary source."""
-    entries = json.loads((root / STAND).read_text())["entries"]
-    return {e["subject"]["engine"]: name for name, e in entries.items() if e.get("primary_source")}
+    return {e["subject"]["engine"]: name for name, e in registry.stand_entries().items() if e.get("primary_source")}
 
 
 def reason(matrix: dict, row: dict, key: str, served: dict[str, str]) -> str:
@@ -97,7 +96,7 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str]) -> str:
             raise MatrixError(f"row {row['id']}: a `state:` row needs `ignore_reason: service` to name it")
         return REASON
     if key not in served:
-        raise MatrixError(f"row {row['id']}: engine {key} has no primary service in {STAND}")
+        raise MatrixError(f"row {row['id']}: engine {key} has no primary service in the stand registry")
     state = row.get("state")
     return f"live: requires {served[key]} + {state}" if state else f"live: requires docker compose {served[key]}"
 
@@ -137,7 +136,7 @@ def row_cells(rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], g
 
 def generated(root: Path = ROOT) -> dict[Path, str]:
     """Each body file and the region the matrices generate into it."""
-    keyed, gated, served = engines(root), features(root), services(root)
+    keyed, gated, served = engines(root), features(root), services()
     out: dict[Path, list[str]] = {}
     for rel in MATRICES:
         matrix = yaml.safe_load((root / rel).read_text())
@@ -239,9 +238,6 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "docs").mkdir()
     (root / MATRICES[0]).write_text(yaml_text)
     (root / MATRICES[1]).write_text("scenarios: []\n")
-    (root / STAND).parent.mkdir(parents=True)
-    stand = {"postgres": {"primary_source": True, "subject": {"engine": "postgres"}}, "orcl": {"primary_source": True, "subject": {"engine": "oracle"}}}
-    (root / STAND).write_text(json.dumps({"entries": stand}))
 
 
 def self_test() -> None:
@@ -313,11 +309,12 @@ def self_test() -> None:
         fixture(root, "ignore_reason: service\n" + good + "    state: postgres-state\n")
         write(root)
         text = (root / "tests/live/a.rs").read_text()
-        assert '#[ignore = "live: requires postgres + postgres-state"]\nfn holds_postgres()' in text, text
-        assert '#[ignore = "live: requires orcl + postgres-state"]\nfn holds_oracle()' in text, text
+        pg, orcl = services()["postgres"], services()["oracle"]
+        assert f'#[ignore = "live: requires {pg} + postgres-state"]\nfn holds_postgres()' in text, text
+        assert f'#[ignore = "live: requires {orcl} + postgres-state"]\nfn holds_oracle()' in text, text
         (root / MATRICES[0]).write_text("ignore_reason: service\n" + good)
         write(root)
-        assert '#[ignore = "live: requires docker compose orcl"]\nfn holds_oracle()' in (root / "tests/live/a.rs").read_text()
+        assert f'#[ignore = "live: requires docker compose {orcl}"]\nfn holds_oracle()' in (root / "tests/live/a.rs").read_text()
     wide = Cell("b" * 80, "postgres", "Postgres", REASON, None).render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
     print("contract_cells self-test: ok")
