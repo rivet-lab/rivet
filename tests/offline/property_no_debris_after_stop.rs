@@ -197,10 +197,14 @@ fn a_shape_reaches_only_the_engines_that_can_run_it() {
 
 #[test]
 fn every_export_mode_has_a_shape() {
-    let modes: BTreeSet<String> = enum_variants(&root(), "src/config/export.rs", "ExportMode")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let modes: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/export.rs",
+        "ExportMode",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let shaped: BTreeSet<String> = Shape::ALL.iter().map(|s| s.mode().to_string()).collect();
     let none: Vec<_> = modes.difference(&shaped).collect();
     assert_eq!(
@@ -420,10 +424,14 @@ fn the_python_oracle_passes_its_own_self_test() {
 
 #[test]
 fn the_warehouse_axis_is_the_load_target_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/load.rs", "LoadTarget")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let scanned: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/load.rs",
+        "LoadTarget",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let declared: BTreeSet<String> = Warehouse::ALL
         .iter()
         .map(|w| w.label().to_string())

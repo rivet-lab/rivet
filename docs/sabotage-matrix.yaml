@@ -1050,7 +1050,7 @@ scenarios:
     oracle:   { test: a_run_killed_over_an_empty_table_before_it_fills_is_resumed_to_the_source_oracle }
 
   - id: kill_chunk_run_open_fails
-    what: "the first `chunk_task` insert of a new chunk run fails (a trigger in the SQLite state; the run and its tasks are one transaction, src/state/checkpoint.rs `open_chunk_run`): the run fails loudly twice and leaves no unfinished chunk run, and with the trigger dropped a run delivers the source"
+    what: "the first `chunk_task` insert of a new chunk run fails (a trigger in the SQLite state; the run and its tasks are one transaction, crates/rivet-state/src/state/checkpoint.rs `open_chunk_run`): the run fails loudly twice and leaves no unfinished chunk run, and with the trigger dropped a run delivers the source"
     needs: [mode_chunked]
     postgres: { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_postgres }
     mysql:    { test: a_chunk_run_whose_tasks_the_state_refuses_leaves_no_run_and_recovers_mysql }
@@ -1611,8 +1611,8 @@ scenarios:
 
   - id: dead_owner_state_copied_elsewhere
     what: "the SQLite state and destination of a killed run copied to another working directory, then run there"
-    postgres: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mysql:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mssql:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    mongo:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
-    oracle:   { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    postgres: { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    mysql:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    mssql:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    mongo:    { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }
+    oracle:   { gap: "not written: needs a rig re-homed onto a copy of its config directory; an SQLite-state lease is an flock on a sidecar file (crates/rivet-state/src/state/load_lease.rs), which a copy does not carry, and no host name is recorded" }

@@ -394,8 +394,8 @@ def validate_verdicts(obj: object, ids: list[str]) -> list[str]:
 
 
 def severity(path: str) -> int:
-    """Severity hint of a violated site: product 3, harness 2, anything else 1."""
-    return 3 if path.startswith("src/") else 2 if path.startswith(("tests/", "dev/")) else 1
+    """Severity hint of a violated site: product (any workspace member's src/) 3, harness 2, anything else 1."""
+    return 3 if path.startswith(seams.SRC_ROOTS) else 2 if path.startswith(("tests/", "dev/")) else 1
 
 
 def site_rank(s: dict) -> tuple:
@@ -1584,7 +1584,7 @@ resume = argv[argv.index("--resume") + 1] if "--resume" in argv else None
 sid = resume or argv[argv.index("--session-id") + 1]
 verify = re.findall(r"^Class (C\d+) \(seam (.*?)\)", prompt, re.M)
 with open(log, "a") as f:
-    f.write(json.dumps({"agent": agent, "cwd": os.getcwd(), "argv": argv, "resume": resume, "head": prompt[:70], "ro": not os.access("src/state/lock.rs", os.W_OK),
+    f.write(json.dumps({"agent": agent, "cwd": os.getcwd(), "argv": argv, "resume": resume, "head": prompt[:70], "ro": not os.access("crates/rivet-state/src/state/lock.rs", os.W_OK),
                         "verify": verify, "english": "in English" in prompt, "premise": '"premise"' in prompt}) + "\n")
 def site(file, line, engine, verdict, proven):
     return {"file": file, "line": line, "engine": engine, "verdict": verdict, "evidence": file + ":" + str(line) + " quoted", "proven": proven}
@@ -1597,9 +1597,9 @@ if os.environ.get("HUNT_FAKE_MODE") == "budget-sweep" and agent == "rivet-sweepe
 held = {"holds": True, "evidence": "Cargo.toml:1 quoted"}
 if agent == "rivet-architect":
     lens = re.match(r"Lens (\S+):", prompt).group(1)
-    text = ("# Lens\n\n## Candidate 1 - A\n**Strength:** Strong.\nKEY CLAIM: the lock key in src/state/lock.rs:1 omits the export name (" + lens + ").\nCLAIM KIND: bug\n\n"
+    text = ("# Lens\n\n## Candidate 1 - A\n**Strength:** Strong.\nKEY CLAIM: the lock key in crates/rivet-state/src/state/lock.rs:1 omits the export name (" + lens + ").\nCLAIM KIND: bug\n\n"
             "## B\n**KEY CLAIM:** BADJSON src/other.py:5 swallows a typed error.\n\n## C\nKEY CLAIM: nothing maps here, docs only.\n\n"
-            "## Candidate 4 - Deepen the lock module\n**Strength:** Worth exploring (one module).\nKEY CLAIM: src/state/lock.rs:1 could own the key format (" + lens + ").\n**CLAIM KIND:** design\n")
+            "## Candidate 4 - Deepen the lock module\n**Strength:** Worth exploring (one module).\nKEY CLAIM: crates/rivet-state/src/state/lock.rs:1 could own the key format (" + lens + ").\n**CLAIM KIND:** design\n")
 elif agent == "rivet-sweeper":
     if resume:
         pred, seam = "BADJSON src/other.py:5 swallows a typed error.", "error text matching"
@@ -1609,13 +1609,13 @@ elif agent == "rivet-sweeper":
     if pred.startswith("BADJSON") and not resume:
         text = "table without a block"
     elif pred.startswith("A lock"):
-        block = {"predicate": pred, "seam": seam, "premise": held, "summary": "two engines", "sites": [site("src/state/lock.rs", 1, "sqlite", "violated", True), site("src/state/lock.rs", 2, "postgres", "violated", False), site("src/state/lock.rs", 3, "n/a", "holds", True)]}
+        block = {"predicate": pred, "seam": seam, "premise": held, "summary": "two engines", "sites": [site("crates/rivet-state/src/state/lock.rs", 1, "sqlite", "violated", True), site("crates/rivet-state/src/state/lock.rs", 2, "postgres", "violated", False), site("crates/rivet-state/src/state/lock.rs", 3, "n/a", "holds", True)]}
         text = "| table |\n\n```json\n" + json.dumps(block) + "\n```\n"
     elif pred.startswith("An empty source"):
         block = {"predicate": pred, "seam": seam, "premise": {"holds": False, "evidence": "Cargo.toml:9 has no such profile"}, "summary": "premise false", "sites": [site("src/empty.rs", 1, "n/a", "violated", True), site("src/empty.rs", 2, "n/a", "violated", True)]}
         text = "```json\n" + json.dumps(block) + "\n```"
     elif pred.startswith("the lock key"):
-        block = {"predicate": pred, "seam": seam, "premise": held, "summary": "dup", "sites": [site("src/state/lock.rs", 1, "sqlite", "holds", False), site("src/state/lock.rs", 2, "postgres", "violated", True)]}
+        block = {"predicate": pred, "seam": seam, "premise": held, "summary": "dup", "sites": [site("crates/rivet-state/src/state/lock.rs", 1, "sqlite", "holds", False), site("crates/rivet-state/src/state/lock.rs", 2, "postgres", "violated", True)]}
         text = "```json\n" + json.dumps(block) + "\n```"
     else:
         block = {"predicate": pred, "seam": seam, "premise": held, "summary": "one", "sites": [site("src/other.py", 5, "mysql", "violated", True)]}
@@ -1639,6 +1639,7 @@ def self_test() -> int:
     assert list(rules) == [seams.norm("A lock is keyed by exactly what it protects"), seams.norm("An empty source is a result, never a failure")]
     assert rules[seams.norm("a lock is keyed by exactly what it protects")][1] == "The lease key names the export."
     assert slug("Load & types: BigQuery!") == "load-types-bigquery"
+    assert [severity(p) for p in ("src/a.rs", "crates/rivet-state/src/state/lock.rs", "crates/rivet-config/src/config/mod.rs", "tests/a.rs", "docs/a.md")] == [3, 3, 3, 2, 1]
     assert extract_claims("x\nKEY CLAIM: a src/a.rs:3 b.\n**KEY CLAIM:** c.\n- KEY CLAIM - d\n") == ["a src/a.rs:3 b.", "c.", "d"]
     assert claim_files("see src/a.rs:3 and ./dev/x.py and src/a.rs:9") == ["src/a.rs", "dev/x.py"]
     assert [engine_bound(e) for e in ({"name": "lock keys"}, {"name": "warehouse targets (files)"}, {"name": "x", "engines": "state"}, {"name": "state backends (x)", "engines": ""})] == [False, True, True, False]
@@ -1748,8 +1749,9 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
         repo = t / "repo"
-        (repo / "src" / "state").mkdir(parents=True)
-        (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name() }\nfn other() { let lock_id = 1; }\nfn f() {}\n")
+        (repo / "crates" / "rivet-state" / "src" / "state").mkdir(parents=True)
+        (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name() }\nfn other() { let lock_id = 1; }\nfn f() {}\n")
+        (repo / "src").mkdir()
         (repo / "src" / "other.py").write_text("x = 1\n")
         (repo / ".gitignore").write_text("target/\n")
         git = lambda *a: subprocess.run([GIT, "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=repo, capture_output=True, text=True, check=True)
@@ -1779,7 +1781,7 @@ def self_test() -> int:
             changed = set(subprocess.run([GIT, "diff", "--name-only", since, "--"], cwd=root, capture_output=True, text=True, check=True).stdout.split()) if since else None
             site = lambda p, n: {"path": p, "line": n, "kind": "prod", "text": "x", "changed": changed is not None and p in changed}
             got = [{"name": "state backends (functions)", "rules": [title], "engines": "state", "count": 0, "sites": []},
-                   {"name": "lock keys", "rules": [title], "sites": [site("src/state/lock.rs", n) for n in (1, 2)]},
+                   {"name": "lock keys", "rules": [title], "sites": [site("crates/rivet-state/src/state/lock.rs", n) for n in (1, 2)]},
                    {"name": "empty-source branches", "rules": [empty], "sites": [site("src/empty.rs", 1)]},
                    {"name": "error text matching", "rules": [], "sites": [site("src/other.py", 5)]}]
             for e in got:
@@ -1862,7 +1864,7 @@ def self_test() -> int:
                                                                                     ("C4", "empty-source branches", REFUTED_PREMISE)], data["classes"]
             by = {x["seam"]: x for x in data["classes"][::-1]}
             assert data["invalid_sweeps"] == [] and len(by["lock keys"]["sites"]) == 3 and by["lock keys"]["title"] == f"lock keys: {title}", by
-            assert by["lock keys"]["predicates"] == [title] and data["classes"][2]["predicates"] == ["the lock key in src/state/lock.rs:1 omits the export name (lock-keys)."]
+            assert by["lock keys"]["predicates"] == [title] and data["classes"][2]["predicates"] == ["the lock key in crates/rivet-state/src/state/lock.rs:1 omits the export name (lock-keys)."]
             assert by["lock keys"]["coverage"] == {"swept": 2, "mapped": 2} and data["classes"][2]["coverage"] == {"swept": 2, "mapped": 2}, data["classes"]
             assert [(d["id"], d["lens"], d["strength"]) for d in data["design"]] == [("D1", "lock-keys", "Worth exploring")], data["design"]
             assert all(json.loads(f.read_text())["cost_usd"] == 0.25 for f in out.glob("runs/*.json")) and len(list(out.glob("runs/*.json"))) == 7
@@ -1882,9 +1884,9 @@ def self_test() -> int:
             hist = read_history()
             assert [(r["class"], r["seam"], r["status"]) for r in hist] == [("C1", "lock keys", "accepted"), ("C2", "error text matching", "refuted"), ("C3", "lock keys", "refuted"),
                                                                             ("C4", "empty-source branches", "refuted-premise"), ("D1", "design", "design")], hist
-            assert hist[0]["predicate"] == title and hist[4]["files"] == ["src/state/lock.rs"] and hist[4]["fingerprint"] == fingerprint("design", ["lock-keys", "Deepen the lock module"]), hist[4]
+            assert hist[0]["predicate"] == title and hist[4]["files"] == ["crates/rivet-state/src/state/lock.rs"] and hist[4]["fingerprint"] == fingerprint("design", ["lock-keys", "Deepen the lock module"]), hist[4]
             assert hist[0]["out"] == str(out.resolve()) and hist[0]["lenses"] == ["lock-keys"] and hist[0]["rev"] and hist[0]["sites"] == {"swept": 3, "violated": 2, "proven": 1, "mapped": 2}, hist[0]
-            assert hist[0]["cost"] == {"round_usd": 1.75, "lenses": {"lock-keys": 1.0, "--rules": 0.5}} and hist[0]["class_lenses"] == ["--rules"] and hist[0]["fingerprint"] == fingerprint("lock keys", ["src/state/lock.rs"]) and hist[0]["pr"] is None, hist[0]
+            assert hist[0]["cost"] == {"round_usd": 1.75, "lenses": {"lock-keys": 1.0, "--rules": 0.5}} and hist[0]["class_lenses"] == ["--rules"] and hist[0]["fingerprint"] == fingerprint("lock keys", ["crates/rivet-state/src/state/lock.rs"]) and hist[0]["pr"] is None, hist[0]
             n = len(calls())
             assert single("full").run() == 2
             assert single("full", "--resume").run() == 0 and len(calls()) == n and not wt.exists(), "a resume of a finished hunt ran something"
@@ -1933,7 +1935,7 @@ def self_test() -> int:
             fp = json.loads(first.path("plan.json").read_text())
             assert fp["rules"] == defaults[:first.rule_cap()] and fp["first"] and fp["since"] is None, fp
             assert any(x["head"].startswith(f"Predicate 1: {defaults[0]}") for x in calls()), "the first auto round swept no default rule"
-            (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export) }\n")
+            (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export) }\n")
             git("commit", "-qam", "change lock")
             second = auto()
             assert [x.name for x in second.lenses] == [LENS_ORDER[2], LENS_ORDER[3]], "the rotation did not advance"
@@ -1943,7 +1945,7 @@ def self_test() -> int:
             assert json.loads(second.path("plan.json").read_text())["rules"] == [title]
             assert any(x["head"].startswith(f"Predicate 1: {title}") for x in calls()), "the changed-seam rule was not swept"
             assert load_state(repo)["last_lens"] == 3 and load_state(repo)["last_rev"] == git("rev-parse", "HEAD").stdout.strip()
-            (repo / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export, source) }\n")
+            (repo / "crates" / "rivet-state" / "src" / "state" / "lock.rs").write_text("fn lock_key() -> String { lock_name(export, source) }\n")
             git("commit", "-qam", "fix lock")
             pre = auto()
             assert pre.plan() and pre.titles == [title], "a changed lock rule was not planned before the close"
@@ -1951,7 +1953,7 @@ def self_test() -> int:
             assert close_class(repo, cid, 812, None) == 0
             assert [r["pr"] for r in read_history() if r["out"] == str(second.out) and r["class"] == cid] == [812] and sum(r["pr"] == 812 for r in read_history()) == 1
             closed = load_state(repo)["closed"]
-            assert closed == [{"class": cid, "seam": "lock keys", "files": ["src/state/lock.rs"], "pr": 812, "date": closed[0]["date"], "out": str(second.out)}], closed
+            assert closed == [{"class": cid, "seam": "lock keys", "files": ["crates/rivet-state/src/state/lock.rs"], "pr": 812, "date": closed[0]["date"], "out": str(second.out)}], closed
             third = auto()
             plan = third.plan()
             assert [x.name for x in third.lenses] == [LENS_ORDER[4], LENS_ORDER[5]] and third.titles == [] and any("0 kept" in x and "2 changed sites skipped as closed" in x for x in plan), plan

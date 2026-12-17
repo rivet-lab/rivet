@@ -1542,7 +1542,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
-/// `${VAR}` in `text` resolved the way rivet resolves a config (src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
+/// `${VAR}` in `text` resolved the way rivet resolves a config (crates/rivet-config/src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
 fn resolve_vars(text: &str, params: &[(String, String)], envs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     let mut rest = text;
