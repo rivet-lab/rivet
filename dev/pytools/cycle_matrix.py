@@ -83,9 +83,10 @@ def named(labels: list[str], table: dict[str, str], what: str) -> list[tuple[str
 
 
 def source_entry(stand: dict[str, dict], key: str, stream: bool) -> str:
-    """The stand service a cell of engine `key` reads: its `cdc` source for a stream, else (and where it has none) its primary source."""
+    """The stand service a cell of engine `key` reads: its `cdc` source for a stream (the one in the `cdc` profile where it holds several), else (and where it has none) its primary source."""
     mine = {n: e for n, e in stand.items() if e["source"] and e["subject"].get("engine") == key}
     found = [n for n, e in mine.items() if e["role"] == "cdc"] if stream else []
+    found = [n for n in found if mine[n]["profile"] == "cdc"] if len(found) > 1 else found
     found = found or [n for n, e in mine.items() if e["primary_source"]]
     if len(found) != 1:
         raise AxisError(f"engine {key}: the stand holds {found or 'no'} {'cdc' if stream else 'primary'} source entry")
