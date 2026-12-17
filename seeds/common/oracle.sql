@@ -1,10 +1,10 @@
 -- seeds/common/oracle.sql — SELF-CONTAINED canonical seed (DDL + data + garbage).
 -- Oracle Database 23ai+ (Free: gvenzl/oracle-free:23-slim). A table-for-table port
--- of seeds/common/mysql.sql; the garbage section mirrors dev/garbage/oracle.sql.
+-- of seeds/mysql.sql; the garbage section mirrors dev/garbage/oracle.sql.
 -- Run as the schema owner: sqlplus -s rivet/rivet@//host/FREEPDB1 < seeds/common/oracle.sql
 -- Idempotent (DROP … IF EXISTS … PURGE, 23ai syntax); aborts on the first error.
 --
--- Deviations from seeds/common/mysql.sql — each is Oracle having no exact equivalent:
+-- Deviations from seeds/mysql.sql — each is Oracle having no exact equivalent:
 --
 -- Types
 --   * TINYINT → NUMBER(3), SMALLINT → NUMBER(5), INT → NUMBER(10), BIGINT → NUMBER(19).

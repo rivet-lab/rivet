@@ -4,7 +4,7 @@ use super::stand::{ComposeService, Seed, Stand, Subject, read_services, stand, t
 use regex::Regex;
 use rivet::config::SourceType;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 const SHARED_TABLES: [&str; 3] = ["users", "orders", "events"];
@@ -103,11 +103,49 @@ fn shared_table_files(root: &Path, stand: &Stand) -> Vec<String> {
         .collect()
 }
 
-/// Every tracked `.sql` path under `root`.
-fn sql_paths(root: &Path) -> Vec<String> {
-    tracked_paths(root)
-        .into_iter()
+/// The repo paths a Rust file reads as text at compile time through `include_str!` or `include_bytes!`.
+fn included_paths(rust_path: &str, text: &str) -> Vec<String> {
+    static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)"#).expect("include regex")
+    });
+    let dir = Path::new(rust_path).parent().unwrap_or(Path::new(""));
+    INCLUDE
+        .captures_iter(text)
+        .filter_map(|c| {
+            let mut out = PathBuf::new();
+            for part in dir.join(c.get(1)?.as_str()).components() {
+                match part {
+                    Component::ParentDir => {
+                        out.pop();
+                    }
+                    Component::CurDir => {}
+                    Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                        out.push(part);
+                    }
+                }
+            }
+            out.to_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+/// The tracked `.sql` files a Rust test reads as input text: a fixture the stand never loads, so not a seed.
+fn test_inputs(root: &Path, paths: &[String]) -> BTreeSet<String> {
+    paths
+        .iter()
+        .filter(|p| p.ends_with(".rs"))
+        .filter_map(|p| std::fs::read_to_string(root.join(p)).ok().map(|t| (p, t)))
+        .flat_map(|(p, t)| included_paths(p, &t))
         .filter(|p| p.ends_with(".sql"))
+        .collect()
+}
+
+/// Every tracked `.sql` path under `root` that no Rust test reads as input text.
+fn sql_paths(root: &Path) -> Vec<String> {
+    let all = tracked_paths(root);
+    let inputs = test_inputs(root, &all);
+    all.into_iter()
+        .filter(|p| p.ends_with(".sql") && !inputs.contains(p))
         .collect()
 }
 
@@ -264,7 +302,7 @@ fn verdict(what: &str, got: &[String]) -> Option<String> {
     })
 }
 
-/// The four counts are empty: SQL files creating `users`/`orders`/`events`, SQL files recreating a seed's table, `seed: cells` entries, and row-holding containers that name no seed.
+/// The four counts are empty over the SQL files no test reads as input text: SQL files creating `users`/`orders`/`events`, SQL files recreating a seed's table, `seed: cells` entries, and row-holding containers that name no seed.
 #[test]
 fn every_engine_with_its_one_seed_has_nothing_else_creating_its_tables() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -330,6 +368,7 @@ fn a_table_of_the_seed_created_elsewhere_counts() {
         seed_engine("seeds/postgres.sql"),
         Some(SourceType::Postgres)
     );
+    assert_eq!(seed_engine("seeds/mysql.sql"), Some(SourceType::Mysql));
     assert_eq!(seed_engine("seeds/common/mysql.sql"), None);
     assert_eq!(seed_engine("seeds/fixture.sql"), None);
     let seed = "CREATE SCHEMA ext;\nCREATE TABLE ext.bigint_pk_dual_ts (id INT);\nCREATE TABLE page_views (id INT);\nCREATE TABLE content_items (id INT);";
@@ -362,4 +401,15 @@ fn a_table_of_the_seed_created_elsewhere_counts() {
         "CREATE TABLE page_views (id INT);",
         "CREATE TABLE [dbo].[page_views] (id INT);"
     ));
+}
+
+/// A file a Rust test reads with `include_str!` or `include_bytes!` is test input resolved from the test's own directory, whatever its path; a file no test includes is not.
+#[test]
+fn a_file_a_test_includes_is_input_text_not_a_seed() {
+    let rust = "let a = include_str!(\"fixtures/migrations/001.sql\");\nlet b = include_bytes!(\"../seeds/x.sql\");\nlet c = include_str!(concat!(env!(\"X\"), \"/y.sql\"));";
+    assert_eq!(
+        included_paths("tests/chunked.rs", rust),
+        ["tests/fixtures/migrations/001.sql", "seeds/x.sql"]
+    );
+    assert!(included_paths("tests/chunked.rs", "let d = \"fixtures/z.sql\";").is_empty());
 }

@@ -41,14 +41,7 @@ grid:
                                      # each version" claim stays true.
   mysql:
     gated: ["8.0", "8.4"]
-    gaps:  ["5.7"]                   # MEASURED 2026-08-30, not argued: the seed dies with
-                                     # `ERROR 1064 at line 111 … near '(ORDER BY id) AS chunk_rownum'`
-                                     # — a WINDOW FUNCTION (dev/mysql/init.sql), which is 8.0+.
-                                     # The old note blamed a recursive CTE: right family, wrong
-                                     # construct, and the CTE had already been removed. Closing this
-                                     # means emulating ROW_NUMBER with a session variable in a seed
-                                     # every other version shares — a change with its own blast
-                                     # radius, deliberately not made on the way to a release.
+    gaps:  ["5.7"]                   # 2026-12-17: seeds/mysql.sql loads on 5.7 (no window functions); the gate has no 5.7 row; a row in matrix.yaml closes it.
     # `mariadb-11` was listed as a gap and REMOVED 2026-08-30: MariaDB is not a
     # source engine at all. `SourceType` is Postgres | Mysql | Mssql | Mongo, and
     # the only MariaDB-shaped things in the tree are MaxScale PROXY detection

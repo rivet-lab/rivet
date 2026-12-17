@@ -409,7 +409,7 @@ carries every identity it needs; it never reads one back from a state the operat
 
 ## A seed is graded by the bytes the server holds, not by the loader's exit
 
-The gate streamed `seeds/common/mysql.sql` through the `mysql` client with its default latin1 character set, so
+The gate streamed the MySQL seed (then `seeds/common/mysql.sql`, now `seeds/mysql.sql`) through the `mysql` client with its default latin1 character set, so
 every non-ASCII literal was stored double-encoded (`'unicode: 日本語 🚀'` held as `756E69636F64653A20C3A6E28094...`
 instead of `...E697A5E69CACE8AA9E20F09F9A80`). The seed exited 0, every cell read what rivet read from the same
 mangled source, and the self-blessed golden `duckdb_type_matrix.json` row `/mysql/rivet_type_matrix__csv/3/note_nullable`

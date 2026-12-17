@@ -199,7 +199,7 @@ The artifact is advisory — same policy as plan prioritization (ADR-0006): no r
 
 ## Docker Compose in this repository
 
-The repo root [`docker-compose.yaml`](https://github.com/rivet-lab/rivet/blob/main/docker-compose.yaml) defines **Postgres** and **MySQL** (`rivet` / `rivet` users, database `rivet`) with the same schema as [`seeds/postgres.sql`](https://github.com/rivet-lab/rivet/blob/main/seeds/postgres.sql) and [`dev/mysql/init.sql`](https://github.com/rivet-lab/rivet/blob/main/dev/mysql/init.sql).
+The repo root [`docker-compose.yaml`](https://github.com/rivet-lab/rivet/blob/main/docker-compose.yaml) defines **Postgres** and **MySQL** (`rivet` / `rivet` users, database `rivet`) with the same schema as [`seeds/postgres.sql`](https://github.com/rivet-lab/rivet/blob/main/seeds/postgres.sql) and [`seeds/mysql.sql`](https://github.com/rivet-lab/rivet/blob/main/seeds/mysql.sql).
 
 ```bash
 docker compose up -d postgres mysql

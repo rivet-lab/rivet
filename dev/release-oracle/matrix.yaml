@@ -28,16 +28,10 @@ engines:
       - { tag: "16", image: "postgres:16.14@sha256:f8e2cc2a36ddb8700e639570f0bc70d0c1495951ba61df903a015dc87db07d02", port: 55016 }
       - { tag: "18", image: "postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a", port: 55018 }
   mysql:
-    # 5.7 is NOT in the list below — this note claimed it was "IN as of
-    # 2026-08-30" and nothing ever added the row (corrected 2026-09-20). What
-    # 2026-08-30 actually established is that the BLOCKER is gone: the note used
-    # to say the seed needed a recursive CTE and so was 8.0+ only, which
-    # seeds/common/mysql.sql contradicts in its own header ("no CTEs / window
-    # functions; numbers come from a digits cross-join"). So 5.7 can be added —
-    # it is a supported version the gate does not exercise, not an impossible one.
+    # 5.7 is not in the list below: a supported version the gate does not exercise (2026-12-17; seeds/mysql.sql loads on 5.7 and 8, so a row can be added).
     driver: mysql
     url: "mysql://rivet:rivet@127.0.0.1:%PORT%/rivet"
-    seed: seeds/common/mysql.sql
+    seed: seeds/mysql.sql
     versions:
       - { tag: "8.0", image: "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b", port: 55080 }
       - { tag: "8.4", image: "mysql:8.4.13@sha256:a0225d1ea6631c8bc2385dc4c2faba17bbf1834ecf369e1659a9a382bd8d5dd7", port: 55084 }

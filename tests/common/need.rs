@@ -137,6 +137,20 @@ stand_entries! {
     MongoShard => "mongos",
     MysqlStmt84Lctn1 => "mysql-stmt-84-lctn1",
     Pg18Batch => "pg18-batch",
+    Pg14Batch => "pg14-batch",
+    Pg14Cdc => "pg14-cdc",
+    Pg18Cdc => "pg18-cdc",
+    PostgresState => "postgres-state",
+    Mysql57 => "mysql-57",
+    MysqlPrimary => "mysql-primary",
+    MysqlReplica => "mysql-replica",
+    MysqlReplicaNolog => "mysql-replica-nolog",
+    MysqlStmt80 => "mysql-stmt-80",
+    MysqlStmt84 => "mysql-stmt-84",
+    Mysql57Batch => "mysql57-batch",
+    Mysql80Batch => "mysql80-batch",
+    Mysql57Cdc => "mysql57-cdc",
+    Mysql80Cdc => "mysql80-cdc",
 }
 
 impl<A: Needs, B: Needs> Needs for (A, B) {

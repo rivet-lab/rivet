@@ -271,7 +271,7 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-/// Every primary source and every always-on engine entry is a source, and every source holds rows.
+/// Every primary source and every always-on row-holding engine entry is a source, and every source holds rows.
 #[test]
 fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let entries = compose_defaults().entries();
@@ -283,14 +283,17 @@ fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let required: std::collections::BTreeSet<&str> = entries
         .iter()
         .filter(|e| {
-            e.primary_source || (matches!(e.subject, stand::Subject::Engine(_)) && e.gate.is_none())
+            e.primary_source
+                || (matches!(e.subject, stand::Subject::Engine(_))
+                    && e.role.holds_rows()
+                    && e.gate.is_none())
         })
         .map(|e| e.service.as_str())
         .collect();
     let missing: Vec<_> = required.difference(&marked).collect();
     assert!(
         missing.is_empty(),
-        "primary or always-on engine entries not marked `source: true`: {missing:?}"
+        "primary or always-on row-holding engine entries not marked `source: true`: {missing:?}"
     );
     let rowless: Vec<_> = entries
         .iter()

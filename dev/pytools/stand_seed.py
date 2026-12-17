@@ -198,7 +198,7 @@ def last_from(flat: str) -> int:
 
 
 def source_rows(src: str, cte: dict[str, int]) -> int:
-    """The rows one FROM source yields: a series, a `CONNECT BY LEVEL` row source, a parenthesised SELECT or a recursive CTE named before."""
+    """The rows one FROM source yields: a series, a `CONNECT BY LEVEL` row source, a parenthesised SELECT, a recursive CTE or a table named before."""
     s = " ".join(src.split()).lower()
     alias = r"(?:\s+(?:as\s+)?\w+(?:\s*\(\s*\w+\s*\))?)?"
     if m := re.fullmatch(rf"generate_series\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\){alias}", s):
@@ -233,7 +233,7 @@ def recursive_rows(body: str) -> tuple[str, int, str]:
 
 
 def select_rows(src: str, cte: dict[str, int] | None = None) -> int:
-    """The rows a SELECT yields when the seed spells it in a form the read-back derives; any filter, join or set operation is refused."""
+    """The rows a SELECT yields when the seed spells it in a form the read-back derives, a comma list of sources being their product; any filter, join or set operation is refused."""
     cte = dict(cte or {})
     s = src.strip()
     if re.match(r"with\s+recursive\b", s, re.I):
@@ -252,7 +252,10 @@ def select_rows(src: str, cte: dict[str, int] | None = None) -> int:
     at = last_from(flat)
     if at < 0:
         return 1
-    return source_rows(s[at:], cte)
+    rows = 1
+    for part, _ in split_top(s[at:], s[at:]):
+        rows *= source_rows(part, cte)
+    return rows
 
 
 @dataclasses.dataclass
@@ -282,7 +285,8 @@ class Seeded:
                 table.rows += len(rows) * times
                 table.literal = table.literal + rows if table.literal is not None and times == 1 else None
             else:
-                table.rows += select_rows(rest_m) * times
+                known = {k: v.rows for k, v in self.tables.items()}
+                table.rows += select_rows(rest_m, known) * times
                 table.literal = None
         except SeedFault as e:
             raise SeedFault(f"{file}: table {query}: {e}") from None
@@ -671,7 +675,11 @@ def self_test() -> None:
     assert _counts("CREATE TABLE m (db VARCHAR(9), tbl VARCHAR(9), PRIMARY KEY (db, tbl));\nINSERT INTO m VALUES ('a', 'x'), ('b', 'y');\nDELETE FROM m WHERE db = 'b';\nINSERT INTO m VALUES ('b', 'z');") == {"m": 2}
     assert _counts("-- INSERT INTO c VALUES (1);\n/* INSERT INTO d VALUES (1); */\nINSERT INTO e VALUES ($$x;y$$);") == {"e": 1}
     assert _counts("BEGIN\n  FOR t IN (SELECT 1 FROM dual) LOOP\n    EXECUTE IMMEDIATE 'INSERT INTO z VALUES (1)';\n  END LOOP;\nEND;\n/\nINSERT INTO y VALUES (1);") == {"y": 1}
+    cross = json.loads((ROOT / "tests/fixtures/stand_seed_cross_join.json").read_text())
+    for case in cross["counts"]:
+        assert _counts(case["sql"]) == case["rows"]
     for refused in (
+        *cross["refused"],
         "INSERT INTO t SELECT * FROM other;",
         "INSERT INTO t SELECT i FROM generate_series(1, 10) AS i WHERE i % 2 = 0;",
         "INSERT INTO t SELECT a.i FROM generate_series(1, 3) a JOIN generate_series(1, 3) b ON true;",

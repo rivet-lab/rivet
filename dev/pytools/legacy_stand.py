@@ -925,10 +925,10 @@ def stand_up(tier: str = "all") -> int:
 # ══════════════════════════════════════════════════════════════════════════════
 # stand-verify
 # ══════════════════════════════════════════════════════════════════════════════
-# The common seed is deterministic, so every BATCH SQL engine must report the
-# IDENTICAL tuple of
-#   users | orders | events | sum(balance_cents) | sum(amount_cents) | sum(events.user_id)
-# and every CDC SQL engine the identical light tuple. Sums are compared in
+# Postgres and MySQL load the one seed (seeds/<engine>.sql), so every batch and CDC container of the two
+# must report the IDENTICAL tuple of
+#   users | orders | events | sum(balance_cents) | sum(price_cents) | sum(events.user_id)
+# SQL Server keeps its own seed until its slice, so its tuple is a separate group. Sums are compared in
 # integer CENTS to dodge decimal formatting differences between clients. Mongo is
 # checked for doc counts only (its seed is volume-parity, not row-parity).
 
@@ -939,14 +939,14 @@ PG_SQL = (
     "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM orders), "
     "(SELECT count(*) FROM events),\n"
     "            (SELECT sum((balance*100)::bigint) FROM users),\n"
-    "            (SELECT sum((amount*100)::bigint) FROM orders),\n"
+    "            (SELECT sum((price*100)::bigint) FROM orders),\n"
     "            (SELECT sum(user_id) FROM events)"
 )
 MYSQL_SQL = (
     "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM orders), "
     "(SELECT count(*) FROM events),\n"
     "            (SELECT sum(CAST(balance*100 AS SIGNED)) FROM users),\n"
-    "            (SELECT sum(CAST(amount*100 AS SIGNED)) FROM orders),\n"
+    "            (SELECT sum(CAST(price*100 AS SIGNED)) FROM orders),\n"
     "            (SELECT sum(user_id) FROM events)"
 )
 MSSQL_SQL = (
@@ -1032,15 +1032,15 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
 
 
 # Pinned label:port pairs, in the shell's order.
-BATCH_SQL: tuple[tuple[str, int, str], ...] = (
+ONE_SEED_SQL: tuple[tuple[str, int, str], ...] = (
     ("pg14:5514", 5514, "pg"), ("pg18:5518", 5518, "pg"),
     ("mysql57:3557", 3557, "mysql"), ("mysql80:3580", 3580, "mysql"),
-    ("mssql19:1519", 1519, "mssql"), ("mssql22:1522", 1522, "mssql"),
+    ("pg14-cdc:5614", 5614, "pg"), ("pg18-cdc:5618", 5618, "pg"),
+    ("mysql57-cdc:3657", 3657, "mysql"), ("mysql80-cdc:3680", 3680, "mysql"),
 )
-CDC_SQL: tuple[tuple[str, int, str], ...] = (
-    ("pg14:5614", 5614, "pg"), ("pg18:5618", 5618, "pg"),
-    ("mysql57:3657", 3657, "mysql"), ("mysql80:3680", 3680, "mysql"),
-    ("mssql19:1619", 1619, "mssql"), ("mssql22:1622", 1622, "mssql"),
+MSSQL_SQL_CELLS: tuple[tuple[str, int, str], ...] = (
+    ("mssql19:1519", 1519, "mssql"), ("mssql22:1522", 1522, "mssql"),
+    ("mssql19-cdc:1619", 1619, "mssql"), ("mssql22-cdc:1622", 1622, "mssql"),
 )
 BATCH_MONGO: tuple[tuple[str, int], ...] = (
     ("mongo44:27104", 27104), ("mongo50:27105", 27105), ("mongo80:27108", 27108),
@@ -1059,8 +1059,8 @@ def stand_verify() -> int:
     agrees, 1 on any mismatch or unusable cell."""
     fail = 0
     for name, spec in (
-        ("batch SQL (heavy common seed)", BATCH_SQL),
-        ("cdc SQL (light seed)", CDC_SQL),
+        ("one seed SQL (postgres, mysql)", ONE_SEED_SQL),
+        ("mssql seed", MSSQL_SQL_CELLS),
     ):
         cells = [_SQL_CLIENTS[kind](label, port) for label, port, kind in spec]
         if not check_group(name, cells, SQL_TUPLE):

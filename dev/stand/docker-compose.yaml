@@ -3,11 +3,53 @@ x-stand:
   services:
     pg18-batch:
       role: batch
-      seed: {files: [dev/stand/seeds/common/postgres.sql], read_back: rows}
+      seed: {files: [seeds/postgres.sql], read_back: rows}
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       gate: pg18-batch
       half: devbox
+    pg14-batch:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    pg14-cdc:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    pg18-cdc:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    mysql57-batch:
+      role: batch
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql80-batch:
+      role: batch
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql57-cdc:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql80-cdc:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
 
 # Version-matrix dev stand — SEPARATE compose project from the repo's
 # canonical docker-compose.yaml (which owns the ports the live-test Rig
@@ -65,17 +107,19 @@ x-mssql-env: &mssql-env
 x-mssql-limits: &mssql-limits
   mem_limit: 3g
 
-x-pg-health: &pg-health
-  test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
+x-pg-seeded-health: &pg-seeded-health
+  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
   interval: 5s
   timeout: 3s
   retries: 30
+  start_period: 600s
 
-x-mysql-health: &mysql-health
-  test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
+x-mysql-seeded-health: &mysql-seeded-health
+  test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
   interval: 5s
   timeout: 3s
   retries: 30
+  start_period: 600s
 
 # 2022 ships sqlcmd in /opt/mssql-tools18 (needs -C for the self-signed cert);
 # 2019 ships it in /opt/mssql-tools (ODBC 17, no -C). Try both.
@@ -110,9 +154,6 @@ x-mongo-rs-health: &mongo-rs-health
 
 services:
   # ════════════════════════════ BATCH TIER ═══════════════════════════════
-  # Heavy deterministic seed: users 50k / orders 200k / events 500k, the
-  # same rows on every engine (seeds/common/*). Seeds run on FIRST boot of
-  # an empty volume only.
 
   pg14-batch:
     image: *img-postgres14
@@ -122,8 +163,8 @@ services:
     ports: ["127.0.0.1:${RIVET_PG14_BATCH_PORT:-5514}:5432"]
     volumes:
       - pg14_batch_data:/var/lib/postgresql/data
-      - ./seeds/common/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-health
+      - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   pg18-batch:
     image: *img-postgres18
@@ -134,8 +175,8 @@ services:
     volumes:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_batch_data:/var/lib/postgresql
-      - ./seeds/common/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-health
+      - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   mysql57-batch:
     image: *img-mysql57
@@ -147,8 +188,8 @@ services:
     ports: ["127.0.0.1:${RIVET_MYSQL57_BATCH_PORT:-3557}:3306"]
     volumes:
       - mysql57_batch_data:/var/lib/mysql
-      - ./seeds/common/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *mysql-health
+      - ../../seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql80-batch:
     image: *img-mysql80
@@ -159,8 +200,8 @@ services:
     ports: ["127.0.0.1:${RIVET_MYSQL80_BATCH_PORT:-3580}:3306"]
     volumes:
       - mysql80_batch_data:/var/lib/mysql
-      - ./seeds/common/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *mysql-health
+      - ../../seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mssql2019-batch:
     image: *img-mssql2019
@@ -216,9 +257,6 @@ services:
     healthcheck: *mongo-health
 
   # ════════════════════════════ CDC TIER ═════════════════════════════════
-  # Same engine matrix, VERY light seed (seeds/cdc/*, 10 rows/table), plus
-  # the server-side CDC prerequisites: logical WAL (PG), row binlog (MySQL),
-  # the Agent (MSSQL), a single-node replica set (Mongo change streams).
 
   pg14-cdc:
     image: *img-postgres14
@@ -229,8 +267,8 @@ services:
     ports: ["127.0.0.1:${RIVET_PG14_CDC_PORT:-5614}:5432"]
     volumes:
       - pg14_cdc_data:/var/lib/postgresql/data
-      - ./seeds/cdc/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-health
+      - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   pg18-cdc:
     image: *img-postgres18
@@ -242,8 +280,8 @@ services:
     volumes:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_cdc_data:/var/lib/postgresql
-      - ./seeds/cdc/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-health
+      - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *pg-seeded-health
 
   mysql57-cdc:
     image: *img-mysql57
@@ -262,8 +300,9 @@ services:
     ports: ["127.0.0.1:${RIVET_MYSQL57_CDC_PORT:-3657}:3306"]
     volumes:
       - mysql57_cdc_data:/var/lib/mysql
-      - ./seeds/cdc/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *mysql-health
+      - ../../seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+      - ../cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql80-cdc:
     image: *img-mysql80
@@ -279,8 +318,9 @@ services:
     ports: ["127.0.0.1:${RIVET_MYSQL80_CDC_PORT:-3680}:3306"]
     volumes:
       - mysql80_cdc_data:/var/lib/mysql
-      - ./seeds/cdc/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *mysql-health
+      - ../../seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+      - ../cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mssql2019-cdc:
     image: *img-mssql2019

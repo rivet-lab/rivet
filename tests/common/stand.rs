@@ -47,6 +47,7 @@ labelled_enum! {
         Store => "store",
         Warehouse => "warehouse",
         Validator => "validator",
+        State => "state",
     }
 }
 
@@ -61,7 +62,12 @@ impl Role {
     pub const fn holds_rows(self) -> bool {
         match self {
             Role::Batch | Role::Cdc | Role::Router => true,
-            Role::Proxy | Role::Pooler | Role::Store | Role::Warehouse | Role::Validator => false,
+            Role::Proxy
+            | Role::Pooler
+            | Role::Store
+            | Role::Warehouse
+            | Role::Validator
+            | Role::State => false,
         }
     }
 }
@@ -218,7 +224,9 @@ impl Role {
     /// The one kind of subject this role may serve.
     pub const fn subject_kind(self) -> SubjectKind {
         match self {
-            Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
+            Role::Batch | Role::Cdc | Role::Router | Role::Pooler | Role::State => {
+                SubjectKind::Engine
+            }
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
             Role::Proxy | Role::Validator => SubjectKind::Infra,

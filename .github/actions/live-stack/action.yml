@@ -41,12 +41,6 @@ runs:
         python3 -m dev.pytools.stand_wait
         docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-    - name: Seed light fixtures (orders, etc.)
-      if: ${{ inputs.stack != 'none' }}
-      shell: bash
-      run: |
-        mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
-
     - name: Seed Oracle database
       if: ${{ inputs.stack != 'none' }}
       shell: bash

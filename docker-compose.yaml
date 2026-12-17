@@ -35,7 +35,7 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql:
       role: batch
-      seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
+      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -78,13 +78,14 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       source: true
+      stream: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
     mysql-reset:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
       dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
       gate: mysql-reset
@@ -137,7 +138,7 @@ x-stand:
       live: {ProxySql: 6033}
     mysql-tz:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-tz
@@ -212,6 +213,47 @@ x-stand:
       gate: shard
       stacks: [lean, full]
       live: {MongoShard: 27017}
+    postgres-state:
+      role: state
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
+      port_env: RIVET_POSTGRES_STATE_PORT
+    mysql-57:
+      role: batch
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-primary:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-replica:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-replica-nolog:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-stmt-80:
+      role: batch
+      seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://root@{addr}"
+    mysql-stmt-84:
+      role: batch
+      seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://root@{addr}"
     mysql-stmt-84-lctn1:
       role: batch
       seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
@@ -292,6 +334,13 @@ x-oracle-healthcheck: &oracle-healthcheck
 
 x-pg-seeded-health: &pg-seeded-health
   test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
+  interval: 5s
+  timeout: 3s
+  retries: 10
+  start_period: 600s
+
+x-mysql-seeded-health: &mysql-seeded-health
+  test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
   interval: 5s
   timeout: 3s
   retries: 10
@@ -415,13 +464,9 @@ services:
     ports:
       - "127.0.0.1:${RIVET_MYSQL_PORT:-3306}:3306"
     volumes:
-      - ./dev/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+    healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
   # MSSQL source engine (tiberius driver). This image has no
@@ -582,11 +627,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_CDC_PORT:-3307}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql-reset:
     image: *img-mysql80
@@ -606,11 +648,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_RESET_PORT:-3317}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mssql-cdc:
     image: *img-mssql2022
@@ -712,11 +751,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_PRIMARY_PORT:-3308}:3306"
     volumes:
       - ./dev/cdc/replica-primary-init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql-replica:
     image: *img-mysql80
@@ -739,11 +775,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_REPLICA_PORT:-3309}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   # A replica that applies but does NOT re-log (the MySQL default): its binlog holds none
   # of the primary's changes, which rivet must refuse rather than read as "no changes".
@@ -768,11 +801,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_REPLICA_NOLOG_PORT:-3310}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   # ---- Legacy MySQL ---------------------------------------------------------
   # MySQL 5.7 is EOL (Oct 2023) but still widely deployed. Use mysql_native_password
@@ -796,14 +826,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_MYSQL_57_PORT:-3357}:3306"
     volumes:
-      # Dedicated 5.7 init that skips MySQL 8-only features (window functions
-      # in `orders_sparse_for_export`). See dev/mysql/init_57.sql.
-      - ./dev/mysql/init_57.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   minio:
     image: *img-minio
@@ -982,11 +1006,9 @@ services:
       MYSQL_DATABASE: rivet
     ports:
       - "127.0.0.1:${RIVET_MYSQL_TZ_PORT:-3397}:3306"
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+    volumes:
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   proxysql-tz:
     image: *img-proxysql

@@ -69,7 +69,7 @@ live:  ## Any live command inside a slot: make live CMD="cargo nextest run --run
 property-refusal-names-true-cause-live:  ## Property P4 with the stand: offline verdicts plus each refusal sabotage cell through live_slot (grades the stand NOT_GRADED rows).
 	$(LIVE) python3 dev/pytools/property_refusal_names_true_cause.py live
 
-.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-mysql seed-garbage-mssql
+.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-mssql
 
 # PR-fast: offline type-mapping contracts (no docker).
 test-types:
@@ -153,7 +153,6 @@ seed-oracle:
 	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
-	$(SEED) --source mysql --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
 	$(PY) -m dev.pytools.stand_seed --load-absent mysql
 	$(PY) -m dev.pytools.stand_seed --read-back mysql
@@ -185,10 +184,7 @@ seed-mongo:
 # live stand (tests/live/chunking_stand.rs), which self-seed; this target is for
 # poking at rivet by hand against the profile. Idempotent. The sweep never touches
 # `ext.*`, so it persists. See docs/cli-flag-matrix.yaml + dev/garbage/*.sql.
-seed-garbage: seed-garbage-mysql seed-garbage-mssql
-
-seed-garbage-mysql:
-	docker compose exec -T mysql mysql -urivet -privet --default-character-set=utf8mb4 rivet < dev/garbage/mysql.sql
+seed-garbage: seed-garbage-mssql
 
 seed-garbage-mssql:
 	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -d rivet -b -i /dev/stdin < dev/garbage/mssql.sql

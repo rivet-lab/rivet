@@ -139,30 +139,7 @@ SELECT
     TIMESTAMPADD(MINUTE, n * 3, '2025-01-01 00:00:00')
 FROM _numbers WHERE n <= 20000;
 
--- ─── 7a) orders_coalesce — 5k rows, nullable updated_at + NOT NULL created_at
---          Smaller coalesce fixture (parity with the Postgres demo).
-DROP TABLE IF EXISTS orders_coalesce;
-CREATE TABLE orders_coalesce (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    product VARCHAR(200) NOT NULL,
-    quantity INT NOT NULL,
-    price DECIMAL(10,2) NOT NULL,
-    updated_at DATETIME NULL,
-    created_at DATETIME NOT NULL,
-    KEY idx_orders_coalesce_updated_at (updated_at),
-    KEY idx_orders_coalesce_created_at (created_at)
-) ENGINE=InnoDB;
-INSERT INTO orders_coalesce (product, quantity, price, updated_at, created_at)
-SELECT
-    CONCAT('Product ', n),
-    (n % 10) + 1,
-    ((n * 31) % 500000) / 100.0,
-    CASE WHEN n % 3 = 0 THEN NULL
-         ELSE TIMESTAMPADD(SECOND, n * 117, '2025-01-01 00:00:00') END,
-    TIMESTAMPADD(SECOND, n * 53, '2024-06-01 00:00:00')
-FROM _numbers WHERE n <= 5000;
-
--- ─── 7b) metric_samples — 400k rows, numeric id, no indexed cursor ────────
+-- ─── 7) metric_samples — 400k rows, numeric id, no indexed cursor ────────
 DROP TABLE IF EXISTS metric_samples;
 CREATE TABLE metric_samples (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -185,7 +162,7 @@ DROP TABLE _digits;
 
 -- refresh statistics so rivet preflight sees realistic row estimates
 ANALYZE TABLE transactions, audit_log, sessions, product_catalog,
-              logs_archive, email_queue, orders_coalesce, metric_samples;
+              logs_archive, email_queue, metric_samples;
 
 SET SESSION FOREIGN_KEY_CHECKS = 1;
 SET SESSION SQL_MODE = @OLD_SQL_MODE;

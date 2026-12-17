@@ -100,10 +100,6 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Seed light fixtures (orders, etc.)
-        run: |
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
-
       - name: Seed Oracle database
         run: |
           docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
@@ -602,10 +598,6 @@ jobs:
         run: |
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
-
-      - name: Seed databases
-        run: |
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
 
       - name: Seed Oracle database
         run: |
