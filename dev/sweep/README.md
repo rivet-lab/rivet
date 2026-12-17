@@ -35,9 +35,7 @@ non-UTC tests in `tests/live/live_cdc.rs`.
 
 ```sh
 # stack up (batch + cdc profile), rivet built, duckdb on PATH
-docker compose --profile cdc up -d postgres mysql mssql postgres-cdc mysql-cdc mssql-cdc
-docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
-  -P 'Rivet_Passw0rd!' -C -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
+docker compose --profile cdc up -d --wait postgres mysql mssql postgres-cdc mysql-cdc mssql-cdc
 cargo build --bin rivet
 
 python3 -m dev.pytools.sweep source-parity      # batch  -> exit 1 on any mismatch

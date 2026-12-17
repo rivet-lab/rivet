@@ -30,6 +30,8 @@ mod ci_gate_steps_guard;
 mod connect_error_hints;
 #[path = "offline/contract_cells_guard.rs"]
 mod contract_cells_guard;
+#[path = "offline/cycle_matrix_guard.rs"]
+mod cycle_matrix_guard;
 #[path = "offline/dead_upstream.rs"]
 mod dead_upstream;
 #[path = "offline/field_state_guard.rs"]
@@ -240,6 +242,8 @@ mod sprawl_ratchets;
 mod stand;
 #[path = "offline/stand_census_ratchet.rs"]
 mod stand_census_ratchet;
+#[path = "offline/stand_database_owner_guard.rs"]
+mod stand_database_owner_guard;
 #[path = "offline/stand_needs_guard.rs"]
 mod stand_needs_guard;
 #[path = "offline/stand_refusal_guard.rs"]
@@ -252,6 +256,8 @@ mod state_compat;
 mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
+#[path = "offline/statement_census_ratchet.rs"]
+mod statement_census_ratchet;
 #[path = "offline/test_checks_guard.rs"]
 mod test_checks_guard;
 #[path = "offline/test_process_helpers.rs"]
