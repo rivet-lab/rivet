@@ -1,9 +1,4 @@
--- dev/garbage/oracle.sql — Obfuscated GARBAGE-profile fixture (Oracle Database 23ai+),
--- a table-for-table port of dev/garbage/mysql.sql. See seeds/postgres.sql for
--- the rationale. Materialized as `ext_`-prefixed tables in the connecting user's
--- schema (run as rivet/rivet@//host/FREEPDB1). ZERO source identity, ZERO real data.
--- Deterministic + idempotent (DROP TABLE IF EXISTS … PURGE, 23ai syntax).
--- Runs under `sqlplus -s`; aborts on the first error (WHENEVER SQLERROR).
+-- Garbage-profile fixture (Oracle), ext_ tables.
 --
 -- Deviations from dev/garbage/mysql.sql (Oracle has no exact equivalent):
 --   * BIGINT → NUMBER(19), INT → NUMBER(10), SMALLINT → NUMBER(5). The signed

@@ -1,10 +1,4 @@
--- Obfuscated GARBAGE-profile fixture (MySQL) — see seeds/postgres.sql for
--- the rationale. Materialized as `ext_`-prefixed tables in the `rivet` database (the rivet
--- MySQL user cannot CREATE a database; the non-default-schema hazard is PG-
--- specific anyway — #13 is n/a for MySQL, which resolves the db from the URL).
--- The MySQL-relevant hazard here is the BIGINT UNSIGNED key. ZERO source
--- identity, ZERO real data — only the profile that triggered the field bugs.
--- Deterministic + idempotent. Seeded via `make seed-garbage`.
+-- Garbage-profile fixture (MySQL), ext_ tables.
 
 DROP TABLE IF EXISTS ext_bigint_pk_dual_ts;
 CREATE TABLE ext_bigint_pk_dual_ts (

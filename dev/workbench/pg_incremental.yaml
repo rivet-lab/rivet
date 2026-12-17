@@ -21,7 +21,6 @@ exports:
       type: local
       path: ./output
 
-  # ADR-0007 COALESCE(updated_at, created_at); seed: orders_coalesce (seeds/postgres.sql)
   - name: pg_orders_coalesce
     query: "SELECT id, product, quantity, price, updated_at, created_at FROM orders_coalesce"
     mode: incremental

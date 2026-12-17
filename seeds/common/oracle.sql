@@ -406,11 +406,6 @@ INSERT INTO ext_unindexed_id (id, label, amount)
 SELECT n, 'row' || n, MOD(n, 100) FROM (SELECT LEVEL n FROM dual CONNECT BY LEVEL <= 150000);
 
 -- ── row_hash injectivity probe ───────────────────────────────────────────────
--- See seeds/postgres.sql for the full rationale. Rows 1 and 2 are the
--- pair that render id v1 could not tell apart: with fields joined by a bare \x1f
--- and no length, ('a'||US,'b') and ('a',US||'b') build the SAME bytes. Rows 3
--- and 4 are absence versus a PRESENT value of length zero — BUT Oracle stores ''
--- as NULL, so here row 4 is (NULL,'x') exactly like row 3 (see header).
 CREATE TABLE row_hash_probe (
     id NUMBER(10) PRIMARY KEY,
     a  VARCHAR2(4000),

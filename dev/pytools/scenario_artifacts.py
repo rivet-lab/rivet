@@ -15,12 +15,8 @@ resume, a `Failed` manifest that blocked every later load, an in-flight run
 recorded as consumed, durable parts left uncounted — and every one was invisible
 to a data check because the data was fine.
 
-Two rules this harness holds itself to, both learned the same day:
+A rule this harness holds itself to, learned the same day:
 
-* the source is the GOLDEN SEED (the engine's stand seed, the fixture the
-  oracle already uses), never a table the harness invents. Ad-hoc fixtures are
-  why the dev stand drifted twice in one session and why none of those proofs is
-  reproducible tomorrow;
 * every scenario snapshots EVERY artifact class, not the one it was written
   about. Three of the four defects above hid while their own subsystem's tests
   passed, because each test looked only where its author was already looking.
@@ -54,9 +50,6 @@ from . import shell
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
 
-# Golden-seed tables, per engine. These come from the engine's stand seed —
-# the harness READS them and never writes, so a scenario cannot corrupt the
-# fixture the oracle also depends on.
 GOLDEN = {
     "postgres": {
         "url": "postgres://rivet:rivet@127.0.0.1:5432/rivet",

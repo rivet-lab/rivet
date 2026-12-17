@@ -101,11 +101,7 @@ test-types-bigquery:
 test-types-snowflake:
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo test --test type_roundtrip snowflake_validates -- --include-ignored --test-threads=1
 
-# Drop test-fixture tables left behind by INTERRUPTED live runs (a killed test
-# process skips the RAII Drop guard, so the slow cloud suites can leak
-# `<prefix>_<pid>_<counter>` tables into the shared `rivet` fixture DB). Safe
-# anytime — only touches those fixtures, never the seed tables.
-# Best-effort per engine: a down service is skipped. See dev/pytools/sweep.py.
+# Drop test-fixture tables left behind by interrupted live runs.
 sweep-test-db:
 	$(PY) -m dev.pytools.sweep test-cruft
 

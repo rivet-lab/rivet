@@ -1,5 +1,6 @@
 //! The stand registry (ADR-0043 S1): one reader of the compose files; addresses come from compose variables, meaning from the `x-stand` mapping, joined to the product enums.
 
+use regex::Regex;
 use rivet::config::load::LoadTarget;
 use rivet::config::{DestinationType, SourceType};
 use serde::Deserialize;
@@ -7,7 +8,7 @@ use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 const LIVE_HEALTH: &str = "health";
 const LOOPBACK: &str = "127.0.0.1";
@@ -605,6 +606,51 @@ pub struct ComposeService {
     pub image: Option<String>,
 }
 
+/// A compose image string split into repository (registry host and port kept), tag and sha256 digest.
+#[derive(Debug, PartialEq)]
+pub struct ImageRef {
+    pub repo: String,
+    pub tag: Option<String>,
+    pub digest: Option<String>,
+}
+
+/// The image string with every `${VAR:-default}` taken at its default; a variable without a default is an error.
+pub fn expand_image_defaults(image: &str) -> Result<String, String> {
+    static VAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}").expect("image variable regex")
+    });
+    let out = VAR.replace_all(image, "$1").into_owned();
+    if out.contains('$') {
+        return Err(format!(
+            "`{image}` has a variable without a default, so no pin can be read from it"
+        ));
+    }
+    Ok(out)
+}
+
+/// Parses `repo[:tag][@sha256:<digest>]`; a colon in the registry part of the repository is a port, not a tag.
+pub fn parse_image_ref(image: &str) -> Result<ImageRef, String> {
+    let (name, digest) = match image.split_once('@') {
+        None => (image, None),
+        Some((name, d)) => match d.strip_prefix("sha256:") {
+            Some(d) => (name, Some(d.to_string())),
+            None => return Err(format!("`{image}` has no `@sha256:` digest")),
+        },
+    };
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let (repo, tag) = match last.split_once(':') {
+        Some((_, t)) => (
+            name[..name.len() - t.len() - 1].to_string(),
+            Some(t.to_string()),
+        ),
+        None => (name.to_string(), None),
+    };
+    if repo.is_empty() {
+        return Err(format!("`{image}` names no repository"));
+    }
+    Ok(ImageRef { repo, tag, digest })
+}
+
 fn scalar(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -691,6 +737,22 @@ pub fn parse_entry(service: &str, entry: &Value, lookup: Lookup) -> Result<Publi
     })
 }
 
+/// The repository of the service's `image:`, `None` when it builds its image.
+fn image_repo(service: &str, svc: &Value) -> Result<Option<String>, StandError> {
+    let Some(image) = svc.get("image").and_then(scalar) else {
+        return Ok(None);
+    };
+    let bad = |_| StandError::BadValue {
+        service: service.to_string(),
+        key: "image".to_string(),
+        value: image.clone(),
+    };
+    let parsed = expand_image_defaults(&image)
+        .and_then(|e| parse_image_ref(&e))
+        .map_err(bad)?;
+    Ok(Some(parsed.repo))
+}
+
 fn read_service(
     key: &Value,
     svc: &Value,
@@ -721,10 +783,7 @@ fn read_service(
         project,
         file: file.to_string(),
         init_seeds: init_seeds(svc),
-        image: svc
-            .get("image")
-            .and_then(scalar)
-            .and_then(|i| i.split([':', '@']).next().map(str::to_string)),
+        image: image_repo(name, svc)?,
         healthcheck: svc.get("healthcheck").and_then(|h| h.get("test")).map(|t| {
             t.as_sequence().map_or_else(
                 || scalar(t).unwrap_or_default(),

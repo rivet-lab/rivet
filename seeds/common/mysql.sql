@@ -198,12 +198,6 @@ ANALYZE TABLE users, orders, events, page_views, content_items,
               orders_sparse, orders_coalesce;
 
 -- === GARBAGE PROFILE ===
--- Obfuscated GARBAGE-profile fixture (MySQL) — see seeds/postgres.sql for
--- the rationale. Materialized as `ext_`-prefixed tables in the `rivet` database (the rivet
--- MySQL user cannot CREATE a database; the non-default-schema hazard is PG-
--- specific anyway — #13 is n/a for MySQL, which resolves the db from the URL).
--- The MySQL-relevant hazard here is the BIGINT UNSIGNED key. ZERO source
--- identity, ZERO real data — only the profile that triggered the field bugs.
 -- Deterministic + idempotent. Seeded via `make seed-garbage`.
 
 DROP TABLE IF EXISTS ext_bigint_pk_dual_ts;
@@ -334,13 +328,6 @@ WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n < 150000
 SELECT n, CONCAT('row', n), n % 100 FROM seq;
 
 -- ── row_hash injectivity probe ───────────────────────────────────────────────
--- See seeds/postgres.sql for the full rationale. Rows 1 and 2 are the
--- pair that render id v1 could not tell apart: with fields joined by a bare \x1f
--- and no length, ('a'||US,'b') and ('a',US||'b') build the SAME bytes. Rows 3
--- and 4 are absence versus a PRESENT value of length zero.
--- The gate exports this twice — with `row_hash: true` for digest parity against
--- an independent implementation, and with `row_hash: [a, b]` for injectivity,
--- which needs the primary key OUT of the coverage to be able to fail at all.
 CREATE TABLE row_hash_probe (
     id INT PRIMARY KEY,
     a  TEXT,
