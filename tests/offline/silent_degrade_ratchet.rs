@@ -16,7 +16,10 @@ const SHAPES: &[&str] = &[
 ];
 
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    for e in std::fs::read_dir(dir).expect("read src/source").flatten() {
+    for e in std::fs::read_dir(dir)
+        .expect("read crates/rivet-source/src/source")
+        .flatten()
+    {
         let p = e.path();
         if p.is_dir() {
             rust_files(&p, out);
@@ -30,7 +33,7 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 fn silent_degrade_shapes_are_each_listed() {
     let mut files = Vec::new();
     rust_files(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source"),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-source/src/source"),
         &mut files,
     );
     files.sort();

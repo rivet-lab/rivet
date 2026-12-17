@@ -23,9 +23,9 @@ fn repo_root() -> PathBuf {
 
 /// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
-    let dir = repo_root().join("src/source");
+    let dir = repo_root().join("crates/rivet-source/src/source");
     let mut out = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).expect("read src/source") {
+    for entry in std::fs::read_dir(&dir).expect("read crates/rivet-source/src/source") {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
             && let Some(name) = path.file_name().and_then(|n| n.to_str())

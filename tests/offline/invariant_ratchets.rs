@@ -177,7 +177,7 @@ fn is_null_body(body: &str) -> bool {
 /// Every wildcard arm answering NULL or a default in the product code under `crates/rivet-source/src/source/`.
 fn wildcard_null_arms() -> Vec<String> {
     number(
-        product_sources("src/source")
+        product_sources("crates/rivet-source/src/source")
             .into_iter()
             .flat_map(|(file, code)| {
                 match_arms(&code)

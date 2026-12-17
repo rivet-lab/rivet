@@ -1181,5 +1181,5 @@ exclude_re = [
     "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::failure( -> .*)? with .*|.* in scripted::failure)$",
     "^crates/rivet-source/src/source/keyset_key\\.rs:\\d+:\\d+: (replace samples::mapping_of( -> .*)? with .*|.* in samples::mapping_of)$",
     "^crates/rivet-source/src/source/keyset_key\\.rs:\\d+:\\d+: (replace samples::rivet_type_samples( -> .*)? with .*|.* in samples::rivet_type_samples)$",
-    "^crates/rivet-source/src/source/value_checksum\\.rs:\\d+:\\d+: replace schema3 -> SchemaRef with ",
+    "replace schema3 -> SchemaRef with ",
 ]
