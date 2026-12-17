@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -281,17 +282,57 @@ def foreign_cases() -> None:
         assert up("mysql-stmt", unreadable) == 1 and "daemon down" in out.getvalue()
 
 
+def plain_docs(root: Path = ROOT) -> dict[str, dict]:
+    """Every YAML file under `.github/workflows` and `.github/actions` by a plain walk and parse, file -> document."""
+    paths = [p for d in ("workflows", "actions") for p in (root / ".github" / d).rglob("*.y*ml")]
+    return {str(p.relative_to(root)): yaml.safe_load(p.read_text()) for p in sorted(paths)}
+
+
+def plain_steps(doc: dict) -> list[tuple[str, int, dict]]:
+    """(job, index, step) of every step of a workflow or composite action document."""
+    jobs = doc.get("jobs") or {"runs": doc.get("runs") or {}}
+    return [(job, i, step) for job, body in jobs.items() for i, step in enumerate(body.get("steps") or [])]
+
+
+def plain_sites(docs: dict[str, dict]) -> dict[str, set[tuple[str, str, int]]]:
+    """(file, job, step index) of every step that calls `up STACK` (`stack`, a local action that does counts, `none` starts nothing) or runs a compose `exec`/`cp` (`use`), by a regex over the raw `run:` text, sharing no code with the reader."""
+    out: dict[str, set[tuple[str, str, int]]] = {"stack": set(), "use": set()}
+    skip: dict[str, str] = {}
+    for f, doc in docs.items():
+        for job, i, step in plain_steps(doc):
+            run = step.get("run") or ""
+            if re.search(r"stand_stacks\s+up\s", run):
+                out["stack"].add((f, job, i))
+                skipped = re.search(r"inputs\.stack\s*!=\s*'([^']*)'", str(step.get("if") or ""))
+                if f.startswith(".github/actions/") and skipped:
+                    skip[Path(f).parent.name] = skipped.group(1)
+            if re.search(r"\b(?:compose|docker)\s+(?:-\S+\s+)*(?:exec|cp)\s", run):
+                out["use"].add((f, job, i))
+    for f, doc in docs.items():
+        for job, i, step in plain_steps(doc):
+            name = str(step.get("uses") or "").removeprefix("./.github/actions/")
+            if name in skip and str((step.get("with") or {}).get("stack")) != skip[name]:
+                out["stack"].add((f, job, i))
+    return out
+
+
 def tree_cases() -> None:
     """The stand registry, its stacks and the CI files of this checkout agree."""
     compose = set(yaml.safe_load(COMPOSE.read_text())["services"])
-    assert len(required_services(registry.live_services(), compose)) >= 20, "the stand registry names too few live services; the guard is vacuous"
+    plain_live = {n for n, e in yaml.safe_load(COMPOSE.read_text())["x-stand"]["services"].items() if e.get("live") and n in compose}
+    assert required_services(registry.live_services(), compose) == plain_live, "the live services the registry reads differ from the `live` entries of docker-compose.yaml read by a plain YAML parse"
     assert set(stacks_spec()) >= {"core", *LIVE_STACKS, "mongo", "mysql-stmt"}
     assert {s for e in registry.stand_entries().values() for s in e["stacks"]} <= set(stacks_spec()), "an entry names a stack the registry does not list"
     assert all(stack_services(s) for s in stacks_spec()), "a registry stack no entry names starts nothing"
     assert set(stack_services("core")) <= set(stack_services("lean")) <= set(stack_services("full")), "a larger stack must hold every service of a smaller one"
     assert {sv.service for sv in statement_truth_mysql.SERVERS.values()} == set(stack_services("mysql-stmt")), "the statement-truth servers drift from the `mysql-stmt` stack"
     derived = derived_steps()
-    assert sum(s.kind == "stack" for s in derived) >= 4 and sum(s.kind == "use" for s in derived) >= 10, f"the CI files parsed to too few stack calls or uses; the guard is vacuous: {derived}"
+    docs = plain_docs()
+    assert set(ci_files()) == set(docs), "the reader's CI files differ from the YAML files a plain walk of the workflows and actions finds"
+    plain = plain_sites(docs)
+    for kind in ("stack", "use"):
+        read = {(s.file, s.job, s.index) for s in derived if s.kind == kind}
+        assert read == plain[kind], f"the reader judged {len(read)} `{kind}` steps, a plain YAML and regex scan finds {len(plain[kind])}: {sorted(read ^ plain[kind])}"
     found = live_gaps()
     assert not found, f"a stack is not derived from the stand entries: {found}"
 
