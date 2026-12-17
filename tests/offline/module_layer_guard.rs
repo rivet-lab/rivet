@@ -93,8 +93,6 @@ const EXCEPTIONS: &[&str] = &[
     "error -> seeded::seeded",
     "error -> seeded::seeded_resolver_text_arm",
     "notify -> pipeline::RunSummary",
-    "plan -> preflight::ExportDiagnostic",
-    "preflight -> pipeline::chunked::strip_select_star_from",
 ]; // ratchet-pin: end
 
 /// Whether the two directions of a pair meet in product code or only through test code.
@@ -150,24 +148,6 @@ const CYCLES: &[PinnedCycle] = &[
         b: "pipeline",
         kind: CycleKind::Code,
         reason: "2026-12-12: notify -> pipeline::RunSummary, listed in EXCEPTIONS; closed when the item moves below its caller",
-    },
-    PinnedCycle {
-        a: "pipeline",
-        b: "plan",
-        kind: CycleKind::TestOnly,
-        reason: "2026-12-12: test code only: plan -> pipeline in src/plan/build.rs; closed by ADR-0044 step 5",
-    },
-    PinnedCycle {
-        a: "pipeline",
-        b: "preflight",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: preflight -> pipeline::chunked, listed in EXCEPTIONS; closed by ADR-0044 step 5",
-    },
-    PinnedCycle {
-        a: "plan",
-        b: "preflight",
-        kind: CycleKind::Code,
-        reason: "2026-12-12: plan -> preflight::ExportDiagnostic, listed in EXCEPTIONS; closed by ADR-0044 step 5",
     },
     PinnedCycle {
         a: "redact",
