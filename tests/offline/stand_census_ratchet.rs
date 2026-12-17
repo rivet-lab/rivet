@@ -84,7 +84,7 @@ fn root() -> &'static Path {
 }
 
 /// Every tracked path of the repo.
-fn tracked() -> Vec<String> {
+pub(super) fn tracked() -> Vec<String> {
     let out = Command::new("git")
         .args(["ls-files", "-z"])
         .current_dir(root())

@@ -1,0 +1,481 @@
+//! Shrink-only census of the statements the cells and dev tools spell inline outside the seed files, and a ledger of their writes into a seed table (ADR-0043 H14 step 1).
+
+use super::site_ledger::{hold, number, squash};
+use super::stand_census_ratchet::tracked;
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Path prefixes of the tree the census reads.
+const CENSUS_DIRS: [&str; 2] = ["tests/", "dev/"];
+
+/// Extensions of the files the census reads.
+const CENSUS_EXT: [&str; 3] = [".rs", ".py", ".sh"];
+
+/// Paths under the census dirs that are guards, fixtures or research notes, not cells or dev tools.
+const NOT_CELLS: [&str; 4] = [
+    "tests/offline/",
+    "tests/fixtures/",
+    "dev/research/",
+    "dev/spikes/",
+];
+
+/// The statement kinds the census counts, each a case-insensitive regex over the text; comments count.
+const KINDS: [(&str, &str); 6] = [
+    (
+        "CREATE TABLE",
+        r"\bcreate\s+(?:or\s+replace\s+)?(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\b",
+    ),
+    ("INSERT", r"\binsert\s+(?:all\s+)?into\b"),
+    (
+        "DROP",
+        r"\bdrop\s+(?:table|view|database|schema|user|role|publication|index|sequence|procedure|function|trigger|login)\b",
+    ),
+    (
+        "CREATE USER/ROLE/LOGIN",
+        r"\bcreate\s+(?:user|role|login)\b",
+    ),
+    (
+        "CREATE DATABASE/SCHEMA",
+        r"\bcreate\s+(?:database|schema)\b",
+    ),
+    (
+        "Mongo create/insert",
+        r"\b(?:create_collection|createcollection|insert_one|insert_many|insertone|insertmany)\b",
+    ),
+];
+
+/// The statements that write rows into a named table.
+const WRITE_VERBS: &str = r"\b((?:insert\s+(?:all\s+)?into|update|delete\s+from|truncate(?:\s+table)?|merge\s+into|replace\s+into))\s+";
+
+// 0 -> 1037 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 moves the probes into the seed and clones a template, step 4's dated DDL-subject ledger holds the rest.
+const CREATE_TABLE_PIN: usize = 1037; // ratchet-pin: statement-create-table (review 2027-02-01)
+
+// 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
+const INSERT_PIN: usize = 1500; // ratchet-pin: statement-insert (review 2027-02-01)
+
+// 0 -> 822 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 drops only clones named by the S4 grammar, which the sweep owns.
+const DROP_PIN: usize = 822; // ratchet-pin: statement-drop (review 2027-02-01)
+
+// 0 -> 64 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 steps 2 and 4 move the fixed accounts into the one seed per engine.
+const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
+
+// 0 -> 69 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 seeds the databases and schemas, step 4 removes ensure_fixture_schemas.
+const CREATE_DATABASE_PIN: usize = 69; // ratchet-pin: statement-create-database (review 2027-02-01)
+
+// 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo_seed.py into every Mongo container and step 4 clones its collections.
+const MONGO_WRITE_PIN: usize = 95; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)
+
+/// The pins, in the order of `KINDS`.
+const PINS: [usize; 6] = [
+    CREATE_TABLE_PIN,
+    INSERT_PIN,
+    DROP_PIN,
+    CREATE_USER_PIN,
+    CREATE_DATABASE_PIN,
+    MONGO_WRITE_PIN,
+];
+
+/// What the stand's seed files are, as the seed seam reads them.
+struct Seed {
+    files: BTreeSet<String>,
+    tables: Vec<String>,
+}
+
+/// What the census measured: per kind the count and the count per file, and every write into a seed table as a ledger id.
+struct Census {
+    counts: [usize; 6],
+    per_file: [BTreeMap<String, usize>; 6],
+    writes: Vec<String>,
+}
+
+/// The seed files and the tables their CREATE TABLE statements make (`dev/pytools/stand_seed.py --tables`).
+fn seed() -> Seed {
+    let out = Command::new("python3")
+        .args(["-m", "dev.pytools.stand_seed", "--tables"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    assert!(
+        out.status.success(),
+        "stand_seed --tables failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("stand_seed --tables prints one JSON object");
+    let list = |key: &str| -> Vec<String> {
+        v[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("stand_seed --tables prints no `{key}` list: {v}"))
+            .iter()
+            .filter_map(|s| s.as_str().map(str::to_owned))
+            .collect()
+    };
+    Seed {
+        files: list("files").into_iter().collect(),
+        tables: list("tables"),
+    }
+}
+
+/// Whether the census reads this tracked path.
+fn in_scope(path: &str, seed_files: &BTreeSet<String>) -> bool {
+    CENSUS_DIRS.iter().any(|d| path.starts_with(d))
+        && CENSUS_EXT.iter().any(|e| path.ends_with(e))
+        && !NOT_CELLS.iter().any(|d| path.starts_with(d))
+        && !seed_files.contains(path)
+}
+
+/// One regex whose group `k` matches statement kind `k`.
+fn kinds_regex() -> Regex {
+    let alt: Vec<String> = KINDS.iter().map(|(_, re)| format!("({re})")).collect();
+    Regex::new(&format!("(?i){}", alt.join("|"))).expect("kinds regex compiles")
+}
+
+/// A write into one of `tables`: a bare name takes an optional qualifier, a qualified name is matched whole; each part may be quoted.
+fn write_regex(tables: &[String]) -> Regex {
+    let part = |p: &str| format!(r#"[`"\[]?{}[`"\]]?"#, regex::escape(p));
+    let mut sorted: Vec<&String> = tables.iter().collect();
+    sorted.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    let alt: Vec<String> = sorted
+        .iter()
+        .map(|t| {
+            if t.contains('.') {
+                t.split('.').map(part).collect::<Vec<_>>().join(r"\s*\.\s*")
+            } else {
+                format!(r#"(?:[`"\[]?[\w$#]+[`"\]]?\s*\.\s*)?{}"#, part(t))
+            }
+        })
+        .collect();
+    Regex::new(&format!(
+        r"(?i){WRITE_VERBS}((?:{}))(?:[^\w$#.]|$)",
+        alt.join("|")
+    ))
+    .expect("write regex compiles")
+}
+
+/// The census over `(path, text)` pairs; each text is scanned once per regex.
+fn measure(files: &[(String, String)], kinds: &Regex, writes: &Regex) -> Census {
+    let mut c = Census {
+        counts: [0; 6],
+        per_file: Default::default(),
+        writes: Vec::new(),
+    };
+    for (path, text) in files {
+        for caps in kinds.captures_iter(text) {
+            if let Some(k) = (0..KINDS.len()).find(|k| caps.get(k + 1).is_some()) {
+                c.counts[k] += 1;
+                *c.per_file[k].entry(path.clone()).or_insert(0) += 1;
+            }
+        }
+        for m in writes.captures_iter(text) {
+            let (Some(at), Some(verb), Some(name)) = (m.get(0), m.get(1), m.get(2)) else {
+                continue;
+            };
+            let name: String = name
+                .as_str()
+                .chars()
+                .filter(|ch| !matches!(ch, '`' | '"' | '[' | ']') && !ch.is_whitespace())
+                .collect();
+            let site = format!("{} {name}", squash(verb.as_str())).to_lowercase();
+            let within = if path.ends_with(".rs") {
+                super::site_ledger::enclosing_fn(text, at.start())
+            } else {
+                "-".to_string()
+            };
+            c.writes.push(format!("{path}::{within}: {site}"));
+        }
+    }
+    c.writes = number(c.writes);
+    c
+}
+
+/// The `n` files with the most hits of one kind, most first.
+fn top(per_file: &BTreeMap<String, usize>, n: usize) -> String {
+    let mut rows: Vec<(&String, &usize)> = per_file.iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    rows.iter()
+        .take(n)
+        .map(|(p, k)| format!("{p} {k}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The in-scope files of the tree with their text, each read once.
+fn read_scope(seed_files: &BTreeSet<String>) -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    tracked()
+        .into_iter()
+        .filter(|p| in_scope(p, seed_files))
+        .filter_map(|p| {
+            let bytes = std::fs::read(root.join(&p)).ok()?;
+            Some((p, String::from_utf8_lossy(&bytes).into_owned()))
+        })
+        .collect()
+}
+
+/// The six counts equal their pins, and every write into a seed table is a ledger line; growth and a new write fail.
+#[test]
+fn the_statement_census_never_grows() {
+    let seed = seed();
+    super::nonvacuity::require_enumerated(
+        seed.tables.len(),
+        20,
+        "seed tables",
+        "stand_seed --tables lost the seeded entries",
+    );
+    let files = read_scope(&seed.files);
+    super::nonvacuity::require_enumerated(
+        files.len(),
+        400,
+        "cell and dev files read by the statement census",
+        "the scope predicate lost tests/ or dev/",
+    );
+    let got = measure(&files, &kinds_regex(), &write_regex(&seed.tables));
+    let failures: Vec<String> = KINDS
+        .iter()
+        .zip(got.counts.iter().zip(PINS))
+        .zip(&got.per_file)
+        .filter(|((_, (n, pin)), _)| *n != pin)
+        .map(|(((what, _), (n, pin)), per)| {
+            let verb = if *n > pin {
+                "grew: clone a seeded template or move the object into the seed"
+            } else {
+                "shrank: lower the pin in this diff"
+            };
+            format!(
+                "{what}: {n} against pin {pin} ({verb}); top files: {}",
+                top(per, 5)
+            )
+        })
+        .collect();
+    assert_eq!(
+        got.counts,
+        PINS,
+        "the statement census moved (ADR-0043 H14 step 1): a cell reads the seed or clones a seeded template, it does not spell the statement inline.\n{}",
+        failures.join("\n")
+    );
+    hold(
+        "seed-table-writes",
+        &got.writes,
+        "a cell or dev tool writes into a table the seed files create (ADR-0043 H14): clone a seeded template under an S4 name and write there",
+    );
+}
+
+/// One fixture file per statement shape; each is counted exactly as the table says.
+#[test]
+fn the_census_counts_every_statement_shape() {
+    let tables = ["orders".to_string(), "st_probe.p".to_string()];
+    let (kinds, writes) = (kinds_regex(), write_regex(&tables));
+    let shapes: [(&str, &str, [usize; 6], usize); 22] = [
+        (
+            "plain create",
+            "CREATE TABLE t (id int)",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "lower case",
+            "create table t (id int)",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "or replace",
+            "CREATE OR REPLACE TABLE t",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "global temporary",
+            "CREATE GLOBAL TEMPORARY TABLE t",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "unlogged over a line break",
+            "CREATE UNLOGGED\n  TABLE t",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "create in a comment",
+            "// then CREATE TABLE t",
+            [1, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "insert all",
+            "INSERT ALL INTO t VALUES (1)",
+            [0, 1, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "insert into a seed table",
+            "INSERT INTO orders VALUES (1)",
+            [0, 1, 0, 0, 0, 0],
+            1,
+        ),
+        (
+            "qualified seed table",
+            "insert into public.\"orders\" values (1)",
+            [0, 1, 0, 0, 0, 0],
+            1,
+        ),
+        (
+            "qualified seed key",
+            "DELETE FROM st_probe.p WHERE id = 1",
+            [0, 0, 0, 0, 0, 0],
+            1,
+        ),
+        (
+            "bare part of a qualified key",
+            "DELETE FROM p WHERE id = 1",
+            [0, 0, 0, 0, 0, 0],
+            0,
+        ),
+        (
+            "update a seed table",
+            "UPDATE orders SET x = 1",
+            [0, 0, 0, 0, 0, 0],
+            1,
+        ),
+        (
+            "truncate a seed table",
+            "TRUNCATE TABLE orders",
+            [0, 0, 0, 0, 0, 0],
+            1,
+        ),
+        (
+            "longer name",
+            "INSERT INTO orders_copy VALUES (1)",
+            [0, 1, 0, 0, 0, 0],
+            0,
+        ),
+        ("read of a seed table", "SELECT * FROM orders", [0; 6], 0),
+        (
+            "drop view",
+            "DROP VIEW v; DROP PUBLICATION p",
+            [0, 0, 2, 0, 0, 0],
+            0,
+        ),
+        (
+            "drop column is not counted",
+            "ALTER TABLE t DROP COLUMN c",
+            [0; 6],
+            0,
+        ),
+        (
+            "create login and role",
+            "CREATE LOGIN l; create role r",
+            [0, 0, 0, 2, 0, 0],
+            0,
+        ),
+        (
+            "create schema",
+            "CREATE SCHEMA s; CREATE DATABASE d",
+            [0, 0, 0, 0, 2, 0],
+            0,
+        ),
+        (
+            "mongo",
+            "db.c.insertOne({}); coll.insert_many(x); db.createCollection('c')",
+            [0, 0, 0, 0, 0, 3],
+            0,
+        ),
+        ("mongo inside a longer word", "insert_one_row(x)", [0; 6], 0),
+        (
+            "create index is not counted",
+            "CREATE INDEX i ON t (c)",
+            [0; 6],
+            0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (shape, text, want, want_writes) in shapes {
+        let got = measure(
+            &[("dev/x.py".to_string(), text.to_string())],
+            &kinds,
+            &writes,
+        );
+        if got.counts != want || got.writes.len() != want_writes {
+            wrong.push(format!(
+                "{shape}: counted {:?} and {} writes, wanted {want:?} and {want_writes}",
+                got.counts,
+                got.writes.len()
+            ));
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "[counts per kind], writes per shape"
+    );
+}
+
+/// A write site is named by file, enclosing fn and statement, and a repeat gets its own number.
+#[test]
+fn a_write_site_is_named_by_file_fn_and_statement() {
+    let text = "fn reload() {\n    q(\"INSERT INTO orders VALUES (1)\");\n    q(\"insert  into Orders values (2)\");\n}\n";
+    let got = measure(
+        &[("tests/live/a.rs".to_string(), text.to_string())],
+        &kinds_regex(),
+        &write_regex(&["orders".to_string()]),
+    );
+    assert_eq!(
+        got.writes,
+        [
+            "tests/live/a.rs::reload: insert into orders",
+            "tests/live/a.rs::reload: insert into orders #2"
+        ]
+    );
+}
+
+/// The census reads cells and dev tools, never the offline guards, fixtures, research notes or a seed file.
+#[test]
+fn the_census_reads_only_cells_and_dev_tools_outside_the_seed() {
+    let seeds: BTreeSet<String> = ["dev/seed/x.py".to_string()].into();
+    assert!(
+        in_scope("tests/live/a.rs", &seeds)
+            && in_scope("dev/pytools/a.py", &seeds)
+            && in_scope("dev/stand/up.sh", &seeds)
+    );
+    assert!(
+        !in_scope("tests/offline/a.rs", &seeds)
+            && !in_scope("tests/fixtures/a.py", &seeds)
+            && !in_scope("dev/research/a.py", &seeds)
+            && !in_scope("dev/spikes/a.rs", &seeds)
+            && !in_scope("dev/seed/x.py", &seeds)
+            && !in_scope("dev/postgres/init.sql", &seeds)
+            && !in_scope("src/main.rs", &seeds)
+    );
+}
+
+/// A megabyte of each hostile shape is counted exactly within a time budget.
+#[test]
+fn a_megabyte_of_hostile_text_is_counted_in_time() {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (kinds, writes) = (kinds_regex(), write_regex(&["orders".to_string()]));
+        let shapes = [
+            "create ".repeat(150_000),
+            "insert into ".repeat(90_000),
+            "update orders ".repeat(80_000),
+            "x".repeat(1 << 20),
+        ];
+        let got: Vec<(usize, usize)> = shapes
+            .iter()
+            .map(|s| {
+                let c = measure(&[("dev/x.py".to_string(), s.clone())], &kinds, &writes);
+                (c.counts.iter().sum(), c.writes.len())
+            })
+            .collect();
+        let _ = tx.send(got);
+    });
+    let got = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the census over a megabyte of hostile text took more than 20 s");
+    assert_eq!(got, [(0, 0), (90_000, 0), (0, 80_000), (0, 0)]);
+}

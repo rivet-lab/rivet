@@ -1,0 +1,30 @@
+dev/pytools/render_gifs.py::-: insert into orders	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.events	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.events #2	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.events #3	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.events #4	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.orders	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.orders #2	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: insert into rivet_gif.users	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: truncate orders	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: update content_items	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: update content_items #2	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/render_gifs.py::-: update content_items #3	2026-12-17 the GIF demo refills the seed tables in place; H14 step 4 clones a seeded template instead
+dev/pytools/state_identity.py::-: delete from orders	2026-12-17 the state identity probe rewrites seed orders; H14 step 4 clones a seeded template instead
+dev/pytools/state_identity.py::-: insert into orders	2026-12-17 the state identity probe rewrites seed orders; H14 step 4 clones a seeded template instead
+dev/pytools/state_identity.py::-: insert into orders #2	2026-12-17 the state identity probe rewrites seed orders; H14 step 4 clones a seeded template instead
+dev/pytools/state_identity.py::-: update orders	2026-12-17 the state identity probe rewrites seed orders; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: insert into st_ascii.audit_log	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table orders	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table orders #2	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table orders #3	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table orders #4	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table orders #5	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: truncate table st_ascii.orders	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: update st_ascii.orders	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/pytools/statement_truth_mysql.py::-: update st_probe.p	2026-12-17 the statement-truth cells write the stmt_truth seed tables; H14 step 4 clones a seeded template instead
+dev/release_oracle/typed_seed.py::-: insert into rivet_type_matrix	2026-12-17 a self-test string of the typed-seed guard spells the write; H14 step 4 moves it to a cloned name
+dev/release_oracle/typed_seed.py::-: insert into rivet_type_matrix #2	2026-12-17 a self-test string of the typed-seed guard spells the write; H14 step 4 moves it to a cloned name
+tests/live/live_content_load.rs::pg_content_export_under_update_pressure: insert into content_items	2026-12-17 the content load cells update the seed content_items in place; H14 step 4 clones a seeded template instead
+tests/live/live_content_load.rs::pg_content_export_under_update_pressure: update content_items	2026-12-17 the content load cells update the seed content_items in place; H14 step 4 clones a seeded template instead
+tests/live/live_content_load.rs::pg_full_content_export_max_pressure: update content_items	2026-12-17 the content load cells update the seed content_items in place; H14 step 4 clones a seeded template instead

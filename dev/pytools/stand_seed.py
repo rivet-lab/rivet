@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -432,6 +433,19 @@ def roles(files: list[str], engine: str) -> list[Role]:
     return out
 
 
+def seed_tables(entries: dict[str, dict] | None = None) -> dict[str, list[str]]:
+    """The seed files every seeded entry loads, one per file as `seed_paths` expands them, and every table they create."""
+    entries = registry.stand_entries() if entries is None else entries
+    files, tables = set(), set()
+    for _, entry in sorted(entries.items()):
+        seed = entry.get("seed")
+        if not isinstance(seed, dict):
+            continue
+        files |= {label(p) for p in seed_paths(seed["files"])}
+        tables |= {t for r in roles(seed["files"], entry["subject"]["engine"]) for t in r.creates}
+    return {"files": sorted(files), "tables": sorted(tables)}
+
+
 def files_to_load(plan: list[Role], absent: Callable[[list[str]], bool]) -> list[str]:
     """The files of one entry to load, in load order: every file when the server holds none of the entry's filled tables, else each fill file whose tables are all absent and before it each file that creates one of those tables."""
     gone = {r.file for r in plan if r.fills and absent(list(r.fills.values()))}
@@ -717,6 +731,7 @@ def self_test() -> None:
         order.clear()
         assert load_absent(lambda e, u, p: order.append(p.name) or True, lambda e, u, t: 0 if t == "wide_rows" else 2, _fixture_entries([str(schema), *both["pg"]["seed"]["files"]]))[0] == [] and order == ["postgres.sql"], f"a schema file is reloaded while the entry holds other tables: {order}"
         assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
+        assert seed_tables(split) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"]}, f"the seed tables are not the tables the seed files create: {seed_tables(split)}"
         noop = _fixture_entries([str(empty), str(fill)])
         assert any("creates and fills no table" in m for m in load_absent(record, gone, noop)[0]), "a seed file that creates and fills no table is not a SeedFault"
         assert any("creates and fills no table" in m for m in check(noop)), "the check passes a seed file that creates and fills no table"
@@ -735,9 +750,12 @@ def self_test() -> None:
 
 
 def main(argv: list[str]) -> int:
-    """`--read-back SERVICE...`, `--read-back-seeded`, `--load-absent [SERVICE...]`, `--expect SERVICE`, `--url SERVICE`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
+    """`--read-back SERVICE...`, `--read-back-seeded`, `--load-absent [SERVICE...]`, `--expect SERVICE`, `--url SERVICE`, `--tables`, `--check` or `--self-test`; the exit status is 1 when a check or a read-back finds a problem."""
     if "--self-test" in argv:
         self_test()
+        return 0
+    if "--tables" in argv:
+        print(json.dumps(seed_tables(), ensure_ascii=False))
         return 0
     if "--url" in argv:
         print(registry.url_of(registry.stand_entries()[argv[argv.index("--url") + 1]]))
