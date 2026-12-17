@@ -319,10 +319,10 @@ fn named_fields(code: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Every credential-named field typed `String` or `Option<String>` in `src/config/`'s product code.
+/// Every credential-named field typed `String` or `Option<String>` in `crates/rivet-config/src/config/`'s product code.
 fn credential_strings() -> Vec<String> {
     number(
-        product_sources("src/config")
+        product_sources("crates/rivet-config/src/config")
             .into_iter()
             .flat_map(|(file, code)| {
                 named_fields(&code)

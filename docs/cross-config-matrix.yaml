@@ -65,7 +65,7 @@ scenarios:
   - id: meta_columns
     what: "meta_columns — _rivet_exported_at + _rivet_row_hash land in the output"
     postgres: { test: stand_meta_columns_postgres }
-    mysql:    { na: "engine-agnostic post-read enrichment (src/enrich.rs); one e2e test covers every engine" }
+    mysql:    { na: "engine-agnostic post-read enrichment (crates/rivet-config/src/enrich.rs); one e2e test covers every engine" }
     mssql:    { na: "engine-agnostic — see the postgres cell" }
     mongo:    { na: "engine-agnostic — see the postgres cell" }
     oracle:   { na: "engine-agnostic — see the postgres cell" }

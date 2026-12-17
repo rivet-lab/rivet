@@ -350,7 +350,7 @@ fn batch_export_to_minio_agrees_across_store_manifest_and_ledger_postgres() {
 /// `text` outright ("null character not permitted"), which is a real engine
 /// constraint rather than a fixture choice. It is graded offline instead, by
 /// `hash_distinguishes_null_from_a_value_rendering_as_the_null_marker`
-/// (src/enrich.rs), where the batch is built through Arrow directly.
+/// (crates/rivet-config/src/enrich.rs), where the batch is built through Arrow directly.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn batch_row_hash_agrees_with_an_independent_reading_of_the_spec_postgres() {

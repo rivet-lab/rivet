@@ -32,7 +32,7 @@ const ENGINE_ENUMS: &[(&str, &str)] = &[
 /// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
 const ENGINE_INTERFACE_HOMES: &[&str] = &[
     "crates/rivet-core/src/sql/dialect.rs",
-    "src/config/capability.rs",
+    "crates/rivet-config/src/config/capability.rs",
 ];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.

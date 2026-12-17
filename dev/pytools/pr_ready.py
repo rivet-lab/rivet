@@ -108,7 +108,7 @@ SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
 REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
     ("src/cli/", "a command"),
-    ("src/config/", "a config field"),
+    ("crates/rivet-config/src/config/", "a config field"),
     ("src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
     ("src/destination/", "a destination or an output sink"),

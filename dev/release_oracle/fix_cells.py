@@ -136,7 +136,7 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     ),
     "b61f7dc8": (
         "a_corrupt_source_is_refused_as_corrupt",
-        "2026-11-25: #1087 lib test in src/state/copy.rs, no live cell; closes when a live cell copies a corrupt SQLite state or the baseline moves past 0.33.0",
+        "2026-11-25: #1087 lib test in crates/rivet-state/src/state/copy.rs, no live cell; closes when a live cell copies a corrupt SQLite state or the baseline moves past 0.33.0",
     ),
 }
 

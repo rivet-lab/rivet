@@ -69,7 +69,7 @@ scenarios:
     oracle:   { test: sql_query_text }
 
   - id: fuzz_outbound_url_gate
-    what: "the operator-authored ClickHouse `load.url`, Slack `webhook_url`, `RIVET_BQ_API_ENDPOINT` and cloud `endpoint` read by the remote-plaintext and endpoint gates (src/config/url.rs) — engine-agnostic text code; any UTF-8 text is refused or admitted, never a panic"
+    what: "the operator-authored ClickHouse `load.url`, Slack `webhook_url`, `RIVET_BQ_API_ENDPOINT` and cloud `endpoint` read by the remote-plaintext and endpoint gates (crates/rivet-config/src/config/url.rs) — engine-agnostic text code; any UTF-8 text is refused or admitted, never a panic"
     postgres: { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
     mysql:    { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }
     mssql:    { na: "no Rivet-owned parser: the URL is parsed by the url crate behind reqwest and the gate cuts no text; any UTF-8 text is refused or admitted, never a panic (proptest the_gate_survives_any_text)" }

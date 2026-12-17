@@ -3902,14 +3902,12 @@ dependencies = [
  "mongodb",
  "mysql",
  "mysql_common",
- "native-tls",
  "opendal",
  "openssl",
  "oracledb",
  "parquet",
  "percent-encoding",
  "postgres",
- "postgres-native-tls",
  "postgres-types",
  "proc-macro2",
  "proptest",
@@ -3917,13 +3915,14 @@ dependencies = [
  "regex",
  "reqsign",
  "reqwest",
+ "rivet-config",
  "rivet-core",
  "rivet-scenarios",
+ "rivet-state",
  "rsa",
  "rusqlite",
  "rustix",
  "rustls",
- "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3936,6 +3935,34 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-config"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "log",
+ "mysql",
+ "native-tls",
+ "percent-encoding",
+ "postgres",
+ "postgres-native-tls",
+ "proptest",
+ "reqsign",
+ "reqwest",
+ "rivet-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
  "xxhash-rust",
  "zeroize",
 ]
@@ -3982,6 +4009,26 @@ name = "rivet-scenarios"
 version = "0.0.0"
 dependencies = [
  "rivet-cli",
+]
+
+[[package]]
+name = "rivet-state"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "chrono",
+ "libc",
+ "log",
+ "postgres",
+ "regex",
+ "rivet-config",
+ "rivet-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "xxhash-rust",
 ]
 
 [[package]]

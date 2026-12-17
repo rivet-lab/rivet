@@ -1964,7 +1964,7 @@ fn needles() -> BTreeSet<String> {
     out
 }
 
-/// Whether a name passes the `table:` identifier gate (src/config/export.rs).
+/// Whether a name passes the `table:` identifier gate (crates/rivet-config/src/config/export.rs).
 fn identifier(name: &str) -> bool {
     let mut c = name.chars();
     c.next()
