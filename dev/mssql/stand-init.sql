@@ -1,0 +1,2 @@
+IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;
+GO

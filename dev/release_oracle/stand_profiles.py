@@ -484,7 +484,6 @@ def self_test() -> None:
     assert bring_up(seeded, up=is_it_up, compose=lambda args: seen.append(args) or True, mounts=healthy) == {}
     assert seen == [seed_args(seeded["c"])] and seen[0][:3] == ["exec", "-T", "sc"] and seen[0][-1] == "SELECT 1", seen
     assert bring_up(seeded, up=is_it_up, compose=lambda args: False, mounts=healthy) == {"c": "its seed statement failed"}
-    assert registry.gate_profiles()["governor"]["seed_sql"] == "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
     assert profile_flag("pg18-batch", registry.gate_profiles()["pg18-batch"]) == \
         ["-p", "stand", "-f", "dev/stand/docker-compose.yaml", "--profile", "batch"], "pg18-batch is the `stand` project's service, not the gate's"
     assert {p["half"] for p in registry.gate_profiles().values() if "half" in p} <= set(HALVES), "a gate profile names a half the gate does not have"
