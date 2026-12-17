@@ -151,3 +151,67 @@ impl Warning {
         Self { severity, message }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A minimal diagnostic whose parallel level is the only varying input.
+    fn diagnostic(level: u32) -> ExportDiagnostic {
+        ExportDiagnostic {
+            export_name: "orders".into(),
+            strategy: "snapshot".into(),
+            mode: "full".into(),
+            cursor_column: None,
+            row_estimate: None,
+            row_source: None,
+            avg_row_bytes: None,
+            cursor_min: None,
+            cursor_max: None,
+            scan_type: None,
+            uses_index: false,
+            verdict: HealthVerdict::Efficient,
+            recommended_profile: "balanced",
+            recommended_parallel: (level, "why"),
+            warnings: Vec::new(),
+            suggestion: None,
+            chunk_min: None,
+            chunk_max: None,
+            db_max_connections: None,
+        }
+    }
+
+    /// Every verdict renders its upper-case table label.
+    #[test]
+    fn health_verdict_display_is_the_upper_case_label() {
+        assert_eq!(HealthVerdict::Efficient.to_string(), "EFFICIENT");
+        assert_eq!(HealthVerdict::Acceptable.to_string(), "ACCEPTABLE");
+        assert_eq!(HealthVerdict::Degraded.to_string(), "DEGRADED");
+        assert_eq!(HealthVerdict::Unsafe.to_string(), "UNSAFE");
+    }
+
+    /// `can_parallel` is false at levels 0 and 1 and true above 1; the whole document is pinned.
+    #[test]
+    fn export_diagnostic_json_pins_can_parallel_on_both_sides_of_one() {
+        for (level, can_parallel) in [(0, false), (1, false), (2, true), (8, true)] {
+            let want = json!({
+                "export_name": "orders",
+                "strategy": "snapshot",
+                "mode": "full",
+                "uses_index": false,
+                "verdict": "efficient",
+                "recommended_profile": "balanced",
+                "recommended_parallel": {"level": level, "reason": "why"},
+                "warnings": [],
+                "capabilities": {
+                    "uses_index": false,
+                    "has_cursor": false,
+                    "can_parallel": can_parallel,
+                },
+            });
+            let got = serde_json::to_value(diagnostic(level)).unwrap();
+            assert_eq!(got, want, "level {level}");
+        }
+    }
+}
