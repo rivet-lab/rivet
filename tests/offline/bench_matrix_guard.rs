@@ -1,16 +1,20 @@
-//! Drift guard for `docs/bench/matrix.yaml`: every engine it names resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every `seed:` size is a knob of the seed tool and every `seed.mongo` size a collection of the Mongo seed, and every repository file it points to exists.
+//! Drift guard for `docs/bench/matrix.yaml`: every `databases[].engine` and `smoke.scenarios[].database` resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every key of the seed size blocks is a knob or collection the seed scripts take and every size a non-negative integer (at least 1 for a knob the fixture SQL divides by), and every repository file it points to exists.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use rivet::config::SourceType;
-use serde_yaml_ng::Value;
+use serde_yaml_ng::{Mapping, Value};
 
 /// The guarded file, repo-relative.
 const BENCH_MATRIX: &str = "docs/bench/matrix.yaml";
 
 /// The Mongo seed, repo-relative.
 const MONGO_SEED: &str = "seeds/mongo_seed.py";
+
+/// The directory of the fixture seed SQL files, repo-relative.
+const FIXTURE_SQL: &str = "seeds/fixture";
 
 /// The harness that reads `harm_metrics`, repo-relative.
 const SMOKE: &str = "dev/bench/smoke.py";
@@ -20,6 +24,56 @@ const SHARED_HARM_KEY: &str = "universal";
 
 /// The keys of `seed:` that are not a flag of the seed tool: the command, its sizes and the Mongo sizes.
 const SEED_KEYS: [&str; 3] = ["tool", "sizes", "mongo"];
+
+/// With every `RIVET_SEED_*` unset, prints each collection of the Mongo seed's `plan()` with 1 when a sentinel in its `RIVET_SEED_<COLLECTION>` comes back from `plan()`, else 0.
+const MONGO_PROBE: &str = "import importlib.util as u,os,sys
+for k in [k for k in os.environ if k.startswith('RIVET_SEED_')]: del os.environ[k]
+s=u.spec_from_file_location('m',sys.argv[1])
+m=u.module_from_spec(s)
+s.loader.exec_module(m)
+names=list(m.plan())
+for i,c in enumerate(names): os.environ['RIVET_SEED_'+c.upper()]=str(7340033+i)
+got=m.plan()
+for i,c in enumerate(names): print(c, int(got.get(c)==7340033+i))";
+
+/// What the keys of a size block name.
+#[derive(Clone, Copy)]
+enum Keys {
+    Knobs,
+    EveryCollection,
+    SomeCollections,
+}
+
+/// One size block of the matrix: its name in messages, its path and what its keys name.
+struct SizeBlock {
+    at: &'static str,
+    path: [&'static str; 2],
+    keys: Keys,
+}
+
+/// The size blocks of the matrix.
+const SIZE_BLOCKS: [SizeBlock; 4] = [
+    SizeBlock {
+        at: "seed.sizes",
+        path: ["seed", "sizes"],
+        keys: Keys::Knobs,
+    },
+    SizeBlock {
+        at: "seed.mongo",
+        path: ["seed", "mongo"],
+        keys: Keys::EveryCollection,
+    },
+    SizeBlock {
+        at: "smoke.seed_sizes",
+        path: ["smoke", "seed_sizes"],
+        keys: Keys::Knobs,
+    },
+    SizeBlock {
+        at: "smoke.mongo_seed",
+        path: ["smoke", "mongo_seed"],
+        keys: Keys::SomeCollections,
+    },
+];
 
 /// The engine the product reads for an engine spelling, through the product's own scheme parser.
 fn engine_of(name: &str) -> Option<SourceType> {
@@ -120,7 +174,7 @@ fn python_lines(code: &str, arg: &str) -> Vec<String> {
         .collect()
 }
 
-/// The size knobs (`KNOBS`) of the `python3 -m <module>` seed tool, as `--flag` spellings.
+/// The size knobs (`KNOBS`) of the `python3 -m <module>` seed tool, in their `--flag` spelling.
 fn tool_knobs(command: &str) -> BTreeSet<String> {
     let module = module_of(command);
     python_lines(
@@ -131,57 +185,93 @@ fn tool_knobs(command: &str) -> BTreeSet<String> {
     .collect()
 }
 
-/// The collections `seeds/mongo_seed.py` writes (its `plan()`) and the `RIVET_SEED_*` env knobs its source reads.
+/// The collections `seeds/mongo_seed.py`'s `plan()` returns, and those whose `RIVET_SEED_<COLLECTION>` value `plan()` returns.
 fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
-    let collections = python_lines(
-        "import importlib.util as u,sys\ns=u.spec_from_file_location('m',sys.argv[1])\nm=u.module_from_spec(s)\ns.loader.exec_module(m)\nprint('\\n'.join(m.plan()))",
-        MONGO_SEED,
-    )
-    .into_iter()
-    .collect();
-    let source = super::nonvacuity::subject_text(MONGO_SEED);
-    let knobs = Regex::new(r"RIVET_SEED_([A-Z_]+)")
-        .unwrap()
-        .captures_iter(&source)
-        .map(|c| c[1].to_lowercase())
-        .collect();
-    (collections, knobs)
+    let mut collections = BTreeSet::new();
+    let mut env_knobs = BTreeSet::new();
+    for line in python_lines(MONGO_PROBE, MONGO_SEED) {
+        let (name, reached) = line.split_once(' ').unwrap_or((line.as_str(), "0"));
+        collections.insert(name.to_string());
+        if reached == "1" {
+            env_knobs.insert(name.to_string());
+        }
+    }
+    (collections, env_knobs)
 }
 
-/// What the seed scripts take: help flags and size knobs of the seed tool, collections and env knobs of the Mongo seed.
+/// The `:name`, `@name` and `$(name)` variables each SQL text names right after `/`, `%`, `DIV` or `MOD` (an opening parenthesis between allowed) or after the first comma of `mod(`, any case, with every `file:line` that does.
+fn divisor_sites(files: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
+    let operand = Regex::new(
+        r"(?i)(?:[/%]|\bdiv\b|\bmod\b|\bmod\s*\([^,()]*,)\s*\(?\s*(?::|@|\$\()([a-z_]+)",
+    )
+    .unwrap();
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, text) in files {
+        for (n, line) in text.lines().enumerate() {
+            for c in operand.captures_iter(line) {
+                out.entry(c[1].to_lowercase())
+                    .or_default()
+                    .push(format!("{name}:{}", n + 1));
+            }
+        }
+    }
+    out
+}
+
+/// Every `seeds/fixture/*.sql` file, as (repo-relative path, text), sorted by path.
+fn fixture_sql() -> Vec<(String, String)> {
+    let dir = super::nonvacuity::repo_root().join(FIXTURE_SQL);
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .map(|p| {
+            let name = format!(
+                "{FIXTURE_SQL}/{}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            );
+            (name, std::fs::read_to_string(&p).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The `--help` flags and `KNOBS` of the seed tool, the knobs the fixture SQL divides by, the collections of the Mongo seed and those whose env knob reaches `plan()`.
 struct SeedSurface {
     flags: BTreeSet<String>,
     knobs: BTreeSet<String>,
+    divisors: BTreeMap<String, Vec<String>>,
     collections: BTreeSet<String>,
     env_knobs: BTreeSet<String>,
 }
 
-/// The seed surface of the seed tool a command names and of the Mongo seed.
+/// The seed surface of the seed tool a command names, of the fixture SQL and of the Mongo seed.
 fn seed_surface(command: &str) -> SeedSurface {
     let (collections, env_knobs) = mongo_seed_surface();
     SeedSurface {
         flags: tool_flags(command),
         knobs: tool_knobs(command),
+        divisors: divisor_sites(&fixture_sql()),
         collections,
         env_knobs,
     }
 }
 
-/// The non-empty mapping at `path` of `v`, or what is wrong with it.
-fn sizes_at<'a>(
-    v: &'a Value,
-    at: &str,
-    path: &[&str],
-) -> Result<&'a serde_yaml_ng::Mapping, String> {
-    let found = path.iter().try_fold(v, |at, key| at.get(*key));
+/// The non-empty mapping at `block`'s path of `v`, or what is wrong with it.
+fn sizes_at<'a>(v: &'a Value, block: &SizeBlock) -> Result<&'a Mapping, String> {
+    let found = block.path.iter().try_fold(v, |at, key| at.get(*key));
     match found.map(|f| (f, f.as_mapping())) {
         Some((_, Some(m))) if !m.is_empty() => Ok(m),
         Some((f, None)) if !f.is_null() => Err(format!(
-            "{at} is {}, not a mapping of sizes: no size reaches the seed script",
+            "{} is {}, not a mapping of sizes: no size reaches the seed script",
+            block.at,
             kind_of(f)
         )),
         _ => Err(format!(
-            "{at} is missing or empty: no size reaches the seed script"
+            "{} is missing or empty: no size reaches the seed script",
+            block.at
         )),
     }
 }
@@ -198,36 +288,94 @@ fn kind_of(v: &Value) -> &'static str {
     }
 }
 
-/// The entries of the size mapping `at` whose value is no non-negative integer: the seed takes 0 for every knob.
-fn size_value_problems(at: &str, sizes: &serde_yaml_ng::Mapping) -> Vec<String> {
-    sizes
-        .iter()
-        .filter(|(_, n)| n.as_u64().is_none())
-        .map(|(k, n)| {
+/// The keys of `seed:` that are neither in `SEED_KEYS` nor a `--help` flag of the seed tool.
+fn seed_key_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
+    v.get("seed")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flat_map(Mapping::keys)
+        .filter_map(Value::as_str)
+        .filter(|k| !SEED_KEYS.contains(k) && !take.flags.contains(&k.replace('_', "-")))
+        .map(|k| {
             format!(
-                "{at} '{}' is {}, not a non-negative integer: no seed takes it",
-                k.as_str().unwrap_or_default(),
-                serde_yaml_ng::to_string(n).unwrap_or_default().trim()
+                "seed key '{k}' is no --{} flag of the seed tool: it never reaches the seed",
+                k.replace('_', "-")
             )
         })
         .collect()
 }
 
-/// The `seed:` and `smoke:` entries the seed scripts cannot take: a missing or mistyped size block, a key that is no flag nor in `SEED_KEYS`, a size key that is no knob, a Mongo size that is no collection or has no env knob, a collection left without a size, a size that is no non-negative integer.
+/// The keys of a size block the seed scripts do not take, and for `Keys::EveryCollection` the collections it leaves without a size.
+fn block_key_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) -> Vec<String> {
+    let keys: Vec<&str> = sizes.keys().filter_map(Value::as_str).collect();
+    let foreign = |k: &str| match block.keys {
+        Keys::Knobs => !take.knobs.contains(&k.replace('_', "-")),
+        Keys::EveryCollection | Keys::SomeCollections => {
+            !take.collections.contains(k) || !take.env_knobs.contains(k)
+        }
+    };
+    let mut problems: Vec<String> = keys
+        .iter()
+        .filter(|k| foreign(k))
+        .map(|k| match block.keys {
+            Keys::Knobs => format!(
+                "{} key '{k}' is not in the KNOBS of the seed tool: it is no size the seed takes",
+                block.at
+            ),
+            Keys::EveryCollection | Keys::SomeCollections => format!(
+                "{} key '{k}' is no collection of {MONGO_SEED} whose RIVET_SEED_{} reaches plan(): it never reaches the seed",
+                block.at,
+                k.to_uppercase()
+            ),
+        })
+        .collect();
+    let unsized_collections = match block.keys {
+        Keys::EveryCollection => take
+            .collections
+            .iter()
+            .filter(|c| !keys.contains(&c.as_str()))
+            .collect(),
+        Keys::Knobs | Keys::SomeCollections => Vec::new(),
+    };
+    problems.extend(unsized_collections.into_iter().map(|c| {
+        format!(
+            "{} declares no size for the collection '{c}' that {MONGO_SEED} writes",
+            block.at
+        )
+    }));
+    problems
+}
+
+/// The entries of a size block whose value is no non-negative integer, or 0 for a knob the fixture SQL divides by.
+fn size_value_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (k, n) in sizes {
+        let key = k.as_str().unwrap_or_default();
+        let divides = match block.keys {
+            Keys::Knobs => take.divisors.get(key),
+            Keys::EveryCollection | Keys::SomeCollections => None,
+        };
+        match (n.as_u64(), divides) {
+            (None, _) => problems.push(format!(
+                "{} '{key}' is {}, not a non-negative integer: no seed takes it",
+                block.at,
+                serde_yaml_ng::to_string(n).unwrap_or_default().trim()
+            )),
+            (Some(0), Some(sites)) => problems.push(format!(
+                "{} '{key}' is 0, but the fixture SQL divides by it ({}): it must be at least 1",
+                block.at,
+                sites.join(", ")
+            )),
+            (Some(_), _) => {}
+        }
+    }
+    problems
+}
+
+/// What the guard refuses in the `seed:` and `smoke:` size entries: a missing or mistyped size block, a `seed:` key that is no flag nor in `SEED_KEYS`, a size key that is no knob, a Mongo size key that is no collection whose env knob reaches `plan()`, a collection `seed.mongo` leaves without a size, a size that is no non-negative integer or is 0 where the fixture SQL divides by it.
 fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
-    let seed = v.get("seed").and_then(Value::as_mapping);
-    let found = [
-        ("seed.sizes", sizes_at(v, "seed.sizes", &["seed", "sizes"])),
-        ("seed.mongo", sizes_at(v, "seed.mongo", &["seed", "mongo"])),
-        (
-            "smoke.seed_sizes",
-            sizes_at(v, "smoke.seed_sizes", &["smoke", "seed_sizes"]),
-        ),
-        (
-            "smoke.mongo_seed",
-            sizes_at(v, "smoke.mongo_seed", &["smoke", "mongo_seed"]),
-        ),
-    ];
+    let found: Vec<(&SizeBlock, Result<&Mapping, String>)> =
+        SIZE_BLOCKS.iter().map(|b| (b, sizes_at(v, b))).collect();
     let missing: Vec<String> = found
         .iter()
         .filter_map(|(_, m)| m.as_ref().err().cloned())
@@ -235,54 +383,18 @@ fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
     if !missing.is_empty() {
         return missing;
     }
-    let blocks: Vec<(&str, &serde_yaml_ng::Mapping)> = found
+    let mut problems = seed_key_problems(v, take);
+    for (block, sizes) in found
         .iter()
-        .filter_map(|(at, m)| m.as_ref().ok().map(|m| (*at, *m)))
-        .collect();
-    let unread = |at: &str, key: &str| {
-        format!(
-            "{at} '{key}' is no --{} flag of the seed tool: it never reaches the seed",
-            key.replace('_', "-")
-        )
-    };
-    let mut problems: Vec<String> = seed
-        .into_iter()
-        .flat_map(|s| s.keys())
-        .filter_map(Value::as_str)
-        .filter(|k| !SEED_KEYS.contains(k) && !take.flags.contains(&k.replace('_', "-")))
-        .map(|k| unread("seed key", k))
-        .collect();
-    for (at, sizes) in blocks.iter().filter(|(at, _)| at.ends_with("sizes")) {
-        problems.extend(
-            sizes
-                .keys()
-                .filter_map(Value::as_str)
-                .filter(|k| !take.knobs.contains(&k.replace('_', "-")))
-                .map(|k| unread(&format!("{at} key"), k)),
-        );
-    }
-    for (at, mongo) in blocks.iter().filter(|(at, _)| !at.ends_with("sizes")) {
-        for k in mongo.keys().filter_map(Value::as_str) {
-            if !take.collections.contains(k) || !take.env_knobs.contains(k) {
-                problems.push(format!(
-                    "{at} key '{k}' is no collection with a RIVET_SEED_{} knob of {MONGO_SEED}: it never reaches the seed",
-                    k.to_uppercase()
-                ));
-            }
-        }
-    }
-    let named: BTreeSet<&str> = blocks[1].1.keys().filter_map(Value::as_str).collect();
-    for c in take
-        .collections
-        .iter()
-        .filter(|c| !named.contains(c.as_str()))
+        .filter_map(|(b, m)| m.as_ref().ok().map(|m| (*b, *m)))
     {
-        problems.push(format!(
-            "seed.mongo declares no size for the collection '{c}' that {MONGO_SEED} writes"
-        ));
+        problems.extend(block_key_problems(block, sizes, take));
     }
-    for (at, sizes) in &blocks {
-        problems.extend(size_value_problems(at, sizes));
+    for (block, sizes) in found
+        .iter()
+        .filter_map(|(b, m)| m.as_ref().ok().map(|m| (*b, *m)))
+    {
+        problems.extend(size_value_problems(block, sizes, take));
     }
     problems
 }
@@ -353,7 +465,7 @@ fn engine_problems(v: &Value) -> Vec<String> {
     problems
 }
 
-/// Every repository path the matrix text points to (a `dev/`, `seeds/`, `docs/` path or a `dev.` module), as repo-relative paths.
+/// Every repository path the matrix text points to (a `dev/`, `seeds/`, `docs/`, `scripts/`, `tests/` or `src/` path, or a `dev.` module), as repo-relative paths.
 fn references(text: &str) -> BTreeSet<String> {
     let path = Regex::new(r"\b(?:dev|seeds|docs|scripts|tests|src)/[\w./-]*").unwrap();
     let module = Regex::new(r"\bdev(?:\.\w+)+").unwrap();
@@ -427,7 +539,7 @@ fn a_harm_key_the_harness_does_not_choose_is_unread() {
 }
 
 #[test]
-fn every_seed_size_is_a_flag_the_seed_tool_takes() {
+fn every_seed_size_block_passes_the_seed_checks() {
     let v: Value = serde_yaml_ng::from_str(&super::nonvacuity::subject_text(BENCH_MATRIX)).unwrap();
     let tool = v
         .get("seed")
@@ -440,9 +552,27 @@ fn every_seed_size_is_a_flag_the_seed_tool_takes() {
     );
 }
 
+/// The seed surface of `dev.pytools.seed_fixture`, the fixture SQL and the Mongo seed, read once.
+fn fixture_surface() -> &'static SeedSurface {
+    static SURFACE: OnceLock<SeedSurface> = OnceLock::new();
+    SURFACE.get_or_init(|| seed_surface("python3 -m dev.pytools.seed_fixture --yes --"))
+}
+
+/// A matrix of a `seed:` block and a `smoke:` block.
+fn doc(seed: &str, smoke: &str) -> Value {
+    serde_yaml_ng::from_str(&format!("seed:\n  tool: x\n{seed}{smoke}")).unwrap()
+}
+
+/// A `seed.mongo` that sizes every collection of the Mongo seed.
+const FULL_MONGO: &str = "  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1 }\n";
+
+/// A `smoke:` block the guard passes.
+const SMOKE_BLOCK: &str =
+    "smoke:\n  seed_sizes: { users: 2 }\n  mongo_seed: { content_items: 5 }\n";
+
 #[test]
-fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
-    let take = seed_surface("python3 -m dev.pytools.seed_fixture --yes --");
+fn the_seed_surface_is_read_from_the_seed_scripts() {
+    let take = fixture_surface();
     assert!(
         take.flags.contains("orders-per-user")
             && take.flags.contains("repeat")
@@ -453,89 +583,163 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
         take.flags,
         take.knobs
     );
-    assert!(
-        take.collections.contains("wide_rows") && take.env_knobs.contains("wide_rows"),
-        "{:?} {:?}",
-        take.collections,
-        take.env_knobs
+    assert_eq!(
+        take.collections.iter().collect::<Vec<_>>(),
+        ["content_items", "orders", "users", "wide_rows"]
     );
-    let smoke = "smoke:\n  seed_sizes: { users: 2 }\n  mongo_seed: { content_items: 5 }\n";
-    let doc = |seed: &str, smoke: &str| -> Value {
-        serde_yaml_ng::from_str(&format!("{seed}{smoke}")).unwrap()
-    };
-    let full = "  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1 }\n";
+    assert_eq!(take.env_knobs, take.collections);
+    assert_eq!(
+        take.divisors.keys().collect::<Vec<_>>(),
+        ["events_per_user", "orders_per_user", "users"]
+    );
+    let files = fixture_sql().len();
+    for (knob, sites) in &take.divisors {
+        assert_eq!(sites.len(), files, "{knob}: {sites:?}");
+    }
+}
+
+#[test]
+fn a_divisor_is_the_right_operand_of_a_division_or_modulus() {
+    let sql = |text: &str| divisor_sites(&[("f.sql".to_string(), text.to_string())]);
+    for (text, want) in [
+        ("1 + (i % :users)", Some("users")),
+        ("(i - 1) / :orders_per_user", Some("orders_per_user")),
+        ("1 + (i MOD @users)", Some("users")),
+        ("(i - 1) DIV @events_per_user", Some("events_per_user")),
+        ("CAST(1 + (value % $(users)) AS INT)", Some("users")),
+        ("x / (:page_views)", Some("page_views")),
+        ("mod(i, :sparse_gap)", Some("sparse_gap")),
+        ("1 + (i - 1) * :sparse_gap", None),
+        ("generate_series(1, :users * :orders_per_user)", None),
+        ("(i % 10)::text", None),
+    ] {
+        let got = sql(text);
+        assert_eq!(
+            got.keys().map(String::as_str).collect::<Vec<_>>(),
+            want.into_iter().collect::<Vec<_>>(),
+            "{text}"
+        );
+    }
+    assert_eq!(sql("a\nb / :users\n")["users"], ["f.sql:2"]);
+}
+
+#[test]
+fn a_seed_key_or_size_key_the_seed_does_not_take_is_a_problem() {
     let v = doc(
-        "seed:\n  tool: x\n  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1, events: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
-        smoke,
+        "  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1, events: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
+        SMOKE_BLOCK,
     );
     assert_eq!(
-        seed_problems(&v, &take),
+        seed_problems(&v, fixture_surface()),
         vec![
             "seed key 'profile' is no --profile flag of the seed tool: it never reaches the seed",
-            "seed.sizes key 'help' is no --help flag of the seed tool: it never reaches the seed",
-            "seed.sizes key 'repeat' is no --repeat flag of the seed tool: it never reaches the seed",
-            "seed.mongo key 'events' is no collection with a RIVET_SEED_EVENTS knob of seeds/mongo_seed.py: it never reaches the seed",
+            "seed.sizes key 'help' is not in the KNOBS of the seed tool: it is no size the seed takes",
+            "seed.sizes key 'repeat' is not in the KNOBS of the seed tool: it is no size the seed takes",
+            "seed.mongo key 'events' is no collection of seeds/mongo_seed.py whose RIVET_SEED_EVENTS reaches plan(): it never reaches the seed",
         ]
     );
-    let dropped = doc(
-        "seed:\n  tool: x\n  mongo: { users: 1 }\n  sizes: { users: 1 }\n",
-        smoke,
+    let drift = doc(
+        &format!("{FULL_MONGO}  sizes: {{ users: 1 }}\n"),
+        "smoke:\n  seed_sizes: { users: 2, help: 3 }\n  mongo_seed: { events: 5 }\n",
     );
     assert_eq!(
-        seed_problems(&dropped, &take),
+        seed_problems(&drift, fixture_surface()),
+        vec![
+            "smoke.seed_sizes key 'help' is not in the KNOBS of the seed tool: it is no size the seed takes",
+            "smoke.mongo_seed key 'events' is no collection of seeds/mongo_seed.py whose RIVET_SEED_EVENTS reaches plan(): it never reaches the seed",
+        ]
+    );
+}
+
+#[test]
+fn a_collection_seed_mongo_leaves_without_a_size_is_a_problem() {
+    let dropped = doc(
+        "  mongo: { users: 1 }\n  sizes: { users: 1 }\n",
+        SMOKE_BLOCK,
+    );
+    assert_eq!(
+        seed_problems(&dropped, fixture_surface()),
         vec![
             "seed.mongo declares no size for the collection 'content_items' that seeds/mongo_seed.py writes",
             "seed.mongo declares no size for the collection 'orders' that seeds/mongo_seed.py writes",
             "seed.mongo declares no size for the collection 'wide_rows' that seeds/mongo_seed.py writes",
         ]
     );
-    let bare = doc("seed:\n  tool: x\n  sizes: {}\n", smoke);
+    let sound = doc(
+        &format!("{FULL_MONGO}  sizes: {{ users: 1 }}\n"),
+        SMOKE_BLOCK,
+    );
     assert_eq!(
-        seed_problems(&bare, &take),
+        seed_problems(&sound, fixture_surface()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_missing_or_mistyped_size_block_is_a_problem() {
+    let bare = doc("  sizes: {}\n", SMOKE_BLOCK);
+    assert_eq!(
+        seed_problems(&bare, fixture_surface()),
         vec![
             "seed.sizes is missing or empty: no size reaches the seed script",
             "seed.mongo is missing or empty: no size reaches the seed script",
         ]
     );
-    let sound = doc(
-        &format!("seed:\n  tool: x\n{full}  sizes: {{ users: 1 }}\n"),
-        smoke,
-    );
-    assert_eq!(seed_problems(&sound, &take), Vec::<String>::new());
-    let zero = doc(
-        &format!(
-            "seed:\n  tool: x\n{full}  sizes: {{ users: 0, coalesce_rows: 0, orders_per_user: 0, sparse_rows: 0 }}\n"
-        ),
-        "smoke:\n  seed_sizes: { users: 0 }\n  mongo_seed: { content_items: 0 }\n",
-    );
-    assert_eq!(seed_problems(&zero, &take), Vec::<String>::new());
-    let listed_mongo = doc(
-        "seed:\n  tool: x\n  mongo: [users]\n  sizes: { users: 1 }\n",
-        smoke,
-    );
+    let listed_mongo = doc("  mongo: [users]\n  sizes: { users: 1 }\n", SMOKE_BLOCK);
     assert_eq!(
-        seed_problems(&listed_mongo, &take),
+        seed_problems(&listed_mongo, fixture_surface()),
         vec!["seed.mongo is a list, not a mapping of sizes: no size reaches the seed script"]
     );
+}
+
+#[test]
+fn zero_passes_only_where_no_fixture_sql_divides_by_the_knob() {
+    let zero = doc(
+        &format!(
+            "{FULL_MONGO}  sizes: {{ users: 1, page_views: 0, content_items: 0, coalesce_rows: 0, sparse_rows: 0, sparse_gap: 0 }}\n"
+        ),
+        "smoke:\n  seed_sizes: { users: 1 }\n  mongo_seed: { users: 0, orders: 0, content_items: 0, wide_rows: 0 }\n",
+    );
+    assert_eq!(
+        seed_problems(&zero, fixture_surface()),
+        Vec::<String>::new()
+    );
+    let divisors = doc(
+        &format!("{FULL_MONGO}  sizes: {{ users: 0, orders_per_user: 0, events_per_user: 0 }}\n"),
+        "smoke:\n  seed_sizes: { users: 0 }\n  mongo_seed: { content_items: 5 }\n",
+    );
+    assert_eq!(
+        seed_problems(&divisors, fixture_surface()),
+        vec![
+            "seed.sizes 'users' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
+            "seed.sizes 'orders_per_user' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:125, seeds/fixture/mysql.sql:149, seeds/fixture/postgres.sql:124): it must be at least 1",
+            "seed.sizes 'events_per_user' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:151, seeds/fixture/mysql.sql:164, seeds/fixture/postgres.sql:138): it must be at least 1",
+            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
+        ]
+    );
+}
+
+#[test]
+fn a_size_that_is_no_non_negative_integer_is_a_problem() {
     for (seed, smoke, want) in [
         (
             "  sizes: { users: -1 }\n",
-            smoke,
+            SMOKE_BLOCK,
             "seed.sizes 'users' is -1, not a non-negative integer: no seed takes it",
         ),
         (
             "  sizes: { users: abc }\n",
-            smoke,
+            SMOKE_BLOCK,
             "seed.sizes 'users' is abc, not a non-negative integer: no seed takes it",
         ),
         (
             "  sizes: { users: 1, sparse_rows: -1 }\n",
-            smoke,
+            SMOKE_BLOCK,
             "seed.sizes 'sparse_rows' is -1, not a non-negative integer: no seed takes it",
         ),
         (
             "  sizes: { users: 5.5 }\n",
-            smoke,
+            SMOKE_BLOCK,
             "seed.sizes 'users' is 5.5, not a non-negative integer: no seed takes it",
         ),
         (
@@ -554,20 +758,13 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
             "smoke.mongo_seed 'content_items' is 5.5, not a non-negative integer: no seed takes it",
         ),
     ] {
-        let v = doc(&format!("seed:\n  tool: x\n{full}{seed}"), smoke);
-        assert_eq!(seed_problems(&v, &take), vec![want], "{seed}{smoke}");
+        let v = doc(&format!("{FULL_MONGO}{seed}"), smoke);
+        assert_eq!(
+            seed_problems(&v, fixture_surface()),
+            vec![want],
+            "{seed}{smoke}"
+        );
     }
-    let drift = doc(
-        &format!("seed:\n  tool: x\n{full}  sizes: {{ users: 1 }}\n"),
-        "smoke:\n  seed_sizes: { users: 2, help: 3 }\n  mongo_seed: { events: 5 }\n",
-    );
-    assert_eq!(
-        seed_problems(&drift, &take),
-        vec![
-            "smoke.seed_sizes key 'help' is no --help flag of the seed tool: it never reaches the seed",
-            "smoke.mongo_seed key 'events' is no collection with a RIVET_SEED_EVENTS knob of seeds/mongo_seed.py: it never reaches the seed",
-        ]
-    );
 }
 
 #[test]
