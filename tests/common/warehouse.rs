@@ -22,6 +22,19 @@ pub enum WarehouseKind {
     Snowflake,
 }
 
+impl From<rivet::types::target::ExportTarget> for WarehouseKind {
+    /// The warehouse handle of an export target, one arm per variant.
+    fn from(target: rivet::types::target::ExportTarget) -> Self {
+        use rivet::types::target::ExportTarget;
+        match target {
+            ExportTarget::DuckDb => WarehouseKind::DuckDb,
+            ExportTarget::ClickHouse => WarehouseKind::ClickHouse,
+            ExportTarget::BigQuery => WarehouseKind::BigQuery,
+            ExportTarget::Snowflake => WarehouseKind::Snowflake,
+        }
+    }
+}
+
 /// Drops the ClickHouse database a cell created.
 struct ChDatabase(String);
 
