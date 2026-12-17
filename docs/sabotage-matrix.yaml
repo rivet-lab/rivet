@@ -1679,20 +1679,20 @@ scenarios:
   - id: dead_owner_on_another_host
     body: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers
     what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
-    postgres: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres }
-    mysql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql }
-    mssql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mssql }
+    postgres: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres, ignore: "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)" }
+    mysql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql, ignore: "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)" }
+    mssql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mssql, ignore: "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)" }
     mongo:    { na: "a MongoDB export takes no run lease: only a checkpointed chunk or keyset run does (ExtractionStrategy::is_resumable)" }
-    oracle:   { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_oracle }
+    oracle:   { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_oracle, ignore: "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)" }
 
   - id: dead_owner_pid_reused
     body: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers
     what: "the run lease of a killed range run whose owner's pid is alive again as an unrelated process (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
-    postgres: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_postgres }
-    mysql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mysql }
-    mssql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql }
+    postgres: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_postgres, ignore: "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)" }
+    mysql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mysql, ignore: "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)" }
+    mssql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql, ignore: "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)" }
     mongo:    { na: "a MongoDB export takes no run lease: only a checkpointed chunk or keyset run does (ExtractionStrategy::is_resumable)" }
-    oracle:   { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle }
+    oracle:   { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle, ignore: "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)" }
 
   - id: sigkill_cdc_stream
     what: "SIGKILL of a `mode: cdc` run mid-drain: the next run closes the gap and the slot, capture position or checkpoint has one owner"

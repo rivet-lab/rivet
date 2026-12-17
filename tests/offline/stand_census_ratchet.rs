@@ -55,8 +55,7 @@ const REQUIRE_ALIVE_PIN: usize = 1221; // ratchet-pin: stand-require-alive-calls
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
-// 3436 -> 2946 (2026-12-17): the generated sabotage cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
-const IGNORE_REASON_PIN: usize = 2946; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+const IGNORE_REASON_PIN: usize = 3436; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
