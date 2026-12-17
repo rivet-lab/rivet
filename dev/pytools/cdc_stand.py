@@ -397,11 +397,6 @@ def up() -> int:
         # "verify failed after the health wait timed out".
         shell.warn(f"only {healthy_count()}/4 containers report healthy after 180s")
 
-    # mssql-cdc has no init hook, so the `rivet` database must be created by hand
-    # before anything can enable CDC on it.
-    say("ensuring the mssql-cdc 'rivet' database exists")
-    ms_sql("IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;", db=None)
-
     # Wait for fake-gcs (4443) so a following `scenarios` run does not race the
     # CDC→GCS test against a store that is not listening yet.
     if shell.wait_until(lambda: shell.tcp_open("127.0.0.1", 4443), tries=20, delay=1.0):

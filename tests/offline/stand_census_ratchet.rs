@@ -1,10 +1,9 @@
 //! Shrink-only census of the stand knowledge written by hand outside tests/offline (ADR-0043 H0).
 
-use super::stand::{ComposeService, is_compose_name, read_services};
+use super::stand::{ComposeService, is_compose_name, read_services, tracked_paths};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
 
 /// The registry the compose files feed; read by the census, never counted by it.
 const REGISTRY: &str = "dev/stand/registry.yaml";
@@ -81,21 +80,6 @@ struct Counts {
 /// The repo root the census reads from.
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// Every tracked path of the repo.
-pub(super) fn tracked() -> Vec<String> {
-    let out = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(root())
-        .output()
-        .expect("git is a prerequisite of this repo's offline guards");
-    assert!(out.status.success(), "git ls-files failed");
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Whether the census reads this tracked path.
@@ -300,7 +284,7 @@ fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Coun
 
 /// The in-scope files of the tree with their text.
 fn read_scope() -> Vec<(String, String)> {
-    tracked()
+    tracked_paths(root())
         .into_iter()
         .filter(|p| in_scope(p))
         .filter_map(|p| {
@@ -320,7 +304,7 @@ fn the_stand_census_never_grows() {
         "harness files read by the stand census",
         "the scope predicate lost the harness tree",
     );
-    let (_, compose) = read_compose(&tracked());
+    let (_, compose) = read_compose(&tracked_paths(root()));
     super::nonvacuity::require_enumerated(
         compose.services.len(),
         60,
@@ -444,7 +428,7 @@ fn the_compose_project_of_a_file_is_its_x_stand_project() {
 /// The stand files found in the tree are the root file and the stand file, never the airflow recipe.
 #[test]
 fn the_stand_compose_files_are_found_in_the_tracked_tree() {
-    let (stand, compose) = read_compose(&tracked());
+    let (stand, compose) = read_compose(&tracked_paths(root()));
     assert_eq!(
         stand,
         ["dev/stand/docker-compose.yaml", "docker-compose.yaml"]
