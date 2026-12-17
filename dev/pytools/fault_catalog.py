@@ -86,6 +86,13 @@ def run_fault(f: dict) -> tuple[str, str]:
         os.utime(path, None)
 
 
+def watched_status() -> list[str]:
+    """The git status command over every product source root of the workspace, where the faults are applied."""
+    from dev.pytools.workspace import product_src
+
+    return ["git", "status", "--porcelain", "--", *product_src(ROOT)]
+
+
 def self_test() -> int:
     """The verdict rules: a run failure is detection, a clean run an escape, nothing run is not a verdict."""
     assert verdict({"live_suite::m::t": "FAIL"}, ["t"], True) == "detected"
@@ -95,6 +102,11 @@ def self_test() -> int:
     assert verdict({"live_suite::m::t::pg": "PASS"}, ["t"], True) == "escaped" and verdict({"live_suite::m::tt::pg": "FAIL"}, ["t"], True) == "not-run"
     assert verdict({}, ["t"], False) == "unviable"
     assert "--no-fail-fast" in detectors_command("live_suite", ["a"])
+    from dev.pytools.workspace import is_product, product_src
+
+    outside = [f["file"] for f in load(ROOT / "dev" / "fault_catalog.yaml") if not is_product(f["file"], product_src(ROOT))]
+    assert not outside, f"a fault outside the watched roots is never seen unrestored: {outside}"
+    assert watched_status()[4:] == list(product_src(ROOT)), watched_status()
     print("fault_catalog self-test: ok")
     return 0
 
@@ -106,7 +118,7 @@ def main(argv: list[str]) -> int:
     if "--only" in argv:
         keep = set(argv[argv.index("--only") + 1].split(","))
         faults = [f for f in faults if f["id"] in keep]
-    status = ["git", "status", "--porcelain", "--", "src"]
+    status = watched_status()
     before = subprocess.run(status, cwd=ROOT, capture_output=True, text=True).stdout
     rows = []
     for f in faults:
@@ -115,7 +127,7 @@ def main(argv: list[str]) -> int:
         print(f"{v:9} {f['id']}: {detail[:160]}", flush=True)
     after = subprocess.run(status, cwd=ROOT, capture_output=True, text=True).stdout
     if after != before:
-        print(f"TREE NOT RESTORED — src/ differs from before the run:\n{after}")
+        print(f"TREE NOT RESTORED — the product source differs from before the run:\n{after}")
         return 2
     report = ["| fault | class | verdict |", "|---|---|---|"]
     report += [f"| `{i}` | {c} | {v} |" for i, c, v, _ in rows]

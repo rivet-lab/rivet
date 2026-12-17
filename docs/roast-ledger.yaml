@@ -37,7 +37,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: eleven readers of URL userinfo and authority, one of them collides state keys
-    copies: [src/config/url.rs:19, src/config/source.rs:686, src/config/source.rs:676, crates/rivet-core/src/redact.rs:76, src/connect/mod.rs:74, src/state/mod.rs:214]
+    copies: [crates/rivet-config/src/config/url.rs:19, crates/rivet-config/src/config/source.rs:686, crates/rivet-config/src/config/source.rs:676, crates/rivet-core/src/redact.rs:76, src/connect/mod.rs:74, crates/rivet-state/src/state/mod.rs:214]
     status: done
     verdict: "confirmed: postgresql://h1:5432/a?application_name=svc@corp and the same with h2 both key as postgres://corp:5432"
     closes: "the URL authority fix PR moves every reader to url_text; the url-authority exceptions are deleted"
@@ -45,7 +45,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: five copies of the table and tables fold behind cdc_captured_tables
-    copies: [src/config/cdc.rs:218, src/pipeline/cdc_job.rs:327, src/pipeline/cdc_job.rs:369, src/pipeline/cdc_job.rs:645, src/preflight/cdc_health.rs:133, src/preflight/cdc_health.rs:890]
+    copies: [crates/rivet-config/src/config/cdc.rs:218, src/pipeline/cdc_job.rs:327, src/pipeline/cdc_job.rs:369, src/pipeline/cdc_job.rs:645, src/preflight/cdc_health.rs:133, src/preflight/cdc_health.rs:890]
     status: deferred-past-gate
     verdict: "partly confirmed: the copies fold the same way today, no input makes them differ"
     closes: "cdc_captured_tables returns the multi flag and the copies call it; the cdc-captured-tables exceptions are deleted"
@@ -53,7 +53,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: dead code and small duplicates found by the ponytail audit
-    copies: [src/journal.rs:1, src/manifest.rs:1, src/pipeline/mod.rs:1]
+    copies: [crates/rivet-config/src/journal.rs:1, src/manifest.rs:1, src/pipeline/mod.rs:1]
     status: done
     verdict: "each item re-checked with git grep before deleting"
     closes: "merged as #742"
@@ -85,10 +85,10 @@ entries:
     date: 2026-11-03
     lens: seam packaging 2026-11-03
     title: numeric config counts, spans and ratios are range-checked and converted in each reader instead of one table
-    copies: [src/pipeline/chunked/detect.rs:401, src/pipeline/chunked/detect.rs:424, src/pipeline/chunked/math.rs:31, src/preflight/analysis.rs:502, src/cli/dispatch.rs:454, src/plan/build.rs:438, src/quality.rs:269]
+    copies: [src/pipeline/chunked/detect.rs:401, src/pipeline/chunked/detect.rs:424, src/pipeline/chunked/math.rs:31, src/preflight/analysis.rs:502, src/cli/dispatch.rs:454, src/plan/build.rs:438, crates/rivet-config/src/quality.rs:269]
     status: done
     verdict: "confirmed: chunk_size 2^63 plans 0 windows and exits 0 with 0 rows; chunk_count over a full key range panics in debug and names the knob already set in release; --rollover 0 is accepted where the config refuses it"
-    closes: "merged as #802 (ad96fe21): src/config/quantity.rs holds every count, span and ratio knob, every copy routes through it and the config-knob-quantity seam holds no exceptions; HCF-8, HCF-4 and HCF-3 closed with it"
+    closes: "merged as #802 (ad96fe21): crates/rivet-config/src/config/quantity.rs holds every count, span and ratio knob, every copy routes through it and the config-knob-quantity seam holds no exceptions; HCF-8, HCF-4 and HCF-3 closed with it"
   - id: CDC-RUN-START
     date: 2026-11-03
     lens: seam packaging 2026-11-03
@@ -117,10 +117,10 @@ entries:
     date: 2026-11-04
     lens: harness flake 2026-11-04
     title: a SQLite replan beside a concurrent writer of the state can still get SQLITE_BUSY on a loaded runner
-    copies: [src/state/checkpoint.rs:936]
+    copies: [crates/rivet-state/src/state/checkpoint.rs:936]
     status: deferred-past-gate
     verdict: "seen in CI run 41826246423 (Mutants, shard 0, unmutated baseline): a_replan_beside_another_writer_of_the_state_waits_for_it reported 1 of 1000 replans failed beside 56643 writes: database is locked; the file is unchanged by the PR that saw it"
-    closes: "the residual busy is named: the forced-order cells a_replan_beside_a_writer_that_never_lets_go_gets_its_turn and a_replan_beside_a_writer_slower_than_the_turn_patience_gets_its_turn (src/state/checkpoint.rs:949, :995; #638, #663) already hold the writer across the replan and pass, so the sighting needs a holder they do not model (a failure log that names the holder, or a stall past the busy timeout on a loaded runner); until then the 1000-try cell stays the only cover of it"
+    closes: "the residual busy is named: the forced-order cells a_replan_beside_a_writer_that_never_lets_go_gets_its_turn and a_replan_beside_a_writer_slower_than_the_turn_patience_gets_its_turn (crates/rivet-state/src/state/checkpoint.rs:949, :995; #638, #663) already hold the writer across the replan and pass, so the sighting needs a holder they do not model (a failure log that names the holder, or a stall past the busy timeout on a loaded runner); until then the 1000-try cell stays the only cover of it"
   - id: TF-2b
     date: 2026-11-04
     lens: seam packaging 2026-11-03
@@ -133,7 +133,7 @@ entries:
     date: 2026-11-03
     lens: seam packaging 2026-11-03
     title: a destination's named credential signs the object-store leg only, so the BigQuery load and its pin sign as the ambient identity; an S3 aws_profile beside env keys is accepted and the keys are ignored
-    copies: [src/load/bq_rest.rs:169, src/destination/s3.rs:92, src/config/mod.rs:1291]
+    copies: [src/load/bq_rest.rs:169, src/destination/s3.rs:92, crates/rivet-config/src/config/mod.rs:1291]
     status: done
     verdict: "confirmed: with credentials_file naming a service-account key every BigQuery request carried the ambient token; S3 aws_profile with access_key_env and secret_key_env signed with the profile alone and check exited 0; opened as live cells on PostgreSQL and in-crate against bq_rest::stand"
-    closes: "merged as #829 (e155de82): DestinationCredential::choose (src/config/destination_credential.rs:28) is the one reader of the destination's credential fields and a combination that names two identities is refused by RIVET_CONFIG_DESTINATION_AUTH_INVALID; HFF-1 and HFF-2 closed with it"
+    closes: "merged as #829 (e155de82): DestinationCredential::choose (crates/rivet-config/src/config/destination_credential.rs:28) is the one reader of the destination's credential fields and a combination that names two identities is refused by RIVET_CONFIG_DESTINATION_AUTH_INVALID; HFF-1 and HFF-2 closed with it"

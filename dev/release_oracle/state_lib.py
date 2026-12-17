@@ -1,6 +1,6 @@
 """The lib tests that grade the Postgres state backend: ONE selection, run by the release gate's
-state-migration parity stage and by CI's E2E job. The selection is DERIVED: every `src/` module
-whose source reads RIVET_TEST_STATE_URL, directly or through `StateStore::postgres_for_test`, is a libtest
+state-migration parity stage and by CI's E2E job. The selection is DERIVED: every module of `src/` or a
+`crates/*/src/` whose source reads RIVET_TEST_STATE_URL, directly or through `StateStore::postgres_for_test`, is a libtest
 filter, so a reader in any module is selected (load::orchestrate's PG ledger test self-skipped ungraded
 for a cycle under a fixed `state::`; pipeline::cli's reset test did the same through the helper).
 
@@ -24,15 +24,21 @@ except ImportError:  # pragma: no cover - depends on how the driver is invoked
 READER = re.compile(r'var\(\s*"RIVET_TEST_STATE_URL"\s*\)|\bpostgres_for_test\(')
 
 
-def filters(src: Path = ROOT / "src") -> list[str]:
+def src_roots(root: Path = ROOT) -> list[Path]:
+    """The `src/` of the `rivet` package and of every workspace crate under `crates/` (ADR-0044)."""
+    return [root / "src", *sorted(p for p in (root / "crates").glob("*/src") if p.is_dir())]
+
+
+def filters(roots: list[Path] | None = None) -> list[str]:
     """libtest substring filters, one per module whose source reads RIVET_TEST_STATE_URL (`a::b::`)."""
     found = set()
-    for f in sorted(src.rglob("*.rs")):
-        if READER.search(f.read_text(encoding="utf-8")):
-            parts = f.relative_to(src).with_suffix("").parts
-            if parts[-1] in ("mod", "lib"):
-                parts = parts[:-1]
-            found.add("::".join(parts) + "::" if parts else "")
+    for src in src_roots() if roots is None else roots:
+        for f in sorted(src.rglob("*.rs")):
+            if READER.search(f.read_text(encoding="utf-8")):
+                parts = f.relative_to(src).with_suffix("").parts
+                if parts[-1] in ("mod", "lib"):
+                    parts = parts[:-1]
+                found.add("::".join(parts) + "::" if parts else "")
     return sorted(found)
 
 

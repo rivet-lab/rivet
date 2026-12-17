@@ -1242,7 +1242,7 @@ pub fn duckdb_dir_csv_rows(dir: &Path) -> i64 {
 /// share it. Render id v1 shipped non-injective in two independent ways and
 /// lived four months behind exactly that arrangement.
 ///
-/// So this rebuilds the canonical image from the SPEC in `src/enrich.rs` —
+/// So this rebuilds the canonical image from the SPEC in `crates/rivet-config/src/enrich.rs` —
 /// presence tag, u32 little-endian length, rendered bytes — in PYTHON, hashes it
 /// with the `xxhash` package, and compares. Different language, different
 /// library, different reading of the spec. The gate has carried this since
@@ -1354,7 +1354,7 @@ print(json.dumps({"checked": len(doc["rows"]), "bad": bad}))
         bad,
         0,
         "{bad} of {checked} rows disagree with the SPEC's canonical image — \
-         rivet's hash and an independent reading of src/enrich.rs differ.\n{}",
+         rivet's hash and an independent reading of crates/rivet-config/src/enrich.rs differ.\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     true

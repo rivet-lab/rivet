@@ -42,7 +42,7 @@ SCRUB = re.compile(
 SITE = re.compile(r"\b(\w*bail|ensure|anyhow)!\s*\(|\b(CodedError::new)\(|\b(return\s+Err)\(")
 TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 #: A never-executed site here decides a write or a resume.
-WRITE_OR_RESUME = re.compile(r"^src/(state|load)/|manifest|checkpoint|journal|run_store|commit|resume|ledger|cdc/sink")
+WRITE_OR_RESUME = re.compile(r"^(src/load|crates/rivet-state/src/state)/|manifest|checkpoint|journal|run_store|commit|resume|ledger|cdc/sink")
 STATUSES = ("live", "offline-only", "never", "unmeasured")
 
 
@@ -130,7 +130,7 @@ def counts(rows: list) -> dict[str, int]:
 
 
 def module(path: str) -> str:
-    """`src/state/x.rs` → `state`; `src/enrich.rs` → `enrich`."""
+    """`crates/rivet-state/src/state/x.rs` → `state`; `crates/rivet-config/src/enrich.rs` → `enrich`."""
     return path.split("/")[1].removesuffix(".rs")
 
 
@@ -294,7 +294,7 @@ def self_test() -> int:
         pass
     else:
         raise AssertionError("an export of another tree was read as no coverage")
-    assert "- `src/a.rs:9`" not in text and WRITE_OR_RESUME.search("src/state/x.rs") and WRITE_OR_RESUME.search("src/pipeline/commit.rs") and not WRITE_OR_RESUME.search("src/preflight/mod.rs")
+    assert "- `src/a.rs:9`" not in text and WRITE_OR_RESUME.search("crates/rivet-state/src/state/x.rs") and WRITE_OR_RESUME.search("src/pipeline/commit.rs") and not WRITE_OR_RESUME.search("src/preflight/mod.rs")
     print("error_sites self-test: ok")
     return 0
 

@@ -24,7 +24,9 @@ path = "src/bin/rivet-mcp.rs"
 
 [dependencies]
 anyhow = "1"
+rivet-config = { path = "crates/rivet-config", version = "=0.34.0" }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
+rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
 # integrity can be verified against the object's listing metadata with no
 # download (both already in the tree transitively).
@@ -51,11 +53,6 @@ csv = "1"
 env_logger = "0.11"
 libc = "0.2"
 log = "0.4"
-# Percent-encode the user/password when building a connection URL from structured
-# `host/user/password` fields, so a credential containing `/ @ : ? #` can't make
-# the URL ambiguous (which both breaks the driver AND defeats password redaction
-# — a `/` in the password used to stop the userinfo scan early and leak the tail).
-percent-encoding = "2"
 # `native-tls` feature wires the same OpenSSL-backed TLS stack the rest of
 # the workspace already vendors (see `native-tls = { ... features = ["vendored"] }`
 # above) so MySQL configs with `tls.mode: require | verify-ca | verify-full`
@@ -80,13 +77,6 @@ opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 clap_complete = "4"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
-postgres-native-tls = "0.5"
-# `vendored` statically links OpenSSL on Linux so `cargo install rivet-cli` works
-# on bare systems and our cross-compiled aarch64-unknown-linux-gnu release
-# builds don't need `libssl-dev`. On macOS `native-tls` uses the system
-# `SecureTransport` framework and the `vendored` flag is a no-op — no OpenSSL
-# is ever compiled or linked there.
-native-tls = { version = "0.2", features = ["vendored"] }
 rand = "0.10"
 postgres-types = { version = "0.2", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 bigdecimal = "0.4"
@@ -96,12 +86,6 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
-# JSON Schema generation for `rivet schema config` and the
-# `schemas/rivet.schema.json` checked-in artifact (v0.7.3 P0.1/P0.2).
-# `derive` feature gives us `#[derive(JsonSchema)]`; the `preserve_order`
-# feature keeps Config field order stable across rebuilds so the
-# generated schema diff is reviewable.
-schemars = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
 tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
@@ -156,7 +140,6 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 indicatif = "0.18"
 console = "0.16"
 simdutf8 = "0.1"
-zeroize = "1"
 # Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
@@ -164,13 +147,16 @@ rsa = { version = "0.9", features = ["pem"] }
 sha2 = { version = "0.10", features = ["oid"] }
 
 [workspace]
-members = [".", "crates/rivet-core", "tests/scenarios"]
-default-members = [".", "crates/rivet-core", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-state", "tests/scenarios"]
 
 [dev-dependencies]
 atoi = "3"
+rivet-config = { path = "crates/rivet-config", version = "=0.34.0", features = ["testkit"] }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
+rivet-state = { path = "crates/rivet-state", version = "=0.34.0", features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
+percent-encoding = "2"
 # Used by tests/offline/mutation_gate_config.rs to compile the mutation gate's own
 # exclusion patterns and prove none of them is over-broad. Already in the tree
 # transitively; pinned here so the guard cannot silently lose its engine.
@@ -218,7 +204,7 @@ jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
 oracle = ["dep:oracledb", "dep:rustls", "rivet-core/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-core/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

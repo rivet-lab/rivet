@@ -247,7 +247,7 @@ scenarios:
     what: "an unresolved ${var} in the config (run / plan / check) → loud error that names --param AND the env var, never a silent empty-string substitution (dogfood MED: the message used to blame only the environment variable)"
     code: [RIVET_CONFIG_SECRET_UNSET]
     postgres: { test: env_var_substitution_missing_var_is_hard_error }
-    mysql:    { na: "config placeholder resolution is engine-agnostic (src/config/resolve.rs::resolve_vars), the same text for every source" }
+    mysql:    { na: "config placeholder resolution is engine-agnostic (crates/rivet-config/src/config/resolve.rs::resolve_vars), the same text for every source" }
     mssql:    { na: "same engine-agnostic resolver" }
     mongo:    { na: "same engine-agnostic resolver" }
     oracle:   { na: "same engine-agnostic resolver" }
@@ -273,7 +273,7 @@ scenarios:
     what: "a PostgreSQL-state `rivet load` whose lease keeper cannot connect (the state role's connection limit is spent) → RIVET_STATE_LEASE_KEEPER_UNAVAILABLE on every cycle, no warehouse table, no lease row and no ledger row; never LOAD OK under a lease nothing renews"
     code: [RIVET_STATE_LEASE_KEEPER_UNAVAILABLE]
     postgres: { test: a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads }
-    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (src/state/load_lease.rs) — pinned once" }
+    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (crates/rivet-state/src/state/load_lease.rs) — pinned once" }
     mssql:    { na: "same source-agnostic load path" }
     mongo:    { na: "same source-agnostic load path" }
     oracle:   { na: "same source-agnostic load path" }

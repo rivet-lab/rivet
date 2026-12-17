@@ -40,7 +40,7 @@ FOLD_CELLS = (
 )
 
 BY_DESIGN_SKIPS = (
-    ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
+    ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
      "the endpoint becomes overridable for a stub"),
     ("warehouse-load-snowflake", "the Snowflake API endpoint is built from the account name (src/load/snowflake_rest.rs) with no override and the cloud quota is never touched, so the Snowflake load error path after staging is not graded; the clickhouse and BigQuery paths are",
      "the Snowflake endpoint becomes overridable for a stub"),

@@ -235,7 +235,7 @@ enters review with its interaction tests or not at all.
 
 ## Module layers (offline guard)
 
-`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and `crates/rivet-core/src/` (one module tree: the `rivet` root re-exports each rivet-core module under its own name) in one
+`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and of every `crates/*/src/` (one module tree: the `rivet` root re-exports each module of `rivet-core`, `rivet-config` and `rivet-state` under its own name) in one
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
@@ -275,6 +275,17 @@ fails until it is deleted. A module outside `rivet-core` that names a `#[cfg(tes
 item or module of a `rivet-core` module fails unless `CORE_TEST_ITEMS` pins it (path,
 dated reason), under the shrink-only pin `core-test-items`: each such item moves
 behind the testkit seam before the extraction.
+
+### The crates above rivet-core
+
+Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
+in it, and `src/` holds none of them. A module of `rivet-config` or `rivet-state` may
+reference only its own crate's modules and those of the crates its manifest's
+`[dependencies]` name, directly or through another extracted crate (code and test
+alike). A module outside such a crate that names a `#[cfg(test)]` item of it fails;
+none is pinned. `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
+a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
+pins it with a dated reason.
 
 ### Module cycles
 
