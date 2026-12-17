@@ -157,7 +157,8 @@ fn transition_with(
 }
 
 /// Export `_id` 1..=10 with `prior`, add 11..=13, switch to `page_size` + `resume`, check the first resumed run.
-fn mongo_switch_to_resume(prior: Option<&str>, parallel: bool, expect: Expect) {
+fn mongo_switch_to_resume(kind: SourceType, prior: Option<&str>, parallel: bool, expect: Expect) {
+    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_mongo");
     let m = MongoTest::connect(27017, &db);
@@ -983,7 +984,8 @@ fn stream_query_repoint(engine: SqlEngine) {
 }
 
 /// Mongo `resume`: export collection `hi` (`_id` 101..=110), then read `lo` (`_id` 1..=10) under the same export name and state.
-fn mongo_stream(shared_name: bool) {
+fn mongo_stream(kind: SourceType, shared_name: bool) {
+    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_stream");
     let m = MongoTest::connect(27017, &db);
@@ -1337,7 +1339,8 @@ fn crashed_run_then_checkpoint_removed(engine: SqlEngine, shape: Checkpointed, r
 }
 
 /// MT10 on MongoDB: a `resume: true` run crashes after its first page, then `resume` is removed.
-fn crashed_resume_then_resume_removed_mongo(remedy: Remedy) {
+fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
+    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_resume_off");
     let m = MongoTest::connect(27017, &db);
@@ -1526,9 +1529,9 @@ fn full_then_incremental_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn full_then_resume_mongo() {
-    mongo_switch_to_resume(None, false, Expect::FullPass)
+    mongo_switch_to_resume(SourceType::Mongo, None, false, Expect::FullPass)
 }
 
 #[test]
@@ -1607,9 +1610,14 @@ fn keyset_then_incremental_same_key_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn keyset_then_resume_mongo() {
-    mongo_switch_to_resume(Some("page_size: 4"), false, Expect::Continues)
+    mongo_switch_to_resume(
+        SourceType::Mongo,
+        Some("page_size: 4"),
+        false,
+        Expect::Continues,
+    )
 }
 
 #[test]
@@ -1663,9 +1671,14 @@ fn parallel_keyset_then_incremental_same_key_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn parallel_keyset_then_resume_mongo() {
-    mongo_switch_to_resume(Some("page_size: 4"), true, Expect::FullPass)
+    mongo_switch_to_resume(
+        SourceType::Mongo,
+        Some("page_size: 4"),
+        true,
+        Expect::FullPass,
+    )
 }
 
 #[test]
@@ -2094,9 +2107,9 @@ fn keyset_incremental_repointed_at_another_table_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn resume_repointed_at_another_collection_mongo() {
-    mongo_stream(false)
+    mongo_stream(SourceType::Mongo, false)
 }
 
 #[test]
@@ -2150,9 +2163,9 @@ fn incremental_shared_name_another_table_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn resume_shared_name_another_collection_mongo() {
-    mongo_stream(true)
+    mongo_stream(SourceType::Mongo, true)
 }
 
 #[test]
@@ -2418,9 +2431,9 @@ fn crashed_keyset_then_checkpoint_removed_finish_the_run_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn crashed_resume_then_resume_removed_finish_the_run_mongo() {
-    crashed_resume_then_resume_removed_mongo(Remedy::FinishTheRun)
+    crashed_resume_then_resume_removed_mongo(SourceType::Mongo, Remedy::FinishTheRun)
 }
 
 #[test]
@@ -2449,9 +2462,9 @@ fn crashed_keyset_then_checkpoint_removed_reset_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose mongo"]
 fn crashed_resume_then_resume_removed_reset_mongo() {
-    crashed_resume_then_resume_removed_mongo(Remedy::Reset)
+    crashed_resume_then_resume_removed_mongo(SourceType::Mongo, Remedy::Reset)
 }
 
 #[test]

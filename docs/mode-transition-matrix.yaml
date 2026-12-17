@@ -19,7 +19,7 @@ scenarios:
     postgres: { test: full_then_incremental_postgres }
     mysql:    { test: full_then_incremental_mysql }
     mssql:    { test: full_then_incremental_mssql }
-    mongo:    { test: full_then_resume_mongo, body: mongo_switch_to_resume, args: [None, false, Expect::FullPass], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: full_then_resume_mongo, body: mongo_switch_to_resume, args: [None, false, Expect::FullPass] }
     oracle:   { test: full_then_incremental_oracle }
 
   - id: time_window_then_incremental
@@ -46,7 +46,7 @@ scenarios:
     postgres: { test: keyset_then_incremental_same_key_postgres }
     mysql:    { test: keyset_then_incremental_same_key_mysql }
     mssql:    { test: keyset_then_incremental_same_key_mssql }
-    mongo:    { test: keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, false, Expect::Continues], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, false, Expect::Continues] }
     oracle:   { test: keyset_then_incremental_same_key_oracle }
 
   - id: keyset_checkpoint_then_incremental_same_key
@@ -64,7 +64,7 @@ scenarios:
     postgres: { test: parallel_keyset_then_incremental_same_key_postgres }
     mysql:    { test: parallel_keyset_then_incremental_same_key_mysql }
     mssql:    { test: parallel_keyset_then_incremental_same_key_mssql }
-    mongo:    { test: parallel_keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, true, Expect::FullPass], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: parallel_keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, true, Expect::FullPass] }
     oracle:   { test: parallel_keyset_then_incremental_same_key_oracle }
 
   - id: keyset_then_incremental_other_column
@@ -242,7 +242,7 @@ scenarios:
     mysql:    { test: keyset_incremental_repointed_at_another_table_mysql }
     mssql:    { test: keyset_incremental_repointed_at_another_table_mssql }
     oracle:   { test: keyset_incremental_repointed_at_another_table_oracle }
-    mongo:    { test: resume_repointed_at_another_collection_mongo, body: mongo_stream, args: [false], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: resume_repointed_at_another_collection_mongo, body: mongo_stream, args: [false] }
 
   - id: parallel_keyset_incremental_repointed_at_another_table
     what: "parallel keyset_incremental anchor repointed in place: refused twice"
@@ -262,7 +262,7 @@ scenarios:
     mysql:    { test: incremental_shared_name_another_table_mysql }
     mssql:    { test: incremental_shared_name_another_table_mssql }
     oracle:   { test: incremental_shared_name_another_table_oracle }
-    mongo:    { test: resume_shared_name_another_collection_mongo, body: mongo_stream, args: [true], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: resume_shared_name_another_collection_mongo, body: mongo_stream, args: [true] }
 
   # Record kind: a stream's stored record is either a committed high-water (any mode may meet it, MT2)
   # or an interrupted run owned by the mode that opened it. Each cell crashes a checkpointed run after
@@ -385,7 +385,7 @@ scenarios:
     mysql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mssql }
     oracle:   { test: crashed_keyset_then_checkpoint_removed_finish_the_run_oracle }
-    mongo:    { test: crashed_resume_then_resume_removed_finish_the_run_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::FinishTheRun], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: crashed_resume_then_resume_removed_finish_the_run_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::FinishTheRun] }
 
   - id: crashed_keyset_then_checkpoint_removed_reset
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
@@ -395,7 +395,7 @@ scenarios:
     mysql:    { test: crashed_keyset_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_reset_mssql }
     oracle:   { test: crashed_keyset_then_checkpoint_removed_reset_oracle }
-    mongo:    { test: crashed_resume_then_resume_removed_reset_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::Reset], ignore: "live: requires docker compose up -d mongo" }
+    mongo:    { test: crashed_resume_then_resume_removed_reset_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::Reset] }
 
   - id: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
@@ -428,7 +428,7 @@ scenarios:
     postgres: { test: range_chunk_shared_name_another_source_postgres }
     mysql:    { test: range_chunk_shared_name_another_source_mysql }
     mssql:    { test: range_chunk_shared_name_another_source_mssql }
-    oracle:   { test: range_chunk_shared_name_another_source_oracle, ignore: "live+gate-only: requires the oracle-latin1 service" }
+    oracle:   { test: range_chunk_shared_name_another_source_oracle }
 
   # `state reset` on a `partition_by` export (tests/live/live_state_reset_partition.rs): the export's progress is held per partition child.
 
@@ -479,7 +479,8 @@ scenarios:
 
   - id: partition_reset_family
     what: "PR6 — `state reset -e <parent>` of a family larger than the files one process may hold open (300 stored partitions, 256-file cap, SQLite state) clears every partition and the next run delivers every row"
-    body: partition_reset_family
+    body: reset_of_a_family_larger_than_the_open_file_limit
+    args: [None]
     postgres: { test: partition_reset_family_postgres }
     mysql:    { test: partition_reset_family_mysql }
     mssql:    { test: partition_reset_family_mssql }
@@ -488,7 +489,8 @@ scenarios:
 
   - id: partition_reset_family_pg_state
     what: "PR7 — the same family on a Postgres state: every partition goes and the next run delivers every row"
-    body: partition_reset_family_pg_state
+    body: reset_of_a_family_larger_than_the_open_file_limit
+    args: [{ some: { str: family_pg } }]
     state: postgres-state
     postgres: { test: partition_reset_family_pg_state_postgres }
     mysql:    { test: partition_reset_family_pg_state_mysql }
@@ -516,7 +518,8 @@ scenarios:
 
   - id: partition_reset_child_lease
     what: "PR10 — a live run holding one partition's lease stops `state reset -e <parent>`: `--lock-wait 0` with RIVET_STATE_RUN_IN_PROGRESS, `--lock-wait 2` with RIVET_STATE_LOCK_TIMEOUT and \"nothing was done\", state untouched in both; a wait that outlasts the run clears every partition"
-    body: partition_reset_child_lease
+    body: reset_beside_a_run_of_one_partition
+    args: [None]
     postgres: { test: partition_reset_child_lease_postgres }
     mysql:    { test: partition_reset_child_lease_mysql }
     mssql:    { test: partition_reset_child_lease_mssql }
@@ -525,7 +528,8 @@ scenarios:
 
   - id: partition_reset_child_lease_pg_state
     what: "PR11 — the same live run on a Postgres state"
-    body: partition_reset_child_lease_pg_state
+    body: reset_beside_a_run_of_one_partition
+    args: [{ some: { str: lease_pg } }]
     state: postgres-state
     postgres: { test: partition_reset_child_lease_pg_state_postgres }
     mysql:    { test: partition_reset_child_lease_pg_state_mysql }
@@ -544,7 +548,8 @@ scenarios:
 
   - id: partition_reset_granularity
     what: "PR15 — an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row"
-    body: partition_reset_granularity
+    body: reset_after_a_granularity_change_takes_every_partition
+    args: [None]
     postgres: { test: partition_reset_granularity_postgres }
     mysql:    { test: partition_reset_granularity_mysql }
     mssql:    { test: partition_reset_granularity_mssql }
@@ -553,7 +558,8 @@ scenarios:
 
   - id: partition_reset_granularity_pg_state
     what: "PR16 — the same on a Postgres state: an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row"
-    body: partition_reset_granularity_pg_state
+    body: reset_after_a_granularity_change_takes_every_partition
+    args: [{ some: { str: gran_pg } }]
     state: postgres-state
     postgres: { test: partition_reset_granularity_pg_state_postgres }
     mysql:    { test: partition_reset_granularity_pg_state_mysql }

@@ -58,6 +58,14 @@ pub fn sql(kind: SourceType) -> SqlEngine {
     }
 }
 
+/// Stop unless `kind` is MongoDB: the guard of a body only the MongoDB cell of its matrix row calls.
+pub fn mongo_only(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => {}
+        LiveSource::Sql(engine) => stop(format!("{engine:?} is not MongoDB")),
+    }
+}
+
 /// The arm of a body for an engine its matrix row grades `na` or `gap`: no generated cell calls it.
 pub fn no_cell(kind: SourceType) {
     stop(format!(

@@ -757,36 +757,6 @@ fn partition_reset_chunked(kind: SourceType) {
     assert_eq!(delivered(dest.path()), (vec![1, 2, 3, 4, 5, 6], 6));
 }
 
-/// Row `partition_reset_family`: a family larger than the open-file limit on SQLite state.
-fn partition_reset_family(kind: SourceType) {
-    reset_of_a_family_larger_than_the_open_file_limit(sql(kind), None);
-}
-
-/// Row `partition_reset_family_pg_state`: the same family on a Postgres state.
-fn partition_reset_family_pg_state(kind: SourceType) {
-    reset_of_a_family_larger_than_the_open_file_limit(sql(kind), Some("family_pg"));
-}
-
-/// Row `partition_reset_child_lease`: a reset beside a run of one partition on SQLite state.
-fn partition_reset_child_lease(kind: SourceType) {
-    reset_beside_a_run_of_one_partition(sql(kind), None);
-}
-
-/// Row `partition_reset_child_lease_pg_state`: the same beside-run reset on a Postgres state.
-fn partition_reset_child_lease_pg_state(kind: SourceType) {
-    reset_beside_a_run_of_one_partition(sql(kind), Some("lease_pg"));
-}
-
-/// Row `partition_reset_granularity`: a reset after a granularity change on SQLite state.
-fn partition_reset_granularity(kind: SourceType) {
-    reset_after_a_granularity_change_takes_every_partition(sql(kind), None);
-}
-
-/// Row `partition_reset_granularity_pg_state`: the same granularity reset on a Postgres state.
-fn partition_reset_granularity_pg_state(kind: SourceType) {
-    reset_after_a_granularity_change_takes_every_partition(sql(kind), Some("gran_pg"));
-}
-
 // @generated begin: python3 -m dev.pytools.contract_cells --write
 
 #[test]
@@ -917,51 +887,51 @@ fn partition_reset_plain_oracle() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn partition_reset_family_postgres() {
-    partition_reset_family(SourceType::Postgres)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Postgres), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn partition_reset_family_mysql() {
-    partition_reset_family(SourceType::Mysql)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mysql), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn partition_reset_family_mssql() {
-    partition_reset_family(SourceType::Mssql)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mssql), None)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn partition_reset_family_oracle() {
-    partition_reset_family(SourceType::Oracle)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Oracle), None)
 }
 
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_family_pg_state_postgres() {
-    partition_reset_family_pg_state(SourceType::Postgres)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Postgres), Some("family_pg"))
 }
 
 #[test]
 #[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_family_pg_state_mysql() {
-    partition_reset_family_pg_state(SourceType::Mysql)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mysql), Some("family_pg"))
 }
 
 #[test]
 #[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_family_pg_state_mssql() {
-    partition_reset_family_pg_state(SourceType::Mssql)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Mssql), Some("family_pg"))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_family_pg_state_oracle() {
-    partition_reset_family_pg_state(SourceType::Oracle)
+    reset_of_a_family_larger_than_the_open_file_limit(sql(SourceType::Oracle), Some("family_pg"))
 }
 
 #[test]
@@ -1017,51 +987,51 @@ fn partition_reset_cross_source_oracle() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn partition_reset_child_lease_postgres() {
-    partition_reset_child_lease(SourceType::Postgres)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Postgres), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn partition_reset_child_lease_mysql() {
-    partition_reset_child_lease(SourceType::Mysql)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Mysql), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn partition_reset_child_lease_mssql() {
-    partition_reset_child_lease(SourceType::Mssql)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Mssql), None)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn partition_reset_child_lease_oracle() {
-    partition_reset_child_lease(SourceType::Oracle)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Oracle), None)
 }
 
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_child_lease_pg_state_postgres() {
-    partition_reset_child_lease_pg_state(SourceType::Postgres)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Postgres), Some("lease_pg"))
 }
 
 #[test]
 #[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_child_lease_pg_state_mysql() {
-    partition_reset_child_lease_pg_state(SourceType::Mysql)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Mysql), Some("lease_pg"))
 }
 
 #[test]
 #[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_child_lease_pg_state_mssql() {
-    partition_reset_child_lease_pg_state(SourceType::Mssql)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Mssql), Some("lease_pg"))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_child_lease_pg_state_oracle() {
-    partition_reset_child_lease_pg_state(SourceType::Oracle)
+    reset_beside_a_run_of_one_partition(sql(SourceType::Oracle), Some("lease_pg"))
 }
 
 #[test]
@@ -1092,51 +1062,54 @@ fn partition_reset_labels_oracle() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn partition_reset_granularity_postgres() {
-    partition_reset_granularity(SourceType::Postgres)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Postgres), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn partition_reset_granularity_mysql() {
-    partition_reset_granularity(SourceType::Mysql)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mysql), None)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn partition_reset_granularity_mssql() {
-    partition_reset_granularity(SourceType::Mssql)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mssql), None)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn partition_reset_granularity_oracle() {
-    partition_reset_granularity(SourceType::Oracle)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Oracle), None)
 }
 
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_granularity_pg_state_postgres() {
-    partition_reset_granularity_pg_state(SourceType::Postgres)
+    reset_after_a_granularity_change_takes_every_partition(
+        sql(SourceType::Postgres),
+        Some("gran_pg"),
+    )
 }
 
 #[test]
 #[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_granularity_pg_state_mysql() {
-    partition_reset_granularity_pg_state(SourceType::Mysql)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mysql), Some("gran_pg"))
 }
 
 #[test]
 #[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_granularity_pg_state_mssql() {
-    partition_reset_granularity_pg_state(SourceType::Mssql)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Mssql), Some("gran_pg"))
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_granularity_pg_state_oracle() {
-    partition_reset_granularity_pg_state(SourceType::Oracle)
+    reset_after_a_granularity_change_takes_every_partition(sql(SourceType::Oracle), Some("gran_pg"))
 }
 
 #[test]
