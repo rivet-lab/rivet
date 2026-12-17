@@ -166,20 +166,46 @@ fn seed_surface(command: &str) -> SeedSurface {
     }
 }
 
-/// The `seed:` entries the seed scripts cannot take: no sizes, a size that is no knob, a key that is no flag nor in `SEED_KEYS`, a Mongo size that is no collection or has no env knob.
+/// The non-empty mapping at `path` of `v`.
+fn sizes_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a serde_yaml_ng::Mapping> {
+    path.iter()
+        .try_fold(v, |at, key| at.get(*key))
+        .and_then(Value::as_mapping)
+        .filter(|m| !m.is_empty())
+}
+
+/// The entries of the size mapping `at` whose value is no positive integer.
+fn size_value_problems(at: &str, sizes: &serde_yaml_ng::Mapping) -> Vec<String> {
+    sizes
+        .iter()
+        .filter(|(_, n)| n.as_u64().is_none_or(|n| n == 0))
+        .map(|(k, n)| {
+            format!(
+                "{at} '{}' is {}, not a positive integer: no seed takes it",
+                k.as_str().unwrap_or_default(),
+                serde_yaml_ng::to_string(n).unwrap_or_default().trim()
+            )
+        })
+        .collect()
+}
+
+/// The `seed:` and `smoke:` entries the seed scripts cannot take: a missing size block, a key that is no flag nor in `SEED_KEYS`, a size key that is no knob, a Mongo size that is no collection or has no env knob, a collection left without a size, a size that is no positive integer.
 fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
     let seed = v.get("seed").and_then(Value::as_mapping);
-    let sizes_at = |key: &str| {
-        seed.and_then(|s| s.get(key))
-            .and_then(Value::as_mapping)
-            .filter(|m| !m.is_empty())
-    };
-    let (Some(sizes), Some(mongo)) = (sizes_at("sizes"), sizes_at("mongo")) else {
-        return vec![
-            "seed.sizes or seed.mongo is missing or empty: no size reaches the seed script"
-                .to_string(),
-        ];
-    };
+    let blocks = [
+        ("seed.sizes", sizes_at(v, &["seed", "sizes"])),
+        ("seed.mongo", sizes_at(v, &["seed", "mongo"])),
+        ("smoke.seed_sizes", sizes_at(v, &["smoke", "seed_sizes"])),
+        ("smoke.mongo_seed", sizes_at(v, &["smoke", "mongo_seed"])),
+    ];
+    let missing: Vec<String> = blocks
+        .iter()
+        .filter(|(_, m)| m.is_none())
+        .map(|(at, _)| format!("{at} is missing or empty: no size reaches the seed script"))
+        .collect();
+    if !missing.is_empty() {
+        return missing;
+    }
     let unread = |at: &str, key: &str| {
         format!(
             "{at} '{key}' is no --{} flag of the seed tool: it never reaches the seed",
@@ -193,22 +219,36 @@ fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
         .filter(|k| !SEED_KEYS.contains(k) && !take.flags.contains(&k.replace('_', "-")))
         .map(|k| unread("seed key", k))
         .collect();
-    problems.extend(
-        sizes
-            .keys()
+    for (at, sizes) in blocks.iter().filter(|(at, _)| at.ends_with("sizes")) {
+        problems.extend(
+            sizes
+                .iter()
+                .flat_map(|m| m.keys())
+                .filter_map(Value::as_str)
+                .filter(|k| !take.knobs.contains(&k.replace('_', "-")))
+                .map(|k| unread(&format!("{at} key"), k)),
+        );
+    }
+    for (at, mongo) in blocks.iter().filter(|(at, _)| !at.ends_with("sizes")) {
+        for k in mongo
+            .iter()
+            .flat_map(|m| m.keys())
             .filter_map(Value::as_str)
-            .filter(|k| !take.knobs.contains(&k.replace('_', "-")))
-            .map(|k| unread("seed.sizes key", k)),
-    );
-    let named: BTreeSet<&str> = mongo.keys().filter_map(Value::as_str).collect();
-    for k in &named {
-        if !take.collections.contains(*k) || !take.env_knobs.contains(*k) {
-            problems.push(format!(
-                "seed.mongo key '{k}' is no collection with a RIVET_SEED_{} knob of {MONGO_SEED}: it never reaches the seed",
-                k.to_uppercase()
-            ));
+        {
+            if !take.collections.contains(k) || !take.env_knobs.contains(k) {
+                problems.push(format!(
+                    "{at} key '{k}' is no collection with a RIVET_SEED_{} knob of {MONGO_SEED}: it never reaches the seed",
+                    k.to_uppercase()
+                ));
+            }
         }
     }
+    let named: BTreeSet<&str> = blocks[1]
+        .1
+        .iter()
+        .flat_map(|m| m.keys())
+        .filter_map(Value::as_str)
+        .collect();
     for c in take
         .collections
         .iter()
@@ -217,6 +257,9 @@ fn seed_problems(v: &Value, take: &SeedSurface) -> Vec<String> {
         problems.push(format!(
             "seed.mongo declares no size for the collection '{c}' that {MONGO_SEED} writes"
         ));
+    }
+    for (at, sizes) in blocks.iter().filter_map(|(at, m)| m.map(|m| (at, m))) {
+        problems.extend(size_value_problems(at, sizes));
     }
     problems
 }
@@ -393,10 +436,15 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
         take.collections,
         take.env_knobs
     );
-    let v: Value = serde_yaml_ng::from_str(
+    let smoke = "smoke:\n  seed_sizes: { users: 2 }\n  mongo_seed: { content_items: 5 }\n";
+    let doc = |seed: &str, smoke: &str| -> Value {
+        serde_yaml_ng::from_str(&format!("{seed}{smoke}")).unwrap()
+    };
+    let full = "  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1 }\n";
+    let v = doc(
         "seed:\n  tool: x\n  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1, events: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
-    )
-    .unwrap();
+        smoke,
+    );
     assert_eq!(
         seed_problems(&v, &take),
         vec![
@@ -406,9 +454,10 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
             "seed.mongo key 'events' is no collection with a RIVET_SEED_EVENTS knob of seeds/mongo_seed.py: it never reaches the seed",
         ]
     );
-    let dropped: Value =
-        serde_yaml_ng::from_str("seed:\n  tool: x\n  mongo: { users: 1 }\n  sizes: { users: 1 }\n")
-            .unwrap();
+    let dropped = doc(
+        "seed:\n  tool: x\n  mongo: { users: 1 }\n  sizes: { users: 1 }\n",
+        smoke,
+    );
     assert_eq!(
         seed_problems(&dropped, &take),
         vec![
@@ -417,10 +466,64 @@ fn a_seed_size_or_key_the_tool_does_not_take_is_a_problem() {
             "seed.mongo declares no size for the collection 'wide_rows' that seeds/mongo_seed.py writes",
         ]
     );
-    let bare: Value = serde_yaml_ng::from_str("seed:\n  tool: x\n  sizes: {}\n").unwrap();
+    let bare = doc("seed:\n  tool: x\n  sizes: {}\n", smoke);
     assert_eq!(
         seed_problems(&bare, &take),
-        vec!["seed.sizes or seed.mongo is missing or empty: no size reaches the seed script"]
+        vec![
+            "seed.sizes is missing or empty: no size reaches the seed script",
+            "seed.mongo is missing or empty: no size reaches the seed script",
+        ]
+    );
+    let sound = doc(
+        &format!("seed:\n  tool: x\n{full}  sizes: {{ users: 1 }}\n"),
+        smoke,
+    );
+    assert_eq!(seed_problems(&sound, &take), Vec::<String>::new());
+    for (seed, smoke, want) in [
+        (
+            "  sizes: { users: -1 }\n",
+            smoke,
+            "seed.sizes 'users' is -1, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: abc }\n",
+            smoke,
+            "seed.sizes 'users' is abc, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: 0 }\n",
+            smoke,
+            "seed.sizes 'users' is 0, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: 1 }\n",
+            "smoke:\n  seed_sizes: { users: -2 }\n  mongo_seed: { content_items: 5 }\n",
+            "smoke.seed_sizes 'users' is -2, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: 1 }\n",
+            "smoke:\n  seed_sizes: { users: 2 }\n  mongo_seed: { content_items: abc }\n",
+            "smoke.mongo_seed 'content_items' is abc, not a positive integer: no seed takes it",
+        ),
+        (
+            "  sizes: { users: 1 }\n",
+            "smoke:\n  seed_sizes: { users: 2 }\n  mongo_seed: { content_items: 5.5 }\n",
+            "smoke.mongo_seed 'content_items' is 5.5, not a positive integer: no seed takes it",
+        ),
+    ] {
+        let v = doc(&format!("seed:\n  tool: x\n{full}{seed}"), smoke);
+        assert_eq!(seed_problems(&v, &take), vec![want], "{seed}{smoke}");
+    }
+    let drift = doc(
+        &format!("seed:\n  tool: x\n{full}  sizes: {{ users: 1 }}\n"),
+        "smoke:\n  seed_sizes: { users: 2, help: 3 }\n  mongo_seed: { events: 5 }\n",
+    );
+    assert_eq!(
+        seed_problems(&drift, &take),
+        vec![
+            "smoke.seed_sizes key 'help' is no --help flag of the seed tool: it never reaches the seed",
+            "smoke.mongo_seed key 'events' is no collection with a RIVET_SEED_EVENTS knob of seeds/mongo_seed.py: it never reaches the seed",
+        ]
     );
 }
 
