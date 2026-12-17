@@ -479,6 +479,9 @@ struct Scenario {
     /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
     #[serde(default, rename = "body")]
     _body: Option<String>,
+    /// The state backend a body row runs on; `dev/pytools/contract_cells.py` names it in the cells' ignore reason.
+    #[serde(default, rename = "state")]
+    _state: Option<String>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }

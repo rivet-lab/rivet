@@ -790,401 +790,401 @@ fn partition_reset_granularity_pg_state(kind: SourceType) {
 // @generated begin: python3 -m dev.pytools.contract_cells --write
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_parent_postgres() {
     partition_reset_parent(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_parent_mysql() {
     partition_reset_parent(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_parent_mssql() {
     partition_reset_parent(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_parent_oracle() {
     partition_reset_parent(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_child_postgres() {
     partition_reset_child(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_child_mysql() {
     partition_reset_child(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_child_mssql() {
     partition_reset_child(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_child_oracle() {
     partition_reset_child(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_unknown_child_postgres() {
     partition_reset_unknown_child(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_unknown_child_mysql() {
     partition_reset_unknown_child(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_unknown_child_mssql() {
     partition_reset_unknown_child(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_unknown_child_oracle() {
     partition_reset_unknown_child(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_full_postgres() {
     partition_reset_full(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_full_mysql() {
     partition_reset_full(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_full_mssql() {
     partition_reset_full(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_full_oracle() {
     partition_reset_full(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_plain_postgres() {
     partition_reset_plain(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_plain_mysql() {
     partition_reset_plain(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_plain_mssql() {
     partition_reset_plain(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_plain_oracle() {
     partition_reset_plain(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_family_postgres() {
     partition_reset_family(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_family_mysql() {
     partition_reset_family(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_family_mssql() {
     partition_reset_family(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_family_oracle() {
     partition_reset_family(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_family_pg_state_postgres() {
     partition_reset_family_pg_state(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_family_pg_state_mysql() {
     partition_reset_family_pg_state(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_family_pg_state_mssql() {
     partition_reset_family_pg_state(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_family_pg_state_oracle() {
     partition_reset_family_pg_state(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_respelled_postgres() {
     partition_reset_respelled(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_respelled_mysql() {
     partition_reset_respelled(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_respelled_mssql() {
     partition_reset_respelled(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_respelled_oracle() {
     partition_reset_respelled(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_cross_source_postgres() {
     partition_reset_cross_source(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_cross_source_mysql() {
     partition_reset_cross_source(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_cross_source_mssql() {
     partition_reset_cross_source(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_cross_source_oracle() {
     partition_reset_cross_source(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_child_lease_postgres() {
     partition_reset_child_lease(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_child_lease_mysql() {
     partition_reset_child_lease(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_child_lease_mssql() {
     partition_reset_child_lease(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_child_lease_oracle() {
     partition_reset_child_lease(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_child_lease_pg_state_postgres() {
     partition_reset_child_lease_pg_state(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_child_lease_pg_state_mysql() {
     partition_reset_child_lease_pg_state(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_child_lease_pg_state_mssql() {
     partition_reset_child_lease_pg_state(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_child_lease_pg_state_oracle() {
     partition_reset_child_lease_pg_state(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_labels_postgres() {
     partition_reset_labels(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_labels_mysql() {
     partition_reset_labels(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_labels_mssql() {
     partition_reset_labels(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_labels_oracle() {
     partition_reset_labels(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_granularity_postgres() {
     partition_reset_granularity(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_granularity_mysql() {
     partition_reset_granularity(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_granularity_mssql() {
     partition_reset_granularity(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_granularity_oracle() {
     partition_reset_granularity(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires postgres + postgres-state"]
 fn partition_reset_granularity_pg_state_postgres() {
     partition_reset_granularity_pg_state(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mysql + postgres-state"]
 fn partition_reset_granularity_pg_state_mysql() {
     partition_reset_granularity_pg_state(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires mssql + postgres-state"]
 fn partition_reset_granularity_pg_state_mssql() {
     partition_reset_granularity_pg_state(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires oracle + postgres-state"]
 fn partition_reset_granularity_pg_state_oracle() {
     partition_reset_granularity_pg_state(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_inspect_postgres() {
     partition_reset_inspect(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_inspect_mysql() {
     partition_reset_inspect(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_inspect_mssql() {
     partition_reset_inspect(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_inspect_oracle() {
     partition_reset_inspect(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose postgres"]
 fn partition_reset_chunked_postgres() {
     partition_reset_chunked(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mysql"]
 fn partition_reset_chunked_mysql() {
     partition_reset_chunked(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose mssql"]
 fn partition_reset_chunked_mssql() {
     partition_reset_chunked(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose stand"]
+#[ignore = "live: requires docker compose oracle"]
 fn partition_reset_chunked_oracle() {
     partition_reset_chunked(SourceType::Oracle)
 }

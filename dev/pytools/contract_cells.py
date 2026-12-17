@@ -4,7 +4,10 @@ A row that grades two or more engines names its body, `body: <fn>`, a plain `fn 
 engine of `SourceType` (the product's `key_name` table) whose cell is `test: <fn>_<engine>` gets one generated cell in the
 body's file, between the region markers, that calls the body with the engine as a value. A cell of an engine behind a cargo
 feature of the same name carries that feature's `cfg`. `na`, `gap` and an absent cell (a capability the row `needs:` refuses)
-get none.
+get none. A row without a body that grades two or more engines is refused unless its matrix lists it under `hand_rows:`, the
+debt the `harness-hand-cells` ceiling counts; a listed row that names a body, or a listed id no row holds, is refused too.
+A cell's ignore reason is the stand, or under the matrix's `ignore_reason: service` the engine's primary stand service and the
+row's `state:`.
 
     python3 -m dev.pytools.contract_cells            # every region equals the generator's output; the counts as JSON
     python3 -m dev.pytools.contract_cells --write    # rewrite the regions
@@ -28,8 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
-MATRICES = ("docs/operator-contract-matrix.yaml",)
-LEDGERS = ("docs/mode-transition-matrix.yaml",)
+MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml")
+STAND = "dev/stand/stand.json"
 BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
@@ -76,18 +79,44 @@ def features(root: Path) -> set[str]:
     return set(tomllib.loads((root / "Cargo.toml").read_text()).get("features", {}))
 
 
+def services(root: Path) -> dict[str, str]:
+    """The compose service of each engine key: the stand entry that is the engine's primary source."""
+    entries = json.loads((root / STAND).read_text())["entries"]
+    return {e["subject"]["engine"]: name for name, e in entries.items() if e.get("primary_source")}
+
+
+def reason(matrix: dict, row: dict, key: str, served: dict[str, str]) -> str:
+    """A cell's ignore reason: its own `ignore:`, else the stand, or under `ignore_reason: service` the engine's service and the row's `state:`."""
+    if "ignore" in row[key]:
+        return row[key]["ignore"]
+    style = matrix.get("ignore_reason", "stand")
+    if style not in ("stand", "service"):
+        raise MatrixError(f"`ignore_reason: {style}` is neither stand nor service")
+    if style == "stand":
+        if "state" in row:
+            raise MatrixError(f"row {row['id']}: a `state:` row needs `ignore_reason: service` to name it")
+        return REASON
+    if key not in served:
+        raise MatrixError(f"row {row['id']}: engine {key} has no primary service in {STAND}")
+    state = row.get("state")
+    return f"live: requires {served[key]} + {state}" if state else f"live: requires docker compose {served[key]}"
+
+
 def body_files(root: Path, body: str) -> list[Path]:
     """The files under tests/ that define `fn <body>(kind: SourceType)`."""
     head = re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(kind: SourceType\)", re.M)
     return sorted(p for p in (root / "tests").rglob("*.rs") if head.search(p.read_text()))
 
 
-def row_cells(root: Path, rel: str, row: dict, keyed: list[tuple[str, str]], gated: set[str]) -> list[Cell]:
-    """The cells of one row: every engine whose cell is a `test:` named after the row's body; a `LEDGERS` row without a body is a hand row."""
+def row_cells(rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
+    """The cells of one row: every engine whose cell is a `test:` named after the row's body; a row without one is listed in the matrix's `hand_rows`."""
     tests = {k: c["test"] for k, c in row.items() if isinstance(c, dict) and "test" in c}
     body = row.get("body")
+    listed = row["id"] in matrix.get("hand_rows", ())
+    if body is not None and listed:
+        raise MatrixError(f"{rel} row {row['id']}: names `body: {body}` and is still listed in `hand_rows`; drop it from the list")
     if body is None:
-        if len(tests) >= 2 and rel not in LEDGERS:
+        if len(tests) >= 2 and not listed:
             raise MatrixError(f"{rel} row {row['id']}: grades {len(tests)} engines by hand cells; name its `body:`")
         return []
     unknown = set(tests) - {k for _, k in keyed}
@@ -99,7 +128,7 @@ def row_cells(root: Path, rel: str, row: dict, keyed: list[tuple[str, str]], gat
             raise MatrixError(f"{rel} row {row['id']}: no cell for engine {key}; give it a test, na or gap")
         if key not in tests:
             continue
-        cell = Cell(body, key, variant, row[key].get("ignore", REASON), key if key in gated else None)
+        cell = Cell(body, key, variant, reason(matrix, row, key, served), key if key in gated else None)
         if tests[key] != cell.name:
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{tests[key]}`, the body's cell is `{cell.name}`")
         cells.append(cell)
@@ -108,11 +137,15 @@ def row_cells(root: Path, rel: str, row: dict, keyed: list[tuple[str, str]], gat
 
 def generated(root: Path = ROOT) -> dict[Path, str]:
     """Each body file and the region the matrices generate into it."""
-    keyed, gated = engines(root), features(root)
+    keyed, gated, served = engines(root), features(root), services(root)
     out: dict[Path, list[str]] = {}
-    for rel in MATRICES + LEDGERS:
-        for row in yaml.safe_load((root / rel).read_text())["scenarios"]:
-            cells = row_cells(root, rel, row, keyed, gated)
+    for rel in MATRICES:
+        matrix = yaml.safe_load((root / rel).read_text())
+        gone = sorted(set(matrix.get("hand_rows", ())) - {row["id"] for row in matrix["scenarios"]})
+        if gone:
+            raise MatrixError(f"{rel}: `hand_rows` lists rows the file does not hold: {gone}")
+        for row in matrix["scenarios"]:
+            cells = row_cells(rel, matrix, row, keyed, gated, served)
             if not cells:
                 continue
             files = body_files(root, row["body"])
@@ -156,12 +189,13 @@ def write(root: Path = ROOT) -> None:
 
 
 def hand(root: Path = ROOT) -> list[str]:
-    """The `#[test]` fns outside a generated region that a row grading two or more engines names."""
+    """The `#[test]` fns outside a generated region that a row grading two or more engines and not in its matrix's `hand_rows` names."""
     names = set()
     for rel in MATRICES:
-        for row in yaml.safe_load((root / rel).read_text())["scenarios"]:
+        matrix = yaml.safe_load((root / rel).read_text())
+        for row in matrix["scenarios"]:
             tests = {c["test"] for c in row.values() if isinstance(c, dict) and "test" in c}
-            if len(tests) >= 2:
+            if len(tests) >= 2 and row["id"] not in matrix.get("hand_rows", ()):
                 names |= tests
     found = []
     for path in sorted((root / "tests").rglob("*.rs")):
@@ -172,13 +206,15 @@ def hand(root: Path = ROOT) -> list[str]:
 
 
 def counts(root: Path = ROOT) -> dict[str, int]:
-    """The generated cells, the rows that generate them and the hand cells left."""
+    """The generated cells, the rows that generate them, the listed hand rows and the unlisted hand cells."""
     want = generated(root)
     cells = sum(len(TEST_FN.findall(text)) for text in want.values())
-    rows = 0
-    for rel in MATRICES + LEDGERS:
-        rows += sum(1 for row in yaml.safe_load((root / rel).read_text())["scenarios"] if row.get("body"))
-    return {"generated_cells": cells, "body_rows": rows, "hand_cells": len(hand(root))}
+    rows = listed = 0
+    for rel in MATRICES:
+        matrix = yaml.safe_load((root / rel).read_text())
+        rows += sum(1 for row in matrix["scenarios"] if row.get("body"))
+        listed += len(matrix.get("hand_rows", ()))
+    return {"generated_cells": cells, "body_rows": rows, "hand_cells": len(hand(root)), "hand_rows": listed}
 
 
 FIXTURE_RS = """use crate::common::*;
@@ -202,7 +238,10 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "tests/live/a.rs").write_text(FIXTURE_RS)
     (root / "docs").mkdir()
     (root / MATRICES[0]).write_text(yaml_text)
-    (root / LEDGERS[0]).write_text("scenarios: []\n")
+    (root / MATRICES[1]).write_text("scenarios: []\n")
+    (root / STAND).parent.mkdir(parents=True)
+    stand = {"postgres": {"primary_source": True, "subject": {"engine": "postgres"}}, "orcl": {"primary_source": True, "subject": {"engine": "oracle"}}}
+    (root / STAND).write_text(json.dumps({"entries": stand}))
 
 
 def self_test() -> None:
@@ -220,7 +259,7 @@ def self_test() -> None:
         assert 'fn holds_postgres() {\n    holds(SourceType::Postgres)\n}' in text, text
         assert '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: requires docker compose stand"]\nfn holds_oracle()' in text, text
         assert stale(root) == [] and hand(root) == [], (stale(root), hand(root))
-        assert counts(root) == {"generated_cells": 2, "body_rows": 1, "hand_cells": 0}, counts(root)
+        assert counts(root) == {"generated_cells": 2, "body_rows": 1, "hand_cells": 0, "hand_rows": 0}, counts(root)
         (root / MATRICES[0]).write_text(good.replace("    oracle: { test: holds_oracle }\n", "    oracle: { na: none }\n"))
         assert stale(root) == ["tests/live/a.rs"], "a cell the row no longer grades leaves the region stale"
         (root / MATRICES[0]).write_text("scenarios: []\n")
@@ -250,18 +289,35 @@ def self_test() -> None:
     hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        fixture(root, "scenarios: []\n")
-        (root / LEDGERS[0]).write_text(good + hand_row)
+        fixture(root, "hand_rows: [h]\nscenarios:\n" + hand_row)
+        (root / "tests/live/a.rs").write_text(FIXTURE_RS + '\n#[test]\n#[ignore = "x"]\nfn h_oracle() {\n    holds(k)\n}\n')
+        assert stale(root) == [] and hand(root) == [], (stale(root), hand(root))
+        assert counts(root)["hand_rows"] == 1, counts(root)
+    listed = {
+        "an unlisted hand row": "scenarios:\n" + hand_row,
+        "a listed row that names its body": "hand_rows: [r]\n" + good,
+        "a listed row the matrix does not hold": "hand_rows: [gone]\n" + good,
+        "an unknown ignore_reason": "ignore_reason: compose\n" + good,
+        "a state row without ignore_reason service": good + "    state: postgres-state\n",
+    }
+    for case, text in listed.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture(Path(tmp), text)
+            try:
+                generated(Path(tmp))
+            except MatrixError:
+                continue
+            raise AssertionError(f"{case}: generated without a refusal")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fixture(root, "ignore_reason: service\n" + good + "    state: postgres-state\n")
         write(root)
-        assert "fn holds_postgres()" in (root / "tests/live/a.rs").read_text() and "h_postgres" not in (root / "tests/live/a.rs").read_text()
-        assert stale(root) == [], "a hand row of a ledger is left to its own cells"
-        (root / MATRICES[0]).write_text("scenarios:\n" + hand_row)
-        try:
-            generated(root)
-        except MatrixError:
-            pass
-        else:
-            raise AssertionError("a hand row of a matrix generated without a refusal")
+        text = (root / "tests/live/a.rs").read_text()
+        assert '#[ignore = "live: requires postgres + postgres-state"]\nfn holds_postgres()' in text, text
+        assert '#[ignore = "live: requires orcl + postgres-state"]\nfn holds_oracle()' in text, text
+        (root / MATRICES[0]).write_text("ignore_reason: service\n" + good)
+        write(root)
+        assert '#[ignore = "live: requires docker compose orcl"]\nfn holds_oracle()' in (root / "tests/live/a.rs").read_text()
     wide = Cell("b" * 80, "postgres", "Postgres", REASON, None).render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
     print("contract_cells self-test: ok")
