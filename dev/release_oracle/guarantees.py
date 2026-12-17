@@ -299,7 +299,7 @@ def _part_digests(out: Path) -> list[str]:
     return sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in out.rglob("*.parquet") if p.name in names)
 
 
-#: The technical column `meta_columns.exported_at` adds (src/enrich.rs `COL_EXPORTED_AT`): the time of the write.
+#: The technical column `meta_columns.exported_at` adds (crates/rivet-config/src/enrich.rs `COL_EXPORTED_AT`): the time of the write.
 STAMP = "_rivet_exported_at"
 #: Suffix of the cells that run init's config as written, `STAMP` on.
 STAMPED = "as_init_writes_it"

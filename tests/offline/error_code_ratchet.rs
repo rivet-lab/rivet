@@ -6,7 +6,7 @@
 /// Uncoded error sites in product code under `src/`: `bail!(`, `ensure!(` and `anyhow!(`, outside
 /// test items, comments and literals. 673 on 2026-10-15, when the count widened from `bail!` alone
 /// (401 by the old count): a bare `bail!` rewritten as `anyhow!` no longer leaves the count.
-// 673 -> 554 (2026-10-15): every error site under `src/config/` carries a registered code (-119).
+// 673 -> 554 (2026-10-15): every error site under `crates/rivet-config/src/config/` carries a registered code (-119).
 // 554 -> 553 (2026-10-15): a fractional range-chunk key under `query:` is refused by code.
 // 553 -> 458 (2026-10-15): every error site under `src/load/` carries a registered code (-95).
 // 458 -> 338 (2026-10-15): every error site under `src/pipeline/`, the rebuilt resolve_url error in
@@ -279,14 +279,14 @@ fn the_counter_sees_every_uncoded_form_and_only_product_code() {
                 fn g() { ensure!(y, \"q\") }";
     assert_eq!(bare_bails(&product_code(text)), 2);
     let decl = "#[cfg(test)]\nmod tests;\n#[cfg(test)]\npub(crate) mod replay;\n#[cfg(test)]\nfn helper() {}";
-    let file = std::path::Path::new("src/config/mod.rs");
+    let file = std::path::Path::new("crates/rivet-config/src/config/mod.rs");
     assert_eq!(
         test_only_paths(file, decl),
         [
-            "src/config/tests.rs",
-            "src/config/tests",
-            "src/config/replay.rs",
-            "src/config/replay"
+            "crates/rivet-config/src/config/tests.rs",
+            "crates/rivet-config/src/config/tests",
+            "crates/rivet-config/src/config/replay.rs",
+            "crates/rivet-config/src/config/replay"
         ]
         .map(std::path::PathBuf::from)
     );

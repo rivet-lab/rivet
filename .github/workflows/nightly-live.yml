@@ -149,7 +149,7 @@ jobs:
 
       - name: Independent row-hash oracle deps
         # `xxhash` is what makes the row-hash check INDEPENDENT: it rebuilds the
-        # canonical image from the spec in src/enrich.rs and hashes it with a
+        # canonical image from the spec in crates/rivet-config/src/enrich.rs and hashes it with a
         # different library, so rivet is never compared against itself. Without
         # the package `live_batch_census` ASSERTS rather than falling back (the
         # self-oracle its helper refuses) — and that assert has failed this job

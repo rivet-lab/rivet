@@ -128,7 +128,7 @@ reads the process through a call that does not grade it.**
 
 An `flock` belongs to the open file description, and every process spawned on another thread
 gets a copy of the descriptor table that lives until its `exec` closes the CLOEXEC entries. The
-SQLite-state load lease (`src/state/load_lease.rs`) was released only by dropping its `File`: a
+SQLite-state load lease (`crates/rivet-state/src/state/load_lease.rs`) was released only by dropping its `File`: a
 lease dropped while a sibling thread was spawning a process stayed locked by the child's copy, and
 the next take of the same lease in this process was refused as "another `rivet load` ... is
 writing" (0.31.0; seen as a lib test failing about 1 run in 13, `an_append_refuses_a_foreign_view_

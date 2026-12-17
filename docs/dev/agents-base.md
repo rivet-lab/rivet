@@ -65,7 +65,7 @@ Design rules, Rust rules and the seam map: docs/dev/design-rules.md; they bind y
 ## Commits and PRs
 - Everything in the repo and on GitHub is English. Before every commit and PR, check: `grep -P '[\x{0400}-\x{04FF}]'` → 0.
 - Never put fix / fixes / fixed / close(s/d) / resolve(s/d) directly before `#N` in a PR body or commit message: GitHub closes that PR when this one merges. Write "see #N". Check with `grep -iE '(fix|fixe[sd]|close[sd]?|resolve[sd]?):? +#[0-9]+'` → 0.
-- A PR that changes src/cli, src/config, src/source, src/types, src/destination, src/format or src/load has a `## Invariants` section with one line per I1..I5 (`- I1: ...`): touched or not applicable, which seam holds it, which property matrix cell grades it (ADR-0040 D3; PR rules fails without it).
+- A PR that changes src/cli, crates/rivet-config/src/config, src/source, src/types, src/destination, src/format or src/load has a `## Invariants` section with one line per I1..I5 (`- I1: ...`): touched or not applicable, which seam holds it, which property matrix cell grades it (ADR-0040 D3; PR rules fails without it).
 - PR body: Why / What / Evidence table.
 - Do not merge unless your role says so.
 - Everything reaches main through a PR.

@@ -266,7 +266,7 @@ _SELFTEST_CORPUS = [
     "src/manifest.rs:12:5: replace * with / in compute_part_checksums",
     # The prefix case that motivated the original check.
     "src/preflight/mod.rs:1:1: replace == with != in check",
-    "src/quality.rs:2:2: replace == with != in check_null_ratios",
+    "crates/rivet-config/src/quality.rs:2:2: replace == with != in check_null_ratios",
 ]
 
 

@@ -3,14 +3,14 @@
 use std::path::Path;
 
 // Ceilings frozen at 2026-11-10 (fix/secret-newtype): each is a connect or request site that sends the credential. A raise names the new site in its PR body.
-// ratchet-pin: secret-expose-sites (review 2027-02-01) count src/ \.expose\(\)
+// ratchet-pin: secret-expose-sites (review 2027-02-01) sum
 const CEILINGS: &[(&str, usize)] = &[
     ("src/bin/rivet-mcp.rs", 2),
     ("src/cli/dispatch.rs", 1),
-    ("src/config/gcp_secret.rs", 1),
-    ("src/config/source.rs", 9),
+    ("crates/rivet-config/src/config/gcp_secret.rs", 1),
+    ("crates/rivet-config/src/config/source.rs", 9),
     // 2026-11-11 raise 0 to 1: the plaintext gate reads a Secret URL host once (fix/plaintext-refusal-every-sink); shrinks if the gate takes the host from the Secret.
-    ("src/config/url.rs", 1),
+    ("crates/rivet-config/src/config/url.rs", 1),
     ("src/destination/azure.rs", 2),
     ("src/destination/s3.rs", 3),
     ("crates/rivet-core/src/gcp_auth.rs", 10),
@@ -33,10 +33,10 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/source/cdc/mod.rs", 1),
     ("src/source/mssql/mod.rs", 1),
     ("src/source/oracle/mod.rs", 1),
-    ("src/state/copy.rs", 5),
-    ("src/state/load_lease.rs", 1),
-    ("src/state/mod.rs", 5),
-];
+    ("crates/rivet-state/src/state/copy.rs", 5),
+    ("crates/rivet-state/src/state/load_lease.rs", 1),
+    ("crates/rivet-state/src/state/mod.rs", 5),
+]; // ratchet-pin: end
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read src dir") {

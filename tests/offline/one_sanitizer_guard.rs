@@ -73,12 +73,14 @@ fn the_filename_sanitizer_has_exactly_one_implementation() {
 /// permanently green while guarding nothing — the vacuous-guard shape.
 #[test]
 fn the_lint_actually_matches_the_canonical_implementation() {
-    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state/load_lease.rs");
-    let text = std::fs::read_to_string(&home).expect("read src/state/load_lease.rs");
+    let home =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-state/src/state/load_lease.rs");
+    let text =
+        std::fs::read_to_string(&home).expect("read crates/rivet-state/src/state/load_lease.rs");
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flat.contains(CHAR_RULE),
-        "CHAR_RULE no longer matches file_token in src/state/load_lease.rs, so the \
+        "CHAR_RULE no longer matches file_token in crates/rivet-state/src/state/load_lease.rs, so the \
          one-implementation lint is grading nothing. Update CHAR_RULE to the \
          current spelling."
     );

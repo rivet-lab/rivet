@@ -1215,7 +1215,7 @@ fn a_stopped_backlog_is_got_past_by_the_remedy(
 ) {
     let mut rig = rig.a_failed_run_may_leave(
         &[Leftover::ResumePoint],
-        "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+        "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
     );
     let mut c = root();
     for sql in steps {
@@ -2263,7 +2263,7 @@ fn ddl_in_the_backlog(policy: bool, ddl: &str) -> String {
     if policy && ddl.contains("RENAME COLUMN") {
         rig = rig.a_failed_run_may_leave(
             &[Leftover::ResumePoint],
-            "the run observes the readable columns at its start, and a rename leaves the old column ungranted: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+            "the run observes the readable columns at its start, and a rename leaves the old column ungranted: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
         );
     }
     rig.run_ok();
@@ -2503,7 +2503,7 @@ fn statements_in_the_backlog_spelled(
         .cdc("initial: snapshot")
         .a_failed_run_may_leave(
             &[Leftover::ResumePoint],
-            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
         )
         .no_oracle("the cell grades the changes the run delivered against the statements it committed, not the final table");
     if policy {

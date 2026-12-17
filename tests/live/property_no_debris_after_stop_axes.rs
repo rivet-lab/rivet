@@ -899,7 +899,7 @@ impl Axis {
                 .map(|v| snake(v))
                 .filter(|v| v != "run")
                 .collect(),
-            Axis::State => enum_variants(root, "src/state/mod.rs", "StateRef")
+            Axis::State => enum_variants(root, "crates/rivet-state/src/state/mod.rs", "StateRef")
                 .iter()
                 .map(|v| snake(v))
                 .filter(|v| v != "sqlite")
@@ -914,13 +914,15 @@ impl Axis {
                     vec![]
                 }
             }
-            Axis::Destination => {
-                enum_variants(root, "src/config/destination.rs", "DestinationType")
-                    .iter()
-                    .map(|v| snake(v))
-                    .filter(|v| v != "local")
-                    .collect()
-            }
+            Axis::Destination => enum_variants(
+                root,
+                "crates/rivet-config/src/config/destination.rs",
+                "DestinationType",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .filter(|v| v != "local")
+            .collect(),
         }
     }
 
