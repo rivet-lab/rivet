@@ -3,13 +3,17 @@
 use super::need;
 use super::stand::readiness::{Down, Readiness, Version, outside_registry};
 use super::stand::{self, Stand};
+use super::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::process::Command;
 
 const PG_SSL_REQUEST: [u8; 4] = 80_877_103_i32.to_be_bytes();
 const MONGO_OP_MSG: i32 = 2013;
+const STRANGER_CHILD: &str = "RIVET_TEST_STRANGER_CHILD";
+const STRANGER_MARK: &str = "RIVET-STRANGER";
 
 /// A server on a free loopback port that greets every connection with `greeting` and closes.
 fn fake_server(greeting: Vec<u8>) -> u16 {
@@ -551,37 +555,75 @@ fn an_opt_in_entry_is_judged_by_the_entry_not_the_port() {
     assert!(text.contains("pg18-batch"), "{text}");
 }
 
+/// Each live helper run against the stand this process reads, one `STRANGER_MARK` line per helper saying whether it refused.
+fn probe_every_live_helper(mysql: &str) {
+    let helpers: [(&str, &dyn Fn() -> String); 4] = [
+        ("require_alive", &|| {
+            env::require_alive(env::LiveService::Mysql);
+            "returned".to_string()
+        }),
+        ("needs", &|| {
+            need::needs::<need::Mysql>();
+            "returned".to_string()
+        }),
+        ("pg_modern_alive", &|| {
+            format!("returned {}", env::pg_modern_alive())
+        }),
+        ("require_url_reachable", &|| {
+            env::require_url_reachable(mysql, "mysql");
+            "returned".to_string()
+        }),
+    ];
+    for (helper, run) in helpers {
+        let mut verdict = None;
+        let refused = panic_text(std::panic::AssertUnwindSafe(|| verdict = Some(run())));
+        let verdict = match refused {
+            Some(text) => format!("refused {}", text.replace('\n', " ")),
+            None => verdict.unwrap_or_default(),
+        };
+        println!("{STRANGER_MARK} {helper} {verdict}");
+    }
+}
+
 #[test]
-fn no_live_helper_takes_a_readiness_decision_of_its_own() {
-    let env = include_str!("../common/env.rs");
-    let need = include_str!("../common/need.rs");
-    assert_eq!(
-        env.matches("outside_registry").count(),
-        1,
-        "env.rs probes a port outside `require_url_reachable`"
-    );
-    assert_eq!(
-        need.matches("outside_registry").count(),
-        0,
-        "need.rs probes a port without asking the entry who answers"
-    );
-    assert_eq!(
-        need.matches("require_entry(").count(),
-        2,
-        "a need declaration does not go through require_entry"
-    );
-    for (file, text) in [("env.rs", env), ("need.rs", need)] {
-        for word in ["accepting(", "of_opt_in()", ".readiness()", ".health()"] {
-            let allowed = usize::from(file == "need.rs" && word != "accepting(");
-            let found = text
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .filter(|l| l.contains(word))
-                .count();
-            assert!(
-                found <= allowed,
-                "{file} decides readiness itself with `{word}`: route it through need::require_entry or need::opt_in_alive"
-            );
-        }
+fn every_live_helper_refuses_a_stranger_on_the_entry_port() {
+    if let Some(mysql) = std::env::var_os(STRANGER_CHILD) {
+        probe_every_live_helper(&mysql.to_string_lossy());
+        return;
+    }
+    let mysql = fake_server(mysql_greeting("5.5.62"));
+    let pg18 = fake_session(postgres_session, "12.22 (Debian 12.22-1.pgdg120+1)");
+    let test = module_path!()
+        .split_once("::")
+        .map_or_else(String::new, |(_, module)| {
+            format!("{module}::every_live_helper_refuses_a_stranger_on_the_entry_port")
+        });
+    let out = Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+        .env(
+            STRANGER_CHILD,
+            format!("mysql://rivet:rivet@127.0.0.1:{mysql}/rivet"),
+        )
+        .env("RIVET_MYSQL_PORT", mysql.to_string())
+        .env("RIVET_PG18_BATCH_PORT", pg18.to_string())
+        .env_remove(need::LIST_VAR)
+        .output()
+        .expect("run the helpers in a child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    println!("{stdout}");
+    for (helper, stranger) in [
+        ("require_alive", "mysql 5.5.62"),
+        ("needs", "mysql 5.5.62"),
+        ("pg_modern_alive", "postgres 12.22"),
+        ("require_url_reachable", "mysql 5.5.62"),
+    ] {
+        let verdict = stdout
+            .lines()
+            .find_map(|l| Some(l.split_once(&format!("{STRANGER_MARK} {helper} "))?.1))
+            .unwrap_or_else(|| panic!("the child printed no verdict of {helper}"));
+        assert!(
+            verdict.starts_with("refused") && verdict.contains(stranger),
+            "{helper} took a stranger answering as {stranger} for the entry: {verdict}"
+        );
     }
 }
