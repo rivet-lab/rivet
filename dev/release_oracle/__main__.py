@@ -2655,9 +2655,9 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
         raise stand_health.BringUpError(f"never became ready: {why}")
 
     if engine == "mssql":
+        docker("cp", str(ROOT / "dev/mssql/stand-init.sql"), f"{name}:/tmp/stand-init.sql")
         docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa",
-                    "-P", "Rivet_Passw0rd!", "-Q",
-                    "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet")
+                    "-P", "Rivet_Passw0rd!", "-b", "-i", "/tmp/stand-init.sql")
 
     return scenarios.cfg("url", engine).replace("%PORT%", str(port))
 

@@ -11,7 +11,7 @@
 --
 -- `category`: 'normal' = a clean golden whose exact counts are pinned; 'garbage'
 -- = an anonymized field-DB profile that TRIGGERS a specific strategy / bug guard
--- (dev/garbage/*.sql, `make seed-garbage`). Both feed the pre-release dogfood.
+-- (`seeds/<engine>.sql`). Both feed the pre-release dogfood.
 --
 -- Seed count is PER ENGINE (the PRIMARY KEY is (name, engine)): the garbage set
 -- exists in all three SQL engines (PG `ext.` schema, MySQL `ext_` prefix, MSSQL
@@ -50,7 +50,7 @@ INSERT INTO golden_seed VALUES
  ('keyset_sparse','normal','mssql','dbo.keyset_sparse','id','bigint',10000000,'997','9970000000',997.0,'keyset-parallel',4,500000,10000000,21,'parallel keyset fan-out on a very-sparse key (MSSQL OFFSET..FETCH percentile sampling)','dev/parallel_keyset/golden/fixture_mssql.sql'),
  ('keyset_sparse_unsigned','normal','mysql','keyset_sparse_unsigned','id','bigint unsigned',10000000,'10000000000100000000','10001000000000000000',100000000.0,'keyset-parallel',4,500000,10000000,21,'unsigned key ENTIRELY above i64::MAX — boundary literals + paging cursor must round-trip as u64 (the field unsigned-keyset bug regime)','dev/parallel_keyset/golden/fixture_mysql_unsigned.sql');
 
--- ── GARBAGE: anonymized field-DB profiles (dev/garbage/*.sql, `make seed-garbage`) ─
+-- ── GARBAGE: anonymized field-DB profiles (`seeds/<engine>.sql`) ─
 -- Each triggers a specific strategy / diagnostic / bug guard. 150K rows/table
 -- (past init's 100K keyset threshold, so init scaffolds the real strategy). The
 -- shared 9 profiles exist in all three engines; MySQL adds bigint_unsigned_pk and
@@ -75,13 +75,13 @@ INSERT INTO golden_seed VALUES
  ('heap_no_key','garbage','mysql','ext_heap_no_key',NULL,'none',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'HEAP: no PK, no index at all -> mode:full is the only safe strategy','seeds/mysql.sql'),
  ('unindexed_id','garbage','mysql','ext_unindexed_id','id','bigint (not unique)',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'name-trap: a column NAMED id that is NOT a unique/indexed key -> must NOT keyset it (verify by construction, not the column name)','seeds/mysql.sql'),
  ('bigint_unsigned_pk','garbage','mysql','ext_bigint_unsigned_pk','id','bigint unsigned',150003,'1','18446744073709551615',NULL,'keyset',NULL,NULL,NULL,NULL,'BIGINT UNSIGNED key (MySQL-specific field hazard): 150000 sequential + 3 ids at the u64 ceiling (...613/614/615, key_max = u64::MAX) -> keyset boundary literals + paging cursor must round-trip as u64 past i64::MAX','seeds/mysql.sql'),
- ('bigint_pk_dual_ts','garbage','mssql','ext.bigint_pk_dual_ts','id','bigint',150000,'1','150000',1.0,'keyset',NULL,NULL,NULL,NULL,'fleet-majority shape: bigint PK + dual created_at/updated_at -> keyset(id) (PK beats the timestamp cursor)','dev/garbage/mssql.sql'),
- ('int_pk_dual_ts','garbage','mssql','ext.int_pk_dual_ts','id','integer',150000,'1','150000',1.0,'keyset',NULL,NULL,NULL,NULL,'int-PK minority (fleet mixes bigint + int)','dev/garbage/mssql.sql'),
- ('sparse_key','garbage','mssql','ext.sparse_key','id','bigint',150000,'1','149999000001',1000000.0,'keyset',NULL,NULL,NULL,NULL,'sparse key: id span vastly exceeds row count -> range chunking explodes into near-empty windows (the sparse-guard warn shape); keyset is immune','dev/garbage/mssql.sql'),
- ('decimal_key','garbage','mssql','ext.decimal_key','dkey','decimal(15,0)',150000,'1','150000',1.0,'full',NULL,NULL,NULL,NULL,'scale-0 DECIMAL PK (ERP-migration shape): NOT integer-family -> keyset REJECTS it LOUDLY at plan time (the cursor cannot advance past a decimal), an explicit range chunk_column also bails (#103), so init picks mode:full','dev/garbage/mssql.sql'),
- ('no_pk_no_ts','garbage','mssql','ext.no_pk_no_ts',NULL,'none',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'keyless + cursorless -> mode:full fallback (no chunk column, no cursor)','dev/garbage/mssql.sql'),
- ('ref_id_history','garbage','mssql','ext.ref_id_history','ref_id','bigint (non-unique, indexed)',150000,NULL,NULL,NULL,'range',NULL,NULL,NULL,NULL,'history/version table: NO id, keyed by a non-unique indexed ref_id -> range-CHUNK (not keyset); the field version-table heavy-chunk / parallel-checkpoint statement-timeout shape','dev/garbage/mssql.sql'),
- ('order_keyed','garbage','mssql','ext.order_keyed','order_id','bigint',150000,NULL,NULL,NULL,'keyset',NULL,NULL,NULL,NULL,'NO column literally named id (name-trap): keyset on order_id via explicit chunk_by_key, not a name heuristic','dev/garbage/mssql.sql'),
- ('heap_no_key','garbage','mssql','ext.heap_no_key',NULL,'none',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'HEAP: no PK, no index at all -> mode:full is the only safe strategy','dev/garbage/mssql.sql'),
- ('unindexed_id','garbage','mssql','ext.unindexed_id','id','bigint (not unique)',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'name-trap: a column NAMED id that is NOT a unique/indexed key -> must NOT keyset it (verify by construction, not the column name)','dev/garbage/mssql.sql'),
- ('wide_cols','garbage','mssql','ext.wide_cols','id','bigint',5,NULL,NULL,NULL,'keyset',NULL,NULL,NULL,NULL,'wide-column table (many columns, few rows) -> keyset(id) on a wide row','dev/garbage/mssql.sql');
+ ('bigint_pk_dual_ts','garbage','mssql','ext.bigint_pk_dual_ts','id','bigint',150000,'1','150000',1.0,'keyset',NULL,NULL,NULL,NULL,'fleet-majority shape: bigint PK + dual created_at/updated_at -> keyset(id) (PK beats the timestamp cursor)','seeds/mssql.sql'),
+ ('int_pk_dual_ts','garbage','mssql','ext.int_pk_dual_ts','id','integer',150000,'1','150000',1.0,'keyset',NULL,NULL,NULL,NULL,'int-PK minority (fleet mixes bigint + int)','seeds/mssql.sql'),
+ ('sparse_key','garbage','mssql','ext.sparse_key','id','bigint',150000,'1','149999000001',1000000.0,'keyset',NULL,NULL,NULL,NULL,'sparse key: id span vastly exceeds row count -> range chunking explodes into near-empty windows (the sparse-guard warn shape); keyset is immune','seeds/mssql.sql'),
+ ('decimal_key','garbage','mssql','ext.decimal_key','dkey','decimal(15,0)',150000,'1','150000',1.0,'full',NULL,NULL,NULL,NULL,'scale-0 DECIMAL PK (ERP-migration shape): NOT integer-family -> keyset REJECTS it LOUDLY at plan time (the cursor cannot advance past a decimal), an explicit range chunk_column also bails (#103), so init picks mode:full','seeds/mssql.sql'),
+ ('no_pk_no_ts','garbage','mssql','ext.no_pk_no_ts',NULL,'none',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'keyless + cursorless -> mode:full fallback (no chunk column, no cursor)','seeds/mssql.sql'),
+ ('ref_id_history','garbage','mssql','ext.ref_id_history','ref_id','bigint (non-unique, indexed)',150000,NULL,NULL,NULL,'range',NULL,NULL,NULL,NULL,'history/version table: NO id, keyed by a non-unique indexed ref_id -> range-CHUNK (not keyset); the field version-table heavy-chunk / parallel-checkpoint statement-timeout shape','seeds/mssql.sql'),
+ ('order_keyed','garbage','mssql','ext.order_keyed','order_id','bigint',150000,NULL,NULL,NULL,'keyset',NULL,NULL,NULL,NULL,'NO column literally named id (name-trap): keyset on order_id via explicit chunk_by_key, not a name heuristic','seeds/mssql.sql'),
+ ('heap_no_key','garbage','mssql','ext.heap_no_key',NULL,'none',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'HEAP: no PK, no index at all -> mode:full is the only safe strategy','seeds/mssql.sql'),
+ ('unindexed_id','garbage','mssql','ext.unindexed_id','id','bigint (not unique)',150000,NULL,NULL,NULL,'full',NULL,NULL,NULL,NULL,'name-trap: a column NAMED id that is NOT a unique/indexed key -> must NOT keyset it (verify by construction, not the column name)','seeds/mssql.sql'),
+ ('wide_cols','garbage','mssql','ext.wide_cols','id','bigint',5,NULL,NULL,NULL,'keyset',NULL,NULL,NULL,NULL,'wide-column table (many columns, few rows) -> keyset(id) on a wide row','seeds/mssql.sql');

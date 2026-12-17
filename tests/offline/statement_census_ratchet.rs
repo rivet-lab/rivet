@@ -64,7 +64,8 @@ const DROP_PIN: usize = 822; // ratchet-pin: statement-drop (review 2027-02-01)
 const CREATE_USER_PIN: usize = 64; // ratchet-pin: statement-create-user (review 2027-02-01)
 
 // 69 -> 67 (2026-12-17): the rivet database is created in one place for mssql-cdc and mssql-governor; H14 step 2 seeds the rest, step 4 removes ensure_fixture_schemas.
-const CREATE_DATABASE_PIN: usize = 67; // ratchet-pin: statement-create-database (review 2027-02-01)
+// 67 -> 64 (2026-12-17): ADR-0043 H14 step 2, the SQL Server seed, the AG setup and the batch stand no longer spell CREATE DATABASE.
+const CREATE_DATABASE_PIN: usize = 64; // ratchet-pin: statement-create-database (review 2027-02-01)
 
 // 0 -> 95 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 loads seeds/mongo_seed.py into every Mongo container and step 4 clones its collections.
 const MONGO_WRITE_PIN: usize = 95; // ratchet-pin: statement-mongo-create-insert (review 2027-02-01)

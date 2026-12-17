@@ -767,9 +767,9 @@ def self_test() -> None:
         assert read_back("pg", lambda e, u, t: 2, split) == [], "GREEN: a schema file plus its fill file reads back the filled table"
         split_db = {"pg": {**split["pg"], "url": "fixture://pg:1/Db"}}
         assert seed_tables(split_db) == {"files": sorted([str(schema), str(fill)]), "tables": ["t", "u"], "qualifiers": ["db", "public"]}, f"the seed tables are not the tables the seed files create and the schemas they load into: {seed_tables(split_db)}"
-        assert qualifiers(["dev/mssql/init.sql"], "mssql", "fixture://h") == {"rivet", "dbo"}, "RED: the database a seed file USEs or a qualifier of a table it creates is not a qualifier"
+        assert qualifiers(["seeds/mssql.sql"], "mssql", "fixture://h") == {"rivet", "dbo", "ext"}, "RED: the database a seed file USEs or a qualifier of a table it creates is not a qualifier"
         assert qualifiers([str(wide)], "postgres", "fixture://h:1/Db") == {"db", "public"}, "RED: the database of the entry's URL or the engine's default schema is not a qualifier"
-        assert "dbo" in qualifiers(["seeds/generated/mssql.sql"], "mssql", "fixture://h") and "rivet" in qualifiers(["seeds/common/oracle.sql"], "oracle", registry.stand_entries()["oracle"]["url"]), "RED: the engine's default schema is not a qualifier where no seed file spells it"
+        assert "dbo" in qualifiers(["seeds/generated/mssql.sql"], "mssql", "fixture://h") and "rivet" in qualifiers(["seeds/oracle.sql"], "oracle", registry.stand_entries()["oracle"]["url"]), "RED: the engine's default schema is not a qualifier where no seed file spells it"
         assert {"st_ascii.audit_log", "audit_log"} <= set(seed_tables({"st": {"subject": {"engine": "mysql"}, "url": "fixture://h", "seed": {"files": ["dev/stmt_truth/mysql/seed/"]}}})["tables"]), "RED: a qualified seed table is not also a seed table by its bare name"
         assert {"st_probe", "st_ascii"} <= qualifiers(["dev/stmt_truth/mysql/seed/"], "mysql", "fixture://h"), "RED: the database of a quoted qualified seed table is not a qualifier"
         noop = _fixture_entries([str(empty), str(fill)])

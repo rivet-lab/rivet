@@ -66,11 +66,11 @@ The cells read the sharded cluster at `RIVET_TEST_MONGO_SHARD_PORT` (default 279
 
 ## Seeds (`seeds/`)
 
-- `common/{postgres,mysql,mssql}.sql` — users **50k**, orders **200k**,
-  events **500k**. Every value is a pure function of the row number `n`
-  (modulo arithmetic from fixed epochs), so all six SQL instances hold the
-  **same rows**; `stand-verify` asserts identical count/sum tuples (sums in
-  integer cents to dodge client decimal formatting).
+- `seeds/{postgres,mysql,mssql}.sql` — the one seed per SQL engine, mounted at first boot by every
+  container of the engine in both compose files: users, orders and events of 150000 rows each.
+  Every value is a pure function of the row number, so the instances of an engine hold the
+  same rows; `stand-verify` asserts identical count/sum tuples (sums in integer cents to dodge
+  client decimal formatting) for PostgreSQL and MySQL, and for SQL Server in a group of its own.
 - `seeds/mongo_seed.py` at the repo root (host python3, stdlib only for this use), the one Mongo
   seed — `{orders|events} COUNT USER_MOD` prints deterministic Extended JSON;
   `stand-up` pipes it into `mongoimport` inside each mongo container.

@@ -50,6 +50,30 @@ x-stand:
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mssql2019-batch:
+      role: batch
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql2022-batch:
+      role: batch
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql2019-cdc:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql2022-cdc:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
 
 # Version-matrix dev stand — SEPARATE compose project from the repo's
 # canonical docker-compose.yaml (which owns the ports the live-test Rig
@@ -61,10 +85,6 @@ x-stand:
 #     docker compose --profile cdc up -d
 #
 # The tiers are INDEPENDENT — separate containers, ports, volumes.
-# After first boot run ./up.sh (idempotent) — it seeds the MSSQL instances
-# (no initdb hook in that image) and the CDC Mongo replica sets (initdb
-# can't write before the replica set elects a PRIMARY), then cross-checks
-# the common seed with ./verify.sh.
 #
 # Port scheme (memorable: <base><version>):
 #   PostgreSQL   batch 5514 (v14) / 5518 (v18)     cdc 5614 / 5618
@@ -121,17 +141,39 @@ x-mysql-seeded-health: &mysql-seeded-health
   retries: 30
   start_period: 600s
 
-# 2022 ships sqlcmd in /opt/mssql-tools18 (needs -C for the self-signed cert);
-# 2019 ships it in /opt/mssql-tools (ODBC 17, no -C). Try both.
-x-mssql-health: &mssql-health
-  test:
-    [
-      "CMD-SHELL",
-      "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1",
-    ]
-  interval: 10s
-  timeout: 5s
-  retries: 30
+x-mssql-seeded: &mssql-seeded
+  entrypoint:
+    - bash
+    - -c
+    - |
+      /opt/mssql/bin/sqlservr & server=$$!
+      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
+      if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then tools="/opt/mssql-tools18/bin/sqlcmd -C"; else tools=/opt/mssql-tools/bin/sqlcmd; fi
+      sql() { $$tools -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b "$$@"; }
+      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
+        kill -0 $$server 2>/dev/null || exit 1
+        sleep 2
+      done
+      marker=/var/opt/mssql/.rivet-seeded
+      if [ ! -f "$$marker" ]; then
+        db=master
+        for seed in /docker-entrypoint-initdb.d/*.sql; do
+          sql -d "$$db" -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
+          db=rivet
+        done
+        touch "$$marker"
+      fi
+      wait $$server
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "test -f /var/opt/mssql/.rivet-seeded && { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } || exit 1",
+      ]
+    interval: 10s
+    timeout: 5s
+    retries: 30
+    start_period: 900s
 
 # Standalone mongod health: plain ping (mongosh on 5+, mongo on 4.4).
 x-mongo-health: &mongo-health
@@ -207,23 +249,25 @@ services:
     image: *img-mssql2019
     profiles: ["batch"]
     restart: unless-stopped
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-seeded]
     environment: *mssql-env
     ports: ["127.0.0.1:${RIVET_MSSQL2019_BATCH_PORT:-1519}:1433"]
     volumes:
       - mssql2019_batch_data:/var/opt/mssql
-    healthcheck: *mssql-health
+      - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
   mssql2022-batch:
     image: *img-mssql2022
     profiles: ["batch"]
     restart: unless-stopped
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-seeded]
     environment: *mssql-env
     ports: ["127.0.0.1:${RIVET_MSSQL2022_BATCH_PORT:-1522}:1433"]
     volumes:
       - mssql2022_batch_data:/var/opt/mssql
-    healthcheck: *mssql-health
+      - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
   # Mongo batch: standalone; heavy PERF collections (orders 200k, events
   # 500k — deliberately similar in shape/volume to the SQL seed, but not
@@ -326,27 +370,29 @@ services:
     image: *img-mssql2019
     profiles: ["cdc"]
     restart: unless-stopped
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-seeded]
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"   # the Agent runs the CDC capture job
     ports: ["127.0.0.1:${RIVET_MSSQL2019_CDC_PORT:-1619}:1433"]
     volumes:
       - mssql2019_cdc_data:/var/opt/mssql
-    healthcheck: *mssql-health
+      - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
   mssql2022-cdc:
     image: *img-mssql2022
     profiles: ["cdc"]
     restart: unless-stopped
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-seeded]
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
     ports: ["127.0.0.1:${RIVET_MSSQL2022_CDC_PORT:-1622}:1433"]
     volumes:
       - mssql2022_cdc_data:/var/opt/mssql
-    healthcheck: *mssql-health
+      - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
   # Mongo CDC: single-node replica sets (change streams need one). initdb
   # scripts can't write before the RS elects a PRIMARY, so the light seed is

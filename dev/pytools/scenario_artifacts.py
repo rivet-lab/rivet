@@ -64,14 +64,6 @@ GOLDEN = {
         "cursor": "updated_at",
     },
     "mssql": {
-        # `users`, not `orders`. Both are in the golden seed, but `dbo.orders` is
-        # ALSO declared by dev/mssql/init.sql with a different shape (id/name/
-        # amount, the decimal-precision fixture `audit_init_deferred` asserts on),
-        # and the Makefile documents that seeding one overwrites the other. A
-        # harness that reads a contested table reports "stand does not match the
-        # golden seed" whenever the other fixture is in place — which is exactly
-        # what happened. `users` is uncontested and carries the PK + cursor this
-        # matrix needs.
         "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
         "table": "dbo.users",
         "pk": "id",

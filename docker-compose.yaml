@@ -43,7 +43,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
-      seed: {files: [dev/mssql/init.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
+      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql
@@ -51,7 +51,7 @@ x-stand:
       live: {Mssql: 1433}
     oracle:
       role: batch
-      seed: {files: [seeds/common/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
+      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
       source: true
       primary: true
       engine: oracle
@@ -92,17 +92,34 @@ x-stand:
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      stream: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql-ag-primary:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql-ag-secondary:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows}
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-governor:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mssql.sql], read_back: rows}
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
       live: {MssqlGovernor: 1433}
+    oracle-latin1:
+      role: scratch
+      engine: oracle
+      dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/LATIN1PDB"
     minio:
       role: store
       destination: s3
@@ -299,7 +316,8 @@ x-mssql-limits: &mssql-limits
 
 x-mssql-initdb: &mssql-initdb
   volumes:
-    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/stand-init.sql:ro
+    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+    - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
   entrypoint:
     - bash
     - -c
@@ -311,26 +329,33 @@ x-mssql-initdb: &mssql-initdb
         kill -0 $$server 2>/dev/null || exit 1
         sleep 2
       done
-      for seed in /docker-entrypoint-initdb.d/*.sql; do
-        sql -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
-      done
+      marker=/var/opt/mssql/.rivet-seeded
+      if [ ! -f "$$marker" ]; then
+        db=master
+        for seed in /docker-entrypoint-initdb.d/*.sql; do
+          sql -d "$$db" -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
+          db=rivet
+        done
+        touch "$$marker"
+      fi
       wait $$server
   healthcheck:
     test:
       [
         "CMD-SHELL",
-        "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || exit 1",
+        "test -f /var/opt/mssql/.rivet-seeded && /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || exit 1",
       ]
     interval: 10s
     timeout: 5s
     retries: 20
+    start_period: 900s
 
 x-oracle-healthcheck: &oracle-healthcheck
   test: ["CMD", "healthcheck.sh"]
   interval: 10s
   timeout: 5s
   retries: 30
-  start_period: 300s
+  start_period: 900s
 
 x-pg-seeded-health: &pg-seeded-health
   test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
@@ -469,35 +494,19 @@ services:
     healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
-  # MSSQL source engine (tiberius driver). This image has no
-  # /docker-entrypoint-initdb.d hook, so the `rivet` database + fixture are
-  # seeded after the container is healthy via `dev/mssql/init.sql`
-  # (`make seed-mssql` / the live-test harness pipes it through sqlcmd).
   mssql:
     image: *img-mssql2022
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
     environment:
       <<: *mssql-env
     ports:
       - "127.0.0.1:${RIVET_MSSQL_PORT:-1433}:1433"
-    healthcheck:
-      # sqlcmd lives at tools18 on the 2022 image; `-C` trusts the self-signed
-      # server cert the container generates on first boot.
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    volumes:
+      - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
+      - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
 
-  # Oracle Database 23ai Free (batch source). `gvenzl/oracle-free` is the
-  # Free edition packaged with a pre-built database, so it is ready in seconds
-  # (the official container-registry image builds its database on first boot).
-  # APP_USER creates `rivet/rivet` in the FREEPDB1 PDB; the init script grants
-  # the catalog role rivet's row estimates and harm counters read. Seeded by
-  # `make seed-oracle` (seeds/common/oracle.sql).
   oracle:
     image: *img-oracle-free
     environment:
@@ -507,7 +516,11 @@ services:
     ports:
       - "127.0.0.1:${RIVET_ORACLE_PORT:-1521}:1521"
     volumes:
-      - ./dev/oracle/init:/container-entrypoint-initdb.d:ro
+      - ./dev/oracle/init/01-grants.sql:/container-entrypoint-initdb.d/01-grants.sql:ro
+      - ./dev/oracle/init/02-logminer.sh:/container-entrypoint-initdb.d/02-logminer.sh:ro
+      - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
+      - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.sql:ro
+      - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.sql:ro
     healthcheck: *oracle-healthcheck
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the

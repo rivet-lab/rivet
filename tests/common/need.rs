@@ -151,6 +151,13 @@ stand_entries! {
     Mysql80Batch => "mysql80-batch",
     Mysql57Cdc => "mysql57-cdc",
     Mysql80Cdc => "mysql80-cdc",
+    MssqlAgPrimary => "mssql-ag-primary",
+    MssqlAgSecondary => "mssql-ag-secondary",
+    Mssql2019Batch => "mssql2019-batch",
+    Mssql2019Cdc => "mssql2019-cdc",
+    Mssql2022Batch => "mssql2022-batch",
+    Mssql2022Cdc => "mssql2022-cdc",
+    OracleLatin1 => "oracle-latin1",
 }
 
 impl<A: Needs, B: Needs> Needs for (A, B) {

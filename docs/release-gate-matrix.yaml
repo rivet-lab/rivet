@@ -63,12 +63,7 @@ grid:
     gated: ["4.4", "5", "6", "7", "8"]   # 5/6/8 added; 4.4 is arm64-flaky on the colima devbox (documented, not a rivet bug)
     gaps:  []
   oracle:
-    gated: ["23-free"]               # gvenzl/oracle-free:23-slim-faststart, the compose stand's image,
-                                     # brought up by the gate on :55023 and seeded from
-                                     # seeds/common/oracle.sql + dev/release-oracle/oracle_tz_probe.sql.
-                                     # The gate grades Oracle BATCH only. Oracle CDC ships (#324) as a
-                                     # bounded drain to files, tested in tests/live/live_cdc_oracledb.rs;
-                                     # continuous CDC and a `load:` over it are refused at config load.
+    gated: ["23-free"]
     gaps:  []
 
 # ── Per-(engine, version) DATA / BEHAVIOUR scenarios (run once per gridded version) ──

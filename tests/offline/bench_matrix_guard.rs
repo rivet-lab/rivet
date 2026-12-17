@@ -696,8 +696,8 @@ fn zero_passes_for_every_size_but_the_users_knob() {
     assert_eq!(
         seed_problems(&users, fixture_surface()),
         vec![
-            "seed.sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
-            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
+            "seed.sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:88, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
+            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:88, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
         ]
     );
 }

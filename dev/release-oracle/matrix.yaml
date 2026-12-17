@@ -46,7 +46,7 @@ engines:
     driver: mssql
     url: "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:%PORT%/rivet"
     tls: accept_invalid_certs
-    seed: seeds/common/mssql.sql
+    seed: seeds/mssql.sql
     versions:
       - { tag: "2022", image: "mcr.microsoft.com/mssql/server:2022-CU25-ubuntu-22.04@sha256:e07b9699a2b749969f19d86563ceeea22bd3a69f7f1db85a8d1ac4bdaf0c6f56", port: 55022 }
   mongo:
@@ -73,7 +73,7 @@ engines:
     # registry image needs an account sign-in and license acceptance (not attempted).
     driver: oracle
     url: "oracle://rivet:rivet@127.0.0.1:%PORT%/FREEPDB1"
-    seed: seeds/common/oracle.sql
+    seed: seeds/oracle.sql
     versions:
       - { tag: "23-free", image: "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093", port: 55023 }
 

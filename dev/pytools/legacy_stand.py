@@ -640,11 +640,7 @@ STAND_PROFILES: dict[str, tuple[str, ...]] = {
     "all": ("batch", "cdc"),
 }
 
-# (mssql port, seed file) and (mongo container, orders, events, user_mod) —
-# pinned exactly as up.sh had them. The batch tier carries the heavy volume-parity
-# Mongo seed; the cdc tier ten documents per collection.
-STAND_MSSQL_BATCH: tuple[tuple[int, str], ...] = ((1519, "common/mssql.sql"), (1522, "common/mssql.sql"))
-STAND_MSSQL_CDC: tuple[tuple[int, str], ...] = ((1619, "cdc/mssql.sql"), (1622, "cdc/mssql.sql"))
+# (mongo container, orders, events, user_mod) pinned as up.sh had them.
 STAND_MONGO_BATCH: tuple[tuple[str, int, int, int], ...] = (
     ("stand-mongo44-batch-1", 200000, 500000, 50000),
     ("stand-mongo50-batch-1", 200000, 500000, 50000),
@@ -741,44 +737,6 @@ def _wait_for_health(profiles: Sequence[str]) -> list[str]:
     return last
 
 
-def _sqlcmd(port: int, *args: str, timeout: float | None = 900) -> Proc:
-    """Host sqlcmd. `-C` trusts the server's self-signed certificate; the flag
-    order matches the shell's so a transcript of the command line is comparable."""
-    return run(
-        ["sqlcmd", "-S", f"127.0.0.1,{port}", "-U", "sa", "-P", SA_PASS, "-C", *args],
-        timeout=timeout,
-    )
-
-
-def seed_mssql(port: int, seed_file: Path) -> None:
-    """Idempotent: probe for `dbo.users`, seed only when absent.
-
-    The image has no initdb hook, so this is the only way the MSSQL instances get
-    data. DEVIATION 8: the shell hid the probe's stderr AND the connection error,
-    so an unreachable server fell through to the seed attempt and aborted with no
-    message at all (`set -e` on a redirected command).
-    """
-    if not seed_file.is_file():
-        raise Fail(f"mssql seed file missing: {seed_file}")
-    probe = _sqlcmd(port, "-Q", "SELECT 1", timeout=60)
-    if not probe.ok:
-        raise Fail(f"mssql:{port} unreachable: {_tail(probe)}",
-                   hint="is the stand up? `docker compose ps` in dev/stand")
-
-    seeded = _sqlcmd(
-        port, "-d", "rivet", "-Q", "SET NOCOUNT ON; SELECT TOP 1 1 FROM dbo.users", "-h", "-1",
-        timeout=60,
-    )
-    if seeded.ok:
-        say(f"mssql:{port} already seeded")
-        return
-    # The message keeps the shell's stand-relative path (`seeds/common/mssql.sql`)
-    # even though sqlcmd is handed the absolute one.
-    rel = seed_file.relative_to(STAND_DIR) if seed_file.is_relative_to(STAND_DIR) else seed_file
-    say(f"seeding mssql:{port} from {rel}")
-    _sqlcmd(port, "-b", "-i", str(seed_file), timeout=None).check(f"seeding mssql:{port}")
-
-
 def mongo_eval(container: str, js: str) -> str:
     """`mongosh` on 5.0+, the legacy `mongo` shell on 4.4 — the same two-shell
     fallback the compose healthchecks use.
@@ -872,9 +830,7 @@ def seed_mongo(container: str, orders: int, events: int, user_mod: int) -> None:
 
 
 def stand_up(tier: str = "all") -> int:
-    """Compose up, wait for health, then finish the seeding
-    the initdb hooks cannot do (MSSQL has no hook; a CDC Mongo replica set has no
-    PRIMARY at initdb time). Idempotent — safe to re-run any time."""
+    """Compose up, wait for health, then seed the Mongo instances (a CDC replica set has no PRIMARY at initdb time); idempotent."""
     profiles = STAND_PROFILES.get(tier)
     if profiles is None:
         say("usage: stand-up [batch|cdc|all]")
@@ -883,7 +839,6 @@ def stand_up(tier: str = "all") -> int:
     shell.require("docker", hint="install Docker / OrbStack and start the daemon")
     if not (STAND_DIR / "docker-compose.yaml").is_file():
         raise Fail(f"stand compose file missing: {STAND_DIR / 'docker-compose.yaml'}")
-    shell.require("sqlcmd", hint="brew install sqlcmd  (the MSSQL images have no initdb hook)")
 
     compose(*_profile_args(profiles), "up", "-d", cwd=STAND_DIR, timeout=None, quiet=False).check(
         "docker compose up -d"
@@ -908,13 +863,9 @@ def stand_up(tier: str = "all") -> int:
         return 1
 
     if tier != "cdc":
-        for port, rel in STAND_MSSQL_BATCH:
-            seed_mssql(port, STAND_DIR / "seeds" / rel)
         for container, orders, events, umod in STAND_MONGO_BATCH:
             seed_mongo(container, orders, events, umod)
     if tier != "batch":
-        for port, rel in STAND_MSSQL_CDC:
-            seed_mssql(port, STAND_DIR / "seeds" / rel)
         for container, orders, events, umod in STAND_MONGO_CDC:
             seed_mongo(container, orders, events, umod)
 
@@ -925,12 +876,6 @@ def stand_up(tier: str = "all") -> int:
 # ══════════════════════════════════════════════════════════════════════════════
 # stand-verify
 # ══════════════════════════════════════════════════════════════════════════════
-# Postgres and MySQL load the one seed (seeds/<engine>.sql), so every batch and CDC container of the two
-# must report the IDENTICAL tuple of
-#   users | orders | events | sum(balance_cents) | sum(price_cents) | sum(events.user_id)
-# SQL Server keeps its own seed until its slice, so its tuple is a separate group. Sums are compared in
-# integer CENTS to dodge decimal formatting differences between clients. Mongo is
-# checked for doc counts only (its seed is volume-parity, not row-parity).
 
 SQL_TUPLE = re.compile(r"^-?\d+(?:\|-?\d+){5}$")
 MONGO_TUPLE = re.compile(r"^-?\d+\|-?\d+$")
@@ -953,7 +898,7 @@ MSSQL_SQL = (
     "SET NOCOUNT ON; SELECT (SELECT count(*) FROM dbo.users), "
     "(SELECT count(*) FROM dbo.orders), (SELECT count(*) FROM dbo.events),\n"
     "            (SELECT sum(CAST(balance*100 AS BIGINT)) FROM dbo.users),\n"
-    "            (SELECT sum(CAST(amount*100 AS BIGINT)) FROM dbo.orders),\n"
+    "            (SELECT sum(CAST(price*100 AS BIGINT)) FROM dbo.orders),\n"
     "            (SELECT sum(CAST(user_id AS BIGINT)) FROM dbo.events)"
 )
 MONGO_JS = 'print(db.orders.countDocuments({}) + "|" + db.events.countDocuments({}))'

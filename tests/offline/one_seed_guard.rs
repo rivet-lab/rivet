@@ -77,17 +77,19 @@ fn file_engines(stand: &Stand) -> BTreeMap<&str, Vec<SourceType>> {
     out
 }
 
-/// The folded engines a file can be a seed of: the engines of the entries that name it, else every folded engine.
-fn engines_at_stake(
+/// The folded engines a file is a seed of, by the stand entries that name it; `None` for a file no entry names.
+fn linked_engines(
     path: &str,
     named: &BTreeMap<&str, Vec<SourceType>>,
     folded: &[SourceType],
-) -> Vec<SourceType> {
-    folded
-        .iter()
-        .copied()
-        .filter(|e| named.get(path).is_none_or(|engines| engines.contains(e)))
-        .collect()
+) -> Option<Vec<SourceType>> {
+    named.get(path).map(|engines| {
+        folded
+            .iter()
+            .copied()
+            .filter(|e| engines.contains(e))
+            .collect()
+    })
 }
 
 /// Every tracked `.sql` file outside the engines' seeds that creates `users`, `orders` or `events` for a folded engine.
@@ -97,7 +99,7 @@ fn shared_table_files(root: &Path, stand: &Stand) -> Vec<String> {
     paths
         .iter()
         .filter(|p| seed_engine(p).is_none())
-        .filter(|p| !engines_at_stake(p, &named, &folded).is_empty())
+        .filter(|p| linked_engines(p, &named, &folded).is_none_or(|engines| !engines.is_empty()))
         .filter(|p| std::fs::read_to_string(root.join(p)).is_ok_and(|t| creates_shared_table(&t)))
         .cloned()
         .collect()
@@ -197,7 +199,7 @@ fn recreates_seed_table(engine: SourceType, seed: &str, text: &str) -> bool {
         .any(|t| seeded.contains(t) && !own.contains(&t.0))
 }
 
-/// Every `file (engine seed)` pair where a tracked `.sql` file outside every engine's one seed recreates a table that engine's seed creates; a file the stand names as seed files of other engines only is not compared.
+/// Every `file (engine seed)` pair where a tracked `.sql` file outside every engine's one seed recreates a table that engine's seed creates; a file no entry names is not compared, and one the stand names as seed files of other engines only is not compared.
 fn seed_tables_created_elsewhere(root: &Path, stand: &Stand) -> Vec<String> {
     let paths = sql_paths(root);
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
@@ -211,7 +213,7 @@ fn seed_tables_created_elsewhere(root: &Path, stand: &Stand) -> Vec<String> {
         .filter(|p| seed_engine(p).is_none())
         .flat_map(|p| {
             let text = read(p);
-            let at_stake = engines_at_stake(p, &named, &folded(&paths));
+            let at_stake = linked_engines(p, &named, &folded(&paths)).unwrap_or_default();
             seeds
                 .iter()
                 .filter(|(engine, _)| at_stake.contains(engine))
@@ -412,4 +414,20 @@ fn a_file_a_test_includes_is_input_text_not_a_seed() {
         ["tests/fixtures/migrations/001.sql", "seeds/x.sql"]
     );
     assert!(included_paths("tests/chunked.rs", "let d = \"fixtures/z.sql\";").is_empty());
+}
+
+/// A file is a seed of the folded engines whose entries name it; a file no entry names belongs to no engine.
+#[test]
+fn a_file_is_attributed_by_the_entries_that_name_it() {
+    let named: BTreeMap<&str, Vec<SourceType>> = BTreeMap::from([
+        ("a.sql", vec![SourceType::Mssql]),
+        ("b.sql", vec![SourceType::Mongo]),
+    ]);
+    let folded = [SourceType::Postgres, SourceType::Mssql];
+    assert_eq!(
+        linked_engines("a.sql", &named, &folded),
+        Some(vec![SourceType::Mssql])
+    );
+    assert_eq!(linked_engines("b.sql", &named, &folded), Some(vec![]));
+    assert_eq!(linked_engines("c.sql", &named, &folded), None);
 }

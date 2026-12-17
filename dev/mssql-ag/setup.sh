@@ -46,7 +46,12 @@ sql "$P" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1
 sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1')
             BEGIN ALTER AVAILABILITY GROUP ag1 JOIN WITH (CLUSTER_TYPE = NONE); ALTER AVAILABILITY GROUP ag1 GRANT CREATE ANY DATABASE; END"
 
-sql "$P" "IF DB_ID('rivet') IS NULL BEGIN CREATE DATABASE rivet; END"
+docker cp "$(dirname "$0")/../mssql/stand-init.sql" "$P:/tmp/stand-init.sql"
+docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/stand-init.sql
+if [ "$(sql "$P" "SET NOCOUNT ON; SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'orders'" | tr -dc 0-9)" = 0 ]; then
+  docker cp "$(dirname "$0")/../../seeds/mssql.sql" "$P:/tmp/seed.sql"
+  docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/seed.sql
+fi
 sql "$P" "ALTER DATABASE rivet SET RECOVERY FULL; BACKUP DATABASE rivet TO DISK = N'/var/opt/mssql/data/rivet.bak' WITH INIT;
           IF NOT EXISTS (SELECT 1 FROM sys.dm_hadr_database_replica_states s JOIN sys.databases d ON d.database_id = s.database_id WHERE d.name = 'rivet')
             ALTER AVAILABILITY GROUP ag1 ADD DATABASE rivet;"

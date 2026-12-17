@@ -198,7 +198,7 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/mssql/init.sql",
+          "seeds/mssql.sql",
           "seeds/generated/mssql.sql",
           "seeds/wide_rows/mssql.sql"
         ],
@@ -230,7 +230,7 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "seeds/common/oracle.sql",
+          "seeds/oracle.sql",
           "seeds/generated/oracle.sql"
         ],
         "read_back": "rows"
@@ -391,7 +391,7 @@
         "engine": "mssql"
       },
       "primary_source": false,
-      "stream_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 1434,
       "host_port_var": "RIVET_MSSQL_CDC_PORT",
@@ -401,7 +401,68 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql-ag-primary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-ag-primary-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1440,
+      "host_port_var": "RIVET_MSSQL_AG_PRIMARY_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1440/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql-ag-secondary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-ag-secondary-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1441,
+      "host_port_var": "RIVET_MSSQL_AG_SECONDARY_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1441/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": []
     },
     "mssql-governor": {
@@ -424,10 +485,38 @@
       "stacks": [],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
       "live": [
         "MssqlGovernor"
       ]
+    },
+    "oracle-latin1": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-oracle-latin1-1",
+      "profile": "",
+      "role": "scratch",
+      "subject": {
+        "engine": "oracle"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 1531,
+      "host_port_var": "RIVET_ORACLE_LATIN1_PORT",
+      "port_env": null,
+      "url": "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
     },
     "minio": {
       "project": "rivet",
@@ -1295,6 +1384,118 @@
       "seed": {
         "files": [
           "seeds/mysql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql2019-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2019-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1519,
+      "host_port_var": "RIVET_MSSQL2019_BATCH_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1519/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql2022-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2022-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1522,
+      "host_port_var": "RIVET_MSSQL2022_BATCH_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1522/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql2019-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2019-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1619,
+      "host_port_var": "RIVET_MSSQL2019_CDC_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1619/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows"
+      },
+      "live": []
+    },
+    "mssql2022-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2022-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1622,
+      "host_port_var": "RIVET_MSSQL2022_CDC_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1622/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
         ],
         "read_back": "rows"
       },

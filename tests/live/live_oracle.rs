@@ -468,10 +468,10 @@ fn canon_num_normalises_every_rendering_to_one_form() {
     );
 }
 
-/// The tables `seeds/common/oracle.sql` and the generated `seeds/generated/oracle.sql` create, read from the seeds themselves.
+/// The tables `seeds/oracle.sql` and the generated `seeds/generated/oracle.sql` create, read from the seeds themselves.
 fn seeded_oracle_tables() -> Vec<String> {
     [
-        include_str!("../../seeds/common/oracle.sql"),
+        include_str!("../../seeds/oracle.sql"),
         include_str!("../../seeds/generated/oracle.sql"),
     ]
     .iter()

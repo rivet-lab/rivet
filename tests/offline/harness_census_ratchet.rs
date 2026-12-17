@@ -43,7 +43,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 const HAND_CELL_CEILING: u64 = 1166; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
-const ENGINE_NAMED_FN_CEILING: u64 = 2111; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 2111 -> 2110 (2026-12-17): ADR-0043 H14 step 2, the deleted seed_mssql fn of dev/pytools/legacy_stand.py.
+const ENGINE_NAMED_FN_CEILING: u64 = 2110; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

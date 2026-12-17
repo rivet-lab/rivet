@@ -48,6 +48,7 @@ labelled_enum! {
         Warehouse => "warehouse",
         Validator => "validator",
         State => "state",
+        Scratch => "scratch",
     }
 }
 
@@ -67,7 +68,8 @@ impl Role {
             | Role::Store
             | Role::Warehouse
             | Role::Validator
-            | Role::State => false,
+            | Role::State
+            | Role::Scratch => false,
         }
     }
 }
@@ -224,7 +226,7 @@ impl Role {
     /// The one kind of subject this role may serve.
     pub const fn subject_kind(self) -> SubjectKind {
         match self {
-            Role::Batch | Role::Cdc | Role::Router | Role::Pooler | Role::State => {
+            Role::Batch | Role::Cdc | Role::Router | Role::Pooler | Role::State | Role::Scratch => {
                 SubjectKind::Engine
             }
             Role::Store => SubjectKind::Destination,
