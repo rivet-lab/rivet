@@ -12,7 +12,7 @@ adapter next to its reader, and one row in the `ENGINES` table of `dev/pytools/s
 ## The stand
 
 ```sh
-make statement-truth-up      # starts the three servers, applies the SQL seed, waits until healthy
+make statement-truth-up      # starts the `mysql-stmt` stack (stand_stacks up mysql-stmt): the three servers, the SQL seed, waits until healthy
 make statement-truth-down    # removes those three containers only
 ```
 
