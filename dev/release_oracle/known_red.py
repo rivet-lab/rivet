@@ -2,10 +2,10 @@
 is red ONLY for recorded reasons. A matching failure is reported as KNOWN, not blocking; an
 expired entry blocks again; an entry that a FULL run on its platform owes and that no failure
 matched blocks too (fixed, re-keyed or run again).
-An entry is keyed by (cell id, code, engine): its cell (stage, engine, cell, tier) and the typed
+An entry is keyed by (cell id, code, engine, side): its cell (stage, engine, cell, tier) and the typed
 code its red carries (`code_of`: the shape, the product `Code`s of `codes::ALL`, the shape's own
 fields such as a step, an exit, counts or a no-silent-null class, and for a live cell the panic
-kind or the `Leftover` the rig oracle names), never the wording around them. The entry names that
+kind or the `Leftover` the rig oracle names, and the `Side` (batch, stream or an explicit none) a refusal names), never the wording around them. The entry names that
 code as its pin (a `Code`, `Leftover`, `Panic`, `Verdict` or `Shape` member), keeps the red line it
 was recorded from, and a recorded line that does not carry the pin is refused where it is written;
 a code the product no longer declares fails at import. Only a line that carries nothing typed is
@@ -267,14 +267,32 @@ _FIELDS = {Shape.EXIT: ("step", "who", "exit"), Shape.DIFFERS: ("fields",), Shap
 _UNTYPED = (Panic.PANIC, Panic.UNWRAP)
 
 
+class Side(Enum):
+    """The leg a refusal names as the one that refused: the batch run, the CDC stream, or none when the line names neither."""
+
+    BATCH = "batch"
+    STREAM = "stream"
+    NONE = "none"
+
+
+_LEG = re.compile(r"\b(batch|stream)\b", re.I)
+
+
+def side_of(detail: str) -> Side:
+    """The leg named last before the first `refused[` of a detail, else `Side.NONE`; a regression of one leg is never the recorded red of the other."""
+    legs = _LEG.findall(detail.partition("refused[")[0]) if "refused[" in detail else []
+    return Side(legs[-1].lower()) if legs else Side.NONE
+
+
 @dataclass(frozen=True)
 class RedCode:
-    """The typed code of a red line: its shape, the `RIVET_*` codes it carries and the shape's own fields; `words` only for a line that carries nothing typed."""
+    """The typed code of a red line: its shape, the `RIVET_*` codes it carries, the shape's own fields and the `Side` that refused; `words` only for a line that carries nothing typed."""
 
     shape: Shape
     codes: frozenset = frozenset()
     fields: tuple = ()
     words: str | None = None
+    side: Side = Side.NONE
 
     def members(self) -> frozenset:
         """Every typed member an entry may name as its pin."""
@@ -301,16 +319,16 @@ def code_of(line: RedKey) -> RedCode:
                 fields = tuple(sorted(fields[0].split(", ")))
             elif shape is Shape.CLASS:
                 fields = (Verdict[fields[0]] if fields[0] in Verdict.__members__ else fields[0],)
-            return RedCode(shape, codes, fields, None if typed or shape is not Shape.EXIT else line.detail)
+            return RedCode(shape, codes, fields, None if typed or shape is not Shape.EXIT else line.detail, side_of(line.detail))
     if line.stage is Stage.LIVE:
         kind = panic_kind(line.detail)
-        return RedCode(Shape.PANIC, codes, (kind,), None if typed or kind not in _UNTYPED else line.detail)
-    return RedCode(Shape.REFUSAL if typed else Shape.STATED, codes, (), None if typed else line.detail)
+        return RedCode(Shape.PANIC, codes, (kind,), None if typed or kind not in _UNTYPED else line.detail, side_of(line.detail))
+    return RedCode(Shape.REFUSAL if typed else Shape.STATED, codes, (), None if typed else line.detail, side_of(line.detail))
 
 
 def agrees(line: RedCode, recorded: RedCode) -> bool:
-    """Whether a line's code is the recorded one: shape, codes and fields equal, and the words, when untyped, equal up to the drift `same` allows."""
-    return (line.shape, line.codes, line.fields) == (recorded.shape, recorded.codes, recorded.fields) \
+    """Whether a line's code is the recorded one: shape, codes, fields and side equal, and the words, when untyped, equal up to the drift `same` allows."""
+    return (line.shape, line.codes, line.fields, line.side) == (recorded.shape, recorded.codes, recorded.fields, recorded.side) \
         and (line.words is None) == (recorded.words is None) and (line.words is None or same(line.words, recorded.words))
 
 
@@ -808,6 +826,7 @@ def _self_test() -> None:
     _memory_entries_hold_the_stage_messages()
     _other_cause_in_a_held_cell_blocks()
     _no_entry_accepts_what_the_recorded_lines_reject()
+    _the_side_is_part_of_the_key()
     _bulk_dated_renewal_is_refused()
 
 
@@ -1162,6 +1181,7 @@ REJECTED = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace('cycle1/', 'cycle2/')}",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} [RIVET_SOURCE_CONNECT_FAILED]",
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in rows, files — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
+    "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — BATCH refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH] (batch regressed)",
 )
 
 
@@ -1169,7 +1189,10 @@ REWORDED = (
     ("live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and stream give two verdicts for a timestamp declared text: "
      "the stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], batch delivered"),
     "live_cdc::open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stream — assertion `left == right` failed: the stream and batch read a zero datetime declared text apart",
-    "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — BATCH refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH] (batch regressed)",
+)
+
+
+BENIGN = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at crates/rivet-state/src/state/migrate.rs:77",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} after 600s",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
@@ -1198,9 +1221,24 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
                 for key in (k.key, *k.alt):
                     assert match(key.recorded.text, day)[0] is not None, f"{this}: an entry no longer accepts its own recorded line: {key.recorded.text[:100]}"
             wider = sorted(line[:100] for line in lines if match(line, day)[0] is not None and line not in recorded)
-            lost = sorted(line[:100] for line in REWORDED if match(line, day)[0] is None)
+            lost = sorted(line[:100] for line in REWORDED + BENIGN if match(line, day)[0] is None)
         assert not wider, f"{this}: an entry accepts a line the recorded lines reject:\n  " + "\n  ".join(wider)
         assert not lost, f"{this}: a known red reworded around the same cell and code is no longer held:\n  " + "\n  ".join(lost)
+
+
+def _the_side_is_part_of_the_key() -> None:
+    """A batch-side regression is refused by the stream-side entry, the stream-side red and the 7 benign rewordings of it stay held, and a line with no side reads `Side.NONE`, never a wildcard."""
+    day = _dt.date(2026, 12, 16)
+    cell = "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream"
+    entry = next(k for k in KNOWN_RED if k.key.cell == cell)
+    wire = f"refused[{Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH.value}"
+    stream, batch = (RedKey.parse(f"{cell} — {d}") for d in (entry.key.recorded.detail, f"BATCH {wire}] (batch regressed)"))
+    assert (code_of(stream).side, code_of(batch).side) == (Side.STREAM, Side.BATCH), (code_of(stream), code_of(batch))
+    assert not holds(batch, entry.key) and holds(stream, entry.key), "the batch regression is refused by the stream entry, the stream red is held"
+    assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
+    assert len(BENIGN) == 7 and all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
+    assert side_of("the stream refused[X exit 1], batch delivered") is Side.STREAM and side_of("batch delivered, stream /refused/elsewhere refused[X]") is Side.STREAM
+    assert side_of("refused[X exit 1]") is Side.NONE and side_of("batch and stream differ") is Side.NONE and side_of("stream ok, refused[X]") is Side.STREAM
 
 
 def _other_cause_in_a_held_cell_blocks() -> None:
