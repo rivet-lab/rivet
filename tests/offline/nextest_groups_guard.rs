@@ -112,10 +112,11 @@ fn engine_arms(root: &std::path::Path) -> Vec<(String, String)> {
     arms
 }
 
-/// The text a generated cell runs: its body's arm for the cell's engine and the helpers that arm calls; any other test's own body.
+/// The text a generated cell runs: its own statements, its tail call's arm for the cell's engine and the helpers that arm calls; any other test's own body.
 fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> String {
     let call: String = cell.calls.split_whitespace().collect();
-    let Some((name, args)) = call.split_once('(') else {
+    let tail = call.trim_end_matches(';').rsplit(';').next().unwrap_or("");
+    let Some((name, args)) = tail.split_once('(') else {
         return cell.calls.clone();
     };
     let Some(variant) = args
@@ -136,7 +137,7 @@ fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> String {
         .find(|(v, _)| v == variant)
         .and_then(|(_, pat)| body.calls.find(&format!("{pat} =>")));
     let Some(start) = head else {
-        return body.calls.clone();
+        return cell.calls.clone() + &body.calls;
     };
     let arm: String = body.calls[start..]
         .lines()
@@ -154,7 +155,7 @@ fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> String {
         .filter(|h| !h.is_test && h.name != name && calls_fn(&arm, &h.name))
         .map(|h| h.calls.as_str())
         .collect();
-    arm + &helpers
+    cell.calls.clone() + &arm + &helpers
 }
 
 /// Every `pub fn` of tests/common/toxi.rs that changes the admin API's state: all but the guard.
