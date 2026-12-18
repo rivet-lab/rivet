@@ -517,14 +517,21 @@ def wait_reach(p: Prepared, opts: argparse.Namespace, out: str) -> str:
     return await_logs(p, p.cell.loader or p.cell.services[0], POISON_MARK if p.scenario == "fail" else REACHED_MARK, opts.control_timeout)
 
 
+def exited(p: Prepared, service: str) -> bool:
+    """True when the service's container has exited, so no client can read from it."""
+    return inspect_state(container_id(p, service)).get("Status") == "exited"
+
+
 def await_reached(p: Prepared, loader: str, before: int, seconds: float) -> str | None:
-    """The proof that the killed seed's reached statement ran: its object is read back, else its signal is printed again after the restart; None when neither shows within `seconds`."""
+    """The proof that the killed seed's reached statement ran: its object is read back, else its signal is printed again after the restart, else the container exited after the restart with the signal already printed before the kill; None when none shows within `seconds`."""
     end = time.monotonic() + seconds
     while True:
         if reached_count(p, loader) == 1:
             return "stall reached"
         if reseeded(p, loader, before, 0.0):
             return "stall reached, the seed ran again after the restart"
+        if before >= 1 and exited(p, loader):
+            return "stall reached, the restarted container exited so its object is not read"
         if time.monotonic() >= end:
             return None
         time.sleep(POLL_S)
@@ -706,9 +713,10 @@ def setup_script_bounds() -> None:
 
 def await_reached_bounds() -> None:
     """The read-back of a killed seed's object waits the whole `seconds` for an object that is absent or an engine that does not answer, and returns at once when the object is there."""
-    global reached_count, reseeded
-    kept = reached_count, reseeded
+    global reached_count, reseeded, exited
+    kept = reached_count, reseeded, exited
     reseeded = lambda *_: False
+    exited = lambda *_: False
     try:
         for got, expect in ((None, None), (0, None), (1, "stall reached")):
             reached_count = lambda *_, got=got: got
@@ -716,8 +724,12 @@ def await_reached_bounds() -> None:
             assert await_reached(None, "s", 0, 2.0) == expect, got
             took = time.monotonic() - began
             assert (took >= 2.0) == (expect is None) and took < 2.0 + 2 * POLL_S, (got, took)
+        reached_count = lambda *_: None
+        exited = lambda *_: True
+        assert await_reached(None, "s", 0, 2.0) is None, "an exited container with no signal printed before the kill proves nothing"
+        assert (await_reached(None, "s", 1, 2.0) or "").startswith("stall reached"), "an exited container with the signal printed before the kill is graded"
     finally:
-        reached_count, reseeded = kept
+        reached_count, reseeded, exited = kept
 
 
 def await_logs_sees_the_exit_log() -> None:
