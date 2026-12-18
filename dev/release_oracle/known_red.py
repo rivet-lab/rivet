@@ -835,7 +835,7 @@ def _keys_are_typed() -> None:
 
 def _typo_and_stale_keys_fail_loudly() -> None:
     """A misspelled code, engine or live cell, and a code the product no longer declares, fail where the key is written; none matches nothing quietly."""
-    for bad in (lambda: Code.RIVET_LOAD_BLOK_MISSING, lambda: RedKey.parse("perf[oracel/cdc]: x"), lambda: Leftover.SUCCESS_MARKR):
+    for bad in (lambda: Code.RIVET_LOAD_BLOCK_MISSING_X, lambda: RedKey.parse("perf[oracel/cdc]: x"), lambda: Leftover.SUCCESS_MARKR):
         try:
             bad()
         except (AttributeError, ValueError):
