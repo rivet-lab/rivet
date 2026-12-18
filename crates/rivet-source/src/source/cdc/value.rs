@@ -318,7 +318,7 @@ impl CellRefusal {
 
 /// The flag a 0 or 1 holds as a boolean, or the refusal by code for any other integer.
 fn flag_value(v: i128) -> Result<bool, FixRefusal> {
-    match crate::source::mysql::flag_bool(v) {
+    match crate::source::mysql_wire::flag_bool(v) {
         _ if seeded!("cdc-bool-cell-any-nonzero-true", v != 0, false) => Ok(true),
         Some(f) => Ok(f),
         None => Err(FixRefusal {
@@ -1017,7 +1017,7 @@ pub fn mysql_cell_fix(engine: crate::config::SourceType, native: &str) -> Option
     if n == "time" || n.starts_with("time(") {
         return Some(MysqlCellFix::TimeOfDay);
     }
-    if crate::source::mysql::is_spatial_native(&n)
+    if crate::source::mysql_wire::is_spatial_native(&n)
         && seeded!("cdc-mysql-spatial-cell-unconverted", false, true)
     {
         return Some(MysqlCellFix::HexWkb);
@@ -1245,13 +1245,13 @@ impl MysqlCellFix {
                         "mysql-cdc-time-remedy-names-the-batch-cast",
                         format!(
                             "{} Cast it in a query, e.g. TIME_TO_SEC(col) or CAST(col AS CHAR)",
-                            crate::source::mysql::time_outside_day(*us)
+                            crate::source::mysql_wire::time_outside_day(*us)
                         ),
                         format!(
                             "{} A stream has no query to cast it in: declare the column `string` in \
                              `columns:` to carry it as text, or leave the column out of the capture, \
                              then: {}",
-                            crate::source::mysql::time_outside_day(*us),
+                            crate::source::mysql_wire::time_outside_day(*us),
                             crate::source::cdc::checkpoint_identity::RECOVER
                         )
                     ),
@@ -1260,7 +1260,7 @@ impl MysqlCellFix {
                 });
             }
             (MysqlCellFix::HexWkb, V::Bytes(b)) => {
-                match crate::source::mysql::wkb_hex_of_internal(b, &stream_srid_remedy()) {
+                match crate::source::mysql_wire::wkb_hex_of_internal(b, &stream_srid_remedy()) {
                     Ok(hex) => V::Bytes(hex.into_bytes()),
                     Err(reason) => {
                         return Err(FixRefusal {

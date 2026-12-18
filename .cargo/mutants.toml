@@ -474,19 +474,13 @@ exclude_re = [
     # silently_diverging FAILS, and again against the un-addressed variant.
     # ── `crates/rivet-source/src/source/cdc/mod.rs` live-only bodies (bucket 3, 2026-08-27) ──────────
     #
-    # Three bodies that open a real source, a real destination or both, so a
+    # Two bodies that open a real source, a real destination or both, so a
     # `--lib` run reports every mutant in them MISSED whatever the assertions say.
     # Each was measured by hand — the stub applied, the LIVE CDC suite run, then
     # reverted — rather than argued from the code:
     #
     #   run_capture                -> (vec![], Ok(()))  ⇒  99 of 108 live tests FAIL
     #   CdcSchemaResolver::resolve -> Ok(vec![])        ⇒  65 fail
-    #   ensure_anchor, Mysql arm deleted                ⇒   6 fail, led by
-    #                                                      cdc_initial_snapshot_covers_
-    #                                                      preexisting_rows_then_streams
-    #   ensure_anchor              -> Ok(())            ⇒   2 fail, led by
-    #                                                      pg_initial_snapshot_vanished_
-    #                                                      slot_fails_loudly_not_recreates
     #
     # NOT excluded, deliberately: `delete match arm .. in CdcSchemaResolver::connect`.
     # It is plausibly covered by the same 65 that `resolve` is, and plausible is not
@@ -508,8 +502,6 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace <impl CdcPrerequisites for SourceType>::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in <impl CdcPrerequisites for SourceType>::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs

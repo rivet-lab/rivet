@@ -38,7 +38,7 @@ fn expand_one(
     params: Option<&HashMap<String, String>>,
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
-    let mut src = crate::source::create_source(source)
+    let mut src = crate::engines::create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
     let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
     let base_query = projected

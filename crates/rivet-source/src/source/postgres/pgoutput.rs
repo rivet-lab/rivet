@@ -359,8 +359,12 @@ pub(crate) fn value_from_binary(
         1186 => {
             let iv = de::<super::arrow_convert::PgInterval>(&ty, raw, "interval")?;
             V::Bytes(
-                super::arrow_convert::pg_interval_to_iso8601(iv.months, iv.days, iv.microseconds)
-                    .into_bytes(),
+                crate::source::interval_iso::pg_interval_to_iso8601(
+                    iv.months,
+                    iv.days,
+                    iv.microseconds,
+                )
+                .into_bytes(),
             )
         }
         1005 => array_of(de::<Vec<Option<i16>>>(&ty, raw, "int2[]")?, |v| {

@@ -137,7 +137,7 @@ fn refuse_hidden_read_columns(
 pub(crate) fn connect_source(
     source: &crate::config::SourceConfig,
 ) -> Result<Box<dyn crate::source::Source>> {
-    crate::source::connect(
+    crate::engines::connect(
         source.source_type,
         source.resolve_url()?.expose(),
         source.tls.as_ref(),
@@ -753,7 +753,7 @@ fn resolve_chunked_strategy(
     })?;
     let introspection_result = match probe {
         Some(src) => introspect_table(src, config.source.source_type, tbl, export),
-        None => crate::source::connect(
+        None => crate::engines::connect(
             config.source.source_type,
             url.expose(),
             config.source.tls.as_ref(),

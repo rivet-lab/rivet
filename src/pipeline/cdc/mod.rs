@@ -53,7 +53,7 @@ pub(crate) struct CdcCapture<'a> {
 /// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
 pub(crate) enum CaptureMeta<'a> {
     Lent(&'a mut (dyn crate::source::Source + 'static)),
-    Open(crate::config::SourceType),
+    Open(&'static dyn crate::source::engine_interface::EngineInterface),
 }
 
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.
@@ -71,13 +71,15 @@ pub(crate) fn run_capture(
     let url = cap.cdc_cfg.url.clone();
     let tls = cap.cdc_cfg.tls.clone();
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
-    let mut stream = match create_change_stream(&cap.cdc_cfg, PeekBound::Sized(cap.rollover)) {
+    let engine = cap.cdc_cfg.engine.engine();
+    let open = crate::engines::of(engine);
+    let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
+    {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
     crate::test_hook::maybe_pause_at("cdc_after_open");
-    let engine = cap.cdc_cfg.engine.engine();
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
@@ -102,9 +104,9 @@ pub(crate) fn run_capture(
         log::warn!("{} cdc: {why}.", engine.label());
     }
     let mut resolver = match cap.meta {
-        CaptureMeta::Lent(src) => CdcSchemaResolver::lent(engine, src),
-        CaptureMeta::Open(source_type) => {
-            match CdcSchemaResolver::connect_as(source_type, url.expose(), tls.as_ref()) {
+        CaptureMeta::Lent(src) => CdcSchemaResolver::lent(open, src),
+        CaptureMeta::Open(interface) => {
+            match CdcSchemaResolver::connect_as(interface, url.expose(), tls.as_ref()) {
                 Ok(r) => r,
                 Err(e) => return (Vec::new(), Err(e)),
             }

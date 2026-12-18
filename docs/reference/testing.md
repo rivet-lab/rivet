@@ -239,7 +239,7 @@ enters review with its interaction tests or not at all.
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < format < destination < manifest < plan < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < engines < format < destination < manifest < plan < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -256,6 +256,14 @@ no line numbers), under the shrink-only pin `module-layer-exceptions`. The guard
 fails on an upward reference that is not listed, on a listed one that is gone, on a
 top-level module that `LAYERS` does not place, and on a `use` tree or a `cfg` shape it
 cannot read.
+
+Inside `crates/rivet-source/src/`, the same scan grades the engine modules
+(`source::<engine>`, one per `SourceType` variant): a path, code or test, from shared
+source code into an engine module, or from one engine module into another, fails
+`no_shared_source_code_or_other_engine_names_an_engine_module`, with no pin list.
+Shared code asks the engine through `source::engine_interface::EngineInterface`, which
+the engine assembly `src/engines.rs` hands out; a path written with a leading `::`
+names an external crate, not a module of the tree.
 
 To remove an exception, move the item below its user or pass it in from above, then
 delete its line: the stale-entry check makes both one change. A new module goes into

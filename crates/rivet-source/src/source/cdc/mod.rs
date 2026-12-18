@@ -791,31 +791,9 @@ pub fn source_type_from_url(url: &str) -> Result<crate::config::SourceType> {
 }
 
 /// The capture prerequisites of an engine.
-pub trait CdcPrerequisites {
+pub(crate) trait CdcPrerequisites {
     /// Does this engine make the SERVER retain log on the reader's behalf?
     fn pins_log_for_reader(self) -> bool;
-
-    /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
-    fn refuse_unmet_prerequisites(
-        self,
-        url: &str,
-        tls: Option<&crate::config::TlsConfig>,
-        tables: &[String],
-        drain: DrainMode,
-        capture_instance: Option<&str>,
-        columns_from_grants: bool,
-    ) -> Result<()>;
-
-    /// Ensure the resume anchor exists.
-    fn ensure_anchor(
-        self,
-        url: &str,
-        slot: &str,
-        capture_instance: Option<&str>,
-        checkpoint: Option<&std::path::Path>,
-        tls: Option<&crate::config::TlsConfig>,
-        prior: PriorRun,
-    ) -> Result<()>;
 }
 
 impl CdcPrerequisites for SourceType {
@@ -825,131 +803,53 @@ impl CdcPrerequisites for SourceType {
             Self::Mysql | Self::Mssql | Self::Mongo | Self::Oracle => false,
         }
     }
+}
 
-    fn refuse_unmet_prerequisites(
-        self,
-        url: &str,
-        tls: Option<&crate::config::TlsConfig>,
-        tables: &[String],
-        drain: DrainMode,
-        capture_instance: Option<&str>,
-        columns_from_grants: bool,
-    ) -> Result<()> {
-        match self {
-            Self::Mysql => {
-                crate::source::mysql::cdc::MysqlChangeStream::refuse_unmet_prerequisites(
-                    url,
-                    tls,
-                    tables,
-                    columns_from_grants,
-                )
-            }
-            Self::Postgres => {
-                crate::source::postgres::cdc::PgChangeStream::refuse_unmet_prerequisites(
-                    url,
-                    tls,
-                    tables,
-                    drain,
-                    columns_from_grants,
-                )
-            }
-            #[cfg(feature = "oracle")]
-            Self::Oracle => {
-                crate::source::oracle::cdc::refuse_unmet_prerequisites(url, tls, tables)
-            }
-            #[cfg(not(feature = "oracle"))]
-            Self::Oracle => Err(crate::source::oracle_feature_missing()),
-            Self::Mongo if columns_from_grants => {
-                crate::source::mongo::column_grants::resolve_for_tables(url, tls, tables)
-                    .map(|_| ())
-            }
-            Self::Mssql => match capture_instance {
-                Some(ci) => crate::source::mssql::cdc::refuse_partial_row_image(
-                    url,
-                    ci,
-                    tls,
-                    columns_from_grants,
-                ),
-                None => Ok(()),
-            },
-            Self::Mongo => Ok(()),
-        }
+/// Ensure the checkpoint-file anchor of `engine` exists: a stored position is kept, a missing one with prior-run evidence is refused, and otherwise `pin` writes the server's current position.
+pub fn ensure_checkpoint_anchor(
+    engine: SourceType,
+    checkpoint: Option<&Path>,
+    prior: PriorRun,
+    pin: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let ckpt = checkpoint.ok_or_else(|| {
+        crate::error::coded(
+            crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            format!(
+                "{} cdc: an anchor needs cdc.checkpoint (no server-side anchor exists)",
+                engine.label()
+            ),
+        )
+    })?;
+    if Position::load(ckpt)?.is_some() {
+        return Ok(());
     }
+    if prior.any() {
+        return Err(checkpoint_identity::checkpoint_invalid(format!(
+            "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
+             restore the checkpoint file, or: {}",
+            engine.label(),
+            ckpt.display(),
+            checkpoint_identity::RECOVER
+        )));
+    }
+    pin(ckpt)
+}
 
-    fn ensure_anchor(
-        self,
-        url: &str,
-        slot: &str,
-        capture_instance: Option<&str>,
-        checkpoint: Option<&std::path::Path>,
-        tls: Option<&crate::config::TlsConfig>,
-        prior: PriorRun,
-    ) -> Result<()> {
-        match self {
-            Self::Postgres => {
-                drop(crate::source::postgres::cdc::PgChangeStream::open(
-                    url,
-                    slot,
-                    prior,
-                    tls,
-                    PeekBound::Unbounded,
-                    DrainMode::Continuous,
-                    &[],
-                    None,
-                    None,
-                    None,
-                )?);
-                Ok(())
-            }
-            Self::Mysql | Self::Mssql | Self::Mongo | Self::Oracle => {
-                let ckpt = checkpoint.ok_or_else(|| {
-                    crate::error::coded(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                        format!(
-                            "{} cdc: an anchor needs cdc.checkpoint (no server-side anchor exists)",
-                            self.label()
-                        ),
-                    )
-                })?;
-                if Position::load(ckpt)?.is_some() {
-                    return Ok(());
-                }
-                if prior.any() {
-                    return Err(checkpoint_identity::checkpoint_invalid(format!(
-                        "{} cdc: checkpoint '{}' is missing but prior-run evidence exists — \
-                         restore the checkpoint file, or: {}",
-                        self.label(),
-                        ckpt.display(),
-                        checkpoint_identity::RECOVER
-                    )));
-                }
-                match self {
-                    Self::Mysql => {
-                        crate::source::mysql::cdc::MysqlChangeStream::pin_checkpoint_at_current(
-                            url, ckpt, tls,
-                        )
-                    }
-                    Self::Mssql => crate::source::mssql::cdc::pin_checkpoint_at_max_lsn(
-                        url,
-                        capture_instance.unwrap_or_default(),
-                        ckpt,
-                        tls,
-                    ),
-                    #[cfg(feature = "oracle")]
-                    Self::Oracle => {
-                        crate::source::oracle::cdc::pin_checkpoint_at_current(url, tls, ckpt)
-                    }
-                    #[cfg(not(feature = "oracle"))]
-                    Self::Oracle => Err(crate::source::oracle_feature_missing()),
-                    _ => crate::source::mongo::cdc::pin_checkpoint_at_current(url, tls, ckpt),
-                }
-            }
-        }
-    }
+/// The refusal of an engine handed the CDC knobs of another engine: the engine assembly pairs them, so this is a bug.
+pub(crate) fn opts_of_another_engine(engine: SourceType, opts: &CdcEngineOpts) -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_SOURCE_INVARIANT,
+        format!(
+            "{} cdc: the change stream was handed the knobs of a {} source",
+            engine.label(),
+            opts.engine().label()
+        ),
+    )
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
-fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
+pub(crate) fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     let rendered = format!("{e:#}");
     if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
         && !matches!(
@@ -1018,23 +918,14 @@ pub(crate) fn spill_dir_for(
     })
 }
 
-/// What a PostgreSQL stream finds already recorded for this run: a checkpoint or not.
-fn pg_prior_run(cfg: &CdcConfig) -> Result<PriorRun> {
-    let checkpoint = match cfg.checkpoint.as_deref() {
-        Some(p) => Position::load(p)?.is_some(),
-        None => false,
-    };
-    Ok(PriorRun {
-        checkpoint,
-        snapshot: false,
-    })
-}
-
-/// Construct the right [`ChangeStream`] adapter for the source URL's scheme.
-pub fn create_change_stream(cfg: &CdcConfig, peek: PeekBound) -> Result<Box<dyn ChangeStream>> {
+/// Open `engine`'s change stream for `cfg` after the checks every engine shares: the URL names a host, dead spills are swept and a continuous run is one the engine can serve.
+pub fn create_change_stream(
+    engine: &dyn crate::source::engine_interface::EngineInterface,
+    cfg: &CdcConfig,
+    peek: PeekBound,
+) -> Result<Box<dyn ChangeStream>> {
     let url = cfg.url.expose();
     crate::source::require_url_has_host(url)?;
-    let tls = cfg.tls.as_ref();
     if let Some(dir) = spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir) {
         spill::sweep_dead_spills_now(&dir);
     }
@@ -1046,145 +937,23 @@ pub fn create_change_stream(cfg: &CdcConfig, peek: PeekBound) -> Result<Box<dyn 
     {
         return Err(refusal.raise());
     }
-    match &cfg.engine {
-        CdcEngineOpts::Mysql {
-            server_id,
-            configured_tables,
-            resolved_grants,
-        } => {
-            if let Some(p) = cfg.checkpoint.as_deref() {
-                let pos = Position::load(std::path::Path::new(p))?;
-                crate::source::mysql::cdc::MysqlChangeStream::resume_from_checkpoint(
-                    pos.as_ref(),
-                    &p.display().to_string(),
-                )?;
-            }
-            Ok(Box::new(
-                crate::source::mysql::cdc::MysqlChangeStream::open_or_resume(
-                    url,
-                    *server_id,
-                    cfg.checkpoint.as_deref(),
-                    cfg.drain,
-                    tls,
-                    configured_tables.clone(),
-                    resolved_grants.clone(),
-                    spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
-                )
-                .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
-            ))
-        }
-        CdcEngineOpts::Postgres {
-            slot,
-            configured_tables,
-            resolved_grants,
-        } => {
-            let prior = pg_prior_run(cfg)?;
-            Ok(Box::new(
-                crate::source::postgres::cdc::PgChangeStream::open(
-                    url,
-                    slot,
-                    prior,
-                    tls,
-                    peek,
-                    cfg.drain,
-                    configured_tables,
-                    spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir).as_deref(),
-                    cfg.checkpoint.as_deref(),
-                    resolved_grants.clone(),
-                )
-                .map_err(|e| with_setup_hint(e, PG_CDC_HINT))?,
-            ))
-        }
-        CdcEngineOpts::Mssql {
-            capture_instance,
-            configured_tables,
-            resolved_grants,
-        } => {
-            let ci = capture_instance.as_deref().ok_or_else(|| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
-                    "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
-                     export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
-                )
-            })?;
-            let resume = match cfg.checkpoint.as_deref() {
-                Some(p) => crate::source::mssql::cdc::resume_from_checkpoint(
-                    Position::load(p)?.as_ref(),
-                    &p.display().to_string(),
-                )?,
-                None => crate::source::mssql::cdc::resume_from_checkpoint(None, "")?,
-            };
-            Ok(Box::new(
-                crate::source::mssql::cdc::MssqlChangeStream::from_url(
-                    url,
-                    ci,
-                    resume,
-                    tls,
-                    peek,
-                    cfg.drain,
-                    configured_tables,
-                    spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
-                    resolved_grants.clone(),
-                )
-                .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
-            ))
-        }
-        #[cfg(feature = "oracle")]
-        CdcEngineOpts::Oracle {
-            configured_tables,
-            resolved_grants,
-        } => {
-            if let Some(p) = cfg.checkpoint.as_deref() {
-                Position::load(p)?;
-            }
-            Ok(Box::new(
-                crate::source::oracle::cdc::OracleChangeStream::open(
-                    url,
-                    tls,
-                    cfg.checkpoint.as_deref(),
-                    configured_tables,
-                    resolved_grants.clone(),
-                )
-                .map_err(|e| with_setup_hint(e, ORACLE_CDC_HINT))?,
-            ))
-        }
-        #[cfg(not(feature = "oracle"))]
-        CdcEngineOpts::Oracle { .. } => Err(crate::source::oracle_feature_missing()),
-        CdcEngineOpts::Mongo {
-            canonical,
-            configured_tables,
-            keyed_tables,
-            resolved_grants,
-        } => {
-            if let Some(p) = cfg.checkpoint.as_deref() {
-                Position::load(std::path::Path::new(p))?;
-            }
-            Ok(Box::new(
-                crate::source::mongo::cdc::MongoChangeStream::open(
-                    url,
-                    tls,
-                    cfg.checkpoint.as_deref(),
-                    *canonical,
-                    cfg.drain,
-                    configured_tables,
-                    keyed_tables,
-                    resolved_grants.as_deref(),
-                )
-                .map_err(|e| {
-                    if crate::source::mongo::cdc::error_names_its_own_cause(&e) {
-                        e
-                    } else {
-                        with_setup_hint(e, MONGO_CDC_HINT)
-                    }
-                })?,
-            ))
-        }
-    }
+    engine.open_change_stream(url, cfg, peek)
+}
+
+/// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.
+#[cfg(test)]
+pub(crate) fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
+    let e = open.expect_err("nothing listens on 127.0.0.1:1");
+    let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
+    assert!(
+        shown.starts_with("nothing is listening on 127.0.0.1:1"),
+        "a refused port must be named first, not buried behind a setup hint. Got: {shown}"
+    );
 }
 
 /// Resolve CDC tables' column type mappings from the source.
 pub struct CdcSchemaResolver<'s> {
-    engine: SourceType,
+    engine: &'static dyn crate::source::engine_interface::EngineInterface,
     src: ResolverSource<'s>,
 }
 
@@ -1195,19 +964,15 @@ enum ResolverSource<'s> {
 }
 
 impl CdcSchemaResolver<'static> {
-    pub fn connect(url: &str, tls: Option<&crate::config::TlsConfig>) -> Result<Self> {
-        Self::connect_as(source_type_from_url(url)?, url, tls)
-    }
-
-    /// Open the resolver's own connection to `source_type` (Mongo resolves its fixed `_id` + `document` schema, like batch).
+    /// Open the resolver's own connection to `engine` (Mongo resolves its fixed `_id` + `document` schema, like batch).
     pub fn connect_as(
-        source_type: crate::config::SourceType,
+        engine: &'static dyn crate::source::engine_interface::EngineInterface,
         url: &str,
         tls: Option<&crate::config::TlsConfig>,
     ) -> Result<Self> {
-        let src = crate::source::connect(source_type, url, tls, None)?;
+        let src = engine.connect(url, tls, None)?;
         Ok(Self {
-            engine: source_type,
+            engine,
             src: ResolverSource::Own(src),
         })
     }
@@ -1215,7 +980,10 @@ impl CdcSchemaResolver<'static> {
 
 impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
-    pub fn lent(engine: SourceType, src: &'s mut (dyn crate::source::Source + 'static)) -> Self {
+    pub fn lent(
+        engine: &'static dyn crate::source::engine_interface::EngineInterface,
+        src: &'s mut (dyn crate::source::Source + 'static),
+    ) -> Self {
         Self {
             engine,
             src: ResolverSource::Lent(src),
@@ -1246,7 +1014,7 @@ impl<'s> CdcSchemaResolver<'s> {
         {
             Ok(m) => m,
             Err(e) => {
-                let e = schema_read_error(readable.is_some(), table, e);
+                let e = schema_read_error(self.engine, readable.is_some(), table, e);
                 return Err(match readable {
                     Some(before) => {
                         grants_moved_under_a_failed_read(self.source(), table, before, e)
@@ -1280,7 +1048,7 @@ impl<'s> CdcSchemaResolver<'s> {
             }
         }
         refuse_by_override_table(self.source(), &select, &mappings, overrides)?;
-        refuse_stream_text_declaration(self.engine, &mappings, overrides)?;
+        refuse_stream_text_declaration(self.engine.source_type(), &mappings, overrides)?;
         let declared = mappings.clone();
         let mut planned = mappings
             .into_iter()
@@ -1434,13 +1202,14 @@ pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> 
 
 /// Single-table convenience over [`CdcSchemaResolver`] (CLI path + tests).
 pub(crate) fn resolve_cdc_columns(
+    engine: &'static dyn crate::source::engine_interface::EngineInterface,
     url: &str,
     table: &str,
     tls: Option<&crate::config::TlsConfig>,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
     validate_table_ident(table)?;
-    CdcSchemaResolver::connect(url, tls)?.resolve(table, overrides, None)
+    CdcSchemaResolver::connect_as(engine, url, tls)?.resolve(table, overrides, None)
 }
 
 /// The table name is interpolated into `SELECT * FROM {table}` for the schema probe.
@@ -1460,8 +1229,13 @@ pub fn validate_table_ident(table: &str) -> Result<()> {
 }
 
 /// The error of a schema read: a column refused while the run projects is a grant change, any other stays as it came.
-fn schema_read_error(projecting: bool, table: &str, err: anyhow::Error) -> anyhow::Error {
-    if !grants_moved_mid_resolve(projecting, &err) {
+pub(crate) fn schema_read_error(
+    engine: &dyn crate::source::engine_interface::EngineInterface,
+    projecting: bool,
+    table: &str,
+    err: anyhow::Error,
+) -> anyhow::Error {
+    if !grants_moved_mid_resolve(engine, projecting, &err) {
         return err;
     }
     crate::error::coded(
@@ -1514,12 +1288,16 @@ fn grants_moved_under_a_failed_read(
 }
 
 /// A schema read refused by the server's privilege check while the run projects.
-fn grants_moved_mid_resolve(projecting: bool, err: &anyhow::Error) -> bool {
+pub(crate) fn grants_moved_mid_resolve(
+    engine: &dyn crate::source::engine_interface::EngineInterface,
+    projecting: bool,
+    err: &anyhow::Error,
+) -> bool {
     seeded!(
         "column-grants-revoke-between-two-reads-uncoded",
         false,
         projecting
-    ) && crate::source::column_grants::denied_by_server(err).is_some()
+    ) && engine.column_denied_by_server(err).is_some()
 }
 
 /// The CDC probe could not read a captured table for a reason the server named; nothing was read or written.
@@ -1749,36 +1527,6 @@ mod mod_decisions {
         assert_eq!(native_type_for(&[], "id"), None);
     }
 
-    #[test]
-    fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
-        let denied = || {
-            anyhow::Error::from(mysql::Error::MySqlError(mysql::MySqlError {
-                state: "42000".into(),
-                message: "SELECT command denied".into(),
-                code: 1143,
-            }))
-        };
-        assert!(super::grants_moved_mid_resolve(true, &denied()));
-        assert!(!super::grants_moved_mid_resolve(false, &denied()));
-        assert!(!super::grants_moved_mid_resolve(
-            true,
-            &anyhow::anyhow!("other")
-        ));
-
-        let moved = super::schema_read_error(true, "d.t", denied());
-        assert_eq!(
-            crate::error::code_of(&moved),
-            Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED)
-        );
-        assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
-        for (projecting, err) in [(false, denied()), (true, anyhow::anyhow!("other"))] {
-            let said = format!("{err:#}");
-            let kept = super::schema_read_error(projecting, "d.t", err);
-            assert_eq!(crate::error::code_of(&kept), None);
-            assert_eq!(format!("{kept:#}"), said);
-        }
-    }
-
     fn rereads(now: anyhow::Result<Option<Vec<&'static str>>>) -> ScriptedSource {
         let catalog = match now {
             Ok(Some(columns)) => ScriptedCatalog::default().readable("d.t", readable(&columns)),
@@ -1813,9 +1561,12 @@ mod mod_decisions {
             let overrides: ColumnOverrides =
                 declared.into_iter().map(|t| ("c".to_string(), t)).collect();
             let mut src = fine(source, finer);
-            CdcSchemaResolver::lent(SourceType::Mssql, &mut src)
-                .resolve("dbo.t", &overrides, None)
-                .unwrap()[0]
+            CdcSchemaResolver::lent(
+                &crate::source::engine_interface::ReadsNothing(SourceType::Mssql),
+                &mut src,
+            )
+            .resolve("dbo.t", &overrides, None)
+            .unwrap()[0]
                 .fidelity
         };
         let (lossy, exact) = (TypeFidelity::Lossy, TypeFidelity::Exact);
@@ -2274,32 +2025,6 @@ mod setup_hint {
         assert!(hinted(wrapper), "a driver-failure wrapper keeps the hint");
     }
 
-    /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
-    #[cfg(feature = "oracle")]
-    #[test]
-    fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
-        let driver = || anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
-        let shown = format!(
-            "{:#}",
-            super::with_setup_hint(
-                crate::source::oracle::cdc::log_set_changed_error(driver()),
-                super::ORACLE_CDC_HINT
-            )
-        );
-        assert!(
-            shown.starts_with("oracle cdc: the redo log changed under LogMiner"),
-            "{shown}"
-        );
-        assert!(
-            format!(
-                "{:#}",
-                super::with_setup_hint(driver(), super::ORACLE_CDC_HINT)
-            )
-            .starts_with("if this is a permissions/setup error"),
-            "the bare driver error is what got the hint before the wrap"
-        );
-    }
-
     #[test]
     fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
         let tls = anyhow::anyhow!("error performing TLS handshake: server does not support TLS");
@@ -2312,71 +2037,6 @@ mod setup_hint {
              handshake: server does not support TLS"
         );
         assert!(!crate::error::retry::classify_error(&e).is_transient());
-    }
-
-    /// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.
-    fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
-        let e = open.expect_err("nothing listens on 127.0.0.1:1");
-        let shown = format!("{:#}", super::with_setup_hint(e, hint));
-        assert!(
-            shown.starts_with("nothing is listening on 127.0.0.1:1"),
-            "a refused port must be named first, not buried behind a setup hint. Got: {shown}"
-        );
-    }
-
-    #[test]
-    fn pg_cdc_open_names_the_refused_port() {
-        let open = crate::source::postgres::cdc::PgChangeStream::open(
-            "postgresql://u:p@127.0.0.1:1/db",
-            "s",
-            super::PriorRun::default(),
-            None,
-            super::PeekBound::Unbounded,
-            super::DrainMode::Continuous,
-            &[],
-            None,
-            None,
-            None,
-        );
-        assert_names_refused_port(open.map(drop), super::PG_CDC_HINT);
-    }
-
-    #[test]
-    fn mysql_cdc_open_names_the_refused_port() {
-        let open = crate::source::mysql::cdc::MysqlChangeStream::open_or_resume(
-            "mysql://u:p@127.0.0.1:1/db",
-            1,
-            None,
-            super::DrainMode::Continuous,
-            None,
-            vec![],
-            None,
-            None,
-        );
-        assert_names_refused_port(open.map(drop), super::MYSQL_CDC_HINT);
-    }
-
-    #[test]
-    fn mssql_cdc_open_names_the_refused_port() {
-        let open = crate::source::mssql::cdc::MssqlChangeStream::from_url(
-            "sqlserver://u:p@127.0.0.1:1/db",
-            "dbo_t",
-            crate::source::mssql::cdc::resume_from_checkpoint(None, "").unwrap(),
-            None,
-            super::PeekBound::Unbounded,
-            super::DrainMode::Continuous,
-            &[],
-            None,
-            None,
-        );
-        assert_names_refused_port(open.map(drop), super::MSSQL_CDC_HINT);
-    }
-
-    #[test]
-    fn tiberius_config_dials_the_host_and_port_it_was_given() {
-        let c =
-            crate::source::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
-        assert_eq!(c.get_addr(), "db.example:14330");
     }
 }
 
@@ -2581,130 +2241,6 @@ mod tests {
     }
 
     #[test]
-    fn mysql_corrupt_checkpoint_error_is_not_masked_by_the_grants_hint() {
-        let d = tempfile::tempdir().unwrap();
-        let ckpt = d.path().join("ck.json");
-        std::fs::write(&ckpt, b"{not valid json").unwrap();
-        let cfg = CdcConfig {
-            config_dir: std::path::PathBuf::from("."),
-            url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
-            checkpoint: Some(ckpt),
-            drain: DrainMode::BoundedAtOpen,
-            tls: None,
-            engine: CdcEngineOpts::Mysql {
-                server_id: 4321,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
-        };
-        let err = match create_change_stream(&cfg, PeekBound::Unbounded) {
-            Ok(_) => panic!("a corrupt checkpoint must error, not open a stream"),
-            Err(e) => e,
-        };
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("corrupt or truncated"),
-            "the error must be the clean corrupt-checkpoint message: {msg}"
-        );
-        assert!(
-            !msg.contains("REPLICATION SLAVE") && !msg.contains("binlog_format"),
-            "a checkpoint-file error must NOT carry the binlog-grants hint: {msg}"
-        );
-    }
-
-    #[test]
-    fn mysql_hollow_checkpoint_refusal_is_not_masked_by_the_grants_hint() {
-        let d = tempfile::tempdir().unwrap();
-        let ckpt = d.path().join("ck.json");
-        for hollow in [&b"{\"pos\":4}"[..], &b"{\"file\":\"binlog.000001\"}"[..]] {
-            std::fs::write(&ckpt, hollow).unwrap();
-            let cfg = CdcConfig {
-                config_dir: std::path::PathBuf::from("."),
-                url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
-                checkpoint: Some(ckpt.clone()),
-                drain: DrainMode::BoundedAtOpen,
-                tls: None,
-                engine: CdcEngineOpts::Mysql {
-                    server_id: 4321,
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
-            };
-            let Err(err) = create_change_stream(&cfg, PeekBound::Unbounded) else {
-                panic!("a hollow checkpoint must be refused, not open a stream");
-            };
-            let msg = format!("{err:#}");
-            assert!(
-                msg.starts_with("checkpoint '") && !msg.contains("permissions/setup"),
-                "the checkpoint refusal must come first, with no grants hint: {msg}"
-            );
-            assert_eq!(crate::error::classify_exit(&err), 5, "{msg}");
-            assert_eq!(
-                crate::error::error_code(&err),
-                Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID")
-            );
-        }
-    }
-
-    #[cfg(feature = "oracle")]
-    #[test]
-    fn the_oracle_stream_refuses_only_the_continuous_drain() {
-        let d = tempfile::tempdir().unwrap();
-        let ckpt = d.path().join("ck.json");
-        std::fs::write(&ckpt, b"{not valid json").unwrap();
-        let open = |drain| {
-            let cfg = CdcConfig {
-                config_dir: std::path::PathBuf::from("."),
-                url: "oracle://u:p@127.0.0.1:1/FREEPDB1".into(),
-                checkpoint: Some(ckpt.clone()),
-                drain,
-                tls: None,
-                engine: CdcEngineOpts::Oracle {
-                    configured_tables: Vec::new(),
-                    resolved_grants: None,
-                },
-            };
-            match create_change_stream(&cfg, PeekBound::Unbounded) {
-                Ok(_) => panic!("a corrupt checkpoint never opens a stream"),
-                Err(e) => format!("{e:#}"),
-            }
-        };
-        assert!(
-            open(DrainMode::Continuous).contains("Oracle CDC is always a bounded drain"),
-            "the continuous drain is refused before anything is read"
-        );
-        let bounded = open(DrainMode::BoundedAtOpen);
-        assert!(
-            bounded.contains("corrupt or truncated"),
-            "the bounded drain goes on to read the checkpoint: {bounded}"
-        );
-    }
-
-    #[test]
-    fn a_missing_mssql_capture_instance_names_the_config_key() {
-        let cfg = CdcConfig {
-            config_dir: std::path::PathBuf::from("."),
-            url: "sqlserver://sa:x@127.0.0.1:1/rivet".into(),
-            checkpoint: None,
-            drain: DrainMode::BoundedAtOpen,
-            tls: None,
-            engine: CdcEngineOpts::Mssql {
-                capture_instance: None,
-                configured_tables: Vec::new(),
-                resolved_grants: None,
-            },
-        };
-        let err = match create_change_stream(&cfg, PeekBound::Unbounded) {
-            Ok(_) => panic!("no capture instance must error"),
-            Err(e) => format!("{e:#}"),
-        };
-        assert!(
-            err.contains("set `cdc.capture_instance:` on the export"),
-            "{err}"
-        );
-    }
-
-    #[test]
     fn checkpoint_save_creates_missing_parent_directories() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("cdc").join("nested").join("orders.ckpt");
@@ -2734,19 +2270,16 @@ mod tests {
             SourceType::Mongo,
             SourceType::Oracle,
         ] {
-            let err = engine
-                .ensure_anchor(
-                    "mysql://u:p@127.0.0.1:1/db",
-                    "unused",
-                    None,
-                    Some(&missing),
-                    None,
-                    PriorRun {
-                        checkpoint: false,
-                        snapshot: true,
-                    },
-                )
-                .expect_err("missing checkpoint + evidence must bail, not re-pin");
+            let err = ensure_checkpoint_anchor(
+                engine,
+                Some(&missing),
+                PriorRun {
+                    checkpoint: false,
+                    snapshot: true,
+                },
+                |_| Err(anyhow::anyhow!("re-pinned")),
+            )
+            .expect_err("missing checkpoint + evidence must bail, not re-pin");
             let msg = err.to_string();
             assert!(
                 msg.contains("prior-run evidence"),
@@ -2758,23 +2291,6 @@ mod tests {
                 crate::error::error_code(&err),
                 Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID"),
                 "{engine:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn resolve_cdc_columns_rejects_a_non_identifier_table() {
-        for bad in ["orders; DROP TABLE x", "orders WHERE 1=1", "a b", "o'r", ""] {
-            let err = resolve_cdc_columns(
-                "mysql://u:p@127.0.0.1:3306/db",
-                bad,
-                None,
-                &crate::types::ColumnOverrides::new(),
-            )
-            .expect_err(&format!("{bad:?} must be rejected"));
-            assert!(
-                err.to_string().contains("plain [schema.]table identifier"),
-                "{bad:?} → {err}"
             );
         }
     }
@@ -3741,31 +3257,6 @@ mod override_table_tests {
         assert!(routed(beyond_day(), us.clone()));
         assert!(!routed(beyond_day(), RivetType::Text));
         assert!(!routed(column("time", us.clone()), us));
-    }
-}
-
-#[cfg(test)]
-mod grants_prerequisite_tests {
-    use super::{DrainMode, SourceType};
-    use crate::source::cdc::CdcPrerequisites as _;
-
-    /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
-    #[test]
-    fn a_mongo_capture_reads_the_grants_only_with_the_policy() {
-        let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
-        let tables = vec!["orders".to_string()];
-        let said = SourceType::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, true)
-            .unwrap_err();
-        assert!(
-            format!("{said:#}")
-                .to_lowercase()
-                .contains("server selection"),
-            "{said:#}"
-        );
-        SourceType::Mongo
-            .refuse_unmet_prerequisites(url, None, &tables, DrainMode::BoundedAtOpen, None, false)
-            .unwrap();
     }
 }
 

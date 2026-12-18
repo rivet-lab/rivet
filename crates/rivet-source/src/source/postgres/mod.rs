@@ -1,10 +1,10 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
-#[cfg(feature = "oracle")]
-pub(crate) use arrow_convert::pg_interval_to_iso8601;
 pub mod cdc;
 pub mod column_grants;
+mod interface;
+pub use interface::PostgresEngine;
 mod from_parse;
 pub mod pgoutput;
 #[allow(dead_code)]
