@@ -1207,6 +1207,7 @@ REJECTED = (
         "no RIVET_* code (exit 2)", "no RIVET_* code (exit 101)", "no RIVET_* code (a signal)",
         "[RIVET_TYPE_UNSAFE_MAPPING] (exit 5)", "[RIVET_TYPE_UNSAFE_MAPPING] (exit 3)",
     )),
+    f"{_CHECK}success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 5)",
     *(f"{_CHECK}{d}" for d in (
         "refused[uncoded exit 2], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
         "refused[uncoded exit 101], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",

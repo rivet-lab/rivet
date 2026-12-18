@@ -92,7 +92,7 @@ def _self_test() -> None:
 
     coded = "expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]"
     ledger = {f"m::{c}": entry(c, line) for c, line in [
-        ("open_defect_as_recorded", f"refusal contract: ended 0 where the run refused, {coded}"),
+        ("open_defect_as_recorded", f"refusal contract: check was not refused, it ended with success (exit 0), {coded}"),
         ("open_defect_broken_by_a_fixture", f"refusal contract: {coded}"),
         ("open_defect_fixed", coded),
         ("open_defect_on_another_stand", coded),
