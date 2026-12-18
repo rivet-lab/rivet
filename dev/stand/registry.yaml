@@ -85,11 +85,11 @@ seeded_health:
     timing: {interval: 10s, timeout: 5s, retries: 30, start_period: 900s}
 
 seed_poison:
-  postgres: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'SELECT pg_sleep(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
-  mysql: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'DO SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
-  oracle: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'EXEC DBMS_SESSION.SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x NUMBER);'}
-  mongo: {fail: 'throw new Error("rivet_seed_cell");', stall: 'sleep(3600000);', reached: 'db.getSiblingDB("rivet_seed_cell").reached.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}
-  mssql: {fail: "SELECT * FROM rivet_seed_cell_missing;\nGO", stall: "WAITFOR DELAY '01:00:00';\nGO", reached: "IF OBJECT_ID(N'dbo.rivet_seed_cell_reached') IS NULL CREATE TABLE dbo.rivet_seed_cell_reached (x INT);\nGO"}
+  postgres: {fail: 'SELECT * FROM rivet_poison_xk9q_missing;', stall: 'SELECT pg_sleep(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
+  mysql: {fail: 'SELECT * FROM rivet_poison_xk9q_missing;', stall: 'DO SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
+  oracle: {fail: 'SELECT * FROM rivet_poison_xk9q_missing;', stall: 'EXEC DBMS_SESSION.SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x NUMBER);'}
+  mongo: {fail: 'throw new Error("rivet_poison_xk9q");', stall: 'sleep(3600000);', reached: 'db.getSiblingDB("rivet_seed_cell").reached.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}
+  mssql: {fail: "SELECT * FROM rivet_poison_xk9q_missing;\nGO", stall: "WAITFOR DELAY '01:00:00';\nGO", reached: "IF OBJECT_ID(N'dbo.rivet_seed_cell_reached') IS NULL CREATE TABLE dbo.rivet_seed_cell_reached (x INT);\nGO"}
 
 seed_read:
   postgres: {client: 'PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tA -c "$1"', marker: "SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'", reached: "SELECT count(*) FROM pg_class WHERE relname = 'rivet_seed_cell_reached'"}

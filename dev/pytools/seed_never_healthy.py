@@ -7,7 +7,7 @@
 
 A cell is one (compose file, `seeded_health` row, image, loader) of the stand; the services come from the compose files and the rows from the registry, never from a list here.
 Scenarios: `fail` seeds a statement that errors before the marker, `kill` seeds one that stalls, kills the containers and starts them again, `control` seeds the unchanged seed and requires healthy, `gate` (setup-script cells) removes the marker after a good run and requires a poisoned re-run to fail and a real one to recover.
-A `fail` or `kill` cell passes only when it proves it reached the poison (the poison error in the container log or a non-zero exit; for `kill` the `reached` object the poisoned seed wrote before it stalled) and reads the marker absent through the engine's own client, never through the healthcheck.
+A `fail` or `kill` cell passes only when it proves it reached the poison (the poison token, which only the failing statement holds, in the container log or the setup output; for `kill` the `reached` object the poisoned seed wrote before it stalled) and reads the marker absent through the engine's own client, never through the healthcheck.
 Every cell runs on its own project `rivetseedcell<uuid>` with no published port, no fixed container name and no external volume or network, and is removed with `down -v` on that project only.
 """
 
@@ -38,7 +38,7 @@ ROOT = registry.ROOT
 PREFIX = "rivetseedcell"
 SCENARIOS = ("fail", "kill", "control", "gate")
 POLL_S = 2.0
-POISON_TOKEN = "rivet_seed_cell"
+POISON_TOKEN = "rivet_poison_xk9q"
 HEALTH_SUFFIX = "-seeded-health"
 IMAGE_DEFAULT = re.compile(r"\$\{[A-Za-z_]\w*:-([^}]*)\}")
 COUNT = re.compile(r"^\s*(\d+)\s*$")
@@ -624,7 +624,9 @@ def self_test() -> int:
     reg = registry.load()
     for engine in {c.engine for c in every}:
         poison, reads = reg["seed_poison"][engine], reg["seed_read"][engine]
-        assert POISON_TOKEN in poison["fail"] and POISON_TOKEN in poison["reached"], engine
+        assert POISON_TOKEN in poison["fail"], engine
+        elsewhere = [poison["reached"], poison["stall"], *reads.values(), PREFIX]
+        assert not any(POISON_TOKEN in text for text in elsewhere), f"{engine}: the poison token occurs outside its failing statement"
         assert {"client", "reached"} <= set(reads) and "stall" in poison, engine
     for c in every:
         assert not re.search("@[a-z]+@", client_command(c)), c.row

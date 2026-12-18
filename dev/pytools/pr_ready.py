@@ -79,8 +79,8 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
-SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh")
-SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ash", ".dash", ".mksh")
+NON_SHELL = re.compile(r"python[\d.]*|node|perl|ruby|uv|deno|lua|php|Rscript")
 NEW_SHELL = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
@@ -256,8 +256,8 @@ def shebang_interpreter(line: str) -> str:
 
 
 def shell_shebang(line: str) -> bool:
-    """Whether a first line is a `#!` line that runs a shell, directly or through `env` or `busybox`."""
-    return shebang_interpreter(line) in SHELL_NAMES
+    """Whether a first line is a `#!` line whose interpreter is not a known non-shell: anything unresolved counts as a shell."""
+    return line.startswith("#!") and not NON_SHELL.fullmatch(shebang_interpreter(line))
 
 
 def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
@@ -1269,7 +1269,15 @@ def self_test() -> int:
         ("dev/t13", ["#!/usr/bin/env -u FOO python3", "echo hi"]),
         ("dev/t14", ["#!/usr/bin/env -Sbash -e", "echo hi"]),
         ("dev/new.ksh", ["echo hi"]),
-        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh"),
+        ("dev/t15", ["#!/usr/bin/env -S 'bash' -e", "echo hi"]),
+        ("dev/t16", ["#!/usr/bin/env -P /bin bash", "echo hi"]),
+        ("dev/t17", ["#!/usr/bin/env -C /tmp bash", "echo hi"]),
+        ("dev/t18", ["#!/usr/bin/env --chdir /tmp bash", "echo hi"]),
+        ("dev/t19", ["#!/usr/bin/env --unset FOO bash", "echo hi"]),
+        ("dev/t20", ["#!/usr/bin/env nice bash", "echo hi"]),
+        ("dev/new.ash", ["echo hi"]),
+        ("dev/new.dash", ["echo hi"]),
+        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     shell = NEW_SHELL
@@ -1290,6 +1298,14 @@ def self_test() -> int:
         f"dev/t12: {shell}",
         f"dev/t14: {shell}",
         f"dev/new.ksh: {shell}",
+        f"dev/t15: {shell}",
+        f"dev/t16: {shell}",
+        f"dev/t17: {shell}",
+        f"dev/t18: {shell}",
+        f"dev/t19: {shell}",
+        f"dev/t20: {shell}",
+        f"dev/new.ash: {shell}",
+        f"dev/new.dash: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",

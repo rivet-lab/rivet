@@ -655,11 +655,6 @@ services:
             echo "waiting for primary to accept replication..."; sleep 2
           done
         fi
-        # wal_level=logical matches a real standby of a logical primary — the
-        # primary sets it via a runtime flag (not postgresql.conf), so
-        # pg_basebackup doesn't copy it. Without this the standby boots `replica`
-        # and the fail-loud test hits a wal_level error instead of the true
-        # pg_current_wal_lsn()-in-recovery path the adapter guards.
         exec docker-entrypoint.sh postgres -c wal_level=logical
     healthcheck: *postgres-standby-seeded-health
 

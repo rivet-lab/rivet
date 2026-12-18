@@ -271,7 +271,10 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-/// Every primary source and every always-on row-holding engine entry is a source, every engine and role of a compose file that holds rows has a source, and every source holds rows.
+// 10 -> 41 (2026-12-18): ADR-0043 H14 step 2 marks every row-holding engine entry of each role a source; the owner approved dropping this pin on 2026-12-18 only if the structure catches a removed `source: true` beside an edit that hides it, which it does not, so the pin stays at the measured count.
+const STAND_SOURCE_COUNT: usize = 41; // ratchet-pin: stand-sources (review 2027-02-01) min
+
+/// Every primary source and every always-on row-holding engine entry is a source, every engine and role of a compose file that holds rows has a source, every source holds rows, and the `source: true` count is the pinned one.
 #[test]
 fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let entries = compose_defaults().entries();
@@ -318,6 +321,11 @@ fn the_stand_sources_cover_every_primary_and_always_on_engine() {
         rowless,
         Vec::<&str>::new(),
         "`source: true` entries whose role holds no rows"
+    );
+    assert_eq!(
+        marked.len(),
+        STAND_SOURCE_COUNT,
+        "the compose `source: true` count moved: change STAND_SOURCE_COUNT in the same commit and give the dated reason"
     );
 }
 

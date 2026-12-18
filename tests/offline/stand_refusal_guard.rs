@@ -186,6 +186,28 @@ fn a_service_that_extends_another_is_refused_not_read_half() {
 }
 
 #[test]
+fn a_top_level_include_is_refused_not_ignored() {
+    let include: fn(&E) -> bool = |e| matches!(e, E::Include { file } if file == "fixture.yaml");
+    refused(vec![
+        (
+            "include a file",
+            format!("include:\n  - other.yaml\n{GOOD}"),
+            is(include),
+        ),
+        (
+            "include a mapping",
+            format!("include:\n  - path: other.yaml\n{GOOD}"),
+            is(include),
+        ),
+        (
+            "include through a merge",
+            format!("x-inc: &inc\n  include: [other.yaml]\n<<: *inc\n{GOOD}"),
+            is(include),
+        ),
+    ]);
+}
+
+#[test]
 fn an_unknown_uppercase_or_non_string_key_is_refused_not_ignored() {
     let unknown: fn(&E) -> bool = |e| matches!(e, E::UnknownKey { service, .. } if service == "pg");
     refused(vec![

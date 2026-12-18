@@ -366,6 +366,9 @@ pub enum StandError {
     Extends {
         service: String,
     },
+    Include {
+        file: String,
+    },
 }
 
 impl fmt::Display for StandError {
@@ -437,6 +440,10 @@ impl fmt::Display for StandError {
             StandError::Extends { service } => write!(
                 f,
                 "{service}: `extends` is not read by the stand reader, so the service's own keys would miss what it inherits"
+            ),
+            StandError::Include { file } => write!(
+                f,
+                "{file}: a top-level `include` is not read by the stand reader, so the services it brings in would be missing"
             ),
         }
     }
@@ -961,6 +968,11 @@ pub fn read_file(text: &str, file: &str, lookup: Lookup) -> Result<ComposeFile, 
     for document in serde_yaml_ng::Deserializer::from_str(text) {
         let mut doc = Value::deserialize(document).map_err(yaml)?;
         doc.apply_merge().map_err(yaml)?;
+        if doc.get("include").is_some() {
+            return Err(StandError::Include {
+                file: file.to_string(),
+            });
+        }
         let block = doc.get("x-stand").cloned();
         let project = block
             .as_ref()

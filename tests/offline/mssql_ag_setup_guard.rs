@@ -11,11 +11,13 @@ import os, sys
 a = sys.argv[1:]
 mode = os.environ["FAKE_GATE"]
 primary = os.environ["FAKE_PRIMARY"]
+secondary = os.environ["FAKE_SECONDARY"]
 marker = os.environ["FAKE_MARKER"]
+sqlcmd = "/opt/mssql-tools18/bin/sqlcmd"
 def log(line):
     with open(os.environ["FAKE_LOG"], "a") as f:
         f.write(line + "\n")
-if a[:1] == ["exec"] and "test" in a and "-f" in a:
+if any(os.path.basename(marker) in x for x in a):
     if a == ["exec", primary, "test", "-f", marker]:
         log("GATE")
         if mode == "present":
@@ -24,24 +26,30 @@ if a[:1] == ["exec"] and "test" in a and "-f" in a:
             print("Error response from daemon: container is not running", file=sys.stderr)
             sys.exit(125)
         sys.exit(1)
-    log("BADGATE " + " ".join(a))
+    if a in (["exec", primary, "touch", marker], ["exec", secondary, "touch", marker]):
+        log("TOUCH " + a[1] + " " + a[-1])
+        sys.exit(0)
+    log("BADMARKER " + " ".join(a))
     sys.exit(0)
-if a[:1] == ["exec"] and "-i" in a and "/tmp/seed.sql" in a:
-    log("SEED " + a[1])
-    if mode == "poison":
-        print("Msg 2714, Level 16, State 6: There is already an object named 'users' in the database.", file=sys.stderr)
-        sys.exit(1)
+if a[:2] == ["exec", primary] and a[2:3] == [sqlcmd] and "-i" in a:
+    path = a[a.index("-i") + 1]
+    if path == "/tmp/seed.sql":
+        log("SEED " + a[1])
+        if mode == "poison":
+            print("Msg 2714, Level 16, State 6: There is already an object named 'users' in the database.", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
+    if path == "/tmp/stand-init.sql":
+        sys.exit(0)
+if a[:1] == ["exec"] and a[1:2] in ([primary], [secondary]) and a[2:3] == [sqlcmd] and "-Q" in a and "-i" not in a:
     sys.exit(0)
-if a[:1] == ["exec"] and a[-2:-1] == ["touch"]:
-    log("TOUCH " + a[1] + " " + a[-1])
+if a[:1] == ["exec"] and a[1:2] in ([primary], [secondary]) and a[2:4] == ["rm", "-f"]:
     sys.exit(0)
-if a[:1] == ["exec"] and "-Q" in a and "planning_probe" in a[a.index("-Q") + 1]:
-    if mode == "broken":
-        print("Sqlcmd: Error: Microsoft ODBC Driver 18 for SQL Server : Login timeout expired.")
-        sys.exit(1)
-    if mode == "empty":
-        sys.exit(1)
-    print("\n-----------\n          " + ("1" if mode == "present" else "0") + "\n")
+if a[:4] in (["exec", "-u", "0", primary], ["exec", "-u", "0", secondary]) and a[4:6] == ["chown", "mssql"]:
+    sys.exit(0)
+if a[:1] == ["cp"] and len(a) == 3:
+    sys.exit(0)
+log("UNKNOWN " + " ".join(a))
 sys.exit(0)
 "#;
 
@@ -77,6 +85,7 @@ fn setup_run(mode: &str) -> Run {
         .env("RIVET_AG_PROJECT", PROJECT)
         .env("FAKE_GATE", mode)
         .env("FAKE_PRIMARY", primary())
+        .env("FAKE_SECONDARY", secondary())
         .env("FAKE_MARKER", MARKER)
         .env("FAKE_LOG", &log)
         .output()
@@ -107,10 +116,12 @@ fn the_marker_is_touched_only_after_a_seed_the_gate_could_not_skip() {
     for mode in ["absent", "broken", "empty", "present", "poison"] {
         let run = setup_run(mode);
         let log = &run.log;
-        assert!(
-            first(log, "BADGATE").is_none(),
-            "{mode}: a gate other than `test -f {MARKER}` on the primary: {log:?}"
-        );
+        for refused in ["BADMARKER", "UNKNOWN"] {
+            assert!(
+                first(log, refused).is_none(),
+                "{mode}: {refused}: a docker call outside the allowed shapes, a gate other than `test -f {MARKER}` on the primary or a marker write other than the one touch: {log:?}"
+            );
+        }
         assert_eq!(
             log.iter().filter(|l| *l == "GATE").count(),
             1,
