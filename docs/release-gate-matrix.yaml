@@ -42,14 +42,7 @@ grid:
   mysql:
     gated: ["8.0", "8.4"]
     gaps:  ["5.7"]                   # 2026-12-17: seeds/mysql.sql loads on 5.7 (no window functions); the gate has no 5.7 row; a row in matrix.yaml closes it.
-    # `mariadb-11` was listed as a gap and REMOVED 2026-08-30: MariaDB is not a
-    # source engine at all. `SourceType` is Postgres | Mysql | Mssql | Mongo, and
-    # the only MariaDB-shaped things in the tree are MaxScale PROXY detection
-    # (a front-end for MySQL, src/source/mysql/proxy.rs) and a changelog note
-    # that MariaDB spells `max_statement_time` differently. There is no compose
-    # service, no doc, no README claim and no test — so the row was a debt that
-    # could never be paid, only pretended at: closing it would mean ADDING an
-    # engine, which is a product decision and not a coverage gap.
+    # `mariadb-11` removed 2026-08-30: MariaDB is not a source engine, so the row was a debt that could never be paid.
   mssql:
     gated: ["2022"]
     gaps:  ["2019"]                  # MEASURED 2026-08-30. The tools18-path blocker WAS real and is
@@ -380,7 +373,7 @@ preflights:
     backends: [mysql]
     status: test        # verify_no_silent_null_grants (dev/release_oracle/property_no_silent_null_grants.py) — needs mysql-cdc :3307 (root:rivet); a stand that is down is an ENV SKIP naming it
   - id: no_silent_null_cdc
-    what: "no silent NULL on the change stream (coverage-F2 axes 2 and 6): per engine a snapshot leg, every `ChangeOp` (insert, update, delete) and every `SchemaChangeEntry` kind (added, type_changed, removed), each in every format, plus one Parquet unit per value family and `columns:` override target, and the `timestamp` and `timestamp_tz` units of every fine-fraction native type (Oracle TIMESTAMP(7..9) including WITH TIME ZONE and WITH LOCAL TIME ZONE, SQL Server datetime2 and datetimeoffset) that is not a family representative; MySQL repeats the legs under every non-default `binlog_row_image` the src/source/mysql/cdc.rs doc block names (MINIMAL, NOBLOB). A cell is red when a non-NULL source value is NULL or changed in the delivered `__changes` parts with exit 0, change rows are missing, the override is ignored, or a refusal is uncoded or contradicts its `check`, or a delivered value under fidelity `lossy` is anything but the source value cut, never rounded, to the override precision (WRONG_VALUE), or the leg departs from the row's `cdc:` verdict in the type ledger (CDC_VERDICT_DIFFERS: an `exact` column that stops, a `refuse:CODE` column that delivers or stops by another code). Oracle: the parts re-read by pyarrow and DuckDB against the seed and DML literals. MongoDB is a REDUCED skip: its change is the one `document` blob the batch grid grades."
+    what: "no silent NULL on the change stream (coverage-F2 axes 2 and 6): per engine a snapshot leg, every `ChangeOp` (insert, update, delete) and every `SchemaChangeEntry` kind (added, type_changed, removed), each in every format, plus one Parquet unit per value family and `columns:` override target, and the `timestamp` and `timestamp_tz` units of every fine-fraction native type (Oracle TIMESTAMP(7..9) including WITH TIME ZONE and WITH LOCAL TIME ZONE, SQL Server datetime2 and datetimeoffset) that is not a family representative; MySQL repeats the legs under every non-default `binlog_row_image` the crates/rivet-source/src/source/mysql/cdc.rs doc block names (MINIMAL, NOBLOB). A cell is red when a non-NULL source value is NULL or changed in the delivered `__changes` parts with exit 0, change rows are missing, the override is ignored, or a refusal is uncoded or contradicts its `check`, or a delivered value under fidelity `lossy` is anything but the source value cut, never rounded, to the override precision (WRONG_VALUE), or the leg departs from the row's `cdc:` verdict in the type ledger (CDC_VERDICT_DIFFERS: an `exact` column that stops, a `refuse:CODE` column that delivers or stops by another code). Oracle: the parts re-read by pyarrow and DuckDB against the seed and DML literals. MongoDB is a REDUCED skip: its change is the one `document` blob the batch grid grades."
     backends: [postgres, mysql, mssql, oracle, mongo]
     status: test        # verify_no_silent_null_cdc (dev/release_oracle/property_no_silent_null_cdc.py) — needs the cdc profile (postgres-cdc :5434, mysql-cdc :3307, mssql-cdc :1434) and oracle; an engine that is down is an ENV SKIP naming it
   - id: no_silent_null_load

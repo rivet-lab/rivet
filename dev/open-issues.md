@@ -63,7 +63,7 @@ every successful run.
 
 ### P7. A CDC `initial: snapshot` on a not-yet-created Mongo collection is refused — since 0.28 (on main)
 The Mongo CDC stream WARNS on a configured collection the database does not hold, on
-purpose (`src/source/mongo/cdc.rs`, "capturing one that does not exist YET is a
+purpose (`crates/rivet-source/src/source/mongo/cdc.rs`, "capturing one that does not exist YET is a
 legitimate setup — start the stream, then let the app create it. Refusing would break
 that"). But the stream's `initial: snapshot` leg reads through the batch
 `MongoSource::export`, which since 0.28 REFUSES a missing collection
@@ -269,7 +269,7 @@ the same as a run that never built one. Now `(docker image built)`.
   layout.
 
 ### Architecture review 2026-09-25 (ClickHouse, PR #308) — the rest, researched
-- **#3, position order written twice**: closed. `src/source/cdc/order.rs` owns the order per
+- **#3, position order written twice**: closed. `crates/rivet-source/src/source/cdc/order.rs` owns the order per
   engine as data; validate, the BigQuery and Snowflake dedup views and the ClickHouse
   `__ver` expression are all built from it. The live version-order test still grades the
   ClickHouse half end to end.

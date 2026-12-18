@@ -1,14 +1,4 @@
-//! The file-name sanitizer must exist ONCE — a SOURCE lint, because no test of
-//! the function's output can see a second implementation of it.
-//!
-//! History this gate exists for: `src/source/cdc/sink.rs` carried `run_token`, a
-//! byte-identical copy of `manifest::file_token`, from the day CDC part naming
-//! landed until 2026-09-21. Part names (`cdc-<token>-NNNN`) and the manifest
-//! sidecar beside them must sanitize identically, so the two copies agreeing was
-//! load-bearing — and nothing graded the pair. `file_token_is_the_one_sidecar_
-//! sanitizer` asserts file_token's OUTPUT and is structurally blind to a rival in
-//! another file, so its name promised what its body could not check. This lint
-//! checks the thing the name claims.
+//! The file-name sanitizer exists once: a source lint, because no test of the function's output can see a second implementation.
 
 use std::path::Path;
 

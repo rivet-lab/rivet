@@ -58,6 +58,7 @@ EXT = {".rs": "rust", ".py": "py", ".yaml": "yaml", ".yml": "yaml", ".json": "js
 CELL_MACRO = re.compile(r"^\s*macro_rules!\s+(\w*(?:cells?|axis))\b", re.M)
 TEST_ATTRS = ("test", "rstest", "test_case")
 SHORT_STRING = 48
+CRATE_PREFIX = re.compile(r"^\^?crates/[\w-]+/")
 MIN_ENGINES = 3
 MIN_BODY_LINES = 8
 SIMILARITY = fractions.Fraction(4, 5)
@@ -72,7 +73,7 @@ NA_CELL = re.compile(r"^\s+\w+:\s*\{\s*na:")
 MATRIX_GLOB = "docs/*-matrix.yaml"
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
 LEDGERS = "docs/*-matrix.yaml"
-BODY_DIRS = ("src/", "tests/")
+BODY_DIRS = ("src/", "crates/", "tests/")
 RAW_STRING = re.compile(r'b?r(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
 KINDS = {3: "word", 4: "open", 5: "close", 6: "pipe", 7: "colon", 8: "other", 9: "str", 10: "str"}
@@ -210,8 +211,8 @@ def _lex(text: str, lang: str) -> list[Tok]:
 
 
 def words_of(tok: Tok, table: dict[str, str]) -> set[str]:
-    """The engines a word or short plain string names, by its camel and snake pieces."""
-    if tok.kind == "str" and (len(tok.text) > SHORT_STRING or " " in tok.text):
+    """The engines a word or short plain string names, by its camel and snake pieces; a path under `crates/<crate>/` is measured without that prefix."""
+    if tok.kind == "str" and (len(CRATE_PREFIX.sub("", tok.text)) > SHORT_STRING or " " in tok.text):
         return set()
     if tok.kind not in ("word", "str"):
         return set()
@@ -554,7 +555,7 @@ def ledger_sites(ledgers: dict[str, dict], bodies: dict[str, list[Tok]], table: 
 
 
 def test_bodies(read, names: set[str]) -> dict[str, list[Tok]]:
-    """The body tokens of each Rust fn in `names` under src/ and tests/; a name defined twice keeps both bodies."""
+    """The body tokens of each Rust fn in `names` under src/, crates/ and tests/; a name defined twice keeps both bodies."""
     paths = subprocess.run(["git", "ls-files", "-z", *BODY_DIRS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
     out: dict[str, list[Tok]] = collections.defaultdict(list)
     for p in paths:
