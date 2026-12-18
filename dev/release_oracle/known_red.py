@@ -29,16 +29,13 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from pathlib import Path
 from unittest import mock
 
 from . import red_heads
-from .live_owners import SOURCE_ENGINES, Engine
+from .live_owners import ROOT, SOURCE_ENGINES, Engine
 from .perf_matrix import SCENARIO as PERF_SCENARIO
 from .property_no_silent_null import FAIL_CLASSES
 from .red_axes import Code, Leftover, SourceEngine, codes_in
-
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def key_forms() -> tuple[str, ...]:
@@ -714,8 +711,8 @@ def stale_cells(entries: tuple[KnownRed, ...] | None = None) -> list[str]:
                 out.append(f"{key.text[:80]}: {first!r} is no engine and no cell {key.stage.value} prints first")
             if key.stage is Stage.LIVE:
                 module, _, fn = (key.cell or "").partition("::")
-                path = os.path.join(ROOT, "tests", "live", f"{module}.rs")
-                text = Path(path).read_text(encoding="utf-8") if os.path.isfile(path) else ""
+                path = ROOT / "tests" / "live" / f"{module}.rs"
+                text = path.read_text(encoding="utf-8") if path.is_file() else ""
                 if not re.search(rf"^\s*(?:pub )?fn {re.escape(fn)}\(", text, re.MULTILINE):
                     out.append(f"{key.text[:80]}: no fn {fn} in tests/live/{module}.rs: a renamed cell renames its entry, a fixed one deletes it")
     return out
