@@ -47,10 +47,11 @@ exclude_globs = [
     "crates/rivet-core/src/seeded.rs",
     # 2026-12-17: the rivet-source fake MySQL server was `#[cfg(test)]` (never mutated); the `testkit` feature only reopens it to tests above rivet-source (ADR-0044 step 3).
     "crates/rivet-source/src/source/mysql/fake_server.rs",
-    # 2026-12-17: `cargo mutants` skips only a plain `cfg(test)` module, not `cfg(any(test, feature = "testkit"))`; these three test helpers are named by file instead of one `exclude_re` row per function (ADR-0044 step 3).
+    # 2026-12-17: `cargo mutants` skips only a plain `cfg(test)` module, not `cfg(any(test, feature = "testkit"))`; these four test helpers are named by file instead of one `exclude_re` row per function (ADR-0044 step 3).
     "crates/rivet-source/src/connect/postgres/wire_recorder.rs",
     "crates/rivet-source/src/source/catalog/scripted.rs",
     "crates/rivet-source/src/source/keyset_key/samples.rs",
+    "crates/rivet-source/src/source/value_checksum/samples.rs",
 ]
 
 exclude_re = [
@@ -1099,5 +1100,4 @@ exclude_re = [
     "replace StateStore::find_in_progress_chunk_run -> ",
     "replace StateStore::harm_rows_for_test -> Vec<\\(String, i64\\)> with ",
     "in StateStore::harm_rows_for_test$",
-    "replace schema3 -> SchemaRef with ",
 ]

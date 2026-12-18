@@ -443,15 +443,9 @@ pub fn reread_column_checksums(
     Ok(Ok(actual))
 }
 
-/// Three nullable Int64 columns `a`, `b`, `c`.
+/// Shared checksum sample schema for the offline tests.
 #[cfg(any(test, feature = "testkit"))]
-pub fn schema3() -> SchemaRef {
-    std::sync::Arc::new(arrow::datatypes::Schema::new(vec![
-        arrow::datatypes::Field::new("a", DataType::Int64, true),
-        arrow::datatypes::Field::new("b", DataType::Int64, true),
-        arrow::datatypes::Field::new("c", DataType::Int64, true),
-    ]))
-}
+pub mod samples;
 
 #[cfg(test)]
 pub mod tests {
@@ -469,6 +463,7 @@ pub mod tests {
     use arrow::array::Int64Array;
     use arrow::datatypes::{Field, Schema};
 
+    use super::samples::schema3;
     use super::*;
 
     /// Fake source cells mirroring `covered_arrays()` row-for-row: 3 rows per column, row 2 null.
