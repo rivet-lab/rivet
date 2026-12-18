@@ -493,17 +493,15 @@ def wait_reach(p: Prepared, opts: argparse.Namespace, out: str) -> str:
     return await_logs(p, p.cell.loader or p.cell.services[0], POISON_MARK if p.scenario == "fail" else REACHED_MARK, opts.control_timeout)
 
 
-def await_reached(p: Prepared, loader: str, before: int, answered: float, silent: float) -> str | None:
-    """The proof that the killed seed's reached statement ran: its object is read back, else its signal is printed again after the restart; None once `answered` seconds pass with the engine answering that it is absent, or `silent` seconds pass without an answer."""
-    began = time.monotonic()
+def await_reached(p: Prepared, loader: str, before: int, seconds: float) -> str | None:
+    """The proof that the killed seed's reached statement ran: its object is read back, else its signal is printed again after the restart; None when neither shows within `seconds`."""
+    end = time.monotonic() + seconds
     while True:
-        got = reached_count(p, loader)
-        if got == 1:
+        if reached_count(p, loader) == 1:
             return "stall reached"
         if reseeded(p, loader, before, 0.0):
             return "stall reached, the seed ran again after the restart"
-        waited = time.monotonic() - began
-        if waited >= silent or (got is not None and waited >= answered):
+        if time.monotonic() >= end:
             return None
         time.sleep(POLL_S)
 
@@ -517,7 +515,7 @@ def reached_poison(p: Prepared, code: int | None, out: str, opts: argparse.Names
         return proof
     if REACHED_MARK not in out:
         raise CellFault("vacuous: the seed never printed its reached signal, so it was killed before it reached the poison")
-    if (proof := await_reached(p, loader, before, opts.window, opts.control_timeout)) is None:
+    if (proof := await_reached(p, loader, before, opts.control_timeout)) is None:
         raise CellFault("vacuous: the object written just before the stall does not exist, so the seed was killed before it reached the poison")
     return proof
 
@@ -665,17 +663,17 @@ def setup_script_bounds() -> None:
 
 
 def await_reached_bounds() -> None:
-    """The read-back of a killed seed's object waits `silent` seconds for an engine that does not answer, gives up at `answered` once the engine says the object is absent, and returns at once when it is there."""
+    """The read-back of a killed seed's object waits the whole `seconds` for an object that is absent or an engine that does not answer, and returns at once when the object is there."""
     global reached_count, reseeded
     kept = reached_count, reseeded
     reseeded = lambda *_: False
     try:
-        for got, expect, longest in ((None, None, 3.0), (0, None, 1.0), (1, "stall reached", 1.0)):
+        for got, expect in ((None, None), (0, None), (1, "stall reached")):
             reached_count = lambda *_, got=got: got
             began = time.monotonic()
-            assert await_reached(None, "s", 0, 1.0, 3.0) == expect, got
-            assert time.monotonic() - began < longest + 2 * POLL_S + 1.0, got
-            assert got is not None or time.monotonic() - began >= 3.0, "a silent engine was given up on at the answered bound"
+            assert await_reached(None, "s", 0, 2.0) == expect, got
+            took = time.monotonic() - began
+            assert (took >= 2.0) == (expect is None) and took < 2.0 + 2 * POLL_S, (got, took)
     finally:
         reached_count, reseeded = kept
 
