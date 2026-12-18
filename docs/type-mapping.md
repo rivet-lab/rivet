@@ -329,7 +329,7 @@ defects in the PG / MySQL drivers; all have been fixed in v0.7.8:
   `ARRAY[1, NULL, 3]` via `try_get::<Vec<i32>>`, which errors on a NULL
   element; the error was swallowed and a whole-row NULL was written. Fixed
   by deserializing as `Vec<Option<T>>` and pushing nulls through
-  `ListBuilder::append_null` ([`src/source/postgres/arrow_convert.rs`](https://github.com/rivet-lab/rivet/blob/main/src/source/postgres/arrow_convert.rs)).
+  `ListBuilder::append_null` ([`crates/rivet-source/src/source/postgres/arrow_convert.rs`](https://github.com/rivet-lab/rivet/blob/main/src/source/postgres/arrow_convert.rs)).
 * **MySQL ENUM / SET were misclassified as `String`.** They arrive on the
   wire as `MYSQL_TYPE_STRING` / `MYSQL_TYPE_VAR_STRING` with the
   `ENUM_FLAG` / `SET_FLAG` set, not as `MYSQL_TYPE_ENUM`. The mapper now
@@ -493,7 +493,7 @@ and scale.
 Any other Oracle type (`BFILE`, ...) resolves to `Unsupported` and is named by
 `rivet check`; select a convertible expression of it in a `query:`, or drop it.
 The type table is the offline test `the_oracle_type_table_is_pinned`
-(`src/source/oracle/arrow_convert/type_table.rs`).
+(`crates/rivet-source/src/source/oracle/arrow_convert/type_table.rs`).
 
 ## MongoDB (JSON-blob model)
 

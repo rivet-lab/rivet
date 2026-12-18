@@ -134,7 +134,7 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     ),
     "696d5b20": (
         "a_columns_override_on_the_blob_columns_is_refused_or_read_never_ignored",
-        "2026-11-25: #1044 lib test in src/source/mongo/mod.rs pins the override wiring, no live cell; closes when a live Mongo cell runs a blob-column override or the baseline moves past 0.33.0",
+        "2026-11-25: #1044 lib test in crates/rivet-source/src/source/mongo/mod.rs pins the override wiring, no live cell; closes when a live Mongo cell runs a blob-column override or the baseline moves past 0.33.0",
     ),
     "b61f7dc8": (
         "a_corrupt_source_is_refused_as_corrupt",

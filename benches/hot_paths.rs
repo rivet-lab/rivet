@@ -443,9 +443,6 @@ fn bench_shape_tracking(c: &mut Criterion) {
 }
 
 // ── MySQL TIME parsing: str::parse vs atoi ───────────────────────────────────
-// Mirrors parse_time_str_to_micros in src/source/mysql.rs.
-// Benchmark result: str::parse wins here (atoi is 45% slower on &str paths).
-// atoi advantage requires working directly on &[u8] — see mysql_int_bytes below.
 
 fn parse_time_before(s: &str) -> Option<i64> {
     let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
@@ -533,8 +530,6 @@ fn bench_mysql_parse_time(c: &mut Criterion) {
 }
 
 // ── MySQL integer Bytes path: bytes_to_str+str::parse vs atoi ────────────────
-// Mirrors build_array Int32/Int64 Value::Bytes branch in src/source/mysql.rs.
-// Hit when MySQL sends integers as text (text protocol, CHAR/VARCHAR columns).
 
 fn int_bytes_before(bv: &[u8]) -> Option<i32> {
     std::str::from_utf8(bv).ok()?.parse::<i32>().ok()

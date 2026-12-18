@@ -44,21 +44,5 @@ d03_dest_s3 check/stderr + destination preflight failed
 d03_dest_s3 check/stderr + AWS_ACCESS_KEY_ID
 
 # ── Credential / transport warnings: both were NARROWED on purpose ───────
-# These two lines used to assert the warnings fire here. They no longer do,
-# and in both cases the code is right and the expectation was left behind:
-#
-#   * plaintext password — crates/rivet-config/src/config/source.rs warns only for
-#     `UrlSource::InlineYaml`, i.e. a password committed in the YAML. These
-#     fixtures use `url_env:`, which is the RECOMMENDED form; scolding an
-#     operator who already moved the secret out of the file is a false alarm,
-#     and the code says so at the match arm.
-#   * TLS — src/source/mod.rs::warn_if_tls_disabled exempts loopback hosts,
-#     because on 127.0.0.1 the bytes never leave the box. The matrix connects
-#     to 127.0.0.1. It still fails OPEN: a URL it cannot resolve warns anyway,
-#     so the CWE-319 signal survives for every remote host.
-#
-# Both are asserted here as must-NOT-appear so the narrowing itself is pinned:
-# if either warning starts firing on the recommended form or on loopback, the
-# false alarm comes back and this contract catches it.
 c01_full_query_parquet plan/stderr - source URL contains plaintext password
 c06_chunked_parquet    plan/stderr - TLS is not enforced

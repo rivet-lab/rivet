@@ -25,11 +25,11 @@ pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) mod connect;
 pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
 pub(crate) use rivet_core::gcp_auth;
 pub use rivet_load::format;
+pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
@@ -37,10 +37,10 @@ pub use rivet_config::journal;
 pub mod load;
 pub use rivet_load::manifest;
 pub mod pipeline;
-pub use rivet_core::resource;
-pub mod source;
 pub use rivet_config::tuning;
+pub use rivet_core::resource;
 pub use rivet_core::types;
+pub use rivet_source::source;
 pub use rivet_state::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
@@ -111,8 +111,6 @@ pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
 pub(crate) use rivet_core::host_env;
-#[cfg(test)]
-pub(crate) use rivet_core::object_name;
 pub use rivet_core::redact;
 pub use rivet_core::secret;
 #[cfg(feature = "seeded")]
@@ -129,7 +127,6 @@ pub(crate) use rivet_core::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::test_stub;
 pub(crate) use rivet_core::unreachable;
-pub(crate) use rivet_core::url_text;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).

@@ -12,10 +12,12 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
+    super::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);

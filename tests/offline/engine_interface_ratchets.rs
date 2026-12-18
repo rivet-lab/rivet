@@ -23,7 +23,7 @@ use crate::site_ledger::{hold, number};
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SourceType", "crates/rivet-core/src/engine.rs"),
-    ("CdcEngineOpts", "src/source/cdc/mod.rs"),
+    ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
     ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
@@ -944,7 +944,7 @@ fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("src/source/{}/", v.to_lowercase()))
+        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
         .collect()
 }
 

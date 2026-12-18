@@ -291,10 +291,13 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("src/pipeline/chunked/", Family::Chunked),
         ("src/pipeline/keyset.rs", Family::Keyset),
         ("src/pipeline/cdc/", Family::Cdc),
-        ("src/source/mysql/cdc.rs", Family::MysqlCdc),
+        (
+            "crates/rivet-source/src/source/mysql/cdc.rs",
+            Family::MysqlCdc,
+        ),
         ("src/load/", Family::Load),
         ("src/pipeline/mongo_parallel.rs", Family::Mongo),
-        ("src/source/postgres/", Family::PgSource),
+        ("crates/rivet-source/src/source/postgres/", Family::PgSource),
     ];
     TABLE
         .iter()
@@ -887,11 +890,15 @@ impl Axis {
                 .iter()
                 .map(|w| w.label().to_string())
                 .collect(),
-            Axis::Mutation => enum_variants(root, "src/source/cdc/mod.rs", "ChangeOp")
-                .iter()
-                .map(|v| snake(v))
-                .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
-                .collect(),
+            Axis::Mutation => enum_variants(
+                root,
+                "crates/rivet-source/src/source/cdc/mod.rs",
+                "ChangeOp",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
+            .collect(),
             Axis::Refusal => codes_of_kind(root, "busy"),
             Axis::RunEnd => vec!["failure_webhook".into()],
             Axis::Entry => enum_variants(root, "src/cli/args.rs", "Commands")

@@ -7,7 +7,16 @@ legacy_object_names:
   gate_slot: '^(?:upg|rivet)_'
   gate_pid: '_(?P<pid>[0-9]{2,7})$'
 
-stacks: [core, lean, full, mongo]
+stacks:
+  core: {wait: false}
+  lean: {wait: false}
+  full: {wait: false}
+  mongo: {wait: true}
+  cdc-scout: {wait: false}
+  reader: {wait: true}
+  cdc-soak: {wait: false}
+  compat: {wait: false}
+  mysql-stmt: {wait: true}
 
 # Persistent databases on every source: `rivet` (tests, gate) and `rivet_bench` (the seeded
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.

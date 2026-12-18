@@ -1911,7 +1911,7 @@ fn doctor_agrees_on_a_server_without_logical_wal() {
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
-    let rig = Rig::pg_cdc(&table, &slot).source_url(POSTGRES_URL);
+    let rig = Rig::pg_cdc(&table, &slot).source_url(postgres_url());
     let run = rig
         .run_after(&["doctor", "--json"], &[], Pairing::GreenOnly)
         .run;
@@ -5975,18 +5975,21 @@ fn resume_over_a_delivery_rivet_load_consumed_delivers_the_delta_mongo() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused(SourceType::Mssql)
 }
 
@@ -5994,24 +5997,28 @@ fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_run_without_the_checkpoint_beside_an_unfinished_run_is_refused(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_fails_the_run_over_a_failed_validation_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_fails_the_run_over_a_failed_validation_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_fails_the_run_over_a_failed_validation_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mssql)
 }
 
@@ -6019,30 +6026,35 @@ fn run_validate_fails_the_run_over_a_failed_validation_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_fails_the_run_over_a_failed_validation_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_fails_the_run_over_a_failed_validation_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     run_validate_fails_the_run_over_a_failed_validation(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Mssql)
 }
 
@@ -6050,30 +6062,35 @@ fn an_unmeetable_content_verify_is_refused_before_the_run_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_is_refused_before_the_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     an_unmeetable_content_verify_is_refused_before_the_run(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(SourceType::Mssql)
 }
 
@@ -6081,30 +6098,35 @@ fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unmeetable_content_verify_baseline_is_refused_before_the_anchor_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     an_unmeetable_content_verify_baseline_is_refused_before_the_anchor(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_incremental_cursor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     run_validate_failure_holds_the_incremental_cursor(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_incremental_cursor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     run_validate_failure_holds_the_incremental_cursor(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_incremental_cursor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     run_validate_failure_holds_the_incremental_cursor(SourceType::Mssql)
 }
 
@@ -6112,30 +6134,35 @@ fn run_validate_failure_holds_the_incremental_cursor_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_incremental_cursor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     run_validate_failure_holds_the_incremental_cursor(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_incremental_cursor_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     run_validate_failure_holds_the_incremental_cursor(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_keyset_cursor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     run_validate_failure_holds_the_keyset_cursor(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_keyset_cursor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     run_validate_failure_holds_the_keyset_cursor(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_keyset_cursor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     run_validate_failure_holds_the_keyset_cursor(SourceType::Mssql)
 }
 
@@ -6143,24 +6170,28 @@ fn run_validate_failure_holds_the_keyset_cursor_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_keyset_cursor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     run_validate_failure_holds_the_keyset_cursor(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_parallel_keyset_cursor_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_parallel_keyset_cursor_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Mssql)
 }
 
@@ -6168,24 +6199,28 @@ fn run_validate_failure_holds_the_parallel_keyset_cursor_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn run_validate_failure_holds_the_parallel_keyset_cursor_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     run_validate_failure_holds_the_parallel_keyset_cursor(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Mssql)
 }
 
@@ -6193,30 +6228,35 @@ fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mssql() 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_run_over_a_read_only_state_is_refused_and_runs_once_it_is_writable(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(SourceType::Mssql)
 }
 
@@ -6224,30 +6264,35 @@ fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_run_over_a_state_that_refuses_its_ledger_row_is_refused(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Mssql)
 }
 
@@ -6255,24 +6300,28 @@ fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cursor_column_in_another_case_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_cursor_column_in_another_case_is_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cursor_column_in_another_case_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_cursor_column_in_another_case_is_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cursor_column_in_another_case_is_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_cursor_column_in_another_case_is_refused_by_code(SourceType::Mssql)
 }
 
@@ -6280,24 +6329,28 @@ fn a_cursor_column_in_another_case_is_refused_by_code_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cursor_column_in_another_case_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_cursor_column_in_another_case_is_refused_by_code(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_concurrent_full_run_does_not_double_the_prefix_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_second_concurrent_full_run_does_not_double_the_prefix(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_concurrent_full_run_does_not_double_the_prefix_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_second_concurrent_full_run_does_not_double_the_prefix(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_concurrent_full_run_does_not_double_the_prefix_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_second_concurrent_full_run_does_not_double_the_prefix(SourceType::Mssql)
 }
 
@@ -6305,30 +6358,35 @@ fn a_second_concurrent_full_run_does_not_double_the_prefix_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_concurrent_full_run_does_not_double_the_prefix_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_second_concurrent_full_run_does_not_double_the_prefix(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_concurrent_full_run_does_not_double_the_prefix_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_second_concurrent_full_run_does_not_double_the_prefix(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_run_that_never_connected_keeps_the_export_complete(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_run_that_never_connected_keeps_the_export_complete(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_run_that_never_connected_keeps_the_export_complete(SourceType::Mssql)
 }
 
@@ -6336,30 +6394,35 @@ fn a_run_that_never_connected_keeps_the_export_complete_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_run_that_never_connected_keeps_the_export_complete(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_never_connected_keeps_the_export_complete_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_run_that_never_connected_keeps_the_export_complete(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_failed_after_a_part_withdraws_the_marker_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_failed_after_a_part_withdraws_the_marker_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_failed_after_a_part_withdraws_the_marker_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Mssql)
 }
 
@@ -6367,24 +6430,28 @@ fn a_run_that_failed_after_a_part_withdraws_the_marker_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_run_that_failed_after_a_part_withdraws_the_marker_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_run_that_failed_after_a_part_withdraws_the_marker(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(SourceType::Mssql)
 }
 
@@ -6392,24 +6459,28 @@ fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_resume_that_never_connected_leaves_the_unfinished_run_as_it_was(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_over_a_complete_prefix_lands_beside_it_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_forced_resume_over_a_complete_prefix_lands_beside_it(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_over_a_complete_prefix_lands_beside_it_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_forced_resume_over_a_complete_prefix_lands_beside_it(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_over_a_complete_prefix_lands_beside_it_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_forced_resume_over_a_complete_prefix_lands_beside_it(SourceType::Mssql)
 }
 
@@ -6417,30 +6488,35 @@ fn a_forced_resume_over_a_complete_prefix_lands_beside_it_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_over_a_complete_prefix_lands_beside_it_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_forced_resume_over_a_complete_prefix_lands_beside_it(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_over_a_complete_prefix_lands_beside_it_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_forced_resume_over_a_complete_prefix_lands_beside_it(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_keeps_the_marker_until_it_writes_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_keeps_the_marker_until_it_writes_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_keeps_the_marker_until_it_writes_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Mssql)
 }
 
@@ -6448,24 +6524,28 @@ fn a_forced_resume_keeps_the_marker_until_it_writes_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_forced_resume_keeps_the_marker_until_it_writes_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_forced_resume_keeps_the_marker_until_it_writes(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Mssql)
 }
 
@@ -6473,30 +6553,35 @@ fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_wave_retry_reruns_the_export_whose_last_run_never_connected_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_wave_retry_reruns_the_export_whose_last_run_never_connected(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn resume_force_runs_over_a_complete_prefix_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     resume_force_runs_over_a_complete_prefix(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn resume_force_runs_over_a_complete_prefix_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     resume_force_runs_over_a_complete_prefix(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn resume_force_runs_over_a_complete_prefix_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     resume_force_runs_over_a_complete_prefix(SourceType::Mssql)
 }
 
@@ -6504,30 +6589,35 @@ fn resume_force_runs_over_a_complete_prefix_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn resume_force_runs_over_a_complete_prefix_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     resume_force_runs_over_a_complete_prefix(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn resume_force_runs_over_a_complete_prefix_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     resume_force_runs_over_a_complete_prefix(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_second_run_beside_a_live_checkpointed_run_is_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_second_run_beside_a_live_checkpointed_run_is_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_second_run_beside_a_live_checkpointed_run_is_refused_by_code(SourceType::Mssql)
 }
 
@@ -6535,30 +6625,35 @@ fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_second_run_beside_a_live_checkpointed_run_is_refused_by_code(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_second_run_beside_a_live_checkpointed_run_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_second_cdc_run_beside_a_live_one_is_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_second_cdc_run_beside_a_live_one_is_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_second_cdc_run_beside_a_live_one_is_refused_by_code(SourceType::Mssql)
 }
 
@@ -6566,30 +6661,35 @@ fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_second_cdc_run_beside_a_live_one_is_refused_by_code(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_second_cdc_run_beside_a_live_one_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_second_cdc_run_beside_a_live_one_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_table_that_does_not_exist_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     plan_refuses_a_table_that_does_not_exist(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_table_that_does_not_exist_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     plan_refuses_a_table_that_does_not_exist(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_table_that_does_not_exist_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     plan_refuses_a_table_that_does_not_exist(SourceType::Mssql)
 }
 
@@ -6597,30 +6697,35 @@ fn plan_refuses_a_table_that_does_not_exist_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_table_that_does_not_exist_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     plan_refuses_a_table_that_does_not_exist(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_table_that_does_not_exist_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     plan_refuses_a_table_that_does_not_exist(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_password_the_source_rejects_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     plan_refuses_a_password_the_source_rejects(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_password_the_source_rejects_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     plan_refuses_a_password_the_source_rejects(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_password_the_source_rejects_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     plan_refuses_a_password_the_source_rejects(SourceType::Mssql)
 }
 
@@ -6628,24 +6733,28 @@ fn plan_refuses_a_password_the_source_rejects_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn plan_refuses_a_password_the_source_rejects_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     plan_refuses_a_password_the_source_rejects(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers(SourceType::Mssql)
 }
 
@@ -6653,24 +6762,28 @@ fn a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_dropped_source_table_is_refused_by_code_and_its_sibling_delivers(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unusable_state_url_is_refused_and_each_remedy_runs_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_unusable_state_url_is_refused_and_each_remedy_runs(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unusable_state_url_is_refused_and_each_remedy_runs_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_unusable_state_url_is_refused_and_each_remedy_runs(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unusable_state_url_is_refused_and_each_remedy_runs_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_unusable_state_url_is_refused_and_each_remedy_runs(SourceType::Mssql)
 }
 
@@ -6678,30 +6791,35 @@ fn an_unusable_state_url_is_refused_and_each_remedy_runs_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unusable_state_url_is_refused_and_each_remedy_runs_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_unusable_state_url_is_refused_and_each_remedy_runs(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unusable_state_url_is_refused_and_each_remedy_runs_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     an_unusable_state_url_is_refused_and_each_remedy_runs(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_corrupt_cdc_checkpoint_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_corrupt_cdc_checkpoint_is_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_corrupt_cdc_checkpoint_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_corrupt_cdc_checkpoint_is_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_corrupt_cdc_checkpoint_is_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_corrupt_cdc_checkpoint_is_refused_by_code(SourceType::Mssql)
 }
 
@@ -6709,30 +6827,35 @@ fn a_corrupt_cdc_checkpoint_is_refused_by_code_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_corrupt_cdc_checkpoint_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_corrupt_cdc_checkpoint_is_refused_by_code(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_corrupt_cdc_checkpoint_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_corrupt_cdc_checkpoint_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     rivet_cdc_is_refused_the_checkpoint_an_export_owns(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     rivet_cdc_is_refused_the_checkpoint_an_export_owns(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     rivet_cdc_is_refused_the_checkpoint_an_export_owns(SourceType::Mssql)
 }
 
@@ -6740,24 +6863,28 @@ fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     rivet_cdc_is_refused_the_checkpoint_an_export_owns(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn rivet_cdc_is_refused_the_checkpoint_an_export_owns_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     rivet_cdc_is_refused_the_checkpoint_an_export_owns(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_truncate_is_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_cdc_truncate_is_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_truncate_is_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_cdc_truncate_is_refused_by_code(SourceType::Mysql)
 }
 
@@ -6765,72 +6892,84 @@ fn a_cdc_truncate_is_refused_by_code_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_truncate_is_refused_by_code_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_cdc_truncate_is_refused_by_code(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_cdc_truncate_is_refused_by_code_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_cdc_truncate_is_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile replica"]
 fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
 fn retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo() {
+    let _driven = Driven::gate_only(SourceType::Mongo);
     retained_changes_removed_before_the_first_changes_run_are_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     retained_changes_removed_after_a_changes_run_are_refused_by_code(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose --profile replica"]
 fn retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     retained_changes_removed_after_a_changes_run_are_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     retained_changes_removed_after_a_changes_run_are_refused_by_code(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live+gate-only: docker (a throwaway mongo replica set, `mongosh` in the image)"]
 fn retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo() {
+    let _driven = Driven::gate_only(SourceType::Mongo);
     retained_changes_removed_after_a_changes_run_are_refused_by_code(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_refused_cdc_run_leaves_no_checkpoint_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_refused_cdc_run_leaves_no_checkpoint(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_refused_cdc_run_leaves_no_checkpoint_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_refused_cdc_run_leaves_no_checkpoint(SourceType::Mysql)
 }
 
@@ -6838,24 +6977,28 @@ fn a_refused_cdc_run_leaves_no_checkpoint_mysql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_refused_cdc_run_leaves_no_checkpoint_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_refused_cdc_run_leaves_no_checkpoint(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_first_cdc_run_refused_after_its_anchor_releases_it(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_first_cdc_run_refused_after_its_anchor_releases_it(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_first_cdc_run_refused_after_its_anchor_releases_it(SourceType::Mssql)
 }
 
@@ -6863,24 +7006,28 @@ fn a_first_cdc_run_refused_after_its_anchor_releases_it_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_first_cdc_run_refused_after_its_anchor_releases_it_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_first_cdc_run_refused_after_its_anchor_releases_it(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_is_not_green_where_the_cdc_run_refuses_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     doctor_is_not_green_where_the_cdc_run_refuses(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live+gate-only: docker compose --profile replica, with replication wired to mysql-replica-nolog :3310 (the stand does it; CI's E2E job does not)"]
 fn doctor_is_not_green_where_the_cdc_run_refuses_mysql() {
+    let _driven = Driven::gate_only(SourceType::Mysql);
     doctor_is_not_green_where_the_cdc_run_refuses(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_is_not_green_where_the_cdc_run_refuses_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     doctor_is_not_green_where_the_cdc_run_refuses(SourceType::Mssql)
 }
 
@@ -6888,30 +7035,35 @@ fn doctor_is_not_green_where_the_cdc_run_refuses_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_is_not_green_where_the_cdc_run_refuses_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     doctor_is_not_green_where_the_cdc_run_refuses(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn doctor_is_not_green_where_the_cdc_run_refuses_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     doctor_is_not_green_where_the_cdc_run_refuses(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_emits_each_change_once_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     cdc_to_stdout_emits_each_change_once(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_emits_each_change_once_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     cdc_to_stdout_emits_each_change_once(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_emits_each_change_once_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     cdc_to_stdout_emits_each_change_once(SourceType::Mssql)
 }
 
@@ -6919,42 +7071,49 @@ fn cdc_to_stdout_emits_each_change_once_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_emits_each_change_once_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     cdc_to_stdout_emits_each_change_once(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_emits_each_change_once_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     cdc_to_stdout_emits_each_change_once(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_refuses_a_partial_image_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     cdc_to_stdout_refuses_a_partial_image(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn cdc_to_stdout_refuses_a_partial_image_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     cdc_to_stdout_refuses_a_partial_image(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_full_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     the_config_init_writes_runs_full(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_full_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     the_config_init_writes_runs_full(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_full_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     the_config_init_writes_runs_full(SourceType::Mssql)
 }
 
@@ -6962,30 +7121,35 @@ fn the_config_init_writes_runs_full_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_full_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     the_config_init_writes_runs_full(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_full_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     the_config_init_writes_runs_full(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_incremental_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     the_config_init_writes_runs_incremental(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_incremental_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     the_config_init_writes_runs_incremental(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_incremental_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     the_config_init_writes_runs_incremental(SourceType::Mssql)
 }
 
@@ -6993,24 +7157,28 @@ fn the_config_init_writes_runs_incremental_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_incremental_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     the_config_init_writes_runs_incremental(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_chunked_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     the_config_init_writes_runs_chunked(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_chunked_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     the_config_init_writes_runs_chunked(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_chunked_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     the_config_init_writes_runs_chunked(SourceType::Mssql)
 }
 
@@ -7018,24 +7186,28 @@ fn the_config_init_writes_runs_chunked_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_chunked_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     the_config_init_writes_runs_chunked(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_cdc_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     the_config_init_writes_runs_cdc(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_cdc_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     the_config_init_writes_runs_cdc(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_cdc_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     the_config_init_writes_runs_cdc(SourceType::Mssql)
 }
 
@@ -7043,30 +7215,35 @@ fn the_config_init_writes_runs_cdc_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_cdc_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     the_config_init_writes_runs_cdc(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn the_config_init_writes_runs_cdc_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     the_config_init_writes_runs_cdc(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     check_names_the_strategy_run_uses_for_chunked_with_no_column(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     check_names_the_strategy_run_uses_for_chunked_with_no_column(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     check_names_the_strategy_run_uses_for_chunked_with_no_column(SourceType::Mssql)
 }
 
@@ -7074,24 +7251,28 @@ fn check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     check_names_the_strategy_run_uses_for_chunked_with_no_column(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_decimal_chunk_column_is_refused_whatever_the_row_estimate_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_decimal_chunk_column_is_refused_whatever_the_row_estimate(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_decimal_chunk_column_is_refused_whatever_the_row_estimate(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_decimal_chunk_column_is_refused_whatever_the_row_estimate(SourceType::Mssql)
 }
 
@@ -7099,24 +7280,28 @@ fn a_decimal_chunk_column_is_refused_whatever_the_row_estimate_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_decimal_chunk_column_is_refused_whatever_the_row_estimate_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_decimal_chunk_column_is_refused_whatever_the_row_estimate(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_keyless_table_is_refused_whatever_the_row_estimate_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_keyless_table_is_refused_whatever_the_row_estimate(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_keyless_table_is_refused_whatever_the_row_estimate_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_keyless_table_is_refused_whatever_the_row_estimate(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_keyless_table_is_refused_whatever_the_row_estimate_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_keyless_table_is_refused_whatever_the_row_estimate(SourceType::Mssql)
 }
 
@@ -7124,6 +7309,7 @@ fn a_keyless_table_is_refused_whatever_the_row_estimate_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_keyless_table_is_refused_whatever_the_row_estimate_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_keyless_table_is_refused_whatever_the_row_estimate(SourceType::Oracle)
 }
 

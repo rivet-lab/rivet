@@ -8,6 +8,7 @@
 # generates the cell `<body>_<engine>` of each engine whose cell is a test (python3 -m dev.pytools.contract_cells --write).
 
 axis: SourceType
+own_ignore_reasons: true
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

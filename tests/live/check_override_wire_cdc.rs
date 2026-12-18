@@ -1105,12 +1105,14 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mssql)
 }
 
