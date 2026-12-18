@@ -1200,11 +1200,16 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         kept.push(name.to_string());
                     }
                     pending = Pending::default();
-                } else if segs.len() > 1 && !(i > 0 && tok(t, i - 1) == Some(&Tok::Sep)) {
+                } else if segs.len() > 1 {
+                    let rooted = i > 0 && tok(t, i - 1) == Some(&Tok::Sep);
                     out.paths.push(PathRef {
                         line,
                         ctx: ctx(&mods),
-                        segs,
+                        segs: if rooted {
+                            chained(&["::".to_string()], &segs)
+                        } else {
+                            segs
+                        },
                         bind: None,
                     });
                 } else if call {
@@ -1235,6 +1240,10 @@ fn resolve_path(
     modules: &BTreeSet<Vec<String>>,
 ) -> Option<Vec<String>> {
     let head = p.segs[0].as_str();
+    if head == "::" {
+        let krate = aliases.get(p.segs.get(1)?.as_str())?;
+        return krate.is_empty().then(|| p.segs[2..].to_vec());
+    }
     if head == root {
         return Some(p.segs[1..].to_vec());
     }
@@ -2208,7 +2217,7 @@ fn a_shared_or_cross_engine_path_into_an_engine_module_is_named_and_its_own_engi
         ),
         (
             "source/cdc/mod.rs",
-            "fn f() { crate::source::pg::open(); }\nfn extern_crate_of_that_name() { ::pg::Error::new(); }\n",
+            "fn f() { crate::source::pg::open(); }\nfn extern_crate_of_that_name() { ::pg::Error::new(); }\nfn through_the_crate_name() { ::rivet_source::source::my::g(); }\n",
         ),
         (
             "source/pg/mod.rs",
@@ -2235,6 +2244,9 @@ fn a_shared_or_cross_engine_path_into_an_engine_module_is_named_and_its_own_engi
         vec![
             format!(
                 "{SOURCE_CRATE_SRC}source/cdc/mod.rs:1: shared source code (`source::cdc`) names `source::pg::open`, inside the pg engine module"
+            ),
+            format!(
+                "{SOURCE_CRATE_SRC}source/cdc/mod.rs:3: shared source code (`source::cdc`) names `source::my::g`, inside the my engine module"
             ),
             format!(
                 "{SOURCE_CRATE_SRC}source/my/mod.rs:1: the my engine module names `source::pg::open`, inside the pg engine module"
@@ -2753,6 +2765,25 @@ fn the_testing_reference_names_the_same_order() {
     assert!(
         doc.contains(&line),
         "docs/reference/testing.md, \"Module layers\", must name the order of LAYERS:\n{line}"
+    );
+}
+
+#[test]
+fn an_upward_reference_through_a_workspace_crate_name_with_a_leading_colon_pair_is_named() {
+    let files = in_memory_files(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "fn b() { ::rivet_core::high::up(); }\nfn c() { ::mysql::Error::new(); }\n",
+        ),
+        ("high.rs", "pub fn up() {}\n"),
+    ]);
+    assert_eq!(
+        layer_verdict(&files, &["low", "high", "lib"], &[]),
+        vec![
+            "src/low.rs:1: `low` (layer 0) references `high::up` in `high` (layer 1) above it: move \
+             the item down or pass it in from above"
+        ]
     );
 }
 
