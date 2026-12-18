@@ -27,7 +27,9 @@ FN_CALL_WIDTH = 60
 ENGINE_PARAM = re.compile(r"(&\s*)?(?:'\w+\s+)?(?:\w+::)*(\w+)")
 ENUM_DEF = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)[^{;(]*\{", re.M)
 CONST_DEF = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_]\w*)\s*:([^=;]*)=", re.M)
-ALIAS_DEF = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?type\s+(\w+)\s*=([^;]+);", re.M)
+TYPE_ITEM = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|union|type)\s+(\w+)", re.M)
+USE_STMT = re.compile(r"\buse\s+([^;]+);")
+USE_AS = re.compile(r"(\w+)\s+as\s+(\w+)")
 WORD = re.compile(r"\w+")
 UNIT_VARIANT = re.compile(r"\s*(?:#\[[^\]]*\]\s*)*([A-Za-z_]\w*)(?:\s*=[^,]*)?\s*")
 SQL_BINDER = re.compile(r"\bfn sql\(\s*\w+:\s*(\w+)\s*\)\s*->\s*(\w+)")
@@ -36,7 +38,9 @@ SECOND_ARM = re.compile(r'SqlEngine::(\w+)\s*=>\s*Some\(\(\s*"([^"]*)"\s*,\s*(?:
 SOURCE_ARM = re.compile(r"SourceType::(\w+)\s*=>\s*LiveSource::Sql\(SqlEngine::(\w+)\)")
 KEY_OWNER = re.compile(r"impl\s+(\w+)\s*\{")
 SECOND_DATABASES = "tests/common/sql_engine.rs"
-TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
+FN_QUALIFIERS = r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+'
+TOP_FN = re.compile(rf"^{FN_QUALIFIERS}(\w+)")
+TEST_FN = re.compile(rf"^#\[test\]\n(?:#\[[^\n]*\]\n)*{FN_QUALIFIERS}(\w+)\s*\(", re.M)
 
 
 class MatrixError(ValueError):
@@ -117,7 +121,7 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: st
 
 def fn_head(body: str) -> re.Pattern[str]:
     """The line that opens `fn <body>(`."""
-    return re.compile(rf"^(?:pub(?:\(crate\))? )?fn {body}\(", re.M)
+    return re.compile(rf"^{FN_QUALIFIERS}{body}\s*\(", re.M)
 
 
 def body_files(root: Path, body: str) -> list[Path]:
@@ -149,9 +153,8 @@ def fn_graph(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Every top-level `fn` of `text` with its text up to the next top-level `fn`, and the fns of `text` each calls, as the skip-policy guard reads them."""
     out: list[tuple[str, str]] = []
     for line in text.splitlines():
-        head = line.removeprefix("pub ")
-        if head.startswith("fn "):
-            out.append((re.match(r"\w*", head[3:])[0], ""))
+        if head := TOP_FN.match(line):
+            out.append((head[1], ""))
         if out:
             out[-1] = (out[-1][0], out[-1][1] + line + "\n")
     bodies = dict(out)
@@ -196,10 +199,11 @@ class Own(NamedTuple):
     consts: set[str]
     units: dict[str, set[str]]
     engine_consts: set[str]
+    keys: frozenset[str] = frozenset()
 
 
-def own_values(text: str, words: frozenset[str]) -> Own:
-    """The top-level consts and the unit variants of each top-level enum that `text` defines itself; a const or an enum of an engine type in `words` is set apart."""
+def own_values(text: str, words: frozenset[str], keys: frozenset[str]) -> Own:
+    """The top-level consts and the unit variants of each top-level enum that `text` defines itself; a const or an enum of an engine type in `words` is set apart; `keys` are the engine key names no `{ str: }` arg may spell."""
     consts, engine_consts = set(), set()
     for name, ty in CONST_DEF.findall(text):
         (engine_consts if words & set(WORD.findall(ty)) else consts).add(name)
@@ -216,7 +220,7 @@ def own_values(text: str, words: frozenset[str]) -> Own:
             else:
                 here += ch
         units[m[1]] = {u[1] for v in variants + [here] if (u := UNIT_VARIANT.fullmatch(v))}
-    return Own(consts, units, engine_consts)
+    return Own(consts, units, engine_consts, keys)
 
 
 @functools.lru_cache(maxsize=None)
@@ -243,16 +247,62 @@ def binders_for(root: Path, text: str) -> dict[str, str]:
     return {owner: f"{owner}::{{variant}}", **engine_binders(root, corpus)}
 
 
+def item_body(text: str, at: int) -> str:
+    """The text of the type item whose name ends at `at`: up to its `;`, or to the `}` closing its first brace, without line comments."""
+    depth, braced = 0, False
+    for end in range(at, len(text)):
+        depth += (text[end] in "({[") - (text[end] in ")}]")
+        braced = braced or text[end] == "{"
+        if (text[end] == ";" and depth == 0) or (braced and depth == 0 and text[end] == "}"):
+            break
+    return re.sub(r"//[^\n]*", "", text[at : end + 1])
+
+
+def variant_heads(body: str) -> list[str]:
+    """The name each variant of an enum `body` starts with."""
+    start = body.find("{")
+    heads, depth, here = [], 0, ""
+    for ch in body[start + 1 :]:
+        depth += (ch in "([{") - (ch in ")]}")
+        if ch == "," and depth == 0:
+            heads.append(here)
+            here = ""
+        else:
+            here += ch
+    return [m[1] for v in heads + [here] if (m := re.match(r"\s*(?:#\[[^\]]*\]\s*)*([A-Za-z_]\w*)", v))]
+
+
+def type_items(text: str) -> list[tuple[str, set[str], list[str]]]:
+    """Every struct, enum, union and type alias of `text`, at any depth, and each `use .. as ..`, as `(name, words it mentions, variant names)`."""
+    items = []
+    for m in TYPE_ITEM.finditer(text):
+        body = item_body(text, m.end())
+        items.append((m[2], set(WORD.findall(body)), variant_heads(body) if m[1] == "enum" else []))
+    for use in USE_STMT.findall(text):
+        items += [(alias, {target}, []) for target, alias in USE_AS.findall(use) if alias != "_"]
+    return items
+
+
+@functools.lru_cache(maxsize=None)
+def engine_names(root: Path) -> frozenset[str]:
+    """The names of the engines: each `SourceType` variant and each `SqlEngine` variant its `LiveSource::of` arm names."""
+    sql = [v for _, v in SOURCE_ARM.findall((root / SECOND_DATABASES).read_text())]
+    return frozenset([v for v, _ in engines(root)] + sql)
+
+
 @functools.lru_cache(maxsize=None)
 def engine_words(root: Path, text: str) -> frozenset[str]:
-    """Every name that is an engine type or an alias of one, in the body file `text` or any file under tests/."""
+    """Every name that is an engine type, or holds or aliases one, in the body file `text` or any file under tests/, a name the body file defines read from the body file alone: a type alias or `use .. as` of one, a struct, tuple or enum whose fields or variants mention one, an enum whose variants are named after engines."""
     words = set(binders_for(root, text))
-    aliases = [a for t in [text] + [p.read_text() for p in sorted((root / "tests").rglob("*.rs"))] for a in ALIAS_DEF.findall(t)]
+    names = engine_names(root)
+    local = type_items(text)
+    defined = {name for name, _, _ in local}
+    items = local + [i for p in sorted((root / "tests").rglob("*.rs")) for i in type_items(p.read_text()) if i[0] not in defined]
     grown = True
     while grown:
         grown = False
-        for name, target in aliases:
-            if name not in words and words & set(WORD.findall(target)):
+        for name, mentioned, variants in items:
+            if name not in words and (words & mentioned or names & set(variants)):
                 words.add(name)
                 grown = True
     return frozenset(words)
@@ -260,7 +310,7 @@ def engine_words(root: Path, text: str) -> frozenset[str]:
 
 def rust_arg(rel: str, value: object, own: Own) -> str:
     """One fixed arg of a body call as Rust: a bool, an int, `None`, a const or an `Enum::Unit` variant the body's own file defines, `{ str: text }` or `{ some: arg }`; anything else, an imported path included, is refused."""
-    consts, units, engine_consts = own
+    consts, units, engine_consts, keys = own
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, int):
@@ -272,8 +322,13 @@ def rust_arg(rel: str, value: object, own: Own) -> str:
         if value == "None" or (not tail and value in consts) or (tail and tail in units.get(head, ())):
             return value
         raise MatrixError(f"{rel}: the arg `{value}` is not a literal, a const or an `Enum::Variant` of a unit variant defined in the body's own file; a path imported from elsewhere is refused")
-    if isinstance(value, dict) and set(value) == {"str"} and isinstance(value["str"], str) and not re.search(r'["\\\x00-\x1f\x7f]', value["str"]):
-        return f'"{value["str"]}"'
+    if isinstance(value, dict) and set(value) == {"str"} and isinstance(value["str"], str):
+        text = value["str"]
+        if text in keys:
+            raise MatrixError(f"{rel}: the arg `{{ str: {text} }}` spells an engine key name; a body that reads an engine from text would run on an engine the cell does not name")
+        if not text.isprintable() or any(ch in '"\\' for ch in text):
+            raise MatrixError(f"{rel}: the `str` arg {text!r} holds a quote, a backslash or a character that is not printable (any control, format, line or paragraph separator)")
+        return f'"{text}"'
     if isinstance(value, dict) and set(value) == {"some"}:
         return f"Some({rust_arg(rel, value['some'], own)})"
     raise MatrixError(f"{rel}: an arg of type {type(value).__name__} is not a bool, int, own path, `str` or `some`: {value!r}")
@@ -303,7 +358,7 @@ def call_args(root: Path, rel: str, row: dict, cell: dict, variant: str, text: s
     engine = [exprs[0]] if exprs and exprs[0] else []
     if graded >= 2 and not engine:
         raise MatrixError(f"{where}: `{body}` takes no engine as its first parameter, so its cell for {variant} is not bound to the engine it runs")
-    own = own_values(text, words)
+    own = own_values(text, words, frozenset(k for _, k in engines(root)))
     args = [rust_arg(where, a, own) for a in cell.get("args", row.get("args", []))]
     if len(types) != len(engine) + len(args):
         raise MatrixError(f"{where}: `{body}` takes {len(types)} parameters, the cell passes {len(engine) + len(args)}")
@@ -498,6 +553,51 @@ fn by_url(engine: SqlEngine) {
     let _ = (engine, oracle_latin1_url());
 }
 
+/// A helper that reaches a second database, declared pub(crate).
+pub(crate) fn crate_helper(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
+/// A helper that reaches a second database, declared pub(super) and async.
+pub(super) async fn super_helper(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
+/// A helper that reaches a second database, declared pub(in path) const unsafe.
+pub(in crate::live) const unsafe fn path_helper(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
+/// A helper that reaches a second database, declared extern.
+pub extern "C" fn extern_helper(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
+/// A body that reaches a second database through a pub(crate) helper.
+fn through_crate(engine: SqlEngine) {
+    crate_helper(engine);
+}
+
+/// A body that reaches a second database through a pub(super) async helper.
+fn through_super(engine: SqlEngine) {
+    super_helper(engine);
+}
+
+/// A body that reaches a second database through a pub(in path) helper.
+fn through_path(engine: SqlEngine) {
+    path_helper(engine);
+}
+
+/// A body that reaches a second database through an extern helper.
+fn through_extern(engine: SqlEngine) {
+    extern_helper(engine);
+}
+
+/// A body declared pub(crate) async that reaches a second database.
+pub(crate) async fn declared_crate(engine: SqlEngine) {
+    let _other = engine.second_database("x");
+}
+
 /// A body that takes a type holding an engine as its first parameter.
 fn sourced(source: LiveSource) {
     let _ = source;
@@ -537,6 +637,81 @@ enum Remedy {
     Reset,
     Wrapped(u8),
 }
+
+use crate::common::SqlEngine as Backend;
+
+mod nested {
+    pub type Inner = SourceType;
+}
+
+type Lk<'a> = &'a SourceType;
+
+enum Shadow {
+    Postgres,
+    Oracle,
+}
+
+struct Pair(SourceType, u8);
+
+struct Rig {
+    engine: SqlEngine,
+}
+
+enum Boxed {
+    Plain,
+    Wrapped(Rig),
+}
+
+type Tup = (u8, Rig);
+
+/// A body that takes an engine renamed by a `use .. as`.
+fn via_use(kind: SourceType, other: Backend) {
+    let _ = (kind, other);
+}
+
+/// A body that takes an engine alias declared in a nested mod.
+fn via_mod(kind: SourceType, other: nested::Inner) {
+    let _ = (kind, other);
+}
+
+/// A body that takes a generic alias of an engine.
+fn via_generic(kind: SourceType, other: Lk<'static>) {
+    let _ = (kind, other);
+}
+
+/// A body that takes a shadow enum named after engines.
+fn via_shadow(kind: SourceType, other: Shadow) {
+    let _ = (kind, other);
+}
+
+/// A body that takes a tuple struct holding an engine.
+fn via_pair(kind: SourceType, other: Pair) {
+    let _ = (kind, other);
+}
+
+/// A body that takes an enum with a variant holding a struct that holds an engine.
+fn via_boxed(kind: SourceType, other: Boxed) {
+    let _ = (kind, other);
+}
+
+/// A body that takes a tuple alias holding a struct that holds an engine.
+fn via_tuple(kind: SourceType, other: Tup) {
+    let _ = (kind, other);
+}
+
+/// A body that takes a shadow enum first.
+fn shadow_first(source: Shadow) {
+    let _ = source;
+}
+
+/// A body that reads an engine from a text arg.
+fn from_text(kind: SourceType, name: &str) {
+    let _ = (kind, SourceType::from_key_name(name));
+}
+
+const SHADOWED: Shadow = Shadow::Postgres;
+const PAIRED: Pair = Pair(SourceType::Postgres, 1);
+const TUP: Tup = (1, Rig { engine: SqlEngine::Pg });
 
 const DOUBLE: u8 = 2;
 const HELD: SqlEngine = SqlEngine::Pg;
@@ -615,6 +790,7 @@ def self_test() -> None:
     one = "scenarios:\n  - id: s\n    body: {body}\n    args: {args}\n    postgres: {{ test: s_postgres }}\n    oracle: {{ na: none }}\n"
     hand_row = "  - id: h\n    postgres: { test: h_postgres }\n    oracle: { test: h_oracle }\n"
     ARG, OWN, FIRST = "an arg of type", "is not a literal, a const or an `Enum::Variant`", "bound only as the whole first parameter"
+    STR, KEYED = "is not printable", "spells an engine key name"
     WRAP, CONST = "an engine type the generator does not bind", "is a const of an engine type"
     refused = {
         "no body": (good.replace("    body: holds\n", ""), "name its `body:`"),
@@ -644,7 +820,14 @@ def self_test() -> None:
         "an arg that is a variant of a nested mod's enum": (args_row.replace("Remedy::Reset", "Hidden::Unit"), OWN),
         "an arg that is a variant of an enum local to a fn": (args_row.replace("Remedy::Reset", "Local::Unit"), OWN),
         "an arg that is a const local to a fn": (args_row.replace("Remedy::Reset", "LOCALC"), OWN),
-        "an arg that is text holding a carriage return": (args_row.replace("{ str: x y }", '{ str: "x\\ry" }'), ARG),
+        "an arg that is text holding a carriage return": (args_row.replace("{ str: x y }", '{ str: "x\\ry" }'), STR),
+        "an arg that is text holding a right-to-left override": (args_row.replace("{ str: x y }", '{ str: "x\\u202ey" }'), STR),
+        "an arg that is text holding a line separator": (args_row.replace("{ str: x y }", '{ str: "x\\u2028y" }'), STR),
+        "an arg that is text holding a next line": (args_row.replace("{ str: x y }", '{ str: "x\\x85y" }'), STR),
+        "an arg that is text holding a paragraph separator": (args_row.replace("{ str: x y }", '{ str: "x\\u2029y" }'), STR),
+        "an arg that is text holding a zero width joiner": (args_row.replace("{ str: x y }", '{ str: "x\\u200dy" }'), STR),
+        "an arg that is text holding a quote": (args_row.replace("{ str: x y }", '{ str: "x\\"y" }'), STR),
+        "an arg that is text spelling an engine key name": (args_row.replace("{ str: x y }", "{ str: oracle }"), KEYED),
         "an arg that is a variant carrying a value": (args_row.replace("Remedy::Reset", "Remedy::Wrapped"), OWN),
         "a body that takes no engine in a row of two": (args_row.replace("body: bare, args: [true,", "body: loose, args: [true,"), "takes no engine as its first parameter"),
         "a body with the engine after another parameter": (one.format(body="late", args="[true, x]"), FIRST),
@@ -658,8 +841,20 @@ def self_test() -> None:
         "a body that borrows a second engine": (one.format(body="lent", args="[x]"), FIRST),
     }
     refused |= {
-        "a body that takes the LiveSource holding an engine first": (one.format(body="sourced", args="[]"), "takes 1 parameters, the cell passes 0"),
-        "a body that takes a struct holding an engine": (one.format(body="held", args="[x]"), OWN),
+        "a body that takes the LiveSource holding an engine first": (one.format(body="sourced", args="[]"), WRAP),
+        "a body that takes a struct holding an engine": (one.format(body="held", args="[x]"), WRAP),
+        "a body that takes an engine renamed by use as": (one.format(body="via_use", args="[x]"), WRAP),
+        "a body that takes an alias declared in a nested mod": (one.format(body="via_mod", args="[x]"), WRAP),
+        "a body that takes a generic alias of an engine": (one.format(body="via_generic", args="[x]"), WRAP),
+        "a body that takes a shadow enum named after engines": (one.format(body="via_shadow", args="[x]"), WRAP),
+        "a body that takes a tuple struct holding an engine": (one.format(body="via_pair", args="[x]"), WRAP),
+        "a body that takes an enum holding a struct that holds an engine": (one.format(body="via_boxed", args="[x]"), WRAP),
+        "a body that takes a tuple alias holding a struct that holds an engine": (one.format(body="via_tuple", args="[x]"), WRAP),
+        "a body that takes a shadow enum first": (one.format(body="shadow_first", args="[]"), WRAP),
+        "an arg that is a const of a shadow enum": (args_row.replace("Remedy::Reset", "SHADOWED"), CONST),
+        "an arg that is a const of a tuple struct holding an engine": (args_row.replace("Remedy::Reset", "PAIRED"), CONST),
+        "an arg that is a const of a tuple alias holding an engine": (args_row.replace("Remedy::Reset", "TUP"), CONST),
+        "an arg that is a variant of a shadow enum": (args_row.replace("Remedy::Reset", "Shadow::Postgres"), OWN),
         "a cell name generated by two rows": (good + "  - id: again\n    body: holds\n    postgres: { test: holds_postgres }\n    oracle: { na: none }\n", "is also generated by"),
         "a body no file defines": (good.replace("body: holds", "body: elsewhere").replace("holds_", "elsewhere_"), "is defined in 0 files"),
         "a hand `ignore:` in a matrix that derives every reason": (good.replace("holds_oracle }", 'holds_oracle, ignore: "live: x" }'), "this matrix derives every reason"),
@@ -728,6 +923,21 @@ def self_test() -> None:
             assert "has no `SourceType::.. => LiveSource::Sql(SqlEngine::X)` arm" in str(e), e
         else:
             raise AssertionError("a second-database arm no LiveSource::of arm pairs was generated")
+    for body in ("through_crate", "through_super", "through_path", "through_extern", "declared_crate"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture(root, f"scenarios:\n  - id: r\n    body: {body}\n    postgres: {{ test: r_postgres }}\n    oracle: {{ test: r_oracle }}\n")
+            write(root)
+            text = (root / "tests/live/a.rs").read_text()
+            assert '#[ignore = "live+gate-only: requires the oracle-latin1 service"]\nfn r_oracle()' in text, (body, text)
+            assert f"fn r_oracle() {{\n    {body}(sql(SourceType::Oracle))\n}}" in text, (body, text)
+    assert TEST_FN.findall("#[test]\n#[ignore]\npub(crate) async fn a() {}\n#[test]\npub(super) const fn b() {}\n#[test]\nunsafe extern \"C\" fn c() {}\n") == ["a", "b", "c"]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fixture(root, args_row)
+        (root / "tests/live/b.rs").write_text("pub enum Remedy {\n    Postgres,\n    Oracle,\n}\npub struct Stage {\n    engine: SourceType,\n}\n")
+        write(root)
+        assert "takes(sql(SourceType::Postgres), Remedy::Reset)" in (root / "tests/live/a.rs").read_text(), "a name the body file defines is read from the body file, not from a sibling that reuses it"
     for reach, body in (("helper", "through"), ("url", "by_url")):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
