@@ -71,19 +71,13 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import seam_map  # type: ignore[no-redef]
 
-if __package__:
-    from . import registry
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import registry  # type: ignore[no-redef]
-
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
 SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ash", ".dash", ".mksh", ".bats", ".fish", ".csh", ".tcsh")
 NON_SHELL = re.compile(r"python[\d.]*|node|perl|ruby|uv|deno|lua|php|Rscript")
-NEW_SHELL = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
-CHANGED_SHELL = "an existing file changed to a shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
+NEW_SHELL = "a new shell script (write it in Python under dev/pytools)"
+CHANGED_SHELL = "an existing file changed to a shell script (write it in Python under dev/pytools)"
 ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"})
 ENV_SPLIT_OPTS = frozenset({"-S", "--split-string"})
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
@@ -292,7 +286,7 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 if path:
                     out.append((path, cur, line[1:]))
                 was_shell = old_first is not None and shell_shebang(old_first)
-                if path and cur == 1 and not was_shell and path not in flagged and shell_shebang(line[1:]) and path not in registry.load()["shell_scripts"]:
+                if path and cur == 1 and not was_shell and path not in flagged and shell_shebang(line[1:]):
                     notes.append(f"{path}: {NEW_SHELL if new_file else CHANGED_SHELL}")
                     flagged.add(path)
                 cur = cur + 1 if cur is not None else None
@@ -322,7 +316,7 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
-            elif path and new_file and path.lower().endswith(SHELL_SUFFIXES) and path not in registry.load()["shell_scripts"]:
+            elif path and new_file and path.lower().endswith(SHELL_SUFFIXES):
                 notes.append(f"{path}: {NEW_SHELL}")
                 flagged.add(path)
             if path and link:
@@ -1269,7 +1263,6 @@ def self_test() -> int:
         ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
-        ("dev/mssql/seed-entrypoint.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
         ("dev/UPPER.SH", ["echo hi"]),
         ("dev/new.zsh", ["echo hi"]),
@@ -1312,7 +1305,7 @@ def self_test() -> int:
         ("dev/new.csh", ["echo hi"]),
         ("dev/new.tcsh", ["echo hi"]),
         ("dev/attr.rs", ["#![forbid(unsafe_code)]", "fn a() {}"]),
-        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/t30", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
+        new=("dev/new.sh", "dev/new.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/t30", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     shell = NEW_SHELL

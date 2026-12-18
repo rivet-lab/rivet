@@ -367,8 +367,8 @@ x-mssql-initdb: &mssql-initdb
   volumes:
     - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
     - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
-    - ./dev/mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
-  entrypoint: [bash, /rivet-seed-entrypoint.bash]
+    - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
+  entrypoint: [python3, /rivet-seed-entrypoint.py]
 
 x-mssql-seeded-health: &mssql-seeded-health
   test: ["CMD-SHELL", "sqlcmd=$$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd) && $$sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" && test -f /var/opt/mssql/.rivet-seeded"]
@@ -591,7 +591,7 @@ services:
       - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
       - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
       - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
-      - ./dev/mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
+      - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
 
   oracle:
     image: *img-oracle-free

@@ -30,7 +30,7 @@ seeded_marker:
   mysql-stmt: {engine: mysql, via: {last_file: "ALTER TABLE st_meta.targets COMMENT = 'rivet_seeded';"}}
   oracle: {engine: oracle, via: {last_file: "COMMENT ON TABLE users IS 'rivet_seeded';"}}
   mongo: {engine: mongo, via: {last_file: 'db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}, database: rivet_seeded}
-  mssql: {engine: mssql, via: {entrypoint: {script: dev/mssql/seed-entrypoint.bash, target: /rivet-seed-entrypoint.bash}}, file: /var/opt/mssql/.rivet-seeded}
+  mssql: {engine: mssql, via: {entrypoint: {script: dev/mssql/seed_entrypoint.py, target: /rivet-seed-entrypoint.py}}, file: /var/opt/mssql/.rivet-seeded}
 
 seeded_probe:
   postgres: 'PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc "SELECT count(*) FROM pg_description WHERE description = ''@token@''@and@" | grep -qx 1'
@@ -106,9 +106,6 @@ seed_read:
   oracle: {client: 'printf ''%s\n'' "$1" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"', marker: "SELECT COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';", reached: "SELECT COUNT(*) FROM user_tables WHERE table_name = 'RIVET_SEED_CELL_REACHED';"}
   mongo: {client: 'cli=$(command -v mongosh || command -v mongo); $cli --quiet @auth@--eval "$1"', marker: 'print(db.getSiblingDB("rivet_seeded").done.findOne() ? 1 : 0)', reached: 'print(db.getSiblingDB("rivet_seed_cell").reached.findOne() ? 1 : 0)'}
   mssql: {client: 'sqlcmd=$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd); $sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -h -1 -Q "SET NOCOUNT ON; $1"', reached: "SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'rivet_seed_cell_reached'"}
-
-shell_scripts:
-  dev/mssql/seed-entrypoint.bash: '2026-12-18 runs as the entrypoint of the SQL Server images, which carry no Python; closes when those images gain one'
 
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 

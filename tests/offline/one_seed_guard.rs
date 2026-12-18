@@ -595,9 +595,9 @@ impl Site<'_> {
                     m.target == *target
                         && normalized(&self.dir.join(&m.source)).as_deref() == Some(script)
                 });
-                let runs = self.svc.entrypoint.as_deref() == Some(&format!("bash {target}"));
+                let runs = self.svc.entrypoint.as_deref() == Some(&format!("python3 {target}"));
                 (!(mounted && runs && root.join(script).is_file())).then(|| {
-                    format!("its entrypoint is not `bash {target}` with {script} mounted there")
+                    format!("its entrypoint is not `python3 {target}` with {script} mounted there")
                 })
             }
         }
@@ -1511,12 +1511,12 @@ fn an_sql_server_container_runs_the_one_shared_seed_script() {
         );
         gap_of(&compose, "m", SourceType::Mssql, "seed.sql", "SELECT 1;")
     };
-    let run = format!("[bash, {target}]");
+    let run = format!("[python3, {target}]");
     assert_eq!(site(&run, script, target), None);
     let inline = "[bash, -c, \"/opt/mssql/bin/sqlservr; touch /var/opt/mssql/.rivet-seeded\"]";
-    assert!(site(inline, script, target).is_some_and(|w| w.contains("is not `bash")));
-    assert!(site(&run, "other.sh", target).is_some_and(|w| w.contains("is not `bash")));
-    assert!(site(&run, script, "/elsewhere.sh").is_some_and(|w| w.contains("is not `bash")));
+    assert!(site(inline, script, target).is_some_and(|w| w.contains("is not `python3")));
+    assert!(site(&run, "other.py", target).is_some_and(|w| w.contains("is not `python3")));
+    assert!(site(&run, script, "/elsewhere.py").is_some_and(|w| w.contains("is not `python3")));
 }
 
 /// The stand entry of a service and its compose service.
@@ -1579,7 +1579,7 @@ fn a_setup_script_ends_with_the_marker_step() {
         setup_gap(root, entry, &init, script, marker).is_some_and(|w| w.contains("init directory"))
     );
     let shared = ComposeService {
-        entrypoint: Some("bash /rivet-seed-entrypoint.bash".to_string()),
+        entrypoint: Some("python3 /rivet-seed-entrypoint.py".to_string()),
         ..svc.clone()
     };
     assert!(
@@ -1779,7 +1779,7 @@ fn a_replica_waits_healthy_on_a_seeded_primary() {
     };
     assert!(replication_gap(s, standby, &init).is_some_and(|w| w.contains("init directory")));
     let shared = ComposeService {
-        entrypoint: Some("bash /rivet-seed-entrypoint.bash pg-cdc-primary".to_string()),
+        entrypoint: Some("python3 /rivet-seed-entrypoint.py pg-cdc-primary".to_string()),
         ..svc
     };
     assert!(replication_gap(s, standby, &shared).is_some_and(|w| w.contains("shared seed script")));
@@ -1837,22 +1837,5 @@ fn a_seed_that_goes_on_after_an_error_is_named() {
         ":On Error Ignore\n",
     ] {
         assert_eq!(seed(text).len(), 1, "{text:?}");
-    }
-}
-
-/// Every script the registry exempts from the no-new-shell rule exists and states a dated reason.
-#[test]
-fn every_exempt_shell_script_exists_and_is_dated() {
-    let rows: BTreeMap<String, String> = registry_rows("shell_scripts");
-    assert!(!rows.is_empty());
-    for (path, reason) in rows {
-        assert!(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(&path).is_file(),
-            "{path} is exempt but does not exist"
-        );
-        assert!(
-            reason.len() > 11 && reason.starts_with("20"),
-            "{path}: the reason carries a date and says what closes it"
-        );
     }
 }
