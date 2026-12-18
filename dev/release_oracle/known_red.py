@@ -278,9 +278,17 @@ def refusal_of(detail: str) -> tuple[Side, tuple[int, ...]]:
     return side, tuple(int(m["exit"]) for m in found)
 
 
+_ENDED = re.compile(r"(?:\[(?P<code>RIVET_[A-Z0-9_]+)\]|(?P<word>success|no RIVET_\* code)) \((?P<exit>exit -?\d+|a signal)\)")
+
+
+def outcomes_of(detail: str) -> tuple[tuple[str, str], ...]:
+    """Every invocation outcome the rig prints through `ended()` (`[CODE] (exit N)`, `success (exit 0)`, `no RIVET_* code (a signal)`), in order, as (code or word, exit): the actual and the expected outcome of a refusal contract."""
+    return tuple((m["code"] or m["word"], m["exit"]) for m in _ENDED.finditer(detail))
+
+
 @dataclass(frozen=True)
 class RedCode:
-    """The typed code of a red line: its shape, the `RIVET_*` codes it carries, the shape's own fields, the `Side` that refused and the exit of each refusal; `words` only for a line that carries nothing typed."""
+    """The typed code of a red line: its shape, the `RIVET_*` codes it carries, the shape's own fields, the `Side` that refused, the exit of each refusal and each outcome an invocation ended with; `words` only for a line that carries nothing typed."""
 
     shape: Shape
     codes: frozenset = frozenset()
@@ -288,6 +296,7 @@ class RedCode:
     words: str | None = None
     side: Side = Side.NONE
     exits: tuple[int, ...] = ()
+    outcomes: tuple[tuple[str, str], ...] = ()
 
     def members(self) -> frozenset:
         """Every typed member an entry may name as its pin."""
@@ -314,16 +323,16 @@ def code_of(line: RedKey) -> RedCode:
                 fields = tuple(sorted(fields[0].split(", ")))
             elif shape is Shape.CLASS:
                 fields = (Verdict[fields[0]] if fields[0] in Verdict.__members__ else fields[0],)
-            return RedCode(shape, codes, fields, None if typed or shape is not Shape.EXIT else line.detail, *refusal_of(line.detail))
+            return RedCode(shape, codes, fields, None if typed or shape is not Shape.EXIT else line.detail, *refusal_of(line.detail), outcomes_of(line.detail))
     if line.stage is Stage.LIVE:
         kind = panic_kind(line.detail)
-        return RedCode(Shape.PANIC, codes, (kind,), None if typed or kind not in _UNTYPED else line.detail, *refusal_of(line.detail))
-    return RedCode(Shape.REFUSAL if typed else Shape.STATED, codes, (), None if typed else line.detail, *refusal_of(line.detail))
+        return RedCode(Shape.PANIC, codes, (kind,), None if typed or kind not in _UNTYPED else line.detail, *refusal_of(line.detail), outcomes_of(line.detail))
+    return RedCode(Shape.REFUSAL if typed else Shape.STATED, codes, (), None if typed else line.detail, *refusal_of(line.detail), outcomes_of(line.detail))
 
 
 def agrees(line: RedCode, recorded: RedCode) -> bool:
-    """Whether a line's code is the recorded one: shape, codes, fields, side and exits equal, and the words, when untyped, equal up to the drift `same` allows."""
-    return (line.shape, line.codes, line.fields, line.side, line.exits) == (recorded.shape, recorded.codes, recorded.fields, recorded.side, recorded.exits) \
+    """Whether a line's code is the recorded one: shape, codes, fields, side, exits and outcomes equal, and the words, when untyped, equal up to the drift `same` allows."""
+    return (line.shape, line.codes, line.fields, line.side, line.exits, line.outcomes) == (recorded.shape, recorded.codes, recorded.fields, recorded.side, recorded.exits, recorded.outcomes) \
         and (line.words is None) == (recorded.words is None) and (line.words is None or same(line.words, recorded.words))
 
 
@@ -1200,6 +1209,12 @@ REJECTED = (
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=STREAM refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 5]",
     )),
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with no RIVET_* code (exit 2), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with no RIVET_* code (exit 101), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with no RIVET_* code (a signal), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with [RIVET_TYPE_UNSAFE_MAPPING] (exit 5), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with [RIVET_TYPE_UNSAFE_MAPPING] (exit 3), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 5)",
 )
 
 
