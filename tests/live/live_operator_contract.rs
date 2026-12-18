@@ -1911,7 +1911,7 @@ fn doctor_agrees_on_a_server_without_logical_wal() {
     let (table, _guard) = SqlEngine::Pg.table("oc_nowal");
     let slot = unique_name("oc_nowal_slot");
     let _slot = Slot::new(slot.clone());
-    let rig = Rig::pg_cdc(&table, &slot).source_url(POSTGRES_URL);
+    let rig = Rig::pg_cdc(&table, &slot).source_url(postgres_url());
     let run = rig
         .run_after(&["doctor", "--json"], &[], Pairing::GreenOnly)
         .run;

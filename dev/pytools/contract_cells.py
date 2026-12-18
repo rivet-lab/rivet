@@ -15,12 +15,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from dev.pytools import registry  # noqa: E402
+from dev.pytools import generated_regions, registry  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
 MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml")
-BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
-END = "// @generated end"
+BEGIN = generated_regions.CONTRACT
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"
 MAX_WIDTH = 100
@@ -39,6 +38,8 @@ SECOND_ARM = re.compile(r'SqlEngine::(\w+)\s*=>\s*Some\(\(\s*"([^"]*)"\s*,\s*(?:
 SOURCE_ARM = re.compile(r"SourceType::(\w+)\s*=>\s*LiveSource::Sql\(SqlEngine::(\w+)\)")
 KEY_OWNER = re.compile(r"impl\s+(\w+)\s*\{")
 SECOND_DATABASES = "tests/common/sql_engine.rs"
+RECORDER_ESCAPE = re.compile(r"\bDriven\b|\bManuallyDrop\b|\bmem::forget\b|\bforget\s*\(")
+URL_CONST = re.compile(r"^pub const (\w+_URL)\s*:", re.M)
 FN_QUALIFIERS = r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+'
 FN_HEAD = re.compile(rf"^(\s*){FN_QUALIFIERS}(\w+)")
 TEST_FN = re.compile(rf"^#\[test\]\n(?:#\[[^\n]*\]\n)*{FN_QUALIFIERS}(\w+)\s*\(", re.M)
@@ -182,6 +183,18 @@ def reached(text: str, start: str) -> list[str]:
             out.append(bodies[name])
             todo += callees[name]
     return out
+
+
+def url_consts(root: Path) -> frozenset[str]:
+    """The `*_URL` consts of tests/common: a body naming one connects without the recorder's connection seam."""
+    return frozenset(n for p in (root / "tests/common").rglob("*.rs") for n in URL_CONST.findall(p.read_text()))
+
+
+def recorder_escapes(root: Path, text: str, body: str) -> list[str]:
+    """What the fns `body` reaches name that would open, hold or bypass the cell's recorder: its own `Driven`, a forget of a guard, a `*_URL` const."""
+    reach = "\n".join(reached(text, body))
+    consts = url_consts(root)
+    return sorted({m.group(0) for m in RECORDER_ESCAPE.finditer(reach)} | {w for w in WORD.findall(reach) if w in consts})
 
 
 def second_service(seconds: list[tuple[str, str, str, str]], variants: frozenset[str], text: str, body: str, variant: str) -> str | None:
@@ -429,6 +442,9 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         if not name.endswith(f"_{key}"):
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
         called, args = call_args(root, rel, row, tests[key], variant, text, len(tests), binders)
+        escapes = recorder_escapes(root, text, called)
+        if escapes:
+            raise MatrixError(f"{rel} row {row['id']}: `{called}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const (a connection helper of tests/common records the engine)")
         second = second_service(seconds, variants, text, called, variant)
         cells.append(Cell(name, called, args, reason(matrix, row, key, served, second), key if key in gated else None, variant))
     return cells
@@ -454,35 +470,32 @@ def generated(root: Path = ROOT) -> dict[Path, str]:
     return {path: "\n".join(cells) for path, cells in out.items()}
 
 
-def region(text: str) -> str | None:
-    """The generated region of a file's text, or None when it has none."""
-    if BEGIN not in text:
-        return None
-    return text.split(BEGIN + "\n", 1)[1].split(END, 1)[0].strip("\n") + "\n"
-
-
-def with_region(text: str, cells: str | None) -> str:
-    """`text` with its region replaced by `cells`, appended at the end when absent, or removed when `cells` is None."""
-    head = text.split(BEGIN, 1)[0].rstrip("\n") + "\n"
-    tail = text.split(END + "\n", 1)[1] if END + "\n" in text else ""
-    if cells is None:
-        return head + tail
-    return f"{head}\n{BEGIN}\n\n{cells}\n{END}\n{tail}"
+def owners(root: Path, want: dict[Path, str]) -> dict[str, set[Path]]:
+    """Each generator marker and the files its generator writes a region into."""
+    return {BEGIN: set(want), generated_regions.CYCLE: {root / generated_regions.CYCLE_FILE}}
 
 
 def stale(root: Path = ROOT) -> list[str]:
-    """Every file whose region differs from the generator's output."""
+    """Every file whose regions differ from the generator's output, and every region of the tree no generator owns."""
     want = generated(root)
-    have = {p for p in (root / "tests").rglob("*.rs") if BEGIN in p.read_text()}
-    return sorted(str(p.relative_to(root)) for p in want.keys() | have if region(p.read_text()) != want.get(p))
+    have = {p for p in generated_regions.rust_files(root) if generated_regions.OPEN in p.read_text()}
+    bodies = lambda p: [r.body for r in generated_regions.of(p.read_text(), BEGIN)]
+    differs = [str(p.relative_to(root)) for p in sorted(want.keys() | have) if bodies(p) != ([want[p]] if p in want else [])]
+    return differs + [m for m in generated_regions.foreign(root, owners(root, want)) if m.split(":")[0] not in differs]
 
 
 def write(root: Path = ROOT) -> None:
-    """Rewrite every region to the generator's output."""
+    """Rewrite every region to the generator's output; a region no generator owns is refused, not rewritten."""
     want = generated(root)
-    for path in want.keys() | {p for p in (root / "tests").rglob("*.rs") if BEGIN in p.read_text()}:
+    unowned = [m for m in generated_regions.foreign(root, owners(root, want)) if BEGIN not in m]
+    if unowned:
+        raise MatrixError("a generated region no generator owns: " + "; ".join(unowned))
+    for path in want.keys() | {p for p in generated_regions.rust_files(root) if BEGIN in p.read_text()}:
         text = path.read_text()
-        new = with_region(text, want.get(path))
+        try:
+            new = generated_regions.with_regions(text, BEGIN, want.get(path))
+        except ValueError as e:
+            raise MatrixError(f"{path.relative_to(root)}: {e}") from e
         if new != text:
             path.write_text(new)
 
@@ -499,7 +512,7 @@ def hand(root: Path = ROOT) -> list[str]:
     found = []
     for path in sorted((root / "tests").rglob("*.rs")):
         text = path.read_text()
-        outside = with_region(text, None) if BEGIN in text else text
+        outside = generated_regions.strip(text)
         found += [f"{path.relative_to(root)}::{n}" for n in TEST_FN.findall(outside) if n in names]
     return found
 
@@ -760,6 +773,31 @@ mod inner {
     }
 }
 
+/// A fixture body of the first escape.
+fn opens(kind: SourceType) {
+    let _driven = Driven::stack(kind);
+}
+
+/// A fixture body of the second escape.
+fn forgets(kind: SourceType) {
+    std::mem::forget(guard(kind));
+}
+
+/// A fixture body of the third escape.
+fn forgets_below(kind: SourceType) {
+    wrap_a_guard(kind);
+}
+
+/// A fixture helper.
+fn wrap_a_guard(kind: SourceType) {
+    let _ = std::mem::ManuallyDrop::new(kind);
+}
+
+/// A fixture body of the last escape.
+fn dials(kind: SourceType) {
+    connect(POSTGRES_URL, kind);
+}
+
 fn scoped() {
     enum Local {
         Unit,
@@ -789,6 +827,7 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "Cargo.toml").write_text('[features]\ndefault = ["oracle"]\noracle = []\n')
     (root / "tests/live").mkdir(parents=True)
     (root / "tests/common").mkdir()
+    (root / "tests/common/env.rs").write_text('pub const POSTGRES_URL: &str = "postgresql://x";\n')
     (root / SECOND_DATABASES).write_text(SECOND_RS)
     (root / "tests/live/a.rs").write_text(FIXTURE_RS)
     (root / "docs").mkdir()
@@ -812,6 +851,30 @@ def self_test() -> None:
         assert '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: requires docker compose stand"]\nfn holds_oracle()' in text, text
         assert stale(root) == [] and hand(root) == [], (stale(root), hand(root))
         assert counts(root) == {"generated_cells": 2, "body_rows": 1, "hand_cells": 0}, counts(root)
+        a, b = root / "tests/live/a.rs", root / "tests/live/b.rs"
+        clean = a.read_text()
+        a.write_text(clean + "// @generated begin: x\nfn hand_postgres() {}\n// @generated end\n")
+        assert any("no generator's marker" in m for m in stale(root)), "a region of a marker no generator owns is stray"
+        try:
+            write(root)
+            raise AssertionError("write rewrote a region no generator owns")
+        except MatrixError:
+            pass
+        a.write_text(clean + f"{BEGIN}\nfn extra_postgres() {{}}\n// @generated end\n")
+        assert stale(root) == ["tests/live/a.rs"], "a second region of the generator's marker is stale"
+        write(root)
+        assert a.read_text() == clean, "write collapses the extra region"
+        b.write_text(f"{BEGIN}\nfn hand_postgres() {{}}\n// @generated end\n")
+        assert any(m.startswith("tests/live/b.rs") for m in stale(root)), "a region in a file the generator does not write is stale"
+        write(root)
+        assert generated_regions.of(b.read_text(), BEGIN) == [], "write drops a region from a file the generator does not write"
+        b.unlink()
+        a.write_text(clean.replace("// @generated end\n", ""))
+        assert any("never closed" in m for m in stale(root)), "an unclosed region is stale"
+        a.write_text(clean)
+        (root / "tests/live/c.rs").write_text(f"{generated_regions.CYCLE}\nfn hand_postgres() {{}}\n// @generated end\n")
+        assert any(m.startswith("tests/live/c.rs") for m in stale(root)), "a cycle region outside the cycle cell file is stale"
+        (root / "tests/live/c.rs").unlink()
         (root / MATRICES[0]).write_text(good.replace("    oracle: { test: holds_oracle }\n", "    oracle: { na: none }\n"))
         assert stale(root) == ["tests/live/a.rs"], "a cell the row no longer grades leaves the region stale"
         (root / MATRICES[0]).write_text("scenarios: []\n")
@@ -899,6 +962,10 @@ def self_test() -> None:
         "an unlisted hand row": ("scenarios:\n" + hand_row, "name its `body:`"),
         "a matrix that lists hand rows": ("hand_rows: [h]\nscenarios:\n" + hand_row, "`hand_rows` is gone"),
         "an unknown ignore_reason": ("ignore_reason: compose\n" + good, "neither stand nor service"),
+        "a body that opens a Driven": (one.format(body="opens", args="[]"), "reaches ['Driven']"),
+        "a body that forgets a guard": (one.format(body="forgets", args="[]"), "mem::forget"),
+        "a body whose helper wraps a guard in ManuallyDrop": (one.format(body="forgets_below", args="[]"), "ManuallyDrop"),
+        "a body that names a url const": (one.format(body="dials", args="[]"), "reaches ['POSTGRES_URL']"),
         "a state row without ignore_reason service": (good + "    state: postgres-state\n", "needs `ignore_reason: service`"),
     }
     for case, (text, expect) in refused.items():

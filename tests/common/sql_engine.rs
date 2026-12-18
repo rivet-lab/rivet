@@ -336,7 +336,6 @@ impl SqlEngine {
     pub fn second_database(self, tag: &str) -> SecondDatabase {
         self.drove();
         if let Some((service, url)) = self.second_service() {
-            super::require_gate_only(service);
             super::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,

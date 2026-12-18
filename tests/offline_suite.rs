@@ -193,6 +193,8 @@ mod error_code_ratchet;
 mod invariant_ratchets;
 #[path = "offline/known_red_guard.rs"]
 mod known_red_guard;
+#[path = "offline/live_call_graph.rs"]
+mod live_call_graph;
 #[path = "offline/live_only_purity_gate.rs"]
 mod live_only_purity_gate;
 #[path = "offline/live_service_ports_guard.rs"]

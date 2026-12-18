@@ -47,7 +47,7 @@ pub use canon::*;
 pub use cells::*;
 pub use clickhouse::*;
 pub use destination::*;
-pub use driven::{Driven, drove, drove_key, require_gate_only};
+pub use driven::{Driven, drove, drove_key, drove_url, reach_second_service, require_gate_only};
 pub use duckdb::*;
 pub use env::*;
 pub use forward::*;

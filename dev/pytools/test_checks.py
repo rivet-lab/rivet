@@ -24,6 +24,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dev.pytools import generated_regions  # noqa: E402
 
 #: The only reasons a test may have no check of its own.
 REASONS = {
@@ -126,8 +128,7 @@ SCRUB = re.compile(
 )
 FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
-GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
-GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
+GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n(?:    let _driven = Driven::\w+\(SourceType::\w+\);\n)?    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
@@ -218,7 +219,7 @@ def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
     for path, src in sorted(files.items()):
         text = scrub(src)
         test_from = 0 if path.startswith("tests/") or "/tests/" in path else first_test_gate(text)
-        generated = dict(GENERATED_CELL.findall("".join(GENERATED.findall(src))))
+        generated = dict(GENERATED_CELL.findall(generated_regions.cells(src)))
         cells = set(CELL_BODY.findall(text)) | set(generated.values())
         fns = per_file[path] = [(n, a + "#[test]" if n in cells else a, b, at) for n, a, b, at in functions(text) if n not in generated]
         for name, attrs, body, at in fns:
@@ -314,7 +315,8 @@ mod tests {
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
-        "// @generated begin: x\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
+        + generated_regions.CONTRACT
+        + "\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }
     got = scan(fixture)

@@ -13,8 +13,10 @@
 //! names the compose service behind a second database, and a test that reaches it is graded
 //! against the services each CI stack starts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+use super::live_call_graph::{Tree, fn_name, ident, mentioned_names};
 
 const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 
@@ -419,35 +421,6 @@ struct SecondDatabase {
     accessor: String,
 }
 
-/// The identifier run that starts `text`.
-fn ident(text: &str) -> String {
-    text.chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect()
-}
-
-/// The name a `fn` line declares, through any visibility and the `const`, `async`, `unsafe` and `extern` qualifiers, or None for any other line.
-fn fn_name(line: &str) -> Option<String> {
-    let mut rest = line;
-    if let Some(after) = rest.strip_prefix("pub") {
-        rest = match after.strip_prefix('(') {
-            Some(path) => path.split_once(')')?.1,
-            None => after,
-        };
-        rest = rest.strip_prefix(char::is_whitespace)?;
-    }
-    for qualifier in ["const ", "async ", "unsafe "] {
-        rest = rest.strip_prefix(qualifier).unwrap_or(rest);
-    }
-    if let Some(after) = rest.strip_prefix("extern ") {
-        rest = match after.strip_prefix('"') {
-            Some(abi) => abi.split_once('"')?.1.trim_start(),
-            None => after,
-        };
-    }
-    rest.strip_prefix("fn ").map(ident)
-}
-
 /// The `Some((service, accessor))` arms of `SqlEngine::second_service`, each paired with the `SourceType` whose `LiveSource::of` arm names that `SqlEngine` variant.
 fn second_database_services(src: &str) -> Vec<SecondDatabase> {
     let arms = src
@@ -515,100 +488,52 @@ fn engine_variants(src: &str) -> HashSet<String> {
     engine_paths(arms).into_iter().collect()
 }
 
-/// Every `fn` of a source text at any indent, an impl method or a `mod` fn included: name -> its text up to the next `fn` head at its own indent or less, the texts of a repeated name joined.
-fn fn_bodies(src: &str) -> HashMap<String, String> {
-    let lines: Vec<&str> = src.lines().collect();
-    let heads: Vec<(usize, usize, String)> = lines
-        .iter()
-        .enumerate()
-        .filter_map(|(at, line)| {
-            let rest = line.trim_start();
-            fn_name(rest).map(|name| (at, line.len() - rest.len(), name))
-        })
-        .collect();
-    let mut out: HashMap<String, String> = HashMap::new();
-    for (k, (at, indent, name)) in heads.iter().enumerate() {
-        let end = heads[k + 1..]
-            .iter()
-            .find(|h| h.1 <= *indent)
-            .map_or(lines.len(), |h| h.0);
-        let body = out.entry(name.clone()).or_default();
-        for line in &lines[*at..end] {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    out
-}
+/// The seam the closure does not enter: a test reaching it has reached the leaf, and its own text names every accessor.
+const SEAM_FNS: &[&str] = &["second_database", "second_service"];
 
-/// Every identifier `body` mentions, as a call, a path segment, a turbofish or a fn passed as a value.
-fn mentioned_names(body: &str) -> HashSet<&str> {
-    body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-/// The fns of one source text with, per fn, the fns of the same text it mentions.
-struct Module {
-    bodies: HashMap<String, String>,
-    callees: HashMap<String, Vec<String>>,
-}
-
-impl Module {
-    /// The fns of `src` and their edges, read once.
-    fn read(src: &str) -> Self {
-        let bodies = fn_bodies(src);
-        let callees = bodies
-            .iter()
-            .map(|(name, body)| {
-                let named = mentioned_names(body);
-                let to = bodies
-                    .keys()
-                    .filter(|k| named.contains(k.as_str()))
-                    .cloned()
-                    .collect();
-                (name.clone(), to)
-            })
-            .collect();
-        Self { bodies, callees }
-    }
-
-    /// The bodies of fn `from` and of every fn it mentions in the same text, transitively.
-    fn reached(&self, from: &str) -> Vec<&str> {
-        let (mut seen, mut todo, mut out) = (HashSet::new(), vec![from], Vec::new());
-        while let Some(n) = todo.pop() {
-            let Some(body) = self.bodies.get(n).filter(|_| seen.insert(n)) else {
-                continue;
-            };
-            out.push(body.as_str());
-            todo.extend(self.callees[n].iter().map(String::as_str));
-        }
-        out
-    }
-}
-
-/// The compose services a test of `module` named `test` needs beyond the base stack: a test whose reached fns mention `second_database` needs the service of every engine any reached fn names as a `SqlEngine` or `SourceType` variant, and all of them when the test names none or any reached fn names the engine type by anything but a variant (a loop over `SourceType::ALL`).
+/// The compose services a test of `module` named `test` needs beyond the base stack: a test whose reached fns, in any file, mention `second_database` needs the service of every engine any reached fn names as a `SqlEngine` or `SourceType` variant, and all of them when the test names none or any reached fn names the engine type by anything but a variant (a loop over `SourceType::ALL`).
 fn services_needed(
-    module: &Module,
+    tree: &Tree,
+    module: &str,
     test: &str,
     table: &[SecondDatabase],
     variants: &HashSet<String>,
 ) -> Vec<String> {
-    let Some(body) = module.bodies.get(test) else {
+    let Some(body) = tree.body(module, test) else {
         return Vec::new();
     };
-    let reached = module.reached(test);
-    let reaches = |name: &str| reached.iter().any(|b| mentioned_names(b).contains(name));
+    let Some((own, names)) = tree.reached(module, test, SEAM_FNS) else {
+        return Vec::new();
+    };
+    let seam: HashSet<&str> = SEAM_FNS.iter().copied().collect();
+    let reached: Vec<&str> = std::iter::once(own)
+        .chain(tree.texts_toward(&names, &seam))
+        .collect();
+    let named: Vec<&str> = reached
+        .iter()
+        .copied()
+        .chain(tree.texts_in(&names, module))
+        .collect();
+    let all_text: Vec<&str> = std::iter::once(own)
+        .chain(tree.texts_of_live(&names))
+        .chain(reached.iter().copied())
+        .collect();
+    let words: HashSet<&str> = tree
+        .words_of(&names)
+        .into_iter()
+        .chain(mentioned_names(body))
+        .collect();
+    let reaches = |name: &str| words.contains(name);
     let paths = engine_paths(body);
     let every_engine = paths.is_empty()
-        || reached
+        || all_text
             .iter()
             .flat_map(|b| engine_paths(b))
             .any(|p| !variants.contains(&p));
     table
         .iter()
         .filter(|row| {
-            let names_engine = reached.iter().any(|b| {
+            let names_engine = named.iter().any(|b| {
                 b.contains(&format!("SqlEngine::{}", row.sql))
                     || b.contains(&format!("SourceType::{}", row.source))
             });
@@ -628,18 +553,12 @@ fn a_live_test_needing_a_second_service_runs_only_on_a_stack_that_starts_it() {
     let variants = engine_variants(
         &std::fs::read_to_string(root().join("tests/common/sql_engine.rs")).unwrap(),
     );
-    let mut sources: HashMap<String, Module> = HashMap::new();
+    let tree = Tree::read(&root());
     let mut found = 0;
     let mut bad = Vec::new();
     for t in live_tests_checked() {
         let (module, name) = t.path.split_once("::").unwrap();
-        let src = sources.entry(module.to_string()).or_insert_with(|| {
-            Module::read(
-                &std::fs::read_to_string(root().join("tests/live").join(format!("{module}.rs")))
-                    .unwrap(),
-            )
-        });
-        for service in services_needed(src, name, &table, &variants) {
+        for service in services_needed(&tree, module, name, &table, &variants) {
             found += 1;
             for (job, selected) in [
                 ("e2e", r.e2e(&t)),
@@ -663,6 +582,23 @@ fn a_live_test_needing_a_second_service_runs_only_on_a_stack_that_starts_it() {
         bad.is_empty(),
         "a live test whose topology the CI stacks lack must be marked `live+gate-only` and named in every CI filter:\n{}",
         bad.join("\n")
+    );
+}
+
+/// No macro or closure-holding static of the live suite wraps a second-database call, for the closure follows fns by name and has no node for them.
+#[test]
+fn no_macro_or_fn_pointer_static_wraps_a_second_database_call() {
+    let table = second_database_services(
+        &std::fs::read_to_string(root().join("tests/common/sql_engine.rs")).unwrap(),
+    );
+    let mut seam: HashSet<&str> = table.iter().map(|r| r.accessor.as_str()).collect();
+    seam.extend(SEAM_FNS);
+    let tree = Tree::read(&root());
+    let hidden = tree.opaque_mentioning(&seam);
+    assert_eq!(
+        hidden,
+        Vec::<&str>::new(),
+        "a `macro_rules!` or a fn-pointer static that reaches `second_database` or its URL accessor hides the compose service from this guard; write a fn"
     );
 }
 
@@ -743,9 +679,21 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         #[test]\nfn named_pg_helper_all() {\n    let _p = SourceType::Postgres;\n    generic(sql(pick_all()));\n}\n\
         fn pick_all() -> SourceType {\n    SourceType::ALL.into_iter().next().unwrap()\n}\n\
         #[test]\nfn named_pg_helper_stays_plain() {\n    let _p = SqlEngine::Pg;\n    plain_helper();\n}\n\
-        fn plain_helper() {\n    generic(SqlEngine::Pg);\n}\n";
-    let template = Module::read(template);
-    let need = |t: &str| services_needed(&template, t, &table, &variants);
+        fn plain_helper() {\n    generic(SqlEngine::Pg);\n}\n\
+        #[test]\nfn across_files() {\n    cross_second();\n}\n\
+        #[test]\nfn across_files_url() {\n    let _p = SqlEngine::Pg;\n    cross_url();\n}\n\
+        #[test]\nfn across_files_plain() {\n    let _p = SqlEngine::Pg;\n    cross_plain();\n}\n";
+    const CROSS_FILE: &str = "pub fn cross_second() {\n    generic(SqlEngine::Ora);\n}\n\
+        pub fn cross_url() -> String {\n    two_url()\n}\n\
+        pub fn cross_plain() {\n    generic(SqlEngine::Pg);\n}\n";
+    let tree = Tree::from_sources(
+        &[
+            ("m".to_string(), template.to_string()),
+            ("n".to_string(), CROSS_FILE.to_string()),
+        ],
+        &[],
+    );
+    let need = |t: &str| services_needed(&tree, "m", t, &table, &variants);
     assert_eq!(
         need("generic_oracle"),
         ["svc-two"],
@@ -800,6 +748,14 @@ fn the_filter_parsers_read_what_the_workflows_write() {
             "a path call, a turbofish, a fn passed as a value, an impl or mod fn, and an engine reached through a helper the test does not name each reach the second service ({evasion})"
         );
     }
+    for across in ["across_files", "across_files_url"] {
+        assert_eq!(
+            need(across),
+            ["svc-two"],
+            "a helper in another file carries the call edge ({across})"
+        );
+    }
+    assert!(need("across_files_plain").is_empty());
     assert!(need("named_pg_helper_stays_plain").is_empty());
     assert!(need("generated_plain").is_empty());
     assert!(

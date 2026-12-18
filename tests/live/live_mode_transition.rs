@@ -636,7 +636,7 @@ struct PgSchema(String);
 
 impl Drop for PgSchema {
     fn drop(&mut self) {
-        if let Ok(mut c) = postgres::Client::connect(POSTGRES_URL, postgres::NoTls) {
+        if let Ok(mut c) = postgres::Client::connect(postgres_url(), postgres::NoTls) {
             let _ = c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.0));
         }
     }
@@ -734,7 +734,7 @@ fn same_table_in_another_schema(walk: bool) {
     rig.run_ok();
     assert_eq!(read_ids(dest.added().path()), (1..=10).collect::<Vec<_>>());
 
-    let elsewhere = format!("{POSTGRES_URL}?options=-csearch_path%3D{}", schema.0);
+    let elsewhere = format!("{}?options=-csearch_path%3D{}", postgres_url(), schema.0);
     if !walk {
         let rig = staged_for(e, rig, &INCREMENTAL_ID, fresh.path()).source_url(&elsewhere);
         let stored = format!("`{table} under the server's own search_path`");
@@ -754,7 +754,7 @@ fn same_table_in_another_schema(walk: bool) {
                 |r| r.rebuilt(|r| r.dest_path(third.to_path_buf())),
             ),
             crate::common::Remedy::new(RESTORE, Then::DeliversTheSource, |r| {
-                r.rebuilt(|r| r.source_url(POSTGRES_URL))
+                r.rebuilt(|r| r.source_url(postgres_url()))
             }),
             accept_remedy(&table, || {
                 e.insert(&table, 11..=12, 170, Some(10));

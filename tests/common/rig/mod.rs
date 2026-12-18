@@ -378,6 +378,7 @@ impl Rig {
     }
 
     pub fn source_url(mut self, url: &str) -> Self {
+        super::drove_url(url);
         self.source_url = url.to_string();
         self
     }
