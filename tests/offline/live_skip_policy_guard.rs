@@ -9,7 +9,7 @@
 //! CI filter still selects (the `*_failover_to_the_standby` red run), and a filter term that
 //! drops a test CI could run (`--skip mongo` took 14 live_suite tests from every CI job,
 //! `--skip validates` took two Postgres audit tests by a name collision). The topology a test needs
-//! is read from the code, not the label: `SECOND_DATABASE_SERVICES` in tests/common/sql_engine.rs
+//! is read from the code, not the label: `SqlEngine::second_service` in tests/common/sql_engine.rs
 //! names the compose service behind a second database, and a test that reaches it is graded
 //! against the services each CI stack starts.
 
@@ -416,7 +416,7 @@ fn an_open_defect_cell_is_gate_only_and_named_in_the_known_red_ledger() {
     );
 }
 
-/// A row of `SECOND_DATABASE_SERVICES`: the source engine it is keyed by, the `SqlEngine` variant that engine drives, the compose service and the URL accessor.
+/// A second database an engine's `second_service` names: the source engine that drives it, its `SqlEngine` variant, the compose service and the URL accessor.
 struct SecondDatabase {
     source: String,
     sql: String,
@@ -431,42 +431,50 @@ fn ident(text: &str) -> String {
         .collect()
 }
 
-/// Rows of `SECOND_DATABASE_SERVICES` keyed by `SourceType`, each paired with the `SqlEngine` variant the `LiveSource::of` arm of that engine names.
+/// The `Some((service, accessor))` arms of `SqlEngine::second_service`, each paired with the `SourceType` whose `LiveSource::of` arm names that `SqlEngine` variant.
 fn second_database_services(src: &str) -> Vec<SecondDatabase> {
-    let table = src
-        .split_once("pub const SECOND_DATABASE_SERVICES")
-        .and_then(|(_, rest)| rest.split_once('='))
-        .and_then(|(_, rest)| rest.split_once("&["))
-        .and_then(|(_, rest)| rest.split_once("];"))
-        .map(|(rows, _)| rows)
-        .unwrap_or_else(|| {
-            panic!("tests/common/sql_engine.rs lost its SECOND_DATABASE_SERVICES table")
-        });
-    let rows: Vec<&str> = table.split("SourceType::").skip(1).collect();
+    let arms = src
+        .split_once("fn second_service(self)")
+        .and_then(|(_, rest)| rest.split_once("match self {"))
+        .and_then(|(_, rest)| rest.split_once("\n        }\n"))
+        .map(|(arms, _)| arms)
+        .unwrap_or_else(|| panic!("tests/common/sql_engine.rs lost `SqlEngine::second_service`"));
+    let rows: Vec<&str> = arms
+        .split("SqlEngine::")
+        .skip(1)
+        .filter(|row| row.contains("Some(("))
+        .collect();
     assert!(
         !rows.is_empty(),
-        "SECOND_DATABASE_SERVICES rows are (SourceType::X, service, accessor): {table:?}"
+        "`second_service` arms are `SqlEngine::X => Some((service, accessor))`: {arms:?}"
     );
     rows.into_iter()
         .map(|row| {
-            let source = ident(row);
+            let sql = ident(row);
             let quoted: Vec<&str> = row.split('"').skip(1).step_by(2).collect();
+            let accessor = row
+                .rsplit_once("\", ")
+                .map(|(_, rest)| rest.split(')').next().unwrap_or_default())
+                .and_then(|path| path.rsplit("::").next())
+                .map(str::trim)
+                .unwrap_or_default();
             assert!(
-                quoted.len() == 2,
-                "SECOND_DATABASE_SERVICES row of {source} is (SourceType::X, service, accessor): {row:?}"
+                quoted.len() == 1 && !accessor.is_empty(),
+                "`second_service` arm of {sql} is `SqlEngine::X => Some((service, accessor))`: {row:?}"
             );
-            let arm = format!("SourceType::{source} => LiveSource::Sql(SqlEngine::");
-            let sql = src
+            let arm = format!("=> LiveSource::Sql(SqlEngine::{sql})");
+            let source = src
                 .split_once(&arm)
+                .and_then(|(head, _)| head.rsplit_once("SourceType::"))
                 .map(|(_, rest)| ident(rest))
                 .unwrap_or_else(|| {
-                    panic!("`LiveSource::of` has no arm `{arm}..` for the {source} second database")
+                    panic!("`LiveSource::of` has no `SourceType::.. {arm}` arm for the {sql} second database")
                 });
             SecondDatabase {
                 source,
                 sql,
                 service: quoted[0].to_string(),
-                accessor: quoted[1].to_string(),
+                accessor: accessor.to_string(),
             }
         })
         .collect()
@@ -542,19 +550,21 @@ impl Module {
     }
 }
 
-/// The compose services a test of `module` named `test` needs beyond the base stack, read from the seam table; a test names its engine as `SqlEngine::X` or as the generated `sql(SourceType::X)`.
+/// The compose services a test of `module` named `test` needs beyond the base stack: a test that reaches `second_database` needs the service of every engine its own text names as a `SqlEngine` or `SourceType` variant, and all of them when it names none.
 fn services_needed(module: &Module, test: &str, table: &[SecondDatabase]) -> Vec<String> {
     let Some(body) = module.bodies.get(test) else {
         return Vec::new();
     };
     let reached = module.reached(test);
     let reaches = |needle: &str| reached.iter().any(|b| b.contains(needle));
+    let engine_named = body.contains("SqlEngine::") || body.contains("SourceType::");
     table
         .iter()
         .filter(|row| {
             let names_engine = body.contains(&format!("SqlEngine::{}", row.sql))
-                || body.contains(&format!("sql(SourceType::{})", row.source));
-            (names_engine && reaches(".second_database(")) || reaches(&format!("{}(", row.accessor))
+                || body.contains(&format!("SourceType::{}", row.source));
+            ((names_engine || !engine_named) && reaches(".second_database("))
+                || reaches(&format!("{}(", row.accessor))
         })
         .map(|row| row.service.clone())
         .collect()
@@ -628,9 +638,11 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         .collect();
     assert_eq!(seen, [("m::a", true), ("m::b", false)]);
     let table = second_database_services(
-        "pub const SECOND_DATABASE_SERVICES: &[(SourceType, &str, &str)] =\n    &[(SourceType::Oracle, \"svc-two\", \"two_url\")];\n\
-         SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),\n\
-         #[cfg(feature = \"oracle\")]\nSourceType::Oracle => LiveSource::Sql(SqlEngine::Ora),\nfn z() {}",
+        "SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),\n\
+         #[cfg(feature = \"oracle\")]\nSourceType::Oracle => LiveSource::Sql(SqlEngine::Ora),\n\
+         fn second_service(self) -> Option<(&'static str, fn() -> String)> {\n        match self {\n\
+         \x20           SqlEngine::Pg => None,\n\
+         \x20           SqlEngine::Ora => Some((\"svc-two\", super::two_url)),\n        }\n    }\n",
     );
     assert_eq!(
         table
@@ -645,8 +657,11 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         #[test]\nfn generic_oracle() {\n    generic(SqlEngine::Ora);\n}\n\
         #[test]\nfn generated_second() {\n    generic(sql(SourceType::Oracle));\n}\n\
         #[test]\nfn generated_plain() {\n    generic(sql(SourceType::Postgres));\n}\n\
+        #[test]\nfn bound() {\n    generic(kind);\n}\n\
+        #[test]\nfn passed_bare() {\n    wrapped(SourceType::Oracle);\n}\n\
         #[test]\nfn direct() {\n    let u = two_url();\n}\n\
-        #[test]\nfn generic_oracle_twin() {\n    not_generic(SqlEngine::Ora);\n}\n";
+        #[test]\nfn generic_oracle_twin() {\n    not_generic(SqlEngine::Ora);\n}\n\
+        fn wrapped(kind: SourceType) {\n    generic(sql(kind));\n}\n";
     let template = Module::read(template);
     let need = |t: &str| services_needed(&template, t, &table);
     assert_eq!(
@@ -658,6 +673,16 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         need("generated_second"),
         ["svc-two"],
         "the generated cell names its engine as `sql(SourceType::X)` and needs the second service"
+    );
+    assert_eq!(
+        need("passed_bare"),
+        ["svc-two"],
+        "a cell that hands the bare `SourceType::X` to a body that binds it needs the second service"
+    );
+    assert_eq!(
+        need("bound"),
+        ["svc-two"],
+        "a test whose engine cannot be read needs every service of the table"
     );
     assert!(need("generated_plain").is_empty());
     assert!(

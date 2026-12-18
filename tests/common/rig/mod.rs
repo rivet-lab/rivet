@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 
 use super::env::server_id_for;
 use super::runner::RIVET_BIN;
-use rivet::config::SourceType;
 
 /// Builder for a single-export rivet config. Defaults: parquet, local
 /// destination inside the rig's tempdir, `until_current` CDC runs.
@@ -291,11 +290,6 @@ impl Rig {
         r.cdc_lines.push("until_current: true".into());
         r.cdc_lines.push("__CKPT__".into()); // resolved at render time
         r
-    }
-
-    /// A batch export of `kind` against `url`, the source type spelled by the engine's key name.
-    pub fn batch_of(kind: SourceType, url: &str, table: &str) -> Self {
-        Self::new(kind.key_name(), url, table)
     }
 
     /// Mongo batch (standalone :27017). The db varies per test — chain

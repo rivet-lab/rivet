@@ -14,9 +14,8 @@ use arrow::array::{Array, Int32Array, Int64Array};
 use rivet::config::SourceType;
 use std::path::Path;
 
-/// `(source engine, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard and the cell generator read it.
-pub const SECOND_DATABASE_SERVICES: &[(SourceType, &str, &str)] =
-    &[(SourceType::Oracle, "oracle-latin1", "oracle_latin1_url")];
+/// The compose service of a second database and the accessor of its URL.
+type SecondService = (&'static str, fn() -> String);
 
 #[derive(Clone, Copy, Debug)]
 pub enum SqlEngine {
@@ -55,6 +54,14 @@ pub fn sql(kind: SourceType) -> SqlEngine {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => engine,
         LiveSource::Mongo => stop(format!("{kind:?} has no SQL engine")),
+    }
+}
+
+/// The URL of MongoDB database `db` for a body run for `kind`; stops when `kind` drives a SQL engine.
+pub fn mongo_url(kind: SourceType, db: &str) -> String {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => super::MongoTest::url(27017, db),
+        LiveSource::Sql(_) => stop(format!("{kind:?} is not a MongoDB source")),
     }
 }
 
@@ -293,16 +300,21 @@ impl SqlEngine {
         ));
     }
 
-    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service named in [`SECOND_DATABASE_SERVICES`].
+    /// The compose service and URL of this engine's second database when its server cannot create one, else None; the skip-policy guard and the cell generator read the arms.
+    fn second_service(self) -> Option<SecondService> {
+        match self {
+            SqlEngine::Mysql => None,
+            SqlEngine::Pg => None,
+            SqlEngine::Mssql => None,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => Some(("oracle-latin1", super::oracle_latin1_url)),
+        }
+    }
+
+    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service [`SqlEngine::second_service`] names.
     pub fn second_database(self, tag: &str) -> SecondDatabase {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self {
-            let service = SECOND_DATABASE_SERVICES
-                .iter()
-                .find(|r| r.0 == SourceType::Oracle)
-                .unwrap()
-                .1;
-            super::require_url_reachable(&super::oracle_latin1_url(), service);
+        if let Some((service, url)) = self.second_service() {
+            super::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
@@ -657,9 +669,8 @@ pub struct SecondDatabase {
 impl SecondDatabase {
     /// The source URL of this database: the stand URL with another database path.
     pub fn url(&self) -> String {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self.engine {
-            return super::oracle_latin1_url();
+        if let Some((_, url)) = self.engine.second_service() {
+            return url();
         }
         let (server, _) = self.engine.url().rsplit_once('/').expect("a database path");
         format!("{server}/{}", self.name)

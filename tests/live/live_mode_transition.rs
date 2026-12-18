@@ -163,7 +163,7 @@ fn mongo_switch_to_resume(kind: SourceType, prior: Option<&str>, parallel: bool,
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("t", 10);
     let dest = Stages::fresh();
-    let mut rig = Rig::batch_of(kind, &MongoTest::url(27017, &db), "t");
+    let mut rig = Rig::mongo_batch("t").source_url(&mongo_url(kind, &db));
     if let Some(opts) = prior {
         rig = rig.mongo(opts);
     }
@@ -1002,8 +1002,9 @@ fn mongo_stream(kind: SourceType, shared_name: bool) {
     };
     let name = unique_name("hi");
     let rig_for = |coll: &str, out: &Path| {
-        Rig::batch_of(kind, &MongoTest::url(27017, &db), coll)
+        Rig::mongo_batch(coll)
             .export_named(&name)
+            .source_url(&mongo_url(kind, &db))
             .mongo("page_size: 4, resume: true")
             .dest_path(out.to_path_buf())
     };
@@ -1363,7 +1364,11 @@ fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
             .dest_path(plain_out.path().to_path_buf())
     };
 
-    let run = resumable(Rig::batch_of(kind, &MongoTest::url(27017, &db), "t").export_named(&db));
+    let run = resumable(
+        Rig::mongo_batch("t")
+            .source_url(&mongo_url(kind, &db))
+            .export_named(&db),
+    );
     let crash = run.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
     assert!(!crash.status.success(), "the first run must crash");
     assert_eq!(ids(crashed.path()), vec![1, 2, 3, 4], "page 0 landed first");
