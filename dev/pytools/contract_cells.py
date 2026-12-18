@@ -22,24 +22,25 @@ MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.y
 BEGIN = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 END = "// @generated end"
 REASON = "live: requires docker compose stand"
+GATE_ONLY = "live+gate-only"
 MAX_WIDTH = 100
 FN_CALL_WIDTH = 60
 ENGINE_PARAM = re.compile(r"(&\s*)?(?:'\w+\s+)?(?:\w+::)*(\w+)")
 ENUM_DEF = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?enum\s+(\w+)[^{;(]*\{", re.M)
-CONST_DEF = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_]\w*)\s*:([^=;]*)=", re.M)
+CONST_HEAD = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Za-z_]\w*)\s*:", re.M)
 TYPE_ITEM = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|union|type)\s+(\w+)", re.M)
 USE_STMT = re.compile(r"\buse\s+([^;]+);")
 USE_AS = re.compile(r"(\w+)\s+as\s+(\w+)")
 WORD = re.compile(r"\w+")
 UNIT_VARIANT = re.compile(r"\s*(?:#\[[^\]]*\]\s*)*([A-Za-z_]\w*)(?:\s*=[^,]*)?\s*")
 SQL_BINDER = re.compile(r"\bfn sql\(\s*\w+:\s*(\w+)\s*\)\s*->\s*(\w+)")
-CALLED = re.compile(r"(\w+)\(")
+ENGINE_PATH = re.compile(r"(?:SourceType|SqlEngine)::(\w+)")
 SECOND_ARM = re.compile(r'SqlEngine::(\w+)\s*=>\s*Some\(\(\s*"([^"]*)"\s*,\s*(?:\w+::)*(\w+)\s*\)\)')
 SOURCE_ARM = re.compile(r"SourceType::(\w+)\s*=>\s*LiveSource::Sql\(SqlEngine::(\w+)\)")
 KEY_OWNER = re.compile(r"impl\s+(\w+)\s*\{")
 SECOND_DATABASES = "tests/common/sql_engine.rs"
 FN_QUALIFIERS = r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+'
-TOP_FN = re.compile(rf"^{FN_QUALIFIERS}(\w+)")
+FN_HEAD = re.compile(rf"^(\s*){FN_QUALIFIERS}(\w+)")
 TEST_FN = re.compile(rf"^#\[test\]\n(?:#\[[^\n]*\]\n)*{FN_QUALIFIERS}(\w+)\s*\(", re.M)
 
 
@@ -55,6 +56,7 @@ class Cell(NamedTuple):
     args: tuple[str, ...]
     reason: str
     feature: str | None
+    variant: str
 
     def render(self) -> str:
         """The cell as rustfmt writes it."""
@@ -64,7 +66,9 @@ class Cell(NamedTuple):
         if len(call) > MAX_WIDTH or len(inline) > FN_CALL_WIDTH:
             call = f"    {self.body}(\n" + "".join(f"        {a},\n" for a in self.args) + "    )"
         head = f"fn {self.name}() {{" if len(f"fn {self.name}() {{") <= MAX_WIDTH else f"fn {self.name}()\n{{"
-        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{call}\n}}\n'
+        kind = "gate_only" if self.reason.startswith(GATE_ONLY) else "stack"
+        driven = f"    let _driven = Driven::{kind}(SourceType::{self.variant});"
+        return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{driven}\n{call}\n}}\n'
 
 
 def engines(root: Path) -> list[tuple[str, str]]:
@@ -84,8 +88,8 @@ def services() -> dict[str, str]:
     return {e["subject"]["engine"]: name for name, e in registry.stand_entries().items() if e.get("primary_source")}
 
 
-def second_databases(root: Path) -> list[tuple[str, str, str]]:
-    """`(SourceType variant, compose service, URL accessor)` of each `Some((service, accessor))` arm of `SqlEngine::second_service`, the variant being the `SourceType` whose `LiveSource::of` arm names that `SqlEngine`."""
+def second_databases(root: Path) -> list[tuple[str, str, str, str]]:
+    """`(SourceType variant, SqlEngine variant, compose service, URL accessor)` of each `Some((service, accessor))` arm of `SqlEngine::second_service`, the variant being the `SourceType` whose `LiveSource::of` arm names that `SqlEngine`."""
     text = (root / SECOND_DATABASES).read_text()
     if "fn second_service(self)" not in text:
         raise MatrixError(f"{SECOND_DATABASES}: no `fn second_service(self)`")
@@ -97,7 +101,14 @@ def second_databases(root: Path) -> list[tuple[str, str, str]]:
     unpaired = [sql for sql, _, _ in rows if sql not in source_of]
     if unpaired:
         raise MatrixError(f"{SECOND_DATABASES}: `LiveSource::of` has no `SourceType::.. => LiveSource::Sql(SqlEngine::X)` arm for {unpaired}")
-    return [(source_of[sql], service, accessor) for sql, service, accessor in rows]
+    return [(source_of[sql], sql, service, accessor) for sql, service, accessor in rows]
+
+
+def engine_variants(root: Path) -> frozenset[str]:
+    """The engine variants `LiveSource::of` matches, as `SourceType::X` and `SqlEngine::Y` names."""
+    text = (root / SECOND_DATABASES).read_text()
+    arms = text.split("pub fn of(kind: SourceType)", 1)[1].split("\n    }\n", 1)[0]
+    return frozenset(ENGINE_PATH.findall(arms))
 
 
 def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: str | None) -> str:
@@ -105,7 +116,7 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: st
     if "ignore" in row[key]:
         return row[key]["ignore"]
     if second:
-        return f"live+gate-only: requires the {second} service"
+        return f"{GATE_ONLY}: requires the {second} service"
     style = matrix.get("ignore_reason", "stand")
     if style not in ("stand", "service"):
         raise MatrixError(f"`ignore_reason: {style}` is neither stand nor service")
@@ -150,19 +161,18 @@ def param_types(text: str, body: str) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def fn_graph(text: str) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """Every top-level `fn` of `text` with its text up to the next top-level `fn`, and the fns of `text` each calls, as the skip-policy guard reads them."""
-    out: list[tuple[str, str]] = []
-    for line in text.splitlines():
-        if head := TOP_FN.match(line):
-            out.append((head[1], ""))
-        if out:
-            out[-1] = (out[-1][0], out[-1][1] + line + "\n")
-    bodies = dict(out)
-    return bodies, {n: [c for c in set(CALLED.findall(b)) if c in bodies] for n, b in bodies.items()}
+    """Every `fn` of `text` at any indent, with its text up to the next `fn` head at its own indent or less (a repeated name joined), and the fns of `text` each mentions, as the skip-policy guard reads them."""
+    lines = text.splitlines()
+    heads = [(at, len(m[1]), m[2]) for at, line in enumerate(lines) if (m := FN_HEAD.match(line))]
+    bodies: dict[str, str] = {}
+    for k, (at, indent, name) in enumerate(heads):
+        end = next((h[0] for h in heads[k + 1 :] if h[1] <= indent), len(lines))
+        bodies[name] = bodies.get(name, "") + "".join(f"{line}\n" for line in lines[at:end])
+    return bodies, {n: [c for c in bodies if c in set(WORD.findall(b))] for n, b in bodies.items()}
 
 
 def reached(text: str, start: str) -> list[str]:
-    """The text of fn `start` and of every fn of `text` it calls, transitively: the reach the skip-policy guard grades."""
+    """The text of fn `start` and of every fn of `text` it mentions, transitively: the reach the skip-policy guard grades."""
     bodies, callees = fn_graph(text)
     seen, todo, out = set(), [start], []
     while todo:
@@ -174,10 +184,19 @@ def reached(text: str, start: str) -> list[str]:
     return out
 
 
-def second_service(seconds: list[tuple[str, str, str]], text: str, body: str, variant: str) -> str | None:
-    """The compose service of the second database a cell of `variant` reaches through `body`, by the skip-policy guard's rule, or None."""
-    texts = reached(text, body)
-    found = sorted({service for v, service, accessor in seconds if (v == variant and any(".second_database(" in t for t in texts)) or any(f"{accessor}(" in t for t in texts)})
+def second_service(seconds: list[tuple[str, str, str, str]], variants: frozenset[str], text: str, body: str, variant: str) -> str | None:
+    """The compose service of the second database a cell of `variant` reaches through `body`, by the skip-policy guard's rule over the cell and everything it reaches, or None."""
+    texts = [f"SourceType::{variant}"] + reached(text, body)
+    mentioned = {w for t in texts for w in WORD.findall(t)}
+    paths = [p for t in texts for p in ENGINE_PATH.findall(t)]
+    every = any(p not in variants for p in paths)
+    found = sorted(
+        {
+            service
+            for source, sql, service, accessor in seconds
+            if ((every or any(f"SqlEngine::{sql}" in t or f"SourceType::{source}" in t for t in texts)) and "second_database" in mentioned) or accessor in mentioned
+        }
+    )
     if len(found) > 1:
         raise MatrixError(f"`{body}` reaches the second databases of {found}; a cell names one service")
     return found[0] if found else None
@@ -202,10 +221,25 @@ class Own(NamedTuple):
     keys: frozenset[str] = frozenset()
 
 
+def const_defs(text: str) -> list[tuple[str, str]]:
+    """`(name, type)` of every top-level `const` of `text` that holds a value, the type read through any `[T; N]`, `<..>` or `(..)` it opens."""
+    out = []
+    for m in CONST_HEAD.finditer(text):
+        depth, ty = 0, ""
+        for ch in text[m.end() :]:
+            depth += (ch in "([<") - (ch in ")]>")
+            if depth <= 0 and ch in "=;":
+                if ch == "=":
+                    out.append((m[1], ty))
+                break
+            ty += ch
+    return out
+
+
 def own_values(text: str, words: frozenset[str], keys: frozenset[str]) -> Own:
     """The top-level consts and the unit variants of each top-level enum that `text` defines itself; a const or an enum of an engine type in `words` is set apart; `keys` are the engine key names no `{ str: }` arg may spell."""
     consts, engine_consts = set(), set()
-    for name, ty in CONST_DEF.findall(text):
+    for name, ty in const_defs(text):
         (engine_consts if words & set(WORD.findall(ty)) else consts).add(name)
     units: dict[str, set[str]] = {}
     for m in ENUM_DEF.finditer(text):
@@ -383,7 +417,7 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
     if len(homes) != 1:
         raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is defined in {len(homes)} files under tests/")
     text = homes[0].read_text()
-    seconds = second_databases(root)
+    seconds, variants = second_databases(root), engine_variants(root)
     binders = binders_for(root, text)
     cells = []
     for variant, key in keyed:
@@ -395,8 +429,8 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         if not name.endswith(f"_{key}"):
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
         called, args = call_args(root, rel, row, tests[key], variant, text, len(tests), binders)
-        second = second_service(seconds, text, called, variant)
-        cells.append(Cell(name, called, args, reason(matrix, row, key, served, second), key if key in gated else None))
+        second = second_service(seconds, variants, text, called, variant)
+        cells.append(Cell(name, called, args, reason(matrix, row, key, served, second), key if key in gated else None, variant))
     return cells
 
 
@@ -716,6 +750,7 @@ const TUP: Tup = (1, Rig { engine: SqlEngine::Pg });
 const DOUBLE: u8 = 2;
 const HELD: SqlEngine = SqlEngine::Pg;
 const WRAPPED: Option<SourceType> = None;
+const ARRAYED: [SourceType; 1] = [SourceType::Postgres];
 
 mod inner {
     pub const NESTED: u8 = 1;
@@ -773,7 +808,7 @@ def self_test() -> None:
         write(root)
         text = (root / "tests/live/a.rs").read_text()
         assert text.startswith(FIXTURE_RS), text
-        assert 'fn holds_postgres() {\n    holds(SourceType::Postgres)\n}' in text, text
+        assert 'fn holds_postgres() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    holds(SourceType::Postgres)\n}' in text, text
         assert '#[cfg(feature = "oracle")]\n#[test]\n#[ignore = "live: requires docker compose stand"]\nfn holds_oracle()' in text, text
         assert stale(root) == [] and hand(root) == [], (stale(root), hand(root))
         assert counts(root) == {"generated_cells": 2, "body_rows": 1, "hand_cells": 0}, counts(root)
@@ -816,6 +851,7 @@ def self_test() -> None:
         "an arg that is a variant the enum lacks": (args_row.replace("Remedy::Reset", "Remedy::Missing"), OWN),
         "an arg that is a const of an engine type": (args_row.replace("Remedy::Reset", "HELD"), CONST),
         "an arg that is a const of a wrapped engine type": (args_row.replace("Remedy::Reset", "WRAPPED"), CONST),
+        "an arg that is a const of an array of an engine type": (args_row.replace("Remedy::Reset", "ARRAYED"), CONST),
         "an arg that is a const of a nested mod": (args_row.replace("Remedy::Reset", "NESTED"), OWN),
         "an arg that is a variant of a nested mod's enum": (args_row.replace("Remedy::Reset", "Hidden::Unit"), OWN),
         "an arg that is a variant of an enum local to a fn": (args_row.replace("Remedy::Reset", "Local::Unit"), OWN),
@@ -884,8 +920,8 @@ def self_test() -> None:
         fixture(root, args_row)
         write(root)
         text = (root / "tests/live/a.rs").read_text()
-        assert "fn a_postgres() {\n    takes(sql(SourceType::Postgres), Remedy::Reset)\n}" in text, text
-        assert 'fn a_oracle() {\n    bare(SourceType::Oracle, true, Some("x y"))\n}' in text, text
+        assert "fn a_postgres() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    takes(sql(SourceType::Postgres), Remedy::Reset)\n}" in text, text
+        assert 'fn a_oracle() {\n    let _driven = Driven::stack(SourceType::Oracle);\n    bare(SourceType::Oracle, true, Some("x y"))\n}' in text, text
     bound = (
         "scenarios:\n  - id: q\n    body: qualified\n    args: [DOUBLE]\n    postgres: { test: q_postgres }\n    oracle: { na: none }\n"
     )
@@ -893,12 +929,12 @@ def self_test() -> None:
         root = Path(tmp)
         fixture(root, bound)
         write(root)
-        assert "fn q_postgres() {\n    qualified(sql(SourceType::Postgres), DOUBLE)\n}" in (root / "tests/live/a.rs").read_text()
+        assert "fn q_postgres() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    qualified(sql(SourceType::Postgres), DOUBLE)\n}" in (root / "tests/live/a.rs").read_text()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, bound.replace("[DOUBLE]", "[]").replace("qualified", "borrowed").replace("q_", "b_"))
         write(root)
-        assert "fn b_postgres() {\n    borrowed(&sql(SourceType::Postgres))\n}" in (root / "tests/live/a.rs").read_text()
+        assert "fn b_postgres() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    borrowed(&sql(SourceType::Postgres))\n}" in (root / "tests/live/a.rs").read_text()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         fixture(root, bound.replace("[DOUBLE]", "[true, None]").replace("qualified", "loose").replace("q_", "l_"))
@@ -930,7 +966,7 @@ def self_test() -> None:
             write(root)
             text = (root / "tests/live/a.rs").read_text()
             assert '#[ignore = "live+gate-only: requires the oracle-latin1 service"]\nfn r_oracle()' in text, (body, text)
-            assert f"fn r_oracle() {{\n    {body}(sql(SourceType::Oracle))\n}}" in text, (body, text)
+            assert f"fn r_oracle() {{\n    let _driven = Driven::gate_only(SourceType::Oracle);\n    {body}(sql(SourceType::Oracle))\n}}" in text, (body, text)
     assert TEST_FN.findall("#[test]\n#[ignore]\npub(crate) async fn a() {}\n#[test]\npub(super) const fn b() {}\n#[test]\nunsafe extern \"C\" fn c() {}\n") == ["a", "b", "c"]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -957,11 +993,11 @@ def self_test() -> None:
         (root / MATRICES[0]).write_text("ignore_reason: service\n" + good)
         write(root)
         assert f'#[ignore = "live: requires docker compose {orcl}"]\nfn holds_oracle()' in (root / "tests/live/a.rs").read_text()
-    wide = Cell("t_postgres", "b" * 80, ("SourceType::Postgres",), REASON, None).render()
+    wide = Cell("t_postgres", "b" * 80, ("SourceType::Postgres",), REASON, None, "Postgres").render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
-    long = Cell("n" * 100 + "_postgres", "b", ("1", "2"), REASON, None).render()
-    assert f"fn {'n' * 100}_postgres()\n{{\n    b(1, 2)\n}}\n" in long, long
-    many = Cell("t_postgres", "b", ("x" * 30, "y" * 31), REASON, None).render()
+    long = Cell("n" * 100 + "_postgres", "b", ("1", "2"), REASON, None, "Postgres").render()
+    assert f"fn {'n' * 100}_postgres()\n{{\n    let _driven = Driven::stack(SourceType::Postgres);\n    b(1, 2)\n}}\n" in long, long
+    many = Cell("t_postgres", "b", ("x" * 30, "y" * 31), REASON, None, "Postgres").render()
     assert many.endswith(f"    b(\n        {'x' * 30},\n        {'y' * 31},\n    )\n}}\n"), many
     print("contract_cells self-test: ok")
 

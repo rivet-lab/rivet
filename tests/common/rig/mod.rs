@@ -173,6 +173,7 @@ fn process_unique(table: &str) -> String {
 
 impl Rig {
     fn new(source_type: &'static str, url: &str, table: &str) -> Self {
+        super::drove_key(source_type);
         Self {
             source_type,
             source_url: url.to_string(),

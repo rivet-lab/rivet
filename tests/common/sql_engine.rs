@@ -36,6 +36,7 @@ pub enum LiveSource {
 impl LiveSource {
     /// The driver of `kind`; a build without the `oracle` feature has none for Oracle.
     pub fn of(kind: SourceType) -> LiveSource {
+        super::drove(kind);
         match kind {
             SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),
             SourceType::Mysql => LiveSource::Sql(SqlEngine::Mysql),
@@ -78,8 +79,25 @@ fn stop(why: String) -> ! {
 }
 
 impl SqlEngine {
+    /// The source engine this driver opens.
+    fn source_type(self) -> SourceType {
+        match self {
+            SqlEngine::Mysql => SourceType::Mysql,
+            SqlEngine::Pg => SourceType::Postgres,
+            SqlEngine::Mssql => SourceType::Mssql,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => SourceType::Oracle,
+        }
+    }
+
+    /// Record that the running generated cell opened this engine.
+    fn drove(self) {
+        super::drove(self.source_type());
+    }
+
     /// Skip unless this engine's live service is up.
     pub fn alive(self) {
+        self.drove();
         require_alive(match self {
             SqlEngine::Mysql => LiveService::Mysql,
             SqlEngine::Pg => LiveService::Postgres,
@@ -100,6 +118,7 @@ impl SqlEngine {
 
     /// The batch stand's source URL.
     pub fn url(self) -> &'static str {
+        self.drove();
         match self {
             SqlEngine::Mysql => MYSQL_URL,
             SqlEngine::Pg => POSTGRES_URL,
@@ -111,6 +130,7 @@ impl SqlEngine {
 
     /// Run setup SQL, panicking on error.
     pub fn exec(self, sql: &str) {
+        self.drove();
         match self {
             SqlEngine::Mysql => mysql_connect().query_drop(sql).expect("mysql exec"),
             SqlEngine::Pg => pg_connect().batch_execute(sql).expect("pg exec"),
@@ -150,6 +170,7 @@ impl SqlEngine {
 
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
     pub fn id_v_pairs(self, table: &str) -> Vec<(i64, i64)> {
+        self.drove();
         let text = |rows: Vec<(String, String)>| -> Vec<(i64, i64)> {
             rows.into_iter()
                 .map(|(a, b)| (a.parse().expect("id"), b.parse().expect("v")))
@@ -313,7 +334,9 @@ impl SqlEngine {
 
     /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service [`SqlEngine::second_service`] names.
     pub fn second_database(self, tag: &str) -> SecondDatabase {
+        self.drove();
         if let Some((service, url)) = self.second_service() {
+            super::require_gate_only(service);
             super::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,
@@ -341,6 +364,7 @@ impl SqlEngine {
 
     /// A fresh table with the given column definitions and its drop guard.
     pub fn create(self, prefix: &str, columns: &str) -> (String, Box<dyn std::any::Any>) {
+        self.drove();
         #[cfg(feature = "oracle")]
         if let SqlEngine::Oracle = self {
             let t = OracleTable::create(prefix, columns);
@@ -431,6 +455,7 @@ impl SqlEngine {
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.
     pub fn reader(self, table: &str) -> Reader {
+        self.drove();
         let name = unique_name("sab_reader");
         let (name, url) = match self {
             SqlEngine::Pg => {
@@ -470,6 +495,7 @@ impl SqlEngine {
 
     /// A batch rig for this engine.
     pub fn rig(self, export: &str) -> Rig {
+        self.drove();
         match self {
             SqlEngine::Mysql => Rig::mysql_batch(export),
             SqlEngine::Pg => Rig::pg_batch(export),

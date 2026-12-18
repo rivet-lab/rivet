@@ -515,53 +515,56 @@ fn engine_variants(src: &str) -> HashSet<String> {
     engine_paths(arms).into_iter().collect()
 }
 
-/// Every top-level `fn` of a source text: name -> its text up to the next top-level `fn`.
+/// Every `fn` of a source text at any indent, an impl method or a `mod` fn included: name -> its text up to the next `fn` head at its own indent or less, the texts of a repeated name joined.
 fn fn_bodies(src: &str) -> HashMap<String, String> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in src.lines() {
-        if let Some(name) = fn_name(line) {
-            out.push((name, String::new()));
-        }
-        if let Some((_, body)) = out.last_mut() {
+    let lines: Vec<&str> = src.lines().collect();
+    let heads: Vec<(usize, usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| {
+            let rest = line.trim_start();
+            fn_name(rest).map(|name| (at, line.len() - rest.len(), name))
+        })
+        .collect();
+    let mut out: HashMap<String, String> = HashMap::new();
+    for (k, (at, indent, name)) in heads.iter().enumerate() {
+        let end = heads[k + 1..]
+            .iter()
+            .find(|h| h.1 <= *indent)
+            .map_or(lines.len(), |h| h.0);
+        let body = out.entry(name.clone()).or_default();
+        for line in &lines[*at..end] {
             body.push_str(line);
             body.push('\n');
         }
     }
-    out.into_iter().collect()
+    out
 }
 
-/// Every name written right before a `(` in `body`: the maximal identifier run ending there, empty when none.
-fn called_names(body: &str) -> HashSet<&str> {
-    body.match_indices('(')
-        .map(|(p, _)| {
-            let start = body[..p]
-                .char_indices()
-                .rev()
-                .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
-                .last()
-                .map_or(p, |(i, _)| i);
-            &body[start..p]
-        })
+/// Every identifier `body` mentions, as a call, a path segment, a turbofish or a fn passed as a value.
+fn mentioned_names(body: &str) -> HashSet<&str> {
+    body.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
         .collect()
 }
 
-/// The top-level fns of one source text with, per fn, the fns of the same text it calls.
+/// The fns of one source text with, per fn, the fns of the same text it mentions.
 struct Module {
     bodies: HashMap<String, String>,
     callees: HashMap<String, Vec<String>>,
 }
 
 impl Module {
-    /// The fns of `src` and their call edges, read once.
+    /// The fns of `src` and their edges, read once.
     fn read(src: &str) -> Self {
         let bodies = fn_bodies(src);
         let callees = bodies
             .iter()
             .map(|(name, body)| {
-                let called = called_names(body);
+                let named = mentioned_names(body);
                 let to = bodies
                     .keys()
-                    .filter(|k| called.contains(k.as_str()))
+                    .filter(|k| named.contains(k.as_str()))
                     .cloned()
                     .collect();
                 (name.clone(), to)
@@ -570,7 +573,7 @@ impl Module {
         Self { bodies, callees }
     }
 
-    /// The bodies of fn `from` and of every fn it calls in the same text, transitively.
+    /// The bodies of fn `from` and of every fn it mentions in the same text, transitively.
     fn reached(&self, from: &str) -> Vec<&str> {
         let (mut seen, mut todo, mut out) = (HashSet::new(), vec![from], Vec::new());
         while let Some(n) = todo.pop() {
@@ -584,7 +587,7 @@ impl Module {
     }
 }
 
-/// The compose services a test of `module` named `test` needs beyond the base stack: a test that reaches `second_database` needs the service of every engine its own text names as a `SqlEngine` or `SourceType` variant, and all of them when it names none or names the engine type by anything but a variant (a loop over `SourceType::ALL`).
+/// The compose services a test of `module` named `test` needs beyond the base stack: a test whose reached fns mention `second_database` needs the service of every engine any reached fn names as a `SqlEngine` or `SourceType` variant, and all of them when the test names none or any reached fn names the engine type by anything but a variant (a loop over `SourceType::ALL`).
 fn services_needed(
     module: &Module,
     test: &str,
@@ -595,16 +598,21 @@ fn services_needed(
         return Vec::new();
     };
     let reached = module.reached(test);
-    let reaches = |needle: &str| reached.iter().any(|b| b.contains(needle));
+    let reaches = |name: &str| reached.iter().any(|b| mentioned_names(b).contains(name));
     let paths = engine_paths(body);
-    let every_engine = paths.is_empty() || paths.iter().any(|p| !variants.contains(p));
+    let every_engine = paths.is_empty()
+        || reached
+            .iter()
+            .flat_map(|b| engine_paths(b))
+            .any(|p| !variants.contains(&p));
     table
         .iter()
         .filter(|row| {
-            let names_engine = body.contains(&format!("SqlEngine::{}", row.sql))
-                || body.contains(&format!("SourceType::{}", row.source));
-            ((names_engine || every_engine) && reaches(".second_database("))
-                || reaches(&format!("{}(", row.accessor))
+            let names_engine = reached.iter().any(|b| {
+                b.contains(&format!("SqlEngine::{}", row.sql))
+                    || b.contains(&format!("SourceType::{}", row.source))
+            });
+            ((names_engine || every_engine) && reaches("second_database")) || reaches(&row.accessor)
         })
         .map(|row| row.service.clone())
         .collect()
@@ -720,7 +728,22 @@ fn the_filter_parsers_read_what_the_workflows_write() {
         pub(super) const fn super_second() {\n    generic(SqlEngine::Ora);\n}\n\
         pub async unsafe fn async_second() {\n    generic(SqlEngine::Ora);\n}\n\
         pub(in crate::live) extern \"C\" fn extern_second() {\n    generic(SqlEngine::Ora);\n}\n\
-        fn wrapped(kind: SourceType) {\n    generic(sql(kind));\n}\n";
+        fn wrapped(kind: SourceType) {\n    generic(sql(kind));\n}\n\
+        #[test]\nfn ufcs() {\n    SqlEngine::second_database(SqlEngine::Ora, \"t\");\n}\n\
+        #[test]\nfn turbofish() {\n    reach_generic::<u8>();\n}\n\
+        fn reach_generic<T>() {\n    generic(SqlEngine::Ora);\n}\n\
+        #[test]\nfn fn_value() {\n    [SqlEngine::Ora].iter().for_each(on_engine);\n}\n\
+        fn on_engine(e: &SqlEngine) {\n    e.second_database(\"t\");\n}\n\
+        #[test]\nfn through_impl() {\n    Holder::go();\n}\n\
+        struct Holder;\nimpl Holder {\n    fn go() {\n        generic(SqlEngine::Ora);\n    }\n}\n\
+        #[test]\nfn through_mod() {\n    inner::go();\n}\n\
+        mod inner {\n    pub fn go() {\n        generic(SqlEngine::Ora);\n    }\n}\n\
+        #[test]\nfn named_pg_helper_reaches_second() {\n    let _p = SqlEngine::Pg;\n    second_helper();\n}\n\
+        fn second_helper() {\n    generic(SqlEngine::Ora);\n}\n\
+        #[test]\nfn named_pg_helper_all() {\n    let _p = SourceType::Postgres;\n    generic(sql(pick_all()));\n}\n\
+        fn pick_all() -> SourceType {\n    SourceType::ALL.into_iter().next().unwrap()\n}\n\
+        #[test]\nfn named_pg_helper_stays_plain() {\n    let _p = SqlEngine::Pg;\n    plain_helper();\n}\n\
+        fn plain_helper() {\n    generic(SqlEngine::Pg);\n}\n";
     let template = Module::read(template);
     let need = |t: &str| services_needed(&template, t, &table, &variants);
     assert_eq!(
@@ -762,6 +785,22 @@ fn the_filter_parsers_read_what_the_workflows_write() {
             "a helper of any visibility or qualifier carries the call edge ({helper})"
         );
     }
+    for evasion in [
+        "ufcs",
+        "turbofish",
+        "fn_value",
+        "through_impl",
+        "through_mod",
+        "named_pg_helper_reaches_second",
+        "named_pg_helper_all",
+    ] {
+        assert_eq!(
+            need(evasion),
+            ["svc-two"],
+            "a path call, a turbofish, a fn passed as a value, an impl or mod fn, and an engine reached through a helper the test does not name each reach the second service ({evasion})"
+        );
+    }
+    assert!(need("named_pg_helper_stays_plain").is_empty());
     assert!(need("generated_plain").is_empty());
     assert!(
         need("generic_pg").is_empty(),
