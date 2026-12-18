@@ -2,7 +2,7 @@ name: Live stack
 description: Rust toolchain, the docker stand of nightly-live started, waited for and seeded.
 inputs:
   stack:
-    description: full, lean (no MySQL replica trio), core (the engines, loaders and object stores only) or none (the toolchain and the Python environment, no service).
+    description: a stack of the stand's entries (full, lean or core; each entry names its stacks in docker-compose.yaml) or none (the toolchain and the Python environment, no service).
     default: full
 runs:
   using: composite
@@ -25,12 +25,6 @@ runs:
         STACK: ${{ inputs.stack }}
       run: |
         mkdir -p tests/.live-tmp
-        case "$STACK" in
-          core) services="postgres postgres-state mysql mssql minio fake-gcs azurite clickhouse duckdb oracle mongo" ;;
-          lean) services="postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz duckdb clickhouse postgres-cdc mysql-cdc mysql-reset mssql-cdc oracle mysql-stmt-84-lctn1 mongo" ;;
-          *) services="postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz duckdb clickhouse postgres-cdc mysql-cdc mysql-reset mssql-cdc mysql-primary mysql-replica mysql-replica-nolog oracle mysql-stmt-84-lctn1 mongo" ;;
-        esac
-        python3 -m dev.pytools.compose_up docker compose --profile pool --profile loaders --profile cdc --profile replica --profile governor --profile tz --profile mysql-stmt up -d $services
         uv run --frozen python -m dev.release_oracle.stand_stacks up "$STACK"
         sudo chmod -R 0777 tests/.live-tmp
 
@@ -39,12 +33,7 @@ runs:
       shell: bash
       run: |
         python3 -m dev.pytools.stand_wait
-        has() { [ -n "$(docker compose ps -q "$1")" ]; }
         docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
-        has mssql-cdc && docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-        has mssql-governor && docker compose exec -T mssql-governor /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-
-        true
 
     - name: Seed light fixtures (orders, etc.)
       if: ${{ inputs.stack != 'none' }}

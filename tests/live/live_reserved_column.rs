@@ -184,54 +184,63 @@ fn reserved_column_is_refused_by_compact_into_snowflake_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_clickhouse_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     reserved_column_is_refused_into_clickhouse(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_clickhouse_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     reserved_column_is_refused_into_clickhouse(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     reserved_column_is_refused_into_clickhouse(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_bigquery_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     reserved_column_is_refused_into_bigquery(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_bigquery_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     reserved_column_is_refused_into_bigquery(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_bigquery_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     reserved_column_is_refused_into_bigquery(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_snowflake_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     reserved_column_is_refused_into_snowflake(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_snowflake_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     reserved_column_is_refused_into_snowflake(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn reserved_column_is_refused_into_snowflake_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     reserved_column_is_refused_into_snowflake(SourceType::Mssql)
 }
 

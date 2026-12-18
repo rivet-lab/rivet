@@ -46,6 +46,7 @@ labelled_enum! {
         Store => "store",
         Warehouse => "warehouse",
         Validator => "validator",
+        Member => "member",
     }
 }
 
@@ -60,7 +61,12 @@ impl Role {
     pub const fn holds_rows(self) -> bool {
         match self {
             Role::Batch | Role::Cdc | Role::Router => true,
-            Role::Proxy | Role::Pooler | Role::Store | Role::Warehouse | Role::Validator => false,
+            Role::Proxy
+            | Role::Pooler
+            | Role::Store
+            | Role::Warehouse
+            | Role::Validator
+            | Role::Member => false,
         }
     }
 }
@@ -82,6 +88,11 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Mongo => "mongo",
+        CdcScout => "cdc-scout",
+        Reader => "reader",
+        CdcSoak => "cdc-soak",
+        Compat => "compat",
+        MysqlStmt => "mysql-stmt",
     }
 }
 
@@ -220,7 +231,7 @@ impl Role {
             Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator => SubjectKind::Infra,
+            Role::Proxy | Role::Validator | Role::Member => SubjectKind::Infra,
         }
     }
 }
@@ -597,6 +608,10 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
+    /// The host paths, as written, that the service mounts into its image's init hook (`*-entrypoint-initdb.d`).
+    pub init_seeds: Vec<String>,
+    /// The healthcheck's test as one text, `None` when the service has none.
+    pub healthcheck: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -714,7 +729,43 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
+        init_seeds: init_seeds(svc),
+        healthcheck: svc.get("healthcheck").and_then(|h| h.get("test")).map(|t| {
+            t.as_sequence().map_or_else(
+                || scalar(t).unwrap_or_default(),
+                |parts| {
+                    parts
+                        .iter()
+                        .filter_map(scalar)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+            )
+        }),
     })
+}
+
+/// The host sources of a service's volumes whose container target lies in an image init hook directory.
+fn init_seeds(svc: &Value) -> Vec<String> {
+    let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
+        return Vec::new();
+    };
+    volumes
+        .iter()
+        .filter_map(|v| match v.as_mapping() {
+            Some(map) => {
+                let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
+                Some((get("source")?, get("target")?))
+            }
+            None => {
+                let spec = scalar(v)?;
+                let mut parts = spec.split(':');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            }
+        })
+        .filter(|(_, target)| target.contains("-entrypoint-initdb.d"))
+        .map(|(source, _)| source)
+        .collect()
 }
 
 /// A compose file read: its services and its `x-stand` block, if it has one.
@@ -1585,6 +1636,21 @@ pub fn repo_files(dir: &Path, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBu
             out.push(path);
         }
     }
+}
+
+/// Every path `git ls-files` lists under `root`: the one file census the offline guards read.
+pub fn tracked_paths(root: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .expect("git is a prerequisite of this repo's offline guards");
+    assert!(out.status.success(), "git ls-files failed");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The compose files under `root`, found by name so a new one is graded without a list.

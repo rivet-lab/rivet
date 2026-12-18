@@ -1443,7 +1443,7 @@ fn mssql_cdc_case_only_table_mismatch_must_not_silently_drop_events() {
          change rows never left the change table, so the checkpoint advanced past events that \
          were never captured. `MssqlChangeStream::open` reads identity from the catalog; the sink \
          routes with the raw config string through the byte-exact `table_matches` \
-         (src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
+         (crates/rivet-source/src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
          collation is case-insensitive, so every other layer accepted the name."
     );
 }

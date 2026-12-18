@@ -51,8 +51,13 @@ fn run_sweep(module: &str) {
          (silent corruption):\n{stdout}"
     );
     assert!(
+        !stdout.contains("rivet run FAILED (exit") && !stderr.contains("RIVET-RUN-FAILED"),
+        "source-parity sweep: a rivet run failed, so the values it should have delivered were not compared \
+         (a failed run, not a value divergence):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+    assert!(
         out.status.success(),
-        "source-parity sweep failed (exit {:?}) — corruption or a setup error:\n\
+        "source-parity sweep failed (exit {:?}) — a setup error:\n\
          --- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
         out.status.code()
     );

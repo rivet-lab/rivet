@@ -116,6 +116,16 @@ class Proc:
         return self
 
 
+def failure_report(what: str, proc: "Proc", tail: int = 15) -> str:
+    """One report of a failed process: what ran, its exit code and the last `tail` lines of its stderr (stdout when stderr is empty), masked before it is cut."""
+    if str(ROOT) not in sys.path:
+        sys.path.append(str(ROOT))
+    from dev.release_oracle.cloud_replay import mask
+
+    lines = mask(proc.stderr or proc.stdout).strip().splitlines()[-tail:]
+    return f"{what} FAILED (exit {proc.returncode}):\n" + "\n".join(f"    {ln}" for ln in lines)
+
+
 def run(
     argv: Sequence[str],
     *,

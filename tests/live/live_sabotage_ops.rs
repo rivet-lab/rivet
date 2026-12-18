@@ -252,18 +252,21 @@ fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -271,18 +274,21 @@ fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql(
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mongo"]
 fn a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_killed_full_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run(
         SourceType::Postgres,
     )
@@ -291,12 +297,14 @@ fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -304,6 +312,7 @@ fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run(
         SourceType::Oracle,
     )
@@ -312,18 +321,21 @@ fn a_killed_incremental_run_with_first_part_staged_is_taken_over_by_the_next_run
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -331,24 +343,28 @@ fn a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_range_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -356,24 +372,28 @@ fn a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql(
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_range_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -381,24 +401,28 @@ fn a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_mssq
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_keyset_run_with_first_part_staged_is_taken_over_by_the_next_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Mssql)
 }
 
@@ -406,12 +430,14 @@ fn a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_mssql
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_killed_keyset_run_with_a_part_committed_is_taken_over_by_the_next_run(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -420,12 +446,14 @@ fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Mssql)
 }
 
@@ -433,18 +461,21 @@ fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mongo"]
 fn a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_graceful_stop_of_a_full_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -453,6 +484,7 @@ fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Mysql,
     )
@@ -461,6 +493,7 @@ fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Mssql,
     )
@@ -470,6 +503,7 @@ fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Oracle,
     )
@@ -478,6 +512,7 @@ fn a_graceful_stop_of_a_incremental_run_with_first_part_staged_is_no_worse_than_
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -486,12 +521,14 @@ fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill(SourceType::Mssql)
 }
 
@@ -499,6 +536,7 @@ fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Oracle,
     )
@@ -507,6 +545,7 @@ fn a_graceful_stop_of_a_range_run_with_first_part_staged_is_no_worse_than_a_kill
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -515,12 +554,14 @@ fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill(SourceType::Mssql)
 }
 
@@ -528,12 +569,14 @@ fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_range_run_with_a_part_committed_is_no_worse_than_a_kill(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -542,6 +585,7 @@ fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kil
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Mysql,
     )
@@ -550,6 +594,7 @@ fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kil
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Mssql,
     )
@@ -559,6 +604,7 @@ fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kil
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kill(
         SourceType::Oracle,
     )
@@ -567,6 +613,7 @@ fn a_graceful_stop_of_a_keyset_run_with_first_part_staged_is_no_worse_than_a_kil
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill(
         SourceType::Postgres,
     )
@@ -575,12 +622,14 @@ fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill(SourceType::Mssql)
 }
 
@@ -588,60 +637,69 @@ fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill
 #[test]
 #[ignore = "live: requires docker compose oracle"]
 fn a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_graceful_stop_of_a_keyset_run_with_a_part_committed_is_no_worse_than_a_kill(
         SourceType::Oracle,
     )
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires postgres + postgres-state"]
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires mysql + postgres-state"]
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires mssql + postgres-state"]
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires oracle + postgres-state"]
 fn a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers(SourceType::Oracle)
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires postgres + postgres-state"]
 fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(
         SourceType::Postgres,
     )
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires mysql + postgres-state"]
 fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires mssql + postgres-state"]
 fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(SourceType::Mssql)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
-#[ignore = "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)"]
+#[ignore = "live: requires oracle + postgres-state"]
 fn a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers(
         SourceType::Oracle,
     )

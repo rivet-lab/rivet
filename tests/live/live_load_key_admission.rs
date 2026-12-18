@@ -456,6 +456,7 @@ fn an_mssql_microsecond_key_is_admitted_into_clickhouse() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sub_microsecond_key_is_refused_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Mssql)
 }
 
@@ -463,12 +464,14 @@ fn a_sub_microsecond_key_is_refused_into_clickhouse_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sub_microsecond_key_is_refused_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_sub_microsecond_key_is_refused_into_clickhouse(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Mssql)
 }
 
@@ -476,6 +479,7 @@ fn a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_sub_microsecond_query_key_is_refused_into_clickhouse(SourceType::Oracle)
 }
 

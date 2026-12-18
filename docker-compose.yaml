@@ -8,6 +8,7 @@ x-stand:
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [core, lean, full, compat]
       live: {Postgres: 5432}
     mysql:
       role: batch
@@ -16,6 +17,7 @@ x-stand:
       primary: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [core, lean, full]
       live: {Mysql: 3306}
     mssql:
       role: batch
@@ -24,6 +26,7 @@ x-stand:
       primary: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      stacks: [core, lean, full]
       live: {Mssql: 1433}
     oracle:
       role: batch
@@ -32,6 +35,7 @@ x-stand:
       primary: true
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
+      stacks: [core, lean, full]
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
@@ -39,18 +43,21 @@ x-stand:
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [lean, full, cdc-scout]
     mysql-cdc:
       role: cdc
       seed: cells
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [lean, full, cdc-scout, cdc-soak]
     mysql-reset:
       role: cdc
       seed: cells
       engine: mysql
       dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
       gate: mysql-reset
+      stacks: [lean, full]
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
@@ -58,13 +65,14 @@ x-stand:
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      stacks: [lean, full]
     mssql-governor:
       role: batch
       seed: cells
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
-      seed_sql: "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
+      stacks: [lean, full]
       live: {MssqlGovernor: 1433}
     minio:
       role: store
@@ -72,18 +80,21 @@ x-stand:
       dsn: "http://{addr}"
       port: 9000
       gate: minio
+      stacks: [core, lean, full, mongo]
       live: {Minio: 9000}
     fake-gcs:
       role: store
       destination: gcs
       dsn: "http://{addr}"
       gate: fake-gcs
+      stacks: [core, lean, full, mongo]
       live: {FakeGcs: 4443}
     azurite:
       role: store
       destination: azure
       dsn: "http://{addr}"
       gate: azurite
+      stacks: [core, lean, full]
       live: {Azurite: 10000}
     pgbouncer:
       role: pooler
@@ -91,6 +102,7 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       port: 6432
       gate: pgbouncer
+      stacks: [lean, full]
       live: {PgBouncer: 6432}
     proxysql:
       role: pooler
@@ -98,6 +110,7 @@ x-stand:
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       port: 6033
       gate: proxysql
+      stacks: [lean, full]
       live: {ProxySql: 6033}
     mysql-tz:
       role: batch
@@ -105,19 +118,23 @@ x-stand:
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-tz
+      stacks: [lean, full]
       live: {MysqlTz: 3306}
     proxysql-tz:
       role: pooler
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: proxysql-tz
+      stacks: [lean, full]
       live: {ProxySqlTz: 6033}
     toxiproxy:
       role: proxy
       port: 8474
+      stacks: [lean, full, mongo]
       live: {Toxiproxy: 8474, PostgresToxi: 15432, PostgresStateToxi: 15433, MysqlToxi: 13306}
     duckdb:
       role: validator
+      stacks: [core, lean, full, mongo, reader]
       live: {DuckDb: health}
     clickhouse:
       role: warehouse
@@ -125,12 +142,14 @@ x-stand:
       dsn: "http://{addr}"
       port: 8123
       gate: clickhouse
+      stacks: [core, lean, full, mongo]
       live: {ClickHouse: 8123}
     clickhouse-tz:
       role: warehouse
       warehouse: clickhouse
       dsn: "http://{addr}"
       gate: tz
+      stacks: [lean, full]
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
@@ -139,6 +158,7 @@ x-stand:
       primary: true
       engine: mongo
       dsn: "mongodb://{addr}"
+      stacks: [core, lean, full, mongo]
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
@@ -174,7 +194,7 @@ x-stand:
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_SHARD_PORT
       gate: shard
-      stacks: [lean, full]
+      stacks: [lean, full, mongo]
       live: {MongoShard: 27017}
     mysql-stmt-84-lctn1:
       role: batch
@@ -182,6 +202,43 @@ x-stand:
       engine: mysql
       dsn: "mysql://root@{addr}"
       gate: mysql-stmt
+      stacks: [lean, full, mysql-stmt]
+    mysql-stmt-80:
+      role: member
+      port: 3306
+      stacks: [mysql-stmt]
+    mysql-stmt-84:
+      role: member
+      port: 3306
+      stacks: [mysql-stmt]
+    postgres-state:
+      role: member
+      port: 5432
+      stacks: [core, lean, full]
+    pgbouncer-state:
+      role: member
+      port: 6433
+      stacks: [lean, full]
+    mysql-primary:
+      role: member
+      port: 3306
+      stacks: [full]
+    mysql-replica:
+      role: member
+      port: 3306
+      stacks: [full]
+    mysql-replica-nolog:
+      role: member
+      port: 3306
+      stacks: [full]
+    mongo-rs2-a:
+      role: member
+      port: 27017
+      stacks: [mongo]
+    mongo-rs2-b:
+      role: member
+      port: 27017
+      stacks: [mongo]
 
 x-images:
   postgres12: &img-postgres12 postgres:12.22@sha256:2f2a8c2a7d10862e7fba2602e304523554f9df8244c632dafe2628ccb398fb5c
@@ -218,6 +275,34 @@ x-mssql-env: &mssql-env
 
 x-mssql-limits: &mssql-limits
   mem_limit: 3g
+
+x-mssql-initdb: &mssql-initdb
+  volumes:
+    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/stand-init.sql:ro
+  entrypoint:
+    - bash
+    - -c
+    - |
+      /opt/mssql/bin/sqlservr & server=$$!
+      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
+      sql() { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b "$$@"; }
+      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
+        kill -0 $$server 2>/dev/null || exit 1
+        sleep 2
+      done
+      for seed in /docker-entrypoint-initdb.d/*.sql; do
+        sql -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
+      done
+      wait $$server
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || exit 1",
+      ]
+    interval: 10s
+    timeout: 5s
+    retries: 20
 
 x-oracle-healthcheck: &oracle-healthcheck
   test: ["CMD", "healthcheck.sh"]
@@ -570,21 +655,12 @@ services:
   mssql-cdc:
     image: *img-mssql2022
     profiles: ["cdc"]
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_CDC_PORT:-1434}:1433"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
 
   # A read-scale Always On availability group (no cluster) whose readable SECONDARY rivet
   # reads CDC from. dev/mssql-ag/setup.sh builds the group, the database and its capture.
@@ -644,20 +720,11 @@ services:
   mssql-governor:
     image: *img-mssql2022
     profiles: ["governor"]
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
     environment:
       <<: *mssql-env
     ports:
       - "127.0.0.1:${RIVET_MSSQL_GOVERNOR_PORT:-1435}:1433"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
 
   # ---- MySQL primary → replica (replica profile) ----------------------------
   # Proves CDC can read a *replica's* binlog (the "no master access" case): the

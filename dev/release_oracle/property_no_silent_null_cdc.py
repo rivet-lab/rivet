@@ -52,9 +52,9 @@ DDL_SQL = {
 
 def change_ops() -> list[str]:
     """The change kinds the product writes into `__op`, read from `ChangeOp::as_str`."""
-    text = (nsn.ROOT / "src/source/cdc/mod.rs").read_text()
+    text = (nsn.ROOT / "crates/rivet-source/src/source/cdc/mod.rs").read_text()
     ops = dict(re.findall(r"ChangeOp::(\w+) => \"(\w+)\"", text))
-    variants = nsn._enum_variants("src/source/cdc/mod.rs", "ChangeOp")
+    variants = nsn._enum_variants("crates/rivet-source/src/source/cdc/mod.rs", "ChangeOp")
     if sorted(o.lower() for o in ops) != sorted(variants):
         raise AssertionError(f"ChangeOp variants {variants} and as_str arms {ops} differ: the leg axis cannot be read")
     return [ops[v] for v in sorted(ops)]
@@ -72,7 +72,7 @@ def ddl_kinds() -> list[str]:
 
 def row_images(text: str | None = None) -> list[str]:
     """The `binlog_row_image` values the MySQL CDC doc block names."""
-    text = text if text is not None else (nsn.ROOT / "src/source/mysql/cdc.rs").read_text()
+    text = text if text is not None else (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text()
     block = text.split("`binlog_row_image` decides", 1)[-1].split("rivet's change stream", 1)[0]
     out = list(dict.fromkeys(re.findall(r"`([A-Z]{4,})`", block)))
     if "FULL" not in out or len(out) < 2:
@@ -874,11 +874,11 @@ def self_test() -> None:
     assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, ddl_stop) is ddl_stop, "a stop under a non-default image that names the setting"
     assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], img_said, split) is split, "a check that read FULL where the run refuses stays a split"
     assert judge_declared_stop("cell", *IMAGE_STOP["mysql"], nsn._proc(1, "[RIVET_SOURCE_CDC_PREREQUISITE] no"), ddl_stop).klass == CDC_DIFFERS, "a stop that does not name the setting"
-    product = (nsn.ROOT / "crates/rivet-core/src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "src/source/mssql/cdc.rs").read_text())
+    product = (nsn.ROOT / "crates/rivet-core/src/error.rs").read_text(), re.sub(r"\\\n\s*", "", (nsn.ROOT / "crates/rivet-source/src/source/mssql/cdc.rs").read_text())
     assert all(f'"{c}"' in product[0] for c, _ in DDL_STOP.values()), "a declared code is a product code"
     assert DDL_STOP["mssql"][1] in product[1], "the declared remedy is the product's text"
     assert all(f'"{c}"' in product[0] for c, _ in IMAGE_STOP.values()), "a declared image code is a product code"
-    assert all("binlog_row_image" in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
+    assert all("binlog_row_image" in (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text() and r in (nsn.ROOT / "crates/rivet-source/src/source/mysql/cdc.rs").read_text() for _, r in IMAGE_STOP.values()), "the declared remedy is the product's text"
     assert [k for k in ddl_kinds() if declared_stop("mssql", k, "")] == ["added", "type_changed", "removed"], "every DDL leg from added on is the contract's stop, whatever order the legs run in"
     assert not any(declared_stop(e, k, "") for e in ("mysql", "postgres", "oracle", "mongo") for k in ddl_kinds()), "no other engine declares a DDL stop"
     rs = grade_unit("mysql", none, [exact_c], 1, {"snapshot": refused}, {"snapshot": nsn._proc(5, "[RIVET_X] no")}, d, "")

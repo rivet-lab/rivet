@@ -27,8 +27,8 @@
 #                   error: no registry code is asked of it.
 #   beside_<pair>   two processes on one export: a second command beside a live run. Each ends with
 #                   exit 0 or a refusal by its registry code (`Rig::delivered_or_refused`), and a
-#                   run then delivers the source. A pair another matrix already holds is cited by
-#                   its test there.
+#                   run then delivers the source. A pair another matrix already holds is cited
+#                   (`cites:` below).
 #
 #   kill_<runner>   the process killed at each named point of a runner (`RIVET_TEST_PANIC_AT`): between
 #                   the crash and the recovery the state commands answer, then a plain run delivers
@@ -66,9 +66,19 @@
 # cursor column, table, schema or source URL is docs/mode-transition-matrix.yaml; a crash at a named
 # point with each runner's own assertions is docs/resilience-matrix.yaml, and a CDC stream's is
 # docs/cdc-matrix.yaml.
+#
+# Cells. A row of two or more engines names its `body:`; dev/pytools/contract_cells.py generates the
+# cell `<name>_<engine>` of each engine whose cell is a `test:` (`args:` fixed after the engine,
+# `state: postgres-state` in its ignore reason). A cell another row already generates is cited,
+# never named twice: `cites: <matrix>#<row id>` on the row grades every column the row gives no cell
+# through that row's own cell, and `{ cites: <matrix>#<row id> }` grades one column; the generator
+# refuses a dangling target, a cited row with no own cell for the column and a row that names a cell
+# it cites. Two scenarios of one code on different engines are rows of their own, the second one
+# `refusal_<code>_<scenario>` with `code:`.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
+ignore_reason: service
 
 scenarios:
   - id: refusal_state_url_tls_required
@@ -81,6 +91,8 @@ scenarios:
     varies: none
     cell: { test: a_sqlite_state_url_that_leaves_the_state_behind_is_refused_and_walked_out }
   - id: refusal_source_cdc_checkpoint_shared
+    body: a_checkpoint_another_config_reads_is_refused_and_walked_out
+    needs: [mode_cdc]
     what: "RIVET_SOURCE_CDC_CHECKPOINT_SHARED: a second config written as a copy of the first (one checkpoint, the destination pointed elsewhere) is refused by code on every run before it reads a change while the first keeps delivering; a checkpoint of its own delivers the source, and deleting the shared file alone leaves the refusal"
     postgres: { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres }
     mysql:    { test: a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql }
@@ -413,6 +425,8 @@ scenarios:
     cell: { gap: "no cell asserts this refusal by code; the walk needs a TIMESTAMP(9) cursor column on the Oracle stand, which the machine this row was built on does not have" }
 
   - id: refusal_source_cdc_foreign_checkpoint
+    body: a_checkpoint_of_another_server_is_refused_by_code
+    needs: [mode_cdc]
     what: "RIVET_SOURCE_CDC_FOREIGN_CHECKPOINT: a checkpoint written against another server or stream"
     postgres: { na: "the identity verdict is enforced by the MySQL, SQL Server and Oracle streams (`IdentityVerdict::enforce`); the PostgreSQL position lives in the server's own slot, which no other server holds" }
     mysql:    { test: a_checkpoint_of_another_server_is_refused_by_code_mysql }
@@ -422,34 +436,31 @@ scenarios:
 
   - id: refusal_source_cdc_checkpoint_invalid
     what: "RIVET_SOURCE_CDC_CHECKPOINT_INVALID: a checkpoint file that cannot be read (restore it or re-baseline; deleting it alone is the wrong remedy)"
-    postgres: { test: a_corrupt_cdc_checkpoint_is_refused_by_code_postgres }
-    mysql:    { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mysql }
-    mssql:    { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mssql }
-    mongo:    { test: a_corrupt_cdc_checkpoint_is_refused_by_code_mongo }
-    oracle:   { test: a_corrupt_cdc_checkpoint_is_refused_by_code_oracle }
+    cites: docs/operator-contract-matrix.yaml#corrupt_checkpoint_code
 
   - id: refusal_source_cdc_log_gap
     what: "RIVET_SOURCE_CDC_LOG_GAP: the retained log no longer reaches back to the checkpoint"
-    postgres: { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres }
-    mysql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql }
-    mssql:    { test: retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql }
+    cites: docs/operator-contract-matrix.yaml#log_gone_after_a_changes_run
     mongo:    { gap: "refused by code twice and the wrong remedy walked in retained_changes_removed_after_a_changes_run_are_refused_by_code_mongo, which then follows the re-baseline recipe and counts the snapshot itself: the rig oracle has no reader for the throwaway replica set the cell starts, so the walk helper cannot grade `DeliversTheSource` there (a reader for a cell-started replica set would close it)" }
     oracle:   { test: a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle }
 
   - id: refusal_source_cdc_truncated
     what: "RIVET_SOURCE_CDC_TRUNCATED: a TRUNCATE inside the stream"
-    postgres: { test: a_cdc_truncate_is_refused_by_code_postgres }
-    mysql:    { test: a_cdc_truncate_is_refused_by_code_mysql }
+    cites: docs/operator-contract-matrix.yaml#cdc_truncate_code
     mssql:    { na: "no SQL Server site: the server itself refuses TRUNCATE on a table enabled for CDC (the capture stays whole), so there is no truncate inside the stream to refuse" }
-    mongo:    { test: a_cdc_truncate_is_refused_by_code_mongo }
-    oracle:   { test: a_cdc_truncate_is_refused_by_code_oracle }
 
   - id: refusal_source_cdc_undecodable
-    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode"
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since)"
     postgres: { na: "raised only by the MySQL (binlog_row_metadata=MINIMAL) and Oracle (a change older than an ALTER) streams; the shared sink site needs an image without names, which no production stream builds" }
     mysql:    { test: a_nameless_backlog_is_refused_by_code_mysql }
     mssql:    { na: "raised only by the MySQL (binlog_row_metadata=MINIMAL) and Oracle (a change older than an ALTER) streams; the shared sink site needs an image without names, which no production stream builds" }
     mongo:    { na: "raised only by the MySQL (binlog_row_metadata=MINIMAL) and Oracle (a change older than an ALTER) streams; the shared sink site needs an image without names, which no production stream builds" }
+    oracle:   { cites: docs/sabotage-matrix.yaml#refusal_source_cdc_undecodable_after_an_alter }
+
+  - id: refusal_source_cdc_undecodable_after_an_alter
+    code: RIVET_SOURCE_CDC_UNDECODABLE
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change written before an ALTER of its table, which the stream cannot decode against the table as it is now"
+    cites: docs/sabotage-matrix.yaml#refusal_source_cdc_undecodable
     oracle:   { test: a_change_older_than_an_alter_is_refused_by_code_oracle }
 
   - id: refusal_source_cdc_cell_unsupported
@@ -457,16 +468,43 @@ scenarios:
     postgres: { test: a_cell_the_stream_cannot_carry_is_refused_by_code_postgres }
     mysql:    { na: "no MySQL value reaches the sink's `build_column` refusal: BIT(64) lands UInt64 (2026-11-20, #1122), a TINYINT(1) outside 0 and 1 and a TIME past a day are RIVET_SOURCE_VALUE_UNREPRESENTABLE, and an ENUM or SET label is read from the binlog table map that binlog_row_metadata = FULL, the only mode the stream opens under, carries; `label_refusal` guards a table map without labels" }
     mssql:    { na: "every SQL Server column type the stream reads arrives as a typed value its column builds exactly (MONEY and SMALLMONEY as Numeric at scale 4 since the tiberius pin 3630ffb); `xml`, `sql_variant` and the CLR types arrive as text through the source-side decoder (2026-11-25: `xml` was refused there before), not through the sink's `build_column`" }
-    mongo:    { na: "a MongoDB change row is two text cells (`_id` as text, `document` as JSON text; `to_change_event` in src/source/mongo/cdc.rs) and a text column reads any bytes, so the sink's `build_column` has no Mongo cell to refuse" }
+    mongo:    { na: "a MongoDB change row is two text cells (`_id` as text, `document` as JSON text; `to_change_event` in crates/rivet-source/src/source/mongo/cdc.rs) and a text column reads any bytes, so the sink's `build_column` has no Mongo cell to refuse" }
     oracle:   { na: "the server rounds a NUMBER to its declared scale at insert and refuses one past its precision, so every mined NUMBER text fits its Decimal column; BINARY_FLOAT/BINARY_DOUBLE NaN and Infinity are Float values; a date is mined in `SYYYY` form and parses; the sink's `build_column` has no Oracle cell to refuse (a redo whose text `decode` cannot read is the undecodable class, refusal_source_cdc_undecodable)" }
 
   - id: refusal_source_value_unrepresentable
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold"
-    postgres: { test: an_unrepresentable_value_is_refused_by_code_postgres }
-    mysql:    { test: an_unrepresentable_value_is_refused_by_code_mysql }
-    mssql:    { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null }
-    mongo:    { na: "raised by the PostgreSQL, MySQL, SQL Server and Oracle converters (src/source/*/arrow_convert.rs) and the MySQL TIME fix of the CDC value seam; no MongoDB site (documents are carried as JSON)" }
-    oracle:   { test: a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code }
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value no output type holds, read with no declared type: refused twice, and casting it in the query or declaring it `text` delivers"
+    postgres:  { test: an_unrepresentable_value_is_refused_by_code_postgres }
+    mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
+    mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
+    mongo:    { na: "raised by the PostgreSQL, MySQL, SQL Server and Oracle converters (crates/rivet-source/src/source/*/arrow_convert.rs) and the MySQL TIME fix of the CDC value seam; no MongoDB site (documents are carried as JSON)" }
+    oracle:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column }
+
+  - id: refusal_source_value_unrepresentable_under_a_declared_type
+    code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers"
+    postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    mysql:     { test: an_unrepresentable_value_is_refused_by_code_mysql }
+    mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
+    mongo:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    oracle:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column }
+
+  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type
+    code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers"
+    postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
+    mssql:     { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql }
+    mongo:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    oracle:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column }
+
+  - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column
+    code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers"
+    postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
+    mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
+    mongo:    { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
+    oracle:    { test: a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle }
 
   - id: refusal_source_probe_unreadable
     what: "RIVET_SOURCE_PROBE_UNREADABLE: a chunk, page or partition key of a type the min/max probe cannot read"
@@ -474,12 +512,13 @@ scenarios:
     cell: { gap: "asserted by its code, once, in live_planner_zero_rows; the walk is not written: refuse twice, each of the three remedies the text names (another key column, no `parallel:`, `mode: full`), and one wrong remedy" }
 
   - id: refusal_state_cdc_table_rejoined
+    body: a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+    needs: [mode_cdc, cdc_multi_table]
     what: "RIVET_STATE_CDC_TABLE_REJOINED: a table removed from `tables:` and put back"
-    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mssql:    { gap: "the walk body (tests/common/mod.rs a_table_put_back_is_refused_until_rebaselined) holds the other four engines; no SQL Server cell builds a three-table capture (one capture instance per table) yet" }
-    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
+    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
+    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
+    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
 
   - id: refusal_state_chunk_run_owner_unknown
     what: "RIVET_STATE_CHUNK_RUN_OWNER_UNKNOWN: an unfinished chunk run a rivet that recorded no source left, under a name two sources share"
@@ -504,11 +543,7 @@ scenarios:
 
   - id: refusal_dest_already_complete
     what: "RIVET_DEST_ALREADY_COMPLETE: `run --resume` over a prefix that holds a complete export; `--resume --force` runs as a plain run does, beside it; `state reset-chunks` leaves the refusal"
-    postgres: { test: resume_force_runs_over_a_complete_prefix_postgres }
-    mysql:    { test: resume_force_runs_over_a_complete_prefix_mysql }
-    mssql:    { test: resume_force_runs_over_a_complete_prefix_mssql }
-    mongo:    { test: resume_force_runs_over_a_complete_prefix_mongo }
-    oracle:   { test: resume_force_runs_over_a_complete_prefix_oracle }
+    cites: docs/operator-contract-matrix.yaml#resume_force_remedy
 
   - id: refusal_load_value_out_of_target_range
     what: "RIVET_LOAD_VALUE_OUT_OF_TARGET_RANGE: a value the warehouse type cannot hold"
@@ -771,20 +806,26 @@ scenarios:
     oracle:   { test: a_state_reset_beside_a_live_run_is_refused_and_walked_out_oracle }
 
   - id: reset_chunks_other_source_beside_live_run
+    body: a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint
+    args: [true]
+    state: postgres-state
     what: "`state reset-chunks` and `--stuck-checkpoints` from a config of the same export name on another source, beside a live checkpointed run: both answer without removing a chunk run or task, and the run delivers every row (RIVET_STATE_CHUNK_CHECKPOINT_GONE is not reached)"
     needs: [mode_chunked]
-    postgres: { test: pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
-    mysql:    { test: mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
-    mssql:    { test: mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
-    oracle:   { test: oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint }
+    postgres: { test: pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres }
+    mysql:    { test: mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql }
+    mssql:    { test: mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql }
+    oracle:   { test: oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle }
 
   - id: reset_chunks_unresolved_source_beside_live_run
+    body: a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint
+    args: [false]
+    state: postgres-state
     what: "`state reset-chunks` and `--stuck-checkpoints` from the run's own config with its `url_env` unset, beside a live checkpointed run: both stop by code (RIVET_CONFIG_SECRET_UNSET) naming the unresolved source, nothing is removed, and the run delivers every row"
     needs: [mode_chunked]
-    postgres: { test: pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
-    mysql:    { test: mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
-    mssql:    { test: mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
-    oracle:   { test: oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint }
+    postgres: { test: pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres }
+    mysql:    { test: mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql }
+    mssql:    { test: mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql }
+    oracle:   { test: oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle }
 
   - id: refusal_state_upgrade_beside_live_run
     what: "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN: this build runs an export beside a run of the previous release paused under its run lease on the SQLite state of its older schema; refused with the schema unchanged and the previous release then runs again and delivers; beside a lease file the cell holds it is refused twice, `rivet state reset` is refused the same way, and `Stop or wait for that run of the older release, then run again` (the cell lets go) migrates the state and delivers the source"
@@ -802,11 +843,7 @@ scenarios:
 
   - id: beside_run_full
     what: "a second `rivet run` beside a live one, `mode: full` (RESULTS 4 of docs/operator-contract-matrix.yaml, cited here)"
-    postgres: { test: a_second_concurrent_full_run_does_not_double_the_prefix_postgres }
-    mysql:    { test: a_second_concurrent_full_run_does_not_double_the_prefix_mysql }
-    mssql:    { test: a_second_concurrent_full_run_does_not_double_the_prefix_mssql }
-    mongo:    { test: a_second_concurrent_full_run_does_not_double_the_prefix_mongo }
-    oracle:   { test: a_second_concurrent_full_run_does_not_double_the_prefix_oracle }
+    cites: docs/operator-contract-matrix.yaml#concurrent_full_runs
 
   - id: beside_run_incremental
     body: a_second_incremental_run_beside_a_live_one_delivers_or_refuses
@@ -845,20 +882,23 @@ scenarios:
     oracle:   { gap: "an open defect on PostgreSQL, MySQL and SQL Server; the Oracle cell is not written, because no stand that runs `open_defect_` cells has Oracle within reach of the machine this row was built on (CI skips them), so its first failing line could not be read" }
 
   - id: beside_run_same_instant
-    what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. The MongoDB cell is one run of the parallel reader and the name only: a MongoDB export is `mode: full`, and two `full` runs started together are the beside_run_full row. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)"
+    body: runs_at_one_instant
+    args: [Shape::Incremental]
+    what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)"
     postgres: { test: incremental_runs_started_together_each_declare_their_own_part_postgres }
     mysql:    { test: incremental_runs_started_together_each_declare_their_own_part_mysql }
     mssql:    { test: incremental_runs_started_together_each_declare_their_own_part_mssql }
-    mongo:    { test: parallel_parts_are_named_after_their_run_mongo }
+    mongo:    { cites: docs/sabotage-matrix.yaml#beside_run_same_instant_parallel_reader }
     oracle:   { test: incremental_runs_started_together_each_declare_their_own_part_oracle }
+
+  - id: beside_run_same_instant_parallel_reader
+    what: "one run of the MongoDB parallel reader: every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, a MongoDB export is `mode: full`, and two `full` runs started together are the beside_run_full row"
+    cites: docs/sabotage-matrix.yaml#beside_run_same_instant
+    mongo:    { test: parallel_parts_are_named_after_their_run_mongo }
 
   - id: beside_run_range_checkpoint
     what: "a second `rivet run` beside a live checkpointed one (RESULTS 11 of docs/operator-contract-matrix.yaml, cited here)"
-    postgres: { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_postgres }
-    mysql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mysql }
-    mssql:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mssql }
-    mongo:    { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo }
-    oracle:   { test: a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle }
+    cites: docs/operator-contract-matrix.yaml#run_in_progress_code
 
   - id: beside_run_cdc
     what: "a second `rivet run` beside a live one of the same CDC stream"
@@ -964,6 +1004,7 @@ scenarios:
     oracle:   { test: run_resume_over_a_replaced_committed_part_delivers_or_refuses_oracle }
 
   - id: corrupt_staged_part_snowflake_full_load
+    body: a_full_load_that_fails_keeps_the_last_table
     what: "a Snowflake full load over a run whose staged part is unreadable: the COPY fails, the table keeps the rows the last load landed (read through DuckDB's snowflake extension) and no staging table is left; the next export and load land the source"
     postgres: { test: snowflake_full_load_that_fails_keeps_the_last_table_postgres }
     mysql:    { test: snowflake_full_load_that_fails_keeps_the_last_table_mysql }
@@ -1154,6 +1195,8 @@ scenarios:
     cell: { test: a_full_load_killed_at_each_fault_point_re_runs_to_the_source }
 
   - id: refusal_state_cursor_destination_mismatch
+    body: cursor_destination_mismatch
+    args: [ConfigEdit::DestinationPath]
     what: "RIVET_STATE_CURSOR_DESTINATION_MISMATCH: `destination.path` edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export); the destination restored continues and `state reset` delivers the source where the config points now, `state reset-chunks` and `state accept` leave the refusal"
     postgres: { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_postgres }
     mysql:    { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_mysql }
@@ -1162,6 +1205,7 @@ scenarios:
     oracle:   { test: an_incremental_export_whose_destination_path_is_edited_is_refused_and_walked_out_oracle }
 
   - id: refusal_state_cursor_source_respelled
+    body: cursor_source_respelled
     what: "RIVET_STATE_CURSOR_SOURCE_RESPELLED: an incremental export (MongoDB: a `resume: true` export) that ran once against `127.0.0.1`, then the same server spelled `localhost` and three new source rows; `state accept` moves the progress and the run continues, `state accept` then `state reset` over an emptied destination and a destination of its own deliver the source whole, `state reset` and `state reset-chunks` leave the refusal"
     postgres: { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_postgres }
     mysql:    { test: an_incremental_export_reached_under_another_host_spelling_is_refused_and_walked_out_mysql }
@@ -1183,6 +1227,7 @@ scenarios:
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_plan_cursor_nullable
+    body: nullable_cursor_is_refused
     needs: [mode_incremental]
     what: "RIVET_PLAN_CURSOR_NULLABLE: an incremental `cursor_column` that can hold NULL without `incremental_cursor_mode: coalesce`, whose NULL-cursor rows are exported once and never again"
     postgres: { test: nullable_cursor_is_refused_postgres }
@@ -1191,6 +1236,7 @@ scenarios:
     oracle:   { test: nullable_cursor_is_refused_oracle }
 
   - id: refusal_plan_cursor_type_unsupported
+    body: unrenderable_cursor_is_refused
     needs: [mode_incremental]
     what: "RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED: an incremental `cursor_column` whose landed type the cursor cannot render (boolean, time, binary, array, a timestamp unit other than microsecond or nanosecond)"
     postgres: { test: unrenderable_cursor_is_refused_postgres }
@@ -1215,6 +1261,7 @@ scenarios:
     oracle:   { na: "the refusal is the planner's and does not depend on the source engine: the postgres column carries the row" }
 
   - id: refusal_dest_committed_part_gone
+    body: resume_over_a_finished_export_with_a_gone_part_is_refused
     what: "RIVET_DEST_COMMITTED_PART_GONE: a part a checkpoint committed, or a part the current manifest of a finished export names, is gone from the destination when the run resumes"
     postgres: { test: resume_over_a_finished_export_with_a_gone_part_is_refused_postgres }
     mysql:    { test: resume_over_a_finished_export_with_a_gone_part_is_refused_mysql }
@@ -1260,6 +1307,7 @@ scenarios:
     cell: { gap: "asserted by its code offline (manifest: cross_shape_overwrite_is_refused_same_shape_allowed); the walk needs a run cell: refuse twice, point the export at its own prefix, and one wrong remedy" }
 
   - id: refusal_dest_prefix_foreign_export
+    body: resume_over_another_exports_prefix_is_refused
     what: "RIVET_DEST_PREFIX_FOREIGN_EXPORT: `--resume` of an export whose destination prefix holds the manifest of another export"
     postgres: { test: resume_over_another_exports_prefix_is_refused_postgres }
     mysql:    { test: resume_over_another_exports_prefix_is_refused_mysql }
@@ -1296,6 +1344,8 @@ scenarios:
     oracle:   { test: an_unfinished_run_whose_destination_path_is_edited_delivers_the_source_oracle }
 
   - id: edit_format_incremental
+    body: cursor_destination_mismatch
+    args: [ConfigEdit::Format]
     what: "`format` (parquet to csv) edited between two runs with no reset, an incremental export that ran once and has three new source rows (MongoDB: a `resume: true` export): refused twice (RIVET_STATE_CURSOR_DESTINATION_MISMATCH); the format restored continues, `state reset` over the emptied destination delivers the source as csv, `state reset-chunks` and `state accept` leave the refusal"
     postgres: { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_postgres }
     mysql:    { test: an_incremental_export_whose_format_is_edited_is_refused_and_walked_out_mysql }
@@ -1678,21 +1728,23 @@ scenarios:
 
   - id: dead_owner_on_another_host
     body: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers
+    state: postgres-state
     what: "the run lease of a killed range run naming an owner on a host that is gone (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
-    postgres: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres, ignore: "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)" }
-    mysql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql, ignore: "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)" }
-    mssql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mssql, ignore: "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)" }
+    postgres: { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_postgres }
+    mysql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mysql }
+    mssql:    { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_mssql }
     mongo:    { na: "a MongoDB export takes no run lease: only a checkpointed chunk or keyset run does (ExtractionStrategy::is_resumable)" }
-    oracle:   { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_oracle, ignore: "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)" }
+    oracle:   { test: a_lease_of_an_owner_on_a_host_that_is_gone_expires_and_the_run_delivers_oracle }
 
   - id: dead_owner_pid_reused
     body: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers
+    state: postgres-state
     what: "the run lease of a killed range run whose owner's pid is alive again as an unrelated process (Postgres state): the run is refused twice, and waiting the lease out delivers the source"
-    postgres: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_postgres, ignore: "live: requires docker compose postgres + postgres-state (RIVET_GATE_STATE_URL)" }
-    mysql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mysql, ignore: "live: requires docker compose mysql + postgres-state (RIVET_GATE_STATE_URL)" }
-    mssql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql, ignore: "live: requires docker compose mssql + postgres-state (RIVET_GATE_STATE_URL)" }
+    postgres: { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_postgres }
+    mysql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mysql }
+    mssql:    { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_mssql }
     mongo:    { na: "a MongoDB export takes no run lease: only a checkpointed chunk or keyset run does (ExtractionStrategy::is_resumable)" }
-    oracle:   { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle, ignore: "live: requires docker compose oracle + postgres-state (RIVET_GATE_STATE_URL)" }
+    oracle:   { test: a_lease_of_a_dead_owner_whose_pid_is_alive_again_expires_and_the_run_delivers_oracle }
 
   - id: sigkill_cdc_stream
     what: "SIGKILL of a `mode: cdc` run mid-drain: the next run closes the gap and the slot, capture position or checkpoint has one owner"

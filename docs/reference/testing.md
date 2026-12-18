@@ -235,7 +235,7 @@ enters review with its interaction tests or not at all.
 
 ## Module layers (offline guard)
 
-`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and of every `crates/*/src/` (one module tree: the `rivet` root re-exports each module of `rivet-core`, `rivet-config` and `rivet-state` under its own name) in one
+`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and of every `crates/*/src/` (one module tree: the `rivet` root re-exports each module of `rivet-core`, `rivet-config`, `rivet-state` and `rivet-source` under its own name) in one
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
@@ -271,21 +271,39 @@ exactly once. A reference from a `rivet-core` module to a module outside it fail
 from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
 name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
 reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
-fails until it is deleted. A module outside `rivet-core` that names a `#[cfg(test)]`
-item or module of a `rivet-core` module fails unless `CORE_TEST_ITEMS` pins it (path,
-dated reason), under the shrink-only pin `core-test-items`: each such item moves
-behind the testkit seam before the extraction.
+fails until it is deleted. A module outside a crate (`rivet-core` and every crate above it)
+that names a test-gated item or module of it fails unless that item is gated
+`#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
+list pins it. The names read are the item's own path, the path a `pub use` (named or
+glob) of it gives, and a method that takes `self` (a `.name(` call, unless the crate
+also declares a function of that name outside a gate). A method gated on its own inside
+a testkit-gated `impl` counts as `#[cfg(test)]`. That gate is the only shape read:
+a `cfg` that names `testkit` in any other form (`all(test, feature = "testkit")`,
+`feature = "testkit"` alone) is an unread shape and fails. No `testkit` feature is on
+in any build of a product dependency (see *The release build never turns `testkit` on*
+below).
 
 ### The crates above rivet-core
 
 Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
-in it, and `src/` holds none of them. A module of `rivet-config` or `rivet-state` may
-reference only its own crate's modules and those of the crates its manifest's
-`[dependencies]` name, directly or through another extracted crate (code and test
-alike). A module outside such a crate that names a `#[cfg(test)]` item of it fails;
-none is pinned. `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
+in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
+`rivet-source` may reference only its own crate's modules and those of the crates its
+manifest's `[dependencies]` name, directly or through another extracted crate (code and
+test alike). `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
 a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
 pins it with a dated reason.
+
+### The release build never turns `testkit` on
+
+The `testkit` feature of a crate gates the `#[cfg(test)]` items that tests of a crate above it use. It is
+enabled only through `features = ["testkit"]` on a `[dev-dependencies]` line and through
+`"<crate>/testkit"` in another crate's own `testkit` feature. `tests/offline/testkit_release_guard.rs`
+reads `cargo tree --offline --locked -e no-dev` (the whole workspace, and the `rivet-cli` package with
+`--all-features`) and fails, with the chain of packages and the `file:line` of each manifest line
+that names `testkit` outside a `[dev-dependencies]` table and outside the crate's own `testkit`
+feature, when any `rivet-*` package has `testkit` among its resolved features. Another test reads
+the manifests alone and fails on any such line, even one no resolved build reaches. A test reads the
+same listing with dev-dependencies and fails when it shows no `testkit`, so the reader cannot go blind.
 
 ### Module cycles
 

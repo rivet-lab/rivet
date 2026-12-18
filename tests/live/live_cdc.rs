@@ -1969,28 +1969,73 @@ fn mysql_trio(label: &str) -> ([String; 3], [Table; 3], mysql::PooledConn) {
     (names.clone(), names.map(Table), c)
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let (t, _guards, mut c) = pg_trio("cdc_rejoin");
-    let slot = unique_name("rivet_rejoin_slot");
-    let _slot = Slot::new(slot.clone());
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::pg_cdc(&t[0], &slot),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
-    );
+/// How a churn reaches one table of a [`Trio`].
+type Churner = Box<dyn FnMut(&str, Churn)>;
+
+/// Three captured tables of the source `kind`, the rig that streams the first, how a churn reaches each, and what it holds: the tables' guards and the stand lock the engine's CDC needs.
+struct Trio {
+    rig: Rig,
+    names: [String; 3],
+    exec: Churner,
+    _held: Box<dyn std::any::Any>,
 }
 
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let (t, _guards, mut c) = mysql_trio("cdc_rejoin");
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::mysql_cdc(&t[0]),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
-    );
+/// [`Trio`] of the source `kind` under `tag`; SQL Server builds no three-table capture.
+fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let (names, guards, mut c) = pg_trio(tag);
+            let slot = unique_name("rivet_rejoin_slot");
+            Trio {
+                rig: Rig::pg_cdc(&names[0], &slot),
+                names,
+                exec: Box::new(move |t, op| c.batch_execute(&op.sql(t)).unwrap()),
+                _held: Box::new((Slot::new(slot), guards)),
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let (names, guards, mut c) = mysql_trio(tag);
+            Trio {
+                rig: Rig::mysql_cdc(&names[0]),
+                names,
+                exec: Box::new(move |t, op| c.query_drop(op.sql(t)).unwrap()),
+                _held: Box::new(guards),
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => no_cell(kind),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let serial = cross_process_serial("oracle_cdc");
+            let (tables, names) = crate::live_cdc_oracledb::ora_trio(tag);
+            Trio {
+                rig: Rig::oracle_cdc(tables[0].name()),
+                names,
+                exec: Box::new(|t, op| ora_exec(&op.sql(t))),
+                _held: Box::new((tables, serial)),
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name(tag);
+            let m = MongoTest::connect(mongo_rs_port(), &db);
+            let guard = MongoDbGuard {
+                port: mongo_rs_port(),
+                db: db.clone(),
+            };
+            Trio {
+                rig: Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+                names: ["a", "b", "c"].map(String::from),
+                exec: Box::new(move |t, op| crate::live_cdc_mongo::mongo_churn(&m, t, op)),
+                _held: Box::new(guard),
+            }
+        }
+    }
+}
+
+/// RIVET_STATE_CDC_TABLE_REJOINED: a table of a stream of the source `kind` removed from `tables:` and put back is refused until it is re-baselined.
+fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: SourceType) {
+    let mut trio = cdc_trio(kind, "cdc_rejoin");
+    let [a, b, c] = &trio.names;
+    a_table_put_back_is_refused_until_rebaselined(trio.rig, [a, b, c], &mut *trio.exec);
 }
 
 #[test]
@@ -9294,3 +9339,36 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose postgres-cdc"]
+fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql-cdc"]
+fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo-rs"]
+fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)
+}
+
+// @generated end

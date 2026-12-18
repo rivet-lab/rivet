@@ -1,10 +1,9 @@
 //! Shrink-only census of the stand knowledge written by hand outside tests/offline (ADR-0043 H0).
 
-use super::stand::{ComposeService, is_compose_name, read_services};
+use super::stand::{ComposeService, is_compose_name, read_services, tracked_paths};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
 
 /// The registry the compose files feed; read by the census, never counted by it.
 const REGISTRY: &str = "dev/stand/registry.yaml";
@@ -39,11 +38,13 @@ const NEXTEST: &str = ".config/nextest.toml";
 
 // 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
 // 785 -> 782 (2026-12-15): ADR-0043 H7 PR 1, dev/mongo/seed.js and the dev/stand Mongo seed fold into seeds/mongo_seed.py, which takes its URL from the stand.
-const PORT_LITERAL_PIN: usize = 782; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 782 -> 780 (2026-12-18): three hand Mongo cells of live_mode_transition.rs wrote `MongoTest::url(27017, ..)`; the one `LiveSource::Mongo` arm of tests/common/sql_engine.rs writes it for all of them.
+const PORT_LITERAL_PIN: usize = 780; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
-const CONTAINER_LITERAL_PIN: usize = 228; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 228 -> 226 (2026-12-18): the hand CDC sabotage cells that named their container in the ignore reason are generated from docs/sabotage-matrix.yaml.
+const CONTAINER_LITERAL_PIN: usize = 226; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
@@ -51,11 +52,13 @@ const DSN_LITERAL_PIN: usize = 442; // ratchet-pin: stand-dsn-literals (review 2
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 // 1225 -> 1221 (2026-12-15): ADR-0043 H3 PR 1, the type_roundtrip MySQL cells declare their needs; each family PR lowers it.
-const REQUIRE_ALIVE_PIN: usize = 1221; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+// 1221 -> 1220 (2026-12-18): the two MongoDB sabotage cursor fixtures are one per-engine fixture of live_sabotage.rs.
+const REQUIRE_ALIVE_PIN: usize = 1220; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
-const IGNORE_REASON_PIN: usize = 3436; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
+const IGNORE_REASON_PIN: usize = 3364; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)
@@ -81,21 +84,6 @@ struct Counts {
 /// The repo root the census reads from.
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// Every tracked path of the repo.
-pub(super) fn tracked() -> Vec<String> {
-    let out = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(root())
-        .output()
-        .expect("git is a prerequisite of this repo's offline guards");
-    assert!(out.status.success(), "git ls-files failed");
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Whether the census reads this tracked path.
@@ -300,7 +288,7 @@ fn measure(files: &[(String, String)], nextest: &str, compose: &Compose) -> Coun
 
 /// The in-scope files of the tree with their text.
 fn read_scope() -> Vec<(String, String)> {
-    tracked()
+    tracked_paths(root())
         .into_iter()
         .filter(|p| in_scope(p))
         .filter_map(|p| {
@@ -320,7 +308,7 @@ fn the_stand_census_never_grows() {
         "harness files read by the stand census",
         "the scope predicate lost the harness tree",
     );
-    let (_, compose) = read_compose(&tracked());
+    let (_, compose) = read_compose(&tracked_paths(root()));
     super::nonvacuity::require_enumerated(
         compose.services.len(),
         60,
@@ -444,7 +432,7 @@ fn the_compose_project_of_a_file_is_its_x_stand_project() {
 /// The stand files found in the tree are the root file and the stand file, never the airflow recipe.
 #[test]
 fn the_stand_compose_files_are_found_in_the_tracked_tree() {
-    let (stand, compose) = read_compose(&tracked());
+    let (stand, compose) = read_compose(&tracked_paths(root()));
     assert_eq!(
         stand,
         ["dev/stand/docker-compose.yaml", "docker-compose.yaml"]

@@ -1,6 +1,4 @@
-//! ADR-0038 locality metric: every `TextForm` renders in ONE place, `crates/rivet-core/src/types/delivery.rs`.
-//! Production code under `src/source/` that builds a form's text itself is a local renderer;
-//! the set per form may only shrink.
+//! ADR-0038 locality metric: every `TextForm` renders in one place, `crates/rivet-core/src/types/delivery.rs`; the local renderers under `crates/rivet-source/src/source/` may only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -90,7 +88,7 @@ const ENGINE_PRODUCED: &[&str] = &[
     "server_text",
 ];
 
-/// Local renderers measured 2026-10-01 (`src/source/`-relative `file::fn`). Shrink-only.
+/// Local renderers measured 2026-10-01 (`crates/rivet-source/src/source/`-relative `file::fn`). Shrink-only.
 const CEILING: &[(&str, &[&str])] = &[
     // ratchet-pin: local-renderers (review 2027-02-01) strings
     (
@@ -180,20 +178,31 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
 /// A file's `src/`-relative path and its production lines, each with its enclosing fn.
 type FileLines = (String, Vec<(String, &'static str)>);
 
-/// Every `.rs` file under `src/`, in path order, as its `src/`-relative path and its production lines; scanned once per process.
+/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` and its production lines; scanned once per process.
 fn src_lines() -> &'static [FileLines] {
     static LINES: OnceLock<Vec<FileLines>> = OnceLock::new();
     LINES.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        source_tree::files("src", "rs")
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots = vec!["src".to_string()];
+        let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
+            .unwrap()
+            .flatten()
+            .map(|e| format!("crates/{}/src", e.file_name().to_string_lossy()))
+            .collect();
+        crates.sort();
+        roots.extend(crates);
+        roots
             .iter()
-            .map(|p| {
-                let rel = p
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                (rel, production_lines(source_tree::text(p).unwrap()))
+            .flat_map(|src| {
+                let root = repo.join(src);
+                source_tree::files(src, "rs").iter().map(move |p| {
+                    let rel = p
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    (rel, production_lines(source_tree::text(p).unwrap()))
+                })
             })
             .collect()
     })
@@ -317,7 +326,7 @@ fn fn_name(line: &str) -> Option<String> {
     None
 }
 
-/// form label -> local renderer sites found under `src/source/`.
+/// form label -> local renderer sites found under `crates/rivet-source/src/source/`.
 fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
     let mut found: BTreeMap<&str, BTreeSet<String>> = CANONICAL
         .iter()
@@ -347,7 +356,7 @@ fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
     found
 }
 
-/// Production call sites of `name(` anywhere under `src/`, outside delivery.rs.
+/// Production call sites of `name(` anywhere under `src/` and every `crates/*/src/`, outside delivery.rs.
 fn canonical_callers(name: &str) -> Vec<String> {
     let needle = format!("{name}(");
     let mut out = Vec::new();
