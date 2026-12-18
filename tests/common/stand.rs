@@ -50,6 +50,7 @@ labelled_enum! {
         Validator => "validator",
         State => "state",
         Scratch => "scratch",
+        Member => "member",
     }
 }
 
@@ -78,7 +79,8 @@ impl Role {
             | Role::Warehouse
             | Role::Validator
             | Role::State
-            | Role::Scratch => false,
+            | Role::Scratch
+            | Role::Member => false,
         }
     }
 }
@@ -101,6 +103,11 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Mongo => "mongo",
+        CdcScout => "cdc-scout",
+        Reader => "reader",
+        CdcSoak => "cdc-soak",
+        Compat => "compat",
+        MysqlStmt => "mysql-stmt",
     }
 }
 
@@ -241,7 +248,7 @@ impl Role {
             }
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator => SubjectKind::Infra,
+            Role::Proxy | Role::Validator | Role::Member => SubjectKind::Infra,
         }
     }
 }

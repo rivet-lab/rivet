@@ -17,7 +17,12 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5432/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "compat"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -171,7 +176,11 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3306/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -205,7 +214,11 @@
       "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -239,7 +252,11 @@
       "port_env": null,
       "url": "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -332,7 +349,11 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5436/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full",
+        "cdc-scout"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -362,7 +383,12 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3307/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full",
+        "cdc-scout",
+        "cdc-soak"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -392,7 +418,10 @@
       "port_env": null,
       "url": "mysql://root:rivet@127.0.0.1:3317",
       "gate": "mysql-reset",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -484,7 +513,10 @@
       "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1441/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -514,7 +546,10 @@
       "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1435/rivet",
       "gate": "governor",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -569,7 +604,12 @@
       "port_env": null,
       "url": "http://127.0.0.1:9000",
       "gate": "minio",
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -594,7 +634,12 @@
       "port_env": null,
       "url": "http://127.0.0.1:4443",
       "gate": "fake-gcs",
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -619,7 +664,11 @@
       "port_env": null,
       "url": "http://127.0.0.1:10000",
       "gate": "azurite",
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -644,7 +693,10 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:6432/rivet",
       "gate": "pgbouncer",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -669,7 +721,10 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:6033/rivet",
       "gate": "proxysql",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -694,7 +749,10 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3397/rivet",
       "gate": "mysql-tz",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -726,7 +784,10 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:6097/rivet",
       "gate": "proxysql-tz",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -751,7 +812,11 @@
       "port_env": null,
       "url": null,
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full",
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -779,7 +844,13 @@
       "port_env": null,
       "url": null,
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "mongo",
+        "reader"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -804,7 +875,12 @@
       "port_env": null,
       "url": "http://127.0.0.1:8123",
       "gate": "clickhouse",
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -829,7 +905,10 @@
       "port_env": null,
       "url": "http://127.0.0.1:8125",
       "gate": "tz",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -854,7 +933,12 @@
       "port_env": null,
       "url": "mongodb://127.0.0.1:27017",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full",
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -997,7 +1081,8 @@
       "gate": "shard",
       "stacks": [
         "lean",
-        "full"
+        "full",
+        "mongo"
       ],
       "half": null,
       "seed_sql": null,
@@ -1030,7 +1115,9 @@
       "port_env": null,
       "url": null,
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -1053,7 +1140,9 @@
       "port_env": null,
       "url": null,
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "mongo"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -1145,7 +1234,11 @@
       "port_env": "RIVET_POSTGRES_STATE_PORT",
       "url": "postgresql://rivet:rivet@127.0.0.1:5433/rivet_state",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": null,
@@ -1198,7 +1291,9 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3308/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1228,7 +1323,9 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3309/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1258,7 +1355,9 @@
       "port_env": null,
       "url": "mysql://rivet:rivet@127.0.0.1:3310/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1288,7 +1387,9 @@
       "port_env": null,
       "url": "mysql://root@127.0.0.1:3331",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "mysql-stmt"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1318,7 +1419,9 @@
       "port_env": null,
       "url": "mysql://root@127.0.0.1:3332",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "mysql-stmt"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1348,7 +1451,11 @@
       "port_env": null,
       "url": "mysql://root@127.0.0.1:3333",
       "gate": "mysql-stmt",
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full",
+        "mysql-stmt"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -1359,6 +1466,32 @@
         "loaded_by": "init",
         "script": null
       },
+      "live": []
+    },
+    "pgbouncer-state": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pgbouncer-state-1",
+      "profile": "pool",
+      "role": "member",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 6433,
+      "host_port_var": "RIVET_PGBOUNCER_STATE_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lean",
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
       "live": []
     },
     "pg18-batch": {

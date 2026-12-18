@@ -12,7 +12,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 2026-12-16: #1565 keys known-red entries by cell, dropping one engine list (197 -> 196).
 // 2026-12-17: ADR-0043 H14 step 1 puts the default schema per engine in one map, stand_seed.default_schema(), which table_name() and qualifiers() read (196 -> 197); H14 step 2 reads it from the one seed per engine.
 // 2026-12-17: ADR-0043 H14 step 2 joins the stand-verify batch and cdc SQL lists into one list for the one seed (197 -> 195).
-const ENGINE_LIST_CEILING: u64 = 195; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (195 -> 194).
+const ENGINE_LIST_CEILING: u64 = 194; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)

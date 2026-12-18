@@ -152,6 +152,7 @@ stand_entries! {
     Pg14Cdc => "pg14-cdc",
     Pg18Cdc => "pg18-cdc",
     PostgresState => "postgres-state",
+    PgBouncerState => "pgbouncer-state",
     Mysql57 => "mysql-57",
     MysqlPrimary => "mysql-primary",
     MysqlReplica => "mysql-replica",

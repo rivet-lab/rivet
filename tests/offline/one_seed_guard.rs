@@ -919,17 +919,11 @@ fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
         );
     }
     for (file, services) in &files {
-        for e in stand.entries().iter().filter(|e| {
-            e.file == *file
-                && (e.source
-                    || matches!(
-                        &e.seed,
-                        Seed::Files {
-                            loaded_by: Loader::Replication,
-                            ..
-                        }
-                    ))
-        }) {
+        for e in stand
+            .entries()
+            .iter()
+            .filter(|e| e.file == *file && matches!(&e.seed, Seed::Files { .. }))
+        {
             out.extend(
                 services
                     .iter()

@@ -8,6 +8,7 @@ x-stand:
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [core, lean, full, compat]
       live: {Postgres: 5432}
     postgres-12:
       role: batch
@@ -40,6 +41,7 @@ x-stand:
       primary: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [core, lean, full]
       live: {Mysql: 3306}
     mssql:
       role: batch
@@ -48,6 +50,7 @@ x-stand:
       primary: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      stacks: [core, lean, full]
       live: {Mssql: 1433}
     oracle:
       role: batch
@@ -56,6 +59,7 @@ x-stand:
       primary: true
       engine: oracle
       dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/FREEPDB1"
+      stacks: [core, lean, full]
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
@@ -76,6 +80,7 @@ x-stand:
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [lean, full, cdc-scout]
     mysql-cdc:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
@@ -83,12 +88,14 @@ x-stand:
       stream: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [lean, full, cdc-scout, cdc-soak]
     mysql-reset:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
       dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
       gate: mysql-reset
+      stacks: [lean, full]
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
@@ -109,12 +116,14 @@ x-stand:
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      stacks: [lean, full]
     mssql-governor:
       role: batch
       seed: {files: [seeds/mssql.sql], read_back: rows}
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
+      stacks: [lean, full]
       live: {MssqlGovernor: 1433}
     oracle-latin1:
       role: scratch
@@ -126,18 +135,21 @@ x-stand:
       dsn: "http://{addr}"
       port: 9000
       gate: minio
+      stacks: [core, lean, full, mongo]
       live: {Minio: 9000}
     fake-gcs:
       role: store
       destination: gcs
       dsn: "http://{addr}"
       gate: fake-gcs
+      stacks: [core, lean, full, mongo]
       live: {FakeGcs: 4443}
     azurite:
       role: store
       destination: azure
       dsn: "http://{addr}"
       gate: azurite
+      stacks: [core, lean, full]
       live: {Azurite: 10000}
     pgbouncer:
       role: pooler
@@ -145,6 +157,7 @@ x-stand:
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       port: 6432
       gate: pgbouncer
+      stacks: [lean, full]
       live: {PgBouncer: 6432}
     proxysql:
       role: pooler
@@ -152,6 +165,7 @@ x-stand:
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       port: 6033
       gate: proxysql
+      stacks: [lean, full]
       live: {ProxySql: 6033}
     mysql-tz:
       role: batch
@@ -159,19 +173,23 @@ x-stand:
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-tz
+      stacks: [lean, full]
       live: {MysqlTz: 3306}
     proxysql-tz:
       role: pooler
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: proxysql-tz
+      stacks: [lean, full]
       live: {ProxySqlTz: 6033}
     toxiproxy:
       role: proxy
       port: 8474
+      stacks: [lean, full, mongo]
       live: {Toxiproxy: 8474, PostgresToxi: 15432, PostgresStateToxi: 15433, MysqlToxi: 13306}
     duckdb:
       role: validator
+      stacks: [core, lean, full, mongo, reader]
       live: {DuckDb: health}
     clickhouse:
       role: warehouse
@@ -179,12 +197,14 @@ x-stand:
       dsn: "http://{addr}"
       port: 8123
       gate: clickhouse
+      stacks: [core, lean, full, mongo]
       live: {ClickHouse: 8123}
     clickhouse-tz:
       role: warehouse
       warehouse: clickhouse
       dsn: "http://{addr}"
       gate: tz
+      stacks: [lean, full]
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
@@ -193,6 +213,7 @@ x-stand:
       primary: true
       engine: mongo
       dsn: "mongodb://{addr}"
+      stacks: [core, lean, full, mongo]
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
@@ -229,14 +250,16 @@ x-stand:
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_SHARD_PORT
       gate: shard
-      stacks: [lean, full]
+      stacks: [lean, full, mongo]
       live: {MongoShard: 27017}
     mongo-rs2-a:
       role: scratch
       engine: mongo
+      stacks: [mongo]
     mongo-rs2-b:
       role: scratch
       engine: mongo
+      stacks: [mongo]
     mongo-shard-cfg:
       role: scratch
       engine: mongo
@@ -251,6 +274,7 @@ x-stand:
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
       port_env: RIVET_POSTGRES_STATE_PORT
+      stacks: [core, lean, full]
     mysql-57:
       role: batch
       seed: {files: [seeds/mysql.sql], read_back: rows}
@@ -263,37 +287,46 @@ x-stand:
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
     mysql-replica:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
     mysql-replica-nolog:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
       source: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
     mysql-stmt-80:
       role: batch
       seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
       source: true
       engine: mysql
       dsn: "mysql://root@{addr}"
+      stacks: [mysql-stmt]
     mysql-stmt-84:
       role: batch
       seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
       source: true
       engine: mysql
       dsn: "mysql://root@{addr}"
+      stacks: [mysql-stmt]
     mysql-stmt-84-lctn1:
       role: batch
       seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
       engine: mysql
       dsn: "mysql://root@{addr}"
       gate: mysql-stmt
-
+      stacks: [lean, full, mysql-stmt]
+    pgbouncer-state:
+      role: member
+      port: 6433
+      stacks: [lean, full]
 x-images:
   postgres12: &img-postgres12 postgres:12.22@sha256:2f2a8c2a7d10862e7fba2602e304523554f9df8244c632dafe2628ccb398fb5c
   postgres13: &img-postgres13 postgres:13.23@sha256:4689940c683801b4ab839ab3b0a0a3555a5fe425371422310944e89eca7d8068

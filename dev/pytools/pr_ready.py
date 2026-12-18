@@ -1306,12 +1306,13 @@ def self_test() -> int:
         ("dev/t27", ["#!/usr/bin/env -S 'sh -e'", "echo hi"]),
         ("dev/t28", ["#!/usr/bin/env --split-string=perl -w", "print 1"]),
         ("dev/t29", ["#!/usr/bin/env -a name perl", "print 1"]),
+        ("dev/t30", ["#!/usr/bin/env -Sperl -w", "print 1"]),
         ("dev/new.bats", ["echo hi"]),
         ("dev/new.fish", ["echo hi"]),
         ("dev/new.csh", ["echo hi"]),
         ("dev/new.tcsh", ["echo hi"]),
         ("dev/attr.rs", ["#![forbid(unsafe_code)]", "fn a() {}"]),
-        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
+        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/t30", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     shell = NEW_SHELL
