@@ -866,10 +866,11 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
     return True
 
 
-_SQL_CLIENTS: dict[str, tuple[str, Callable[[str, int], Cell]]] = {
-    "postgres": ("one seed SQL (postgres, mysql)", pg_tuple),
-    "mysql": ("one seed SQL (postgres, mysql)", mysql_tuple),
-    "mssql": ("mssql seed", mssql_tuple),
+_STAND_CLIENTS: dict[str, tuple[str, re.Pattern[str], Callable[[str, int], Cell]]] = {
+    "postgres": ("one seed SQL (postgres, mysql)", SQL_TUPLE, pg_tuple),
+    "mysql": ("one seed SQL (postgres, mysql)", SQL_TUPLE, mysql_tuple),
+    "mssql": ("mssql seed", SQL_TUPLE, mssql_tuple),
+    "mongo": ("{role} Mongo (orders|events doc counts)", MONGO_TUPLE, mongo_counts),
 }
 STAND_COMPOSE = "dev/stand/docker-compose.yaml"
 
@@ -881,13 +882,8 @@ def _stand_groups() -> dict[str, tuple[re.Pattern[str], list[Cell]]]:
         if e["file"] != STAND_COMPOSE or not (e["seed"] or {}).get("files"):
             continue
         engine, port = e["subject"]["engine"], registry.port_of(e)
-        label = f"{service}:{port}"
-        if engine == "mongo":
-            title = f"{e['role']} Mongo (orders|events doc counts)"
-            groups.setdefault(title, (MONGO_TUPLE, []))[1].append(mongo_counts(label, port))
-        else:
-            title, client = _SQL_CLIENTS[engine]
-            groups.setdefault(title, (SQL_TUPLE, []))[1].append(client(label, port))
+        title, pattern, client = _STAND_CLIENTS[engine]
+        groups.setdefault(title.format(role=e["role"]), (pattern, []))[1].append(client(f"{service}:{port}", port))
     return groups
 
 

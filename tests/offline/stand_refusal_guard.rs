@@ -460,6 +460,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
         stand::Seed::Files {
             files: vec!["seeds/generated/postgres.sql".to_string()],
             read_back: stand::ReadBack::Rows,
+            loaded_by: stand::Loader::Init,
         }
     );
     assert_eq!(
@@ -467,8 +468,23 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
         stand::Seed::Files {
             files: vec!["seeds/postgres.sql".to_string()],
             read_back: stand::ReadBack::Rows,
+            loaded_by: stand::Loader::Init,
         }
     );
+    let replicated = seed(
+        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: replication}\n",
+    );
+    assert!(matches!(
+        parse(&replicated)
+            .expect("a named loader parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::Files {
+            loaded_by: stand::Loader::Replication,
+            ..
+        }
+    ));
     let no_rows = seed("").replace("role: batch", "role: pooler").replace(
         "      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
         "",
@@ -503,6 +519,11 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             "unknown read-back",
             seed("      seed: {files: [a.sql], read_back: hash}\n"),
             bad("seed.read_back"),
+        ),
+        (
+            "unknown loader",
+            seed("      seed: {files: [a.sql], read_back: rows, loaded_by: magic}\n"),
+            bad("seed.loaded_by"),
         ),
         (
             "a path out of the repo",

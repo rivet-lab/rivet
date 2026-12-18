@@ -163,7 +163,7 @@ x-mssql-env: &mssql-env
 x-mssql-limits: &mssql-limits
   mem_limit: 3g
 
-x-pg-seeded-health: &pg-seeded-health
+x-postgres-seeded-health: &postgres-seeded-health
   test: ["CMD-SHELL", "PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc \"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\" | grep -qx 1"]
   interval: 5s
   timeout: 3s
@@ -200,26 +200,23 @@ x-mssql-seeded: &mssql-seeded
         touch "$$marker"
       fi
       wait $$server
-  healthcheck:
-    test:
-      [
-        "CMD-SHELL",
-        "test -f /var/opt/mssql/.rivet-seeded && { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } || exit 1",
-      ]
-    interval: 10s
-    timeout: 5s
-    retries: 30
-    start_period: 900s
+
+x-mssql-seeded-health: &mssql-seeded-health
+  test: ["CMD-SHELL", "{ /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1"]
+  interval: 10s
+  timeout: 5s
+  retries: 30
+  start_period: 900s
 
 x-mongo-seeded-health: &mongo-seeded-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
   start_period: 60s
 
 x-mongo-rs-seeded-health: &mongo-rs-seeded-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
@@ -237,7 +234,7 @@ services:
     volumes:
       - pg14_batch_data:/var/lib/postgresql/data
       - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-seeded-health
+    healthcheck: *postgres-seeded-health
 
   pg18-batch:
     image: *img-postgres18
@@ -249,7 +246,7 @@ services:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_batch_data:/var/lib/postgresql
       - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-seeded-health
+    healthcheck: *postgres-seeded-health
 
   mysql57-batch:
     image: *img-mysql57
@@ -281,6 +278,7 @@ services:
     profiles: ["batch"]
     restart: unless-stopped
     <<: [*mssql-limits, *mssql-seeded]
+    healthcheck: *mssql-seeded-health
     environment: *mssql-env
     ports: ["127.0.0.1:${RIVET_MSSQL2019_BATCH_PORT:-1519}:1433"]
     volumes:
@@ -293,6 +291,7 @@ services:
     profiles: ["batch"]
     restart: unless-stopped
     <<: [*mssql-limits, *mssql-seeded]
+    healthcheck: *mssql-seeded-health
     environment: *mssql-env
     ports: ["127.0.0.1:${RIVET_MSSQL2022_BATCH_PORT:-1522}:1433"]
     volumes:
@@ -342,7 +341,7 @@ services:
     volumes:
       - pg14_cdc_data:/var/lib/postgresql/data
       - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-seeded-health
+    healthcheck: *postgres-seeded-health
 
   pg18-cdc:
     image: *img-postgres18
@@ -355,7 +354,7 @@ services:
       # 18+ images moved the data volume up a level (PGDATA=/var/lib/postgresql/18/docker)
       - pg18_cdc_data:/var/lib/postgresql
       - ../../seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck: *pg-seeded-health
+    healthcheck: *postgres-seeded-health
 
   mysql57-cdc:
     image: *img-mysql57
@@ -401,6 +400,7 @@ services:
     profiles: ["cdc"]
     restart: unless-stopped
     <<: [*mssql-limits, *mssql-seeded]
+    healthcheck: *mssql-seeded-health
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"   # the Agent runs the CDC capture job
@@ -415,6 +415,7 @@ services:
     profiles: ["cdc"]
     restart: unless-stopped
     <<: [*mssql-limits, *mssql-seeded]
+    healthcheck: *mssql-seeded-health
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"

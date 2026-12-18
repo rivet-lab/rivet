@@ -13,6 +13,14 @@ stacks: [core, lean, full, mongo]
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
 databases: [rivet, rivet_bench]
 
+seeded_marker:
+  postgres: {via: last_file, line: "COMMENT ON TABLE users IS 'rivet_seeded';", probe: rivet_seeded}
+  mysql: {via: last_file, line: "ALTER TABLE users COMMENT = 'rivet_seeded';", probe: rivet_seeded}
+  mysql-stmt: {via: last_file, line: "ALTER TABLE st_probe.p COMMENT = 'rivet_seeded';", probe: rivet_seeded}
+  oracle: {via: last_file, line: "COMMENT ON TABLE users IS 'rivet_seeded';", probe: rivet_seeded}
+  mongo: {via: last_file, line: 'db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});', probe: rivet_seeded, database: rivet_seeded}
+  mssql: {via: entrypoint, line: 'touch "$$marker"', probe: /var/opt/mssql/.rivet-seeded}
+
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 
 bigquery:

@@ -1,8 +1,12 @@
 //! ADR-0043 H14 step 2, one seed per engine: three counts, each zero, of the seed files and stand entries that are not the one seed.
 
-use super::stand::{ComposeService, Seed, Stand, Subject, read_services, stand, tracked_paths};
+use super::stand::{
+    ComposeService, Loader, Mount, Seed, Stand, Subject, read_services, stand, tracked_paths,
+};
 use regex::Regex;
 use rivet::config::SourceType;
+use serde::Deserialize;
+use serde_yaml_ng::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -143,21 +147,7 @@ fn included_paths(rust_path: &str, text: &str) -> Vec<String> {
     let dir = Path::new(rust_path).parent().unwrap_or(Path::new(""));
     INCLUDE
         .captures_iter(text)
-        .filter_map(|c| {
-            let mut out = PathBuf::new();
-            for part in dir.join(c.get(1)?.as_str()).components() {
-                match part {
-                    Component::ParentDir => {
-                        out.pop();
-                    }
-                    Component::CurDir => {}
-                    Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                        out.push(part);
-                    }
-                }
-            }
-            out.to_str().map(str::to_owned)
-        })
+        .filter_map(|c| normalized(&dir.join(c.get(1)?.as_str())))
         .collect()
 }
 
@@ -308,13 +298,6 @@ fn stand_files(root: &Path, stand: &Stand) -> Vec<(String, Vec<ComposeService>)>
         .collect()
 }
 
-/// Whether a text names the seeded marker a seed's last step writes and a healthcheck requires.
-fn names_marker(text: &str) -> bool {
-    static MARKER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"rivet[_-]seeded").expect("marker regex"));
-    MARKER.is_match(text)
-}
-
 /// The last non-blank line of a text.
 fn last_line(text: &str) -> &str {
     text.lines()
@@ -323,41 +306,366 @@ fn last_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// Why a seeded service can come up healthy on a data directory a failed first boot left part-loaded, `None` when it cannot: a service whose data lives in memory is emptied by a restart, one with no init hook and no seeding entrypoint is loaded from elsewhere (a base backup, a setup script); any other writes the marker last and requires it in its healthcheck.
-fn marker_gap(svc: &ComposeService, read: &dyn Fn(&str) -> String) -> Option<&'static str> {
-    let by_entrypoint = svc.entrypoint.as_deref().is_some_and(names_marker);
-    if !svc.tmpfs.is_empty() || (svc.init_mounts.is_empty() && !by_entrypoint) {
-        return None;
-    }
-    if !svc.healthcheck.as_deref().is_some_and(names_marker) {
-        return Some("its healthcheck does not require the seeded marker");
-    }
-    let by_init_hook = svc
-        .last_init_mount()
-        .is_some_and(|m| names_marker(last_line(&read(&m.source))));
-    (!by_entrypoint && !by_init_hook)
-        .then_some("neither its entrypoint nor the last file of its init hook ends by writing the seeded marker")
+const REGISTRY: &str = include_str!("../../dev/stand/registry.yaml");
+
+/// Where a form's seeded marker is written: the last line of the last seed file, or the entrypoint's last step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Via {
+    LastFile,
+    Entrypoint,
 }
 
-/// Every seeded entry's service, as `file:service: reason`, that can come up healthy on a part-loaded data directory.
-fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
-    stand
-        .entries()
+/// One form's seeded marker: how it is written, the exact line that writes it, and the text its healthcheck's last command probes.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Marker {
+    via: Via,
+    line: String,
+    probe: String,
+    database: Option<String>,
+}
+
+/// The seeded markers of `dev/stand/registry.yaml`, by form (`postgres`, `mysql-stmt`, `mongo`, ...).
+fn markers() -> &'static BTreeMap<String, Marker> {
+    static MARKERS: LazyLock<BTreeMap<String, Marker>> = LazyLock::new(|| {
+        let registry: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(REGISTRY).expect("the registry parses");
+        serde_yaml_ng::from_value(registry["seeded_marker"].clone())
+            .expect("the seeded_marker rows parse")
+    });
+    &MARKERS
+}
+
+/// The form of an anchor named `x-<form>[-variant]-seeded-health`: the longest form that opens its name.
+fn form_of<'a>(anchor: &str, forms: &'a BTreeMap<String, Marker>) -> Option<(&'a str, &'a Marker)> {
+    let name = anchor.strip_prefix("x-")?.strip_suffix("-seeded-health")?;
+    forms
         .iter()
-        .filter(|e| e.role.holds_rows() && matches!(e.seed, Seed::Files { .. }))
-        .filter_map(|e| {
-            let dir = root.join(&e.file).parent()?.to_path_buf();
-            let text = std::fs::read_to_string(root.join(&e.file)).ok()?;
-            let svc = read_services(&text, &e.file)
-                .into_iter()
-                .find(|s| s.name == e.service)?;
-            let read = |source: &str| {
-                std::fs::read_to_string(dir.join(source.trim_start_matches("./")))
-                    .unwrap_or_default()
-            };
-            marker_gap(&svc, &read).map(|why| format!("{}:{}: {why}", e.file, e.service))
+        .filter(|(form, _)| {
+            name.strip_prefix(form.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+        .max_by_key(|(form, _)| form.len())
+        .map(|(form, marker)| (form.as_str(), marker))
+}
+
+/// Whether a form belongs to an engine: it is the engine's label or opens with it.
+fn form_of_engine(form: &str, engine: SourceType) -> bool {
+    form.strip_prefix(engine.label())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// The healthchecks a compose text names `x-<form>[-variant]-seeded-health`, by anchor name, with merges applied.
+fn health_anchors(text: &str) -> BTreeMap<String, Value> {
+    let mut doc: Value = serde_yaml_ng::from_str(text).expect("a stand compose file parses");
+    doc.apply_merge().expect("a stand compose file merges");
+    doc.as_mapping()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let name = key.as_str()?;
+            name.strip_prefix("x-")?.strip_suffix("-seeded-health")?;
+            Some((name.to_string(), value.clone()))
         })
         .collect()
+}
+
+/// The commands of a shell text split at `&&`, `||`, `;`, `&`, newlines and group braces outside quotes, comments dropped; a pipeline is one command.
+fn shell_commands(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut cur, mut quote, mut i) = (Vec::new(), String::new(), None::<char>, 0);
+    let mut flush = |cur: &mut String| {
+        let command = cur.trim();
+        if !command.is_empty() {
+            out.push(command.to_string());
+        }
+        cur.clear();
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1).copied();
+        let alone = prev.is_none_or(|p| p.is_whitespace() || p == ';')
+            && next.is_none_or(|n| n.is_whitespace() || n == ';');
+        match (quote, c) {
+            (Some(q), _) => {
+                cur.push(c);
+                if c == '\\' && q == '"' {
+                    cur.extend(next);
+                    i += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                cur.push(c);
+            }
+            (None, '\\') => {
+                cur.push(c);
+                cur.extend(next);
+                i += 1;
+            }
+            (None, '#') if prev.is_none_or(char::is_whitespace) => {
+                while chars.get(i + 1).is_some_and(|n| *n != '\n') {
+                    i += 1;
+                }
+            }
+            (None, '&' | '|') if next == Some(c) => {
+                flush(&mut cur);
+                i += 1;
+            }
+            (None, '&') if !matches!(prev, Some('>' | '<')) && next != Some('>') => {
+                flush(&mut cur);
+            }
+            (None, ';' | '\n') => flush(&mut cur),
+            (None, '{' | '}') if alone => flush(&mut cur),
+            (None, _) => cur.push(c),
+        }
+        i += 1;
+    }
+    flush(&mut cur);
+    out
+}
+
+/// The command whose status a shell text ends with, ignoring a trailing `exit 1`.
+fn final_command(text: &str) -> Option<String> {
+    shell_commands(text)
+        .into_iter()
+        .rev()
+        .find(|c| c != "exit 1")
+}
+
+/// The healthcheck command of a `CMD-SHELL` healthcheck, `None` for any other form.
+fn shell_probe(spec: &Value) -> Option<&str> {
+    match spec.get("test")?.as_sequence()?.as_slice() {
+        [kind, command] if kind.as_str() == Some("CMD-SHELL") => command.as_str(),
+        _ => None,
+    }
+}
+
+/// Every anchor of a compose file, as `file:anchor: reason`, that is not the one healthcheck of a form: it names no form, or its last command does not probe the marker.
+fn anchor_gaps(file: &str, anchors: &BTreeMap<String, Value>) -> Vec<String> {
+    anchors
+        .iter()
+        .filter_map(|(name, spec)| {
+            let Some((form, marker)) = form_of(name, markers()) else {
+                return Some(format!(
+                    "{file}:{name}: names no form of seeded_marker in dev/stand/registry.yaml"
+                ));
+            };
+            let probed = shell_probe(spec)
+                .and_then(final_command)
+                .is_some_and(|c| c.contains(&marker.probe));
+            (!probed).then(|| {
+                format!(
+                    "{file}:{name}: the last command of the {form} healthcheck does not probe `{}`",
+                    marker.probe
+                )
+            })
+        })
+        .collect()
+}
+
+/// What a seeded service is graded against: its compose file's anchors, its engine, the seed files its entry names and a reader of the file a mount names.
+struct Site<'a> {
+    svc: &'a ComposeService,
+    anchors: &'a BTreeMap<String, Value>,
+    engine: SourceType,
+    seeds: &'a BTreeSet<String>,
+    dir: &'a Path,
+    read_last: &'a dyn Fn(&str) -> String,
+}
+
+impl Site<'_> {
+    /// The marker of the anchor the service's healthcheck is, `None` when it is no seeded-health anchor of its engine.
+    fn marker(&self) -> Option<&'static Marker> {
+        let spec = self.svc.healthcheck_spec.as_ref()?;
+        self.anchors
+            .iter()
+            .filter(|(_, anchor)| *anchor == spec)
+            .filter_map(|(name, _)| form_of(name, markers()))
+            .find(|(form, _)| form_of_engine(form, self.engine))
+            .map(|(_, marker)| marker)
+    }
+
+    /// The service's mounts of the entry's seed files, each with the repo path it mounts.
+    fn seed_mounts(&self) -> Vec<(&Mount, String)> {
+        self.svc
+            .mounts
+            .iter()
+            .filter_map(|m| Some((m, normalized(&self.dir.join(&m.source))?)))
+            .filter(|(_, path)| self.seeds.contains(path))
+            .collect()
+    }
+
+    /// The mount whose file the seed ends with: the one the image's init hook runs last, else the last seed mount.
+    fn last_mount(&self) -> Option<&Mount> {
+        self.svc.last_init_mount().or_else(|| {
+            self.seed_mounts()
+                .into_iter()
+                .map(|(m, _)| m)
+                .max_by(|a, b| a.target.cmp(&b.target))
+        })
+    }
+
+    /// Whether the server reads a seed mount: the image's init hook, or a path the entrypoint names (a directory for a marker the entrypoint writes).
+    fn read_by_server(&self, mount: &Mount, via: Via) -> bool {
+        let entrypoint = self.svc.entrypoint.as_deref().unwrap_or_default();
+        let dir = Path::new(&mount.target)
+            .parent()
+            .and_then(Path::to_str)
+            .map(|d| format!("{d}/"));
+        match via {
+            Via::LastFile => mount.is_init() || entrypoint.contains(&mount.target),
+            Via::Entrypoint => dir.is_some_and(|d| entrypoint.contains(&d)),
+        }
+    }
+
+    /// Why the marker is not written as the last step of the seed, `None` when it is.
+    fn writer_gap(&self, marker: &Marker) -> Option<String> {
+        match marker.via {
+            Via::LastFile => {
+                let last = self.last_mount()?;
+                let text = (self.read_last)(&last.source);
+                (last_line(&text).trim() != marker.line).then(|| {
+                    format!(
+                        "its last seed file {} does not end with `{}`",
+                        last.source, marker.line
+                    )
+                })
+            }
+            Via::Entrypoint => {
+                let script = self.svc.entrypoint.as_deref().unwrap_or_default();
+                let lines: Vec<&str> = script
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                let closed = lines
+                    .iter()
+                    .position(|l| *l == marker.line)
+                    .is_some_and(|at| lines.get(at + 1) == Some(&"fi"));
+                (!(closed && script.contains(&marker.probe))).then(|| {
+                    format!(
+                        "its entrypoint does not write `{}` as the last step of its seeding",
+                        marker.line
+                    )
+                })
+            }
+        }
+    }
+}
+
+/// Why a seeded service can come up healthy on a data directory a failed first boot left part-loaded, `None` when it cannot: its healthcheck is its engine's seeded-health anchor, it mounts its seed files where the server reads them, and the seed ends by writing the marker.
+fn marker_gap(site: &Site) -> Option<String> {
+    let Some(marker) = site.marker() else {
+        return Some("its healthcheck is not a seeded-health anchor of its engine".to_string());
+    };
+    let mounts = site.seed_mounts();
+    if mounts.is_empty() {
+        return Some("it does not mount any seed file of its entry".to_string());
+    }
+    if let Some((unread, _)) = mounts
+        .iter()
+        .find(|(m, _)| !site.read_by_server(m, marker.via))
+    {
+        return Some(format!(
+            "its seed mount {} is where its server reads nothing",
+            unread.target
+        ));
+    }
+    site.writer_gap(marker)
+}
+
+/// The repo path a path names with `.` and `..` resolved and no trailing slash.
+fn normalized(path: &Path) -> Option<String> {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => out.push(part),
+        }
+    }
+    out.to_str().map(str::to_owned)
+}
+
+/// The text of the file a mount source names, the last file by name when it is a directory.
+fn last_text(root: &Path, source: &str) -> String {
+    let path = root.join(source);
+    let file = if path.is_dir() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&path)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        files.sort();
+        files.pop().unwrap_or(path)
+    } else {
+        path
+    };
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+/// Every anchor that is no form's healthcheck, and every seeded service, as `file:service: reason`, that can come up healthy on a part-loaded data directory; an entry whose rows another loader brings (`loaded_by`) is exempt.
+fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
+    let files = stand_files(root, stand);
+    let anchors: BTreeMap<&str, BTreeMap<String, Value>> = files
+        .iter()
+        .filter_map(|(file, _)| {
+            let text = std::fs::read_to_string(root.join(file)).ok()?;
+            Some((file.as_str(), health_anchors(&text)))
+        })
+        .collect();
+    let mut out: Vec<String> = anchors
+        .iter()
+        .flat_map(|(file, found)| anchor_gaps(file, found))
+        .collect();
+    for e in stand.entries().iter().filter(|e| e.role.holds_rows()) {
+        let (
+            Seed::Files {
+                files: seeds,
+                loaded_by: Loader::Init,
+                ..
+            },
+            Subject::Engine(engine),
+        ) = (&e.seed, e.subject)
+        else {
+            continue;
+        };
+        let dir = Path::new(&e.file).parent().unwrap_or(Path::new(""));
+        let svc = files
+            .iter()
+            .filter(|(file, _)| *file == e.file)
+            .flat_map(|(_, services)| services)
+            .find(|s| s.name == e.service);
+        let seeds: BTreeSet<String> = seeds
+            .iter()
+            .filter_map(|s| normalized(Path::new(s)))
+            .collect();
+        let read =
+            |source: &str| last_text(root, &normalized(&dir.join(source)).unwrap_or_default());
+        let site = svc
+            .zip(anchors.get(e.file.as_str()))
+            .map(|(svc, anchors)| Site {
+                svc,
+                anchors,
+                engine,
+                seeds: &seeds,
+                dir,
+                read_last: &read,
+            });
+        let gap = site.as_ref().map_or_else(
+            || Some("the compose file does not hold the service".to_string()),
+            marker_gap,
+        );
+        out.extend(gap.map(|why| format!("{}:{}: {why}", e.file, e.service)));
+    }
+    out
 }
 
 /// `what: n sites: ...` when there are any, naming the sites.
@@ -552,39 +860,173 @@ fn a_collection_of_the_mongo_seed_created_elsewhere_counts() {
     assert!(!same_form("a.sql", "b.js"));
 }
 
-/// A seeded service must write the seeded marker as the last step of its seed and require it in its healthcheck, so a first boot that failed or was killed is unhealthy after a restart; a service whose data lives in memory is exempt.
+/// Every seeded service must come up healthy only through its engine's seeded-health anchor and write its marker as the last step of its seed, with no exemption by compose text: only an entry whose `loaded_by` names another loader is exempt.
 #[test]
 fn every_seeded_service_requires_its_seeded_marker() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert_eq!(unmarked(root, stand()), Vec::<String>::new());
 }
 
-/// The marker is required by the healthcheck and written last by the entrypoint or the init file that sorts last; neither, or a later file without it, is a gap; memory-held data and data loaded from elsewhere are exempt.
+/// Every form of the registry's `seeded_marker` opens with the label of an engine, and a form that names a database writes its line there.
+#[test]
+fn every_marker_form_names_an_engine() {
+    for (form, marker) in markers() {
+        assert!(
+            SourceType::ALL.iter().any(|e| form_of_engine(form, *e)),
+            "{form} names no engine"
+        );
+        assert!(marker.database.iter().all(|db| marker.line.contains(db)));
+    }
+}
+
+fn gap_of(
+    compose: &str,
+    service: &str,
+    engine: SourceType,
+    seed: &str,
+    seed_text: &str,
+) -> Option<String> {
+    let anchors = health_anchors(compose);
+    let svc = read_services(compose, "c.yaml")
+        .into_iter()
+        .find(|s| s.name == service)
+        .expect("fixture service");
+    let seeds = BTreeSet::from([seed.to_string()]);
+    let read = |source: &str| {
+        if source.trim_start_matches("./") == seed {
+            seed_text
+        } else {
+            "SELECT 1;\n"
+        }
+        .to_string()
+    };
+    marker_gap(&Site {
+        svc: &svc,
+        anchors: &anchors,
+        engine,
+        seeds: &seeds,
+        dir: Path::new(""),
+        read_last: &read,
+    })
+}
+
+const PG_HEALTH: &str = "x-postgres-seeded-health: &pg\n  test: [\"CMD-SHELL\", \"psql -tAc \\\"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\\\" | grep -qx 1\"]\n";
+const PG_SEED: &str = "INSERT INTO t VALUES (1);\nCOMMENT ON TABLE users IS 'rivet_seeded';\n\n";
+
+fn pg(service: &str) -> String {
+    format!("{PG_HEALTH}services:\n{service}")
+}
+
+/// Postgres and the other init-hook engines: the anchor is the healthcheck, the seed ends with the marker line, and no tmpfs or other compose text lifts either.
 #[test]
 fn a_seeded_service_with_a_gap_in_its_marker_is_named() {
-    let compose = "services:\n  ok:\n    volumes:\n      - ./a.sql:/docker-entrypoint-initdb.d/01-a.sql:ro\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"probe rivet_seeded\"]\n  \
-        unchecked:\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n  \
-        not_last:\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/00-seed.sql:ro\n      - ./a.sql:/docker-entrypoint-initdb.d/01-a.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"probe rivet_seeded\"]\n  \
-        entry:\n    entrypoint: [\"bash\", \"-c\", \"touch /x/.rivet-seeded\"]\n    healthcheck:\n      test: [\"CMD-SHELL\", \"test -f /x/.rivet-seeded\"]\n  \
-        memory:\n    tmpfs: [\"/data/db\"]\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n  \
-        loaded_elsewhere:\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n";
-    let read = |source: &str| match source {
-        "./seed.sql" => {
-            "INSERT INTO t VALUES (1);\nCOMMENT ON TABLE t IS 'rivet_seeded';\n\n".to_string()
-        }
-        _ => "INSERT INTO u VALUES (1);\n".to_string(),
+    let ok = "  s:\n    image: postgres\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/99-seed.sql:ro\n    healthcheck: *pg\n";
+    let gap =
+        |compose: String, text: &str| gap_of(&compose, "s", SourceType::Postgres, "seed.sql", text);
+    assert_eq!(gap(pg(ok), PG_SEED), None);
+    let tmpfs = "  s:\n    image: postgres\n    tmpfs: [/tmp]\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/99-seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready\"]\n";
+    assert!(gap(pg(tmpfs), PG_SEED).is_some_and(|w| w.contains("not a seeded-health anchor")));
+    let copy = ok.replace("healthcheck: *pg", "healthcheck:\n      test: [\"CMD-SHELL\", \"psql -tAc \\\"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\\\" | grep -qx 1 || true\"]");
+    assert!(gap(pg(&copy), PG_SEED).is_some_and(|w| w.contains("not a seeded-health anchor")));
+    let comment = format!("{}-- rivet_seeded\n", PG_SEED);
+    assert!(gap(pg(ok), &comment).is_some_and(|w| w.contains("does not end with")));
+    let after = format!("{PG_SEED}SELECT 1;\n");
+    assert!(gap(pg(ok), &after).is_some_and(|w| w.contains("does not end with")));
+    let moved = ok.replace(
+        "/docker-entrypoint-initdb.d/99-seed.sql",
+        "/elsewhere/seed.sql",
+    );
+    assert!(gap(pg(&moved), PG_SEED).is_some_and(|w| w.contains("reads nothing")));
+    let unmounted = "  s:\n    image: postgres\n    healthcheck: *pg\n";
+    assert!(gap(pg(unmounted), PG_SEED).is_some_and(|w| w.contains("does not mount")));
+    let later = format!(
+        "{}      - ./b.sql:/docker-entrypoint-initdb.d/99-b.sql:ro\n",
+        ok.replace("99-seed", "00-seed")
+            .replace("    healthcheck: *pg\n", "")
+    );
+    let later = format!("{later}    healthcheck: *pg\n");
+    assert!(gap(pg(&later), PG_SEED).is_some_and(|w| w.contains("does not end with")));
+}
+
+/// An anchor whose last command is not the marker probe, in any appended spelling, is named once.
+#[test]
+fn an_anchor_whose_last_command_is_not_the_probe_is_named() {
+    let probe = "psql -tAc \\\"SELECT 1 FROM pg_description WHERE description = 'rivet_seeded'\\\" | grep -qx 1";
+    let anchor = |tail: &str| {
+        let text =
+            format!("x-postgres-seeded-health: &pg\n  test: [\"CMD-SHELL\", \"{probe}{tail}\"]\n");
+        anchor_gaps("c.yaml", &health_anchors(&text))
     };
-    let services = read_services(compose, "c.yaml");
-    let gap = |n: &str| {
-        marker_gap(
-            services.iter().find(|s| s.name == n).expect("service"),
-            &read,
-        )
+    assert!(anchor("").is_empty());
+    assert!(anchor(" || exit 1").is_empty());
+    for tail in [" || true", "; true", " && true", " || exit 0", "\\ntrue"] {
+        assert_eq!(anchor(tail).len(), 1, "{tail:?}");
+    }
+    let unknown = "x-redis-seeded-health: &r\n  test: [\"CMD-SHELL\", \"rivet_seeded\"]\n";
+    assert!(anchor_gaps("c.yaml", &health_anchors(unknown))[0].contains("names no form"));
+}
+
+/// The shell reading follows quotes, comments, groups and redirects, and keeps a pipeline whole.
+#[test]
+fn a_shell_text_is_read_by_its_commands() {
+    let cmds = |t: &str| shell_commands(t);
+    assert_eq!(
+        cmds("a | b && { c; d 2>&1; } || e # f"),
+        ["a | b", "c", "d 2>&1", "e"]
+    );
+    assert_eq!(
+        cmds("x 'a && b' \"c; d\" ${V:-y}"),
+        ["x 'a && b' \"c; d\" ${V:-y}"]
+    );
+    assert_eq!(cmds("a\\;b ; c"), ["a\\;b", "c"]);
+    assert_eq!(
+        final_command("probe rivet_seeded || exit 1").as_deref(),
+        Some("probe rivet_seeded")
+    );
+    assert_eq!(final_command("probe || true").as_deref(), Some("true"));
+}
+
+const MONGO_HEALTH: &str = "x-mongo-seeded-health: &mg\n  test: [\"CMD-SHELL\", \"cli=mongosh; $$cli --eval 'db.getSiblingDB(\\\"rivet_seeded\\\").done.findOne()?quit(0):quit(1)'\"]\n";
+const MONGO_SEED: &str = "fill();\ndb.getSiblingDB(\"rivet_seeded\").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});\n";
+
+/// A mongos has no init hook: its entrypoint names the seed path it runs, and the marker check it carries is the anchor, not its own.
+#[test]
+fn a_router_that_runs_its_seed_by_entrypoint_keeps_its_marker() {
+    let router = |entry: &str, health: &str| {
+        let compose = format!(
+            "{MONGO_HEALTH}services:\n  r:\n    image: mongo\n    entrypoint: [\"bash\", \"-c\", \"{entry}\"]\n    volumes:\n      - ./seed.js:/seed/mongo.js:ro\n    healthcheck: {health}\n"
+        );
+        gap_of(&compose, "r", SourceType::Mongo, "seed.js", MONGO_SEED)
     };
-    assert_eq!(gap("ok"), None);
-    assert!(gap("unchecked").is_some_and(|w| w.contains("healthcheck")));
-    assert!(gap("not_last").is_some_and(|w| w.contains("last file")));
-    assert_eq!(gap("entry"), None);
-    assert_eq!(gap("memory"), None);
-    assert_eq!(gap("loaded_elsewhere"), None);
+    assert_eq!(router("run /seed/mongo.js", "*mg"), None);
+    assert!(router("run /seed/other.js", "*mg").is_some_and(|w| w.contains("reads nothing")));
+    let dropped = "{test: [\"CMD-SHELL\", \"cli=mongosh; $$cli --eval 'quit(0)'\"]}";
+    assert!(
+        router("run /seed/mongo.js", dropped)
+            .is_some_and(|w| w.contains("not a seeded-health anchor"))
+    );
+}
+
+const MSSQL_HEALTH: &str = "x-mssql-seeded-health: &ms\n  test: [\"CMD-SHELL\", \"sqlcmd -Q 'SELECT 1' && test -f /var/opt/mssql/.rivet-seeded || exit 1\"]\n";
+
+/// SQL Server's marker is a file its entrypoint touches as the last step of seeding, after reading seeds from a directory the mounts fill.
+#[test]
+fn an_entrypoint_marker_is_the_last_step_of_the_seeding() {
+    let entry = "marker=/var/opt/mssql/.rivet-seeded\nif [ ! -f \\\"$$marker\\\" ]; then\n  for seed in /docker-entrypoint-initdb.d/*.sql; do sql -i \\\"$$seed\\\"; done\n  touch \\\"$$marker\\\"\nfi\nwait $$server\n";
+    let site = |entry: &str, target: &str| {
+        let compose = format!(
+            "{MSSQL_HEALTH}services:\n  m:\n    image: mssql\n    entrypoint: [\"bash\", \"-c\", \"{}\"]\n    volumes:\n      - ./seed.sql:{target}:ro\n    healthcheck: *ms\n",
+            entry.replace('\n', "\\n")
+        );
+        gap_of(&compose, "m", SourceType::Mssql, "seed.sql", "SELECT 1;")
+    };
+    let hook = "/docker-entrypoint-initdb.d/02-seed.sql";
+    assert_eq!(site(entry, hook), None);
+    let noop = entry.replace("touch", "true");
+    assert!(site(&noop, hook).is_some_and(|w| w.contains("last step of its seeding")));
+    let early = entry
+        .replace("touch \\\"$$marker\\\"\nfi", "fi")
+        .replace("if [", "touch \\\"$$marker\\\"\nif [");
+    assert!(site(&early, hook).is_some_and(|w| w.contains("last step of its seeding")));
+    assert!(site(entry, "/seed/02-seed.sql").is_some_and(|w| w.contains("reads nothing")));
 }

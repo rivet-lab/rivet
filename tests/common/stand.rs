@@ -58,6 +58,14 @@ labelled_enum! {
     }
 }
 
+labelled_enum! {
+    Loader {
+        Init => "init",
+        Replication => "replication",
+        SetupScript => "setup_script",
+    }
+}
+
 impl Role {
     /// Whether an engine entry of this role holds rows a cell reads, so it names how they arrive.
     pub const fn holds_rows(self) -> bool {
@@ -74,12 +82,13 @@ impl Role {
     }
 }
 
-/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows).
+/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows); `loaded_by` names the loader that is not the container's own first boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seed {
     Files {
         files: Vec<String>,
         read_back: ReadBack,
+        loaded_by: Loader,
     },
     NoRows,
 }
@@ -613,40 +622,53 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
-    /// The volumes the service mounts at or under its image's init hook (`*-entrypoint-initdb.d`), in compose order.
-    pub init_mounts: Vec<InitMount>,
+    /// Every volume the service mounts, in compose order.
+    pub mounts: Vec<Mount>,
     /// The healthcheck's test as one text, `None` when the service has none.
     pub healthcheck: Option<String>,
+    /// The whole healthcheck mapping with every alias and merge applied, `None` when the service has none.
+    pub healthcheck_spec: Option<Value>,
     /// The service's entrypoint as one text, `None` when it keeps its image's.
     pub entrypoint: Option<String>,
-    /// The container paths the service keeps in memory (`tmpfs`), which a restart empties.
-    pub tmpfs: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
     pub image: Option<String>,
 }
 
-/// A volume mounted at or under an image's init hook: the host path as written and the container path.
+/// A volume: the host path as written and the container path.
 #[derive(Debug, Clone, PartialEq)]
-pub struct InitMount {
+pub struct Mount {
     pub source: String,
     pub target: String,
 }
 
+impl Mount {
+    /// Whether the container path lies at or under an image's init hook (`*-entrypoint-initdb.d`).
+    pub fn is_init(&self) -> bool {
+        self.target.contains("-entrypoint-initdb.d")
+    }
+}
+
 impl ComposeService {
-    /// The host paths, as written, that the service mounts into its image's init hook.
-    pub fn init_seeds(&self) -> Vec<&str> {
-        self.init_mounts.iter().map(|m| m.source.as_str()).collect()
+    /// The volumes the service mounts at or under its image's init hook, in compose order.
+    pub fn init_mounts(&self) -> impl Iterator<Item = &Mount> {
+        self.mounts.iter().filter(|m| m.is_init())
     }
 
-    /// The mount the image's init hook runs last: of the files directly under the hook, the one whose name sorts last.
-    pub fn last_init_mount(&self) -> Option<&InitMount> {
-        self.init_mounts
-            .iter()
+    /// The host paths, as written, that the service mounts into its image's init hook.
+    pub fn init_seeds(&self) -> Vec<&str> {
+        self.init_mounts().map(|m| m.source.as_str()).collect()
+    }
+
+    /// The mount the image's init hook runs last: of the files directly under the hook, the one whose name sorts last, or the hook directory itself when it is mounted whole.
+    pub fn last_init_mount(&self) -> Option<&Mount> {
+        let hook = |path: &str| path.ends_with("-entrypoint-initdb.d");
+        self.init_mounts()
             .filter(|m| {
-                Path::new(&m.target)
-                    .parent()
-                    .and_then(Path::to_str)
-                    .is_some_and(|dir| dir.ends_with("-entrypoint-initdb.d"))
+                hook(&m.target)
+                    || Path::new(&m.target)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .is_some_and(hook)
             })
             .max_by(|a, b| a.target.cmp(&b.target))
     }
@@ -828,18 +850,14 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
-        init_mounts: init_mounts(svc),
+        mounts: mounts(svc),
         entrypoint: svc.get("entrypoint").map(text_of),
-        tmpfs: svc
-            .get("tmpfs")
-            .and_then(Value::as_sequence)
-            .map(|p| p.iter().filter_map(scalar).collect())
-            .unwrap_or_default(),
         image: image_repo(name, svc)?,
         healthcheck: svc
             .get("healthcheck")
             .and_then(|h| h.get("test"))
             .map(text_of),
+        healthcheck_spec: svc.get("healthcheck").cloned(),
     })
 }
 
@@ -857,8 +875,8 @@ fn text_of(value: &Value) -> String {
     )
 }
 
-/// A service's volumes whose container target lies in an image init hook directory.
-fn init_mounts(svc: &Value) -> Vec<InitMount> {
+/// A service's volumes.
+fn mounts(svc: &Value) -> Vec<Mount> {
     let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
         return Vec::new();
     };
@@ -875,8 +893,7 @@ fn init_mounts(svc: &Value) -> Vec<InitMount> {
                 Some((parts.next()?.to_string(), parts.next()?.to_string()))
             }
         })
-        .filter(|(_, target)| target.contains("-entrypoint-initdb.d"))
-        .map(|(source, target)| InitMount { source, target })
+        .map(|(source, target)| Mount { source, target })
         .collect()
 }
 
@@ -1337,7 +1354,7 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
     }
     let map = value.as_mapping().ok_or_else(|| bad(name, "seed", value))?;
     for key in map.keys() {
-        if !matches!(key.as_str(), Some("files" | "read_back")) {
+        if !matches!(key.as_str(), Some("files" | "read_back" | "loaded_by")) {
             return Err(StandError::UnknownKey {
                 service: name.to_string(),
                 key: format!("seed.{key:?}"),
@@ -1358,7 +1375,18 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
         .as_str()
         .and_then(ReadBack::parse)
         .ok_or_else(|| bad(name, "seed.read_back", read_back))?;
-    Ok(Seed::Files { files, read_back })
+    let loaded_by = match map.get("loaded_by") {
+        None => Loader::Init,
+        Some(v) => v
+            .as_str()
+            .and_then(Loader::parse)
+            .ok_or_else(|| bad(name, "seed.loaded_by", v))?,
+    };
+    Ok(Seed::Files {
+        files,
+        read_back,
+        loaded_by,
+    })
 }
 
 fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>, StandError> {
@@ -1668,8 +1696,12 @@ impl Stand {
                 };
                 let endpoint = e.primary.as_ref();
                 let seed = match &e.seed {
-                    Seed::Files { files, read_back } => {
-                        serde_json::json!({"files": files, "read_back": read_back.label()})
+                    Seed::Files {
+                        files,
+                        read_back,
+                        loaded_by,
+                    } => {
+                        serde_json::json!({"files": files, "read_back": read_back.label(), "loaded_by": loaded_by.label()})
                     }
                     Seed::NoRows => serde_json::Value::Null,
                 };
