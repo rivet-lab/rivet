@@ -316,23 +316,39 @@ enum Via {
     Entrypoint { script: String, target: String },
 }
 
-/// One form's seeded marker: the engine it belongs to, how it is written, the exact last line of a setup script that loads it and the database it names.
+/// One form's seeded marker: the engine it belongs to, how it is written, the database or the file it names.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
     engine: String,
     #[serde(with = "serde_yaml_ng::with::singleton_map")]
     via: Via,
-    setup_line: Option<String>,
+    file: Option<String>,
     database: Option<String>,
 }
 
-/// One seeded-health anchor `x-<key>-seeded-health`: the marker form it probes and the exact command its healthcheck runs.
+/// The healthcheck timing of one seeded-health anchor.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Timing {
+    interval: String,
+    timeout: String,
+    retries: u32,
+    start_period: String,
+}
+
+/// One seeded-health anchor `x-<key>-seeded-health`: the marker form it probes, the commands that must hold before the probe, the arguments its engine's probe takes and its timing.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Health {
     marker: String,
-    test: String,
+    #[serde(default)]
+    steps: Vec<String>,
+    #[serde(default)]
+    args: BTreeMap<String, String>,
+    #[serde(default)]
+    replica: bool,
+    timing: Timing,
 }
 
 /// A section of `dev/stand/registry.yaml` read as rows by name.
@@ -348,11 +364,30 @@ fn markers() -> &'static BTreeMap<String, Marker> {
     &ROWS
 }
 
-/// The seeded-health commands of the registry, by anchor key.
+/// The seeded-health rows of the registry, by anchor key.
 fn healths() -> &'static BTreeMap<String, Health> {
     static ROWS: LazyLock<BTreeMap<String, Health>> =
         LazyLock::new(|| registry_rows("seeded_health"));
     &ROWS
+}
+
+/// The marker probe of each engine, with `@name@` where a row's argument goes.
+fn probes() -> &'static BTreeMap<String, String> {
+    static ROWS: LazyLock<BTreeMap<String, String>> =
+        LazyLock::new(|| registry_rows("seeded_probe"));
+    &ROWS
+}
+
+/// The token every marker carries.
+fn token() -> &'static str {
+    static TOKEN: LazyLock<String> = LazyLock::new(|| {
+        let registry: Value = serde_yaml_ng::from_str(REGISTRY).expect("the registry parses");
+        registry["seeded_token"]
+            .as_str()
+            .expect("the registry names its seeded token")
+            .to_string()
+    });
+    &TOKEN
 }
 
 /// The key of an anchor named `x-<key>-seeded-health`.
@@ -375,15 +410,87 @@ fn health_anchors(text: &str) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// The command of a `CMD-SHELL` healthcheck, `None` for any other form.
-fn shell_test(spec: &Value) -> Option<&str> {
-    match spec.get("test")?.as_sequence()?.as_slice() {
-        [kind, command] if kind.as_str() == Some("CMD-SHELL") => command.as_str(),
-        _ => None,
+/// The first shell operator outside quotes and `$(...)` that lets another command overrule the last one: `||`, `;`, a newline or `exit`.
+fn shell_gap(test: &str) -> Option<&'static str> {
+    let chars: Vec<char> = test.chars().collect();
+    let (mut quote, mut depth, mut top) = (None::<char>, 0usize, String::new());
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        match (quote, c) {
+            (Some('"'), '\\') => at += 1,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '$') if chars.get(at + 1) == Some(&'(') => {
+                depth += 1;
+                at += 1;
+            }
+            (None, ')') if depth > 0 => depth -= 1,
+            (None, _) if depth > 0 => {}
+            (None, '|') if chars.get(at + 1) == Some(&'|') => return Some("`||`"),
+            (None, ';') => return Some("`;`"),
+            (None, '\n') => return Some("a newline"),
+            (None, _) => top.push(c),
+        }
+        at += 1;
+    }
+    top.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word == "exit")
+        .then_some("`exit`")
+}
+
+/// The marker probe of a row's engine with the row's arguments, the token and the marker file filled in.
+fn rendered_probe(health: &Health) -> Result<String, String> {
+    static PLACEHOLDER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("@[a-z]+@").expect("the placeholder regex compiles"));
+    let marker = markers()
+        .get(&health.marker)
+        .ok_or("it names no marker form")?;
+    let mut probe = probes()
+        .get(&marker.engine)
+        .ok_or("its engine has no seeded_probe")?
+        .clone();
+    let mut values: Vec<(&str, &str)> = vec![("token", token())];
+    values.extend(marker.file.as_deref().map(|file| ("file", file)));
+    values.extend(health.args.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    for (name, value) in values {
+        probe = probe.replace(&format!("@{name}@"), value);
+    }
+    match PLACEHOLDER.find(&probe) {
+        Some(left) => Err(format!("the probe still holds {}", left.as_str())),
+        None => Ok(probe),
     }
 }
 
-/// Every anchor of a compose file, as `file:anchor: reason`, whose command is not exactly the one the registry holds for its key.
+/// The command a seeded-health row derives: its steps, then its rendered probe, joined by `&&` so the probe is the last and only command that decides.
+fn derived_test(health: &Health) -> Result<String, String> {
+    let probe = rendered_probe(health)?;
+    let test = health
+        .steps
+        .iter()
+        .chain([&probe])
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" && ");
+    shell_gap(&test).map_or(Ok(test), |op| Err(format!("its command holds {op}")))
+}
+
+/// The whole healthcheck mapping a seeded-health row derives: the shell command and the four timing keys, nothing else.
+fn derived_spec(health: &Health) -> Result<Value, String> {
+    let timing = &health.timing;
+    let mut spec = serde_yaml_ng::Mapping::new();
+    spec.insert(
+        "test".into(),
+        Value::Sequence(vec!["CMD-SHELL".into(), derived_test(health)?.into()]),
+    );
+    spec.insert("interval".into(), timing.interval.as_str().into());
+    spec.insert("timeout".into(), timing.timeout.as_str().into());
+    spec.insert("retries".into(), timing.retries.into());
+    spec.insert("start_period".into(), timing.start_period.as_str().into());
+    Ok(Value::Mapping(spec))
+}
+
+/// Every anchor of a compose file, as `file:anchor: reason`, whose whole mapping is not the one the registry row of its key derives.
 fn anchor_gaps(file: &str, anchors: &BTreeMap<String, Value>) -> Vec<String> {
     anchors
         .iter()
@@ -393,9 +500,12 @@ fn anchor_gaps(file: &str, anchors: &BTreeMap<String, Value>) -> Vec<String> {
                     "{file}:{name}: names no row of seeded_health in dev/stand/registry.yaml"
                 ));
             };
-            (shell_test(spec) != Some(health.test.as_str())).then(|| {
-                format!("{file}:{name}: its command is not the one seeded_health holds for it")
-            })
+            match derived_spec(health) {
+                Err(why) => Some(format!("{file}:{name}: its registry row derives no command: {why}")),
+                Ok(want) => (want != *spec).then(|| {
+                    format!("{file}:{name}: its mapping is not the one seeded_health derives for it: {want:?}")
+                }),
+            }
         })
         .collect()
 }
@@ -411,15 +521,20 @@ struct Site<'a> {
 }
 
 impl Site<'_> {
-    /// The marker of the anchor the service's healthcheck is, `None` when it is no seeded-health anchor of its engine.
-    fn marker(&self) -> Option<&'static Marker> {
+    /// The row and marker of the anchor the service's healthcheck is, `None` when it is no seeded-health anchor of its engine.
+    fn health(&self) -> Option<(&'static Health, &'static Marker)> {
         let spec = self.svc.healthcheck_spec.as_ref()?;
         self.anchors
             .iter()
             .filter(|(_, anchor)| *anchor == spec)
             .filter_map(|(name, _)| healths().get(anchor_key(name)?))
-            .filter_map(|health| markers().get(&health.marker))
-            .find(|marker| marker.engine == self.engine.label())
+            .filter_map(|health| Some((health, markers().get(&health.marker)?)))
+            .find(|(_, marker)| marker.engine == self.engine.label())
+    }
+
+    /// The marker of the anchor the service's healthcheck is.
+    fn marker(&self) -> Option<&'static Marker> {
+        self.health().map(|(_, marker)| marker)
     }
 
     /// The service's mounts of the entry's seed files, each with the repo path it mounts.
@@ -478,15 +593,26 @@ impl Site<'_> {
     fn unsortable_targets(&self) -> Vec<&str> {
         self.svc
             .init_mounts()
-            .filter(|m| {
-                let name = m.target.rsplit('/').next().unwrap_or_default();
-                !name
-                    .chars()
-                    .all(|c| matches!(c, '0'..='9' | 'a'..='z' | '_' | '.' | '-'))
-            })
+            .filter(|m| !sortable(m.target.rsplit('/').next().unwrap_or_default()))
             .map(|m| m.target.as_str())
             .collect()
     }
+
+    /// The files inside a seed directory a mount names whose file name leaves `[0-9a-z_.-]`.
+    fn unsortable_members(&self, root: &Path) -> Vec<String> {
+        self.seed_mounts()
+            .into_iter()
+            .filter_map(|(_, path)| std::fs::read_dir(root.join(path)).ok())
+            .flat_map(|dir| dir.filter_map(|e| e.ok()?.file_name().into_string().ok()))
+            .filter(|name| !sortable(name))
+            .collect()
+    }
+}
+
+/// Whether a file name holds only `[0-9a-z_.-]`, which sorts the same under any locale.
+fn sortable(name: &str) -> bool {
+    name.chars()
+        .all(|c| matches!(c, '0'..='9' | 'a'..='z' | '_' | '.' | '-'))
 }
 
 /// Why a service the container's own first boot seeds can come up healthy on a data directory a failed first boot left part-loaded, `None` when it cannot: it mounts every seed file of its entry where the server reads it, the init mounts sort by a fixed rule and the seed ends by writing the marker.
@@ -501,6 +627,11 @@ fn init_gap(site: &Site, root: &Path, marker: &Marker) -> Option<String> {
             "its init mount {name} has a name outside [0-9a-z_.-]"
         ));
     }
+    if let Some(name) = site.unsortable_members(root).first() {
+        return Some(format!(
+            "its seed directory holds {name}, a name outside [0-9a-z_.-]"
+        ));
+    }
     if let Some((unread, _)) = mounts.iter().find(|(m, _)| !site.read_by_server(m)) {
         return Some(format!(
             "its seed mount {} is where its server reads nothing",
@@ -510,29 +641,85 @@ fn init_gap(site: &Site, root: &Path, marker: &Marker) -> Option<String> {
     site.writer_gap(root, &marker.via)
 }
 
-/// Why a standby's rows are not the ones a seeded primary holds, `None` when its `depends_on` waits healthy on an entry of the same engine and file list that the container's own first boot seeds.
+/// Why a service another loader fills is still seeded by its own first boot, `None` when it is not: it mounts no init directory and runs no shared seed script.
+fn self_seeding(svc: &ComposeService) -> Option<String> {
+    if svc.init_mounts().next().is_some() {
+        return Some("it mounts an init directory, so its own first boot seeds it".to_string());
+    }
+    let entrypoint = svc.entrypoint.as_deref().unwrap_or_default();
+    markers()
+        .values()
+        .filter_map(|m| match &m.via {
+            Via::Entrypoint { target, .. } => Some(target.as_str()),
+            Via::LastFile(_) => None,
+        })
+        .any(|target| entrypoint.contains(target))
+        .then(|| "its entrypoint runs the shared seed script".to_string())
+}
+
+/// Why a standby's rows are not the ones a seeded primary holds, `None` when it is no self-seeding service and the primary it names in its entrypoint, command or environment is one it waits healthy on that the container's own first boot seeds, of the same engine and file list.
 fn replication_gap(stand: &Stand, entry: &Entry, svc: &ComposeService) -> Option<String> {
     let Seed::Files { files, .. } = &entry.seed else {
         return None;
     };
+    if let Some(why) = self_seeding(svc) {
+        return Some(why);
+    }
+    let launch = [svc.entrypoint.as_deref(), svc.command.as_deref()]
+        .into_iter()
+        .flatten()
+        .chain(svc.environment.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
     let seeded_by_init = |other: &Entry| {
         other.file == entry.file
             && other.subject == entry.subject
             && svc.healthy_after.contains(&other.service)
+            && launch.contains(&other.service)
             && matches!(&other.seed, Seed::Files { files: f, loaded_by: Loader::Init, .. } if f == files)
     };
     (!stand.entries().iter().any(seeded_by_init)).then(|| {
-        "its `depends_on` waits healthy on no seeded entry of the same engine and seed files"
+        "its entrypoint, command and environment name no seeded primary of the same engine and seed files that it waits healthy on"
             .to_string()
     })
 }
 
-/// Why a setup script's rows are not marked, `None` when the tracked script's last line is the marker form's `setup_line`.
-fn setup_gap(root: &Path, script: &str, marker: &Marker) -> Option<String> {
-    let Some(line) = marker.setup_line.as_deref() else {
-        return Some("its form names no `setup_line` for a setup script".to_string());
+/// The last line a setup script runs to write a form's marker file in every container it built.
+fn setup_line(marker: &Marker) -> Option<String> {
+    marker
+        .file
+        .as_ref()
+        .map(|file| format!(r#"for c in "$P" "$S"; do docker exec "$c" touch {file}; done"#))
+}
+
+/// Why a setup script's rows are not marked, `None` when the service keeps its image's entrypoint and init hook, the script names its container and the tracked script's last line is the marker form's.
+fn setup_gap(
+    root: &Path,
+    entry: &Entry,
+    svc: &ComposeService,
+    script: &str,
+    marker: &Marker,
+) -> Option<String> {
+    if let Some(why) = self_seeding(svc) {
+        return Some(why);
+    }
+    if svc.entrypoint.is_some() {
+        return Some("it overrides its entrypoint, so the script is not what loads it".to_string());
+    }
+    let Some(line) = setup_line(marker) else {
+        return Some("its form names no marker `file` for a setup script".to_string());
     };
     let text = std::fs::read_to_string(root.join(script)).unwrap_or_default();
+    let name = entry
+        .container
+        .strip_prefix(&format!("{}-", entry.project))
+        .unwrap_or(&entry.container);
+    if !text.contains(name) {
+        return Some(format!(
+            "its script {script} does not name the container {name} of project {}",
+            entry.project
+        ));
+    }
     (last_line(&text).trim() != line)
         .then(|| format!("its script {script} does not end with `{line}`"))
 }
@@ -596,7 +783,9 @@ fn seed_file_texts(root: &Path, source: &str) -> Vec<(String, String)> {
 /// The seed texts, as `file: reason`, that turn their own failure into success: a client set to go on after an error.
 fn forgiving_seeds(files: &[(String, String)]) -> Vec<String> {
     static FORGIVING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bON_ERROR_STOP\s+(?:off|0|false)\b|\bWHENEVER\s+SQLERROR\s+CONTINUE\b")
+        Regex::new(
+            r"(?i)\bON_ERROR_STOP[ \t]*=?[ \t]*(?:off|0|false|no|f|n)\b|\\unset\s+ON_ERROR_STOP\b|\bWHENEVER\s+SQLERROR\s+CONTINUE\b|:on\s+error\s+ignore\b",
+        )
             .expect("the forgiving-seed regex compiles")
     });
     files
@@ -620,6 +809,17 @@ fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
         .iter()
         .flat_map(|(file, found)| anchor_gaps(file, found))
         .collect();
+    out.extend(
+        healths()
+            .keys()
+            .filter(|key| {
+                !anchors
+                    .values()
+                    .flat_map(BTreeMap::keys)
+                    .any(|name| anchor_key(name) == Some(key.as_str()))
+            })
+            .map(|key| format!("seeded_health:{key}: no stand compose file holds its anchor")),
+    );
     for (file, services) in &files {
         out.extend(
             services
@@ -684,13 +884,23 @@ fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
                 read_last: &read,
             });
         let gap = match (&site, svc) {
-            (Some(site), Some(svc)) => site.marker().map_or_else(
+            (Some(site), Some(svc)) => site.health().map_or_else(
                 || Some("its healthcheck is not a seeded-health anchor of its engine".to_string()),
-                |marker| match (loaded_by, script) {
-                    (Loader::Init, _) => init_gap(site, root, marker),
-                    (Loader::Replication, _) => replication_gap(stand, e, svc),
-                    (Loader::SetupScript, Some(script)) => setup_gap(root, script, marker),
-                    (Loader::SetupScript, None) => Some("it names no setup script".to_string()),
+                |(health, marker)| {
+                    if health.replica != matches!(loaded_by, Loader::Replication) {
+                        return Some(
+                            "its healthcheck is a replica row of seeded_health exactly when its loader is replication"
+                                .to_string(),
+                        );
+                    }
+                    match (loaded_by, script) {
+                        (Loader::Init, _) => init_gap(site, root, marker),
+                        (Loader::Replication, _) => replication_gap(stand, e, svc),
+                        (Loader::SetupScript, Some(script)) => {
+                            setup_gap(root, e, svc, script, marker)
+                        }
+                        (Loader::SetupScript, None) => Some("it names no setup script".to_string()),
+                    }
                 },
             ),
             _ => Some("the compose file does not hold the service".to_string()),
@@ -911,12 +1121,39 @@ fn every_marker_form_names_an_engine_and_a_probe() {
             healths().values().any(|h| h.marker == *form),
             "{form} has no seeded_health row"
         );
-        if let (Via::LastFile(line), Some(db)) = (&marker.via, &marker.database) {
-            assert!(
-                line.contains(db.as_str()),
-                "{form}: the line does not name {db}"
-            );
+        match (&marker.via, &marker.database, &marker.file) {
+            (Via::LastFile(line), db, None) => {
+                assert!(
+                    line.contains(token()),
+                    "{form}: the line does not name the token"
+                );
+                if let Some(db) = db {
+                    assert!(
+                        line.contains(db.as_str()),
+                        "{form}: the line does not name {db}"
+                    );
+                }
+            }
+            (Via::Entrypoint { script, .. }, None, Some(file)) => {
+                let text =
+                    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(script))
+                        .expect("the shared seed script exists");
+                assert!(
+                    text.contains(file.as_str()),
+                    "{form}: {script} does not name {file}"
+                );
+            }
+            _ => panic!("{form}: a line form names no file, an entrypoint form names one"),
         }
+    }
+    let poison: BTreeMap<String, BTreeMap<String, String>> = registry_rows("seed_poison");
+    for marker in markers().values() {
+        let row = poison.get(&marker.engine);
+        assert!(
+            row.is_some_and(|r| r.contains_key("fail") && r.contains_key("stall")),
+            "{} has no seed_poison row with fail and stall",
+            marker.engine
+        );
     }
     for (key, health) in healths() {
         assert!(
@@ -961,12 +1198,20 @@ fn gap_of(
     )
 }
 
+/// A compose text holding the anchor a registry row derives for `key`, after `edit` has changed its mapping.
+fn health_with(key: &str, edit: impl Fn(&mut serde_yaml_ng::Mapping)) -> String {
+    let Value::Mapping(mut spec) = derived_spec(&healths()[key]).expect("the row derives") else {
+        panic!("a spec is a mapping");
+    };
+    edit(&mut spec);
+    let name = format!("x-{key}-seeded-health");
+    let text = serde_yaml_ng::to_string(&BTreeMap::from([(name.as_str(), Value::Mapping(spec))]))
+        .expect("the anchor serializes");
+    text.replacen(&format!("{name}:"), &format!("{name}: &h"), 1)
+}
+
 fn health_of(key: &str) -> String {
-    let test = healths()[key]
-        .test
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    format!("x-{key}-seeded-health: &h\n  test: [\"CMD-SHELL\", \"{test}\"]\n")
+    health_with(key, |_| {})
 }
 
 const PG_SEED: &str = "INSERT INTO t VALUES (1);\nCOMMENT ON TABLE users IS 'rivet_seeded';\n\n";
@@ -1017,15 +1262,22 @@ fn a_seeded_service_with_a_gap_in_its_marker_is_named() {
     assert!(gap(pg(&spaced), PG_SEED).is_some_and(|w| w.contains("outside [0-9a-z_.-]")));
 }
 
-/// The anchor of another engine's form, or a service whose command is its own spelling of the probe, is no anchor of its engine; a registry command with any appended or prepended step is named.
+/// An anchor is the whole mapping its registry row derives: any appended or prepended step, any other timing, a missing key or an extra key such as `disable` is named, and a row that derives a `||`, a `;` or an `exit` is refused.
 #[test]
-fn an_anchor_other_than_the_registry_command_is_named() {
-    let anchor = |tail: &str| {
-        let test = format!("{}{tail}", healths()["postgres"].test).replace('"', "\\\"");
-        let text = format!("x-postgres-seeded-health: &pg\n  test: [\"CMD-SHELL\", \"{test}\"]\n");
-        anchor_gaps("c.yaml", &health_anchors(&text))
+fn an_anchor_other_than_the_registry_mapping_is_named() {
+    let gaps = |edit: &dyn Fn(&mut serde_yaml_ng::Mapping)| {
+        anchor_gaps("c.yaml", &health_anchors(&health_with("postgres", edit)))
     };
-    assert!(anchor("").is_empty());
+    assert!(gaps(&|_| {}).is_empty());
+    let test = |tail: &'static str| {
+        move |m: &mut serde_yaml_ng::Mapping| {
+            let Some(Value::Sequence(parts)) = m.get_mut("test") else {
+                panic!("a test is a sequence");
+            };
+            let text = parts[1].as_str().unwrap_or_default().to_string();
+            parts[1] = format!("{text}{tail}").into();
+        }
+    };
     for tail in [
         " || true",
         "; true",
@@ -1034,14 +1286,79 @@ fn an_anchor_other_than_the_registry_command_is_named() {
         "\ntrue",
         " # x",
     ] {
-        assert_eq!(anchor(tail).len(), 1, "{tail:?}");
+        assert_eq!(gaps(&test(tail)).len(), 1, "{tail:?}");
     }
-    let head = "x-postgres-seeded-health: &pg\n  test: [\"CMD-SHELL\", \"true || pg_isready && echo rivet_seeded\"]\n";
-    assert_eq!(anchor_gaps("c.yaml", &health_anchors(head)).len(), 1);
-    let exit = "x-postgres-seeded-health: &pg\n  test: [\"CMD-SHELL\", \"exit 0; pg_isready\"]\n";
-    assert_eq!(anchor_gaps("c.yaml", &health_anchors(exit)).len(), 1);
+    let set = |key: &'static str, value: Value| {
+        move |m: &mut serde_yaml_ng::Mapping| {
+            m.insert(key.into(), value.clone());
+        }
+    };
+    assert_eq!(gaps(&set("disable", true.into())).len(), 1);
+    assert_eq!(gaps(&set("retries", 1.into())).len(), 1);
+    assert_eq!(gaps(&set("start_period", "1s".into())).len(), 1);
+    assert_eq!(gaps(&set("start_interval", "1s".into())).len(), 1);
+    assert_eq!(gaps(&|m| drop(m.remove("timeout"))).len(), 1);
+    assert_eq!(
+        gaps(&set("test", Value::Sequence(vec!["NONE".into()]))).len(),
+        1
+    );
     let unknown = "x-redis-seeded-health: &r\n  test: [\"CMD-SHELL\", \"rivet_seeded\"]\n";
     assert!(anchor_gaps("c.yaml", &health_anchors(unknown))[0].contains("names no row"));
+}
+
+/// Every `seeded_health` row derives a command whose last and only deciding step is its engine's probe, and a step or an argument that holds `||`, `;`, a newline or `exit` outside quotes and `$(...)` is refused.
+#[test]
+fn every_seeded_health_row_derives_a_command_ending_in_its_probe() {
+    for (key, health) in healths() {
+        let test = derived_test(health).unwrap_or_else(|why| panic!("{key}: {why}"));
+        let probe = rendered_probe(health).unwrap_or_else(|why| panic!("{key}: {why}"));
+        assert!(
+            test.ends_with(&probe),
+            "{key}: the probe is not last in {test}"
+        );
+        let file = markers()[&health.marker].file.clone();
+        assert!(
+            probe.contains(token()) || file.is_some_and(|f| probe.contains(f.as_str())),
+            "{key}: the probe reads neither the token nor the marker file"
+        );
+    }
+    let row = |step: &str| Health {
+        steps: vec![step.to_string()],
+        ..healths()["postgres"].clone()
+    };
+    for step in [
+        "true || exit 0",
+        "exit 0",
+        "true; true",
+        "true\ntrue",
+        "a || b",
+    ] {
+        assert!(derived_test(&row(step)).is_err(), "{step:?}");
+    }
+    for step in [
+        "cli=$$(command -v a || command -v b)",
+        "echo 'a; b || c'",
+        "echo \"a; exit\"",
+    ] {
+        assert!(derived_test(&row(step)).is_ok(), "{step:?}");
+    }
+    let open = Health {
+        args: BTreeMap::new(),
+        ..healths()["postgres"].clone()
+    };
+    assert!(derived_test(&open).is_err());
+}
+
+/// A standby keeps its recovery check beside the marker: its derived command asks `pg_is_in_recovery()` in the same probe that counts the marker.
+#[test]
+fn the_standby_health_checks_recovery_and_the_marker() {
+    let test = derived_test(&healths()["postgres-standby"]).expect("derives");
+    assert!(test.contains("pg_is_in_recovery()") && test.contains(token()));
+    assert!(
+        !derived_test(&healths()["postgres"])
+            .expect("derives")
+            .contains("recovery")
+    );
 }
 
 /// A service takes only an anchor of its own engine's form: the MySQL anchor on a PostgreSQL service is no marker.
@@ -1097,15 +1414,66 @@ fn an_sql_server_container_runs_the_one_shared_seed_script() {
     assert!(site(&run, script, "/elsewhere.sh").is_some_and(|w| w.contains("is not `bash")));
 }
 
-/// A setup script marks its rows only when the script's last line is the form's `setup_line`.
+/// The stand entry of a service and its compose service.
+fn entry_and_service(name: &str) -> (&'static Entry, ComposeService) {
+    let s = stand();
+    let entry = s
+        .entries()
+        .iter()
+        .find(|e| e.service == name)
+        .expect("the stand holds the entry");
+    let svc = stand_files(Path::new(env!("CARGO_MANIFEST_DIR")), s)
+        .into_iter()
+        .filter(|(file, _)| *file == entry.file)
+        .flat_map(|(_, services)| services)
+        .find(|v| v.name == name)
+        .expect("the compose file holds the service");
+    (entry, svc)
+}
+
+/// A setup script marks its rows only for a service that keeps its image's entrypoint and has no init mount, when the script names its container and its last line is the form's marker step.
 #[test]
 fn a_setup_script_ends_with_the_marker_step() {
     let marker = &markers()["mssql"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert_eq!(setup_gap(root, "dev/mssql-ag/setup.sh", marker), None);
-    assert!(setup_gap(root, "dev/mssql/stand-init.sql", marker).is_some());
-    assert!(setup_gap(root, "dev/mssql-ag/absent.sh", marker).is_some());
-    assert!(setup_gap(root, "dev/mssql-ag/setup.sh", &markers()["postgres"]).is_some());
+    let (entry, svc) = entry_and_service("mssql-ag-primary");
+    let script = "dev/mssql-ag/setup.sh";
+    assert_eq!(setup_gap(root, entry, &svc, script, marker), None);
+    for other in ["dev/mssql/stand-init.sql", "dev/mssql-ag/absent.sh"] {
+        assert!(setup_gap(root, entry, &svc, other, marker).is_some());
+    }
+    assert!(setup_gap(root, entry, &svc, script, &markers()["postgres"]).is_some());
+    let (other, _) = entry_and_service("mssql");
+    assert!(
+        setup_gap(root, other, &svc, script, marker)
+            .is_some_and(|w| w.contains("does not name the container"))
+    );
+    let init = ComposeService {
+        mounts: vec![Mount {
+            source: "./seeds/mssql.sql".to_string(),
+            target: "/docker-entrypoint-initdb.d/02-seed.sql".to_string(),
+        }],
+        ..svc.clone()
+    };
+    assert!(
+        setup_gap(root, entry, &init, script, marker).is_some_and(|w| w.contains("init directory"))
+    );
+    let shared = ComposeService {
+        entrypoint: Some("bash /rivet-seed-entrypoint.bash".to_string()),
+        ..svc.clone()
+    };
+    assert!(
+        setup_gap(root, entry, &shared, script, marker)
+            .is_some_and(|w| w.contains("shared seed script"))
+    );
+    let own = ComposeService {
+        entrypoint: Some("sleep infinity".to_string()),
+        ..svc
+    };
+    assert!(
+        setup_gap(root, entry, &own, script, marker)
+            .is_some_and(|w| w.contains("overrides its entrypoint"))
+    );
 }
 
 /// A replicated entry is graded by the seeded entry it waits on: with no healthy `depends_on` on an Init entry of its engine and files, it is named.
@@ -1139,9 +1507,62 @@ fn a_replica_waits_healthy_on_a_seeded_primary() {
     assert!(replication_gap(s, standby, &none).is_some());
     let other = ComposeService {
         healthy_after: vec!["mysql".to_string()],
-        ..svc
+        ..svc.clone()
     };
     assert!(replication_gap(s, standby, &other).is_some());
+    let unnamed = ComposeService {
+        entrypoint: Some("sleep infinity".to_string()),
+        ..svc.clone()
+    };
+    assert!(
+        replication_gap(s, standby, &unnamed).is_some_and(|w| w.contains("name no seeded primary"))
+    );
+    let init = ComposeService {
+        mounts: vec![Mount {
+            source: "./seeds/postgres.sql".to_string(),
+            target: "/docker-entrypoint-initdb.d/seed.sql".to_string(),
+        }],
+        ..svc.clone()
+    };
+    assert!(replication_gap(s, standby, &init).is_some_and(|w| w.contains("init directory")));
+    let shared = ComposeService {
+        entrypoint: Some("bash /rivet-seed-entrypoint.bash pg-cdc-primary".to_string()),
+        ..svc
+    };
+    assert!(replication_gap(s, standby, &shared).is_some_and(|w| w.contains("shared seed script")));
+}
+
+/// A seed directory mounted whole holds files the image's locale-sorted glob orders only when their names stay in `[0-9a-z_.-]`.
+#[test]
+fn a_file_inside_a_seed_directory_has_a_sortable_name() {
+    let dir = std::env::temp_dir().join(format!("rivet_h1_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("seed")).expect("a temp dir");
+    let svc = ComposeService {
+        mounts: vec![Mount {
+            source: "./seed".to_string(),
+            target: "/docker-entrypoint-initdb.d".to_string(),
+        }],
+        ..entry_and_service("postgres").1
+    };
+    let anchors = BTreeMap::new();
+    let seeds = BTreeSet::from(["seed".to_string()]);
+    let read = |_: &str| String::new();
+    let site = Site {
+        svc: &svc,
+        anchors: &anchors,
+        engine: SourceType::Postgres,
+        seeds: &seeds,
+        dir: Path::new(""),
+        read_last: &read,
+    };
+    std::fs::write(dir.join("seed/01-a.sql"), "SELECT 1;").expect("a file");
+    assert!(site.unsortable_members(&dir).is_empty());
+    std::fs::write(dir.join("seed/02-B.sql"), "SELECT 1;").expect("a file");
+    std::fs::write(dir.join("seed/03 c.sql"), "SELECT 1;").expect("a file");
+    let mut got = site.unsortable_members(&dir);
+    got.sort();
+    std::fs::remove_dir_all(&dir).expect("a temp dir to remove");
+    assert_eq!(got, vec!["02-B.sql".to_string(), "03 c.sql".to_string()]);
 }
 
 /// A seed whose client goes on after an error turns its failure into a healthy marker.
@@ -1154,7 +1575,31 @@ fn a_seed_that_goes_on_after_an_error_is_named() {
         "\\set on_error_stop 0\n",
         "WHENEVER SQLERROR CONTINUE\n",
         "whenever sqlerror   continue;\n",
+        "\\unset ON_ERROR_STOP\n",
+        "\\set ON_ERROR_STOP no\n",
+        "\\set ON_ERROR_STOP 0\n",
+        "\\set ON_ERROR_STOP false\n",
+        "-v ON_ERROR_STOP=0\n",
+        ":on error ignore\n",
+        ":On Error Ignore\n",
     ] {
         assert_eq!(seed(text).len(), 1, "{text:?}");
+    }
+}
+
+/// Every script the registry exempts from the no-new-shell rule exists and states a dated reason.
+#[test]
+fn every_exempt_shell_script_exists_and_is_dated() {
+    let rows: BTreeMap<String, String> = registry_rows("shell_scripts");
+    assert!(!rows.is_empty());
+    for (path, reason) in rows {
+        assert!(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(&path).is_file(),
+            "{path} is exempt but does not exist"
+        );
+        assert!(
+            reason.len() > 11 && reason.starts_with("20"),
+            "{path}: the reason carries a date and says what closes it"
+        );
     }
 }

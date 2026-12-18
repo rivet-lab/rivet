@@ -13,55 +13,86 @@ stacks: [core, lean, full, mongo]
 # 1M-row harness fixture, expensive to rebuild). Nothing else is permanent.
 databases: [rivet, rivet_bench]
 
+seeded_token: rivet_seeded
+
 seeded_marker:
   postgres: {engine: postgres, via: {last_file: "COMMENT ON TABLE users IS 'rivet_seeded';"}}
   mysql: {engine: mysql, via: {last_file: "ALTER TABLE users COMMENT = 'rivet_seeded';"}}
   mysql-stmt: {engine: mysql, via: {last_file: "ALTER TABLE st_meta.targets COMMENT = 'rivet_seeded';"}}
   oracle: {engine: oracle, via: {last_file: "COMMENT ON TABLE users IS 'rivet_seeded';"}}
   mongo: {engine: mongo, via: {last_file: 'db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}, database: rivet_seeded}
-  mssql: {engine: mssql, via: {entrypoint: {script: dev/mssql/seed-entrypoint.bash, target: /rivet-seed-entrypoint.bash}}, setup_line: 'for c in "$P" "$S"; do docker exec "$c" touch /var/opt/mssql/.rivet-seeded; done'}
+  mssql: {engine: mssql, via: {entrypoint: {script: dev/mssql/seed-entrypoint.bash, target: /rivet-seed-entrypoint.bash}}, file: /var/opt/mssql/.rivet-seeded}
+
+seeded_probe:
+  postgres: 'PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc "SELECT count(*) FROM pg_description WHERE description = ''@token@''@and@" | grep -qx 1'
+  mysql: 'mysql -h 127.0.0.1 -uroot @auth@-N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = ''@token@''" 2>/dev/null | grep -qx 1'
+  oracle: 'printf ''%s\n'' ''WHENEVER SQLERROR EXIT FAILURE'' "SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = ''@token@'';" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"'
+  mongo: '$$cli --quiet @auth@--eval ''@pre@db.getSiblingDB("@token@").done.findOne()?quit(0):quit(1)'''
+  mssql: 'test -f @file@'
 
 seeded_health:
   postgres:
     marker: postgres
-    test: |-
-      PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc "SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'" | grep -qx 1
+    args: {and: ''}
+    timing: {interval: 5s, timeout: 3s, retries: 30, start_period: 600s}
+  postgres-standby:
+    marker: postgres
+    args: {and: ' AND pg_is_in_recovery()'}
+    replica: true
+    timing: {interval: 5s, timeout: 3s, retries: 30, start_period: 600s}
   mysql:
     marker: mysql
-    test: |-
-      mysql -h 127.0.0.1 -uroot -p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'" 2>/dev/null | grep -qx 1
+    args: {auth: '-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} '}
+    timing: {interval: 5s, timeout: 3s, retries: 30, start_period: 600s}
   mysql-stmt:
     marker: mysql-stmt
-    test: |-
-      mysql -h 127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'" 2>/dev/null | grep -qx 1
+    args: {auth: ''}
+    timing: {interval: 3s, timeout: 3s, retries: 60, start_period: 600s}
   oracle:
     marker: oracle
-    test: |-
-      healthcheck.sh && printf '%s\n' 'WHENEVER SQLERROR EXIT FAILURE' "SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"
+    steps: [healthcheck.sh]
+    timing: {interval: 10s, timeout: 10s, retries: 30, start_period: 900s}
   mongo:
     marker: mongo
-    test: |-
-      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+    steps: [grep -qx mongod /proc/1/comm, 'cli=$$(command -v mongosh || command -v mongo)']
+    args: {auth: '', pre: ''}
+    timing: {interval: 5s, timeout: 5s, retries: 60, start_period: 60s}
   mongo-rs:
     marker: mongo
-    test: |-
-      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+    steps: [grep -qx mongod /proc/1/comm, 'cli=$$(command -v mongosh || command -v mongo)']
+    args: {auth: '', pre: 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&'}
+    timing: {interval: 5s, timeout: 5s, retries: 60, start_period: 60s}
   mongo-auth:
     marker: mongo
-    test: |-
-      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+    steps: [grep -qx mongod /proc/1/comm, 'cli=$$(command -v mongosh || command -v mongo)']
+    args: {auth: '-u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin ', pre: ''}
+    timing: {interval: 5s, timeout: 5s, retries: 60, start_period: 60s}
   mongo-auth-rs:
     marker: mongo
-    test: |-
-      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+    steps: [grep -qx mongod /proc/1/comm, 'cli=$$(command -v mongosh || command -v mongo)']
+    args: {auth: '-u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin ', pre: 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&'}
+    timing: {interval: 5s, timeout: 10s, retries: 60, start_period: 60s}
   mongo-shard:
     marker: mongo
-    test: |-
-      cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'
+    steps: ['cli=$$(command -v mongosh || command -v mongo)']
+    args: {auth: '', pre: 'db.adminCommand({listShards:1}).shards.length==2&&'}
+    timing: {interval: 5s, timeout: 10s, retries: 30, start_period: 120s}
   mssql:
     marker: mssql
-    test: |-
-      { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -Q "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b -Q "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1
+    steps:
+      - 'sqlcmd=$$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd)'
+      - '$$sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -Q "SET NOCOUNT ON; IF DB_ID(''rivet'') IS NULL RAISERROR(''the rivet database is missing'', 16, 1)"'
+    timing: {interval: 10s, timeout: 5s, retries: 30, start_period: 900s}
+
+seed_poison:
+  postgres: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'SELECT pg_sleep(3600);'}
+  mysql: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'DO SLEEP(3600);'}
+  oracle: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'EXEC DBMS_SESSION.SLEEP(3600);'}
+  mongo: {fail: 'throw new Error("rivet_seed_cell");', stall: 'sleep(3600000);'}
+  mssql: {fail: "SELECT * FROM rivet_seed_cell_missing;\nGO", stall: "WAITFOR DELAY '01:00:00';\nGO"}
+
+shell_scripts:
+  dev/mssql/seed-entrypoint.bash: '2026-12-18 runs as the entrypoint of the SQL Server images, which carry no Python; closes when those images gain one'
 
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 

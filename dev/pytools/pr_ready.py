@@ -70,9 +70,16 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import seam_map  # type: ignore[no-redef]
 
+if __package__:
+    from . import registry
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
+SHELL_SUFFIXES = (".sh", ".bash")
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -270,8 +277,8 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
-            elif path and new_file and path.endswith(".sh"):
-                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+            elif path and new_file and path.endswith(SHELL_SUFFIXES) and path not in registry.load()["shell_scripts"]:
+                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)")
             if path and link:
                 links.add(path)
             link = False
@@ -1214,12 +1221,16 @@ def self_test() -> int:
         ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
         ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
+        ("dev/new.bash", ["echo hi"]),
+        ("dev/mssql/seed-entrypoint.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
-        new=("dev/new.sh",),
+        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
+    shell = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
     assert got == [
-        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
+        f"dev/new.sh: {shell}",
+        f"dev/new.bash: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",

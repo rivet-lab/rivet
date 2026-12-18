@@ -181,21 +181,21 @@ x-mssql-seeded: &mssql-seeded
   entrypoint: [bash, /rivet-seed-entrypoint.bash]
 
 x-mssql-seeded-health: &mssql-seeded-health
-  test: ["CMD-SHELL", "{ /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1"]
+  test: ["CMD-SHELL", "sqlcmd=$$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd) && $$sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" && test -f /var/opt/mssql/.rivet-seeded"]
   interval: 10s
   timeout: 5s
   retries: 30
   start_period: 900s
 
 x-mongo-seeded-health: &mongo-seeded-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
   interval: 5s
   timeout: 5s
   retries: 60
   start_period: 60s
 
 x-mongo-rs-seeded-health: &mongo-rs-seeded-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
   interval: 5s
   timeout: 5s
   retries: 60

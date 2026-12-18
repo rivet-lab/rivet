@@ -47,7 +47,8 @@ const PORT_LITERAL_PIN: usize = 746; // ratchet-pin: stand-port-literals (review
 // 228 -> 226 (2026-12-17): ADR-0043 H14 step 2, the deleted dev/postgres/init.sql and the array_matrix remedy in live_keyset.rs named rivet-postgres-1.
 // 226 -> 225 (2026-12-17): ADR-0043 H14 step 2, the deleted mssql seeding of dev/pytools/legacy_stand.py named a stand container.
 // 225 -> 219 (2026-12-18): ADR-0043 H14 step 2, the deleted Mongo seeding of dev/pytools/legacy_stand.py and the Makefile seed-mongo recipe named stand containers.
-const CONTAINER_LITERAL_PIN: usize = 219; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 219 -> 217 (2026-12-18): dev/mssql-ag/setup.sh names its containers by the project it is given, not by two literals.
+const CONTAINER_LITERAL_PIN: usize = 217; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.

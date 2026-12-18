@@ -631,6 +631,10 @@ pub struct ComposeService {
     pub healthcheck_spec: Option<Value>,
     /// The service's entrypoint as one text, `None` when it keeps its image's.
     pub entrypoint: Option<String>,
+    /// The service's command as one text, `None` when it keeps its image's.
+    pub command: Option<String>,
+    /// The service's environment as one `NAME=value` text per variable, in compose order.
+    pub environment: Vec<String>,
     /// The services it waits for until they report healthy, in compose order.
     pub healthy_after: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
@@ -855,6 +859,8 @@ fn read_service(
         file: file.to_string(),
         mounts: mounts(svc),
         entrypoint: svc.get("entrypoint").map(text_of),
+        command: svc.get("command").map(text_of),
+        environment: environment(svc),
         healthy_after: healthy_after(svc),
         image: image_repo(name, svc)?,
         healthcheck: svc
@@ -863,6 +869,18 @@ fn read_service(
             .map(text_of),
         healthcheck_spec: svc.get("healthcheck").cloned(),
     })
+}
+
+/// A service's environment as `NAME=value` texts, from either the mapping or the list form.
+fn environment(svc: &Value) -> Vec<String> {
+    match svc.get("environment") {
+        Some(Value::Mapping(vars)) => vars
+            .iter()
+            .filter_map(|(k, v)| Some(format!("{}={}", k.as_str()?, scalar(v).unwrap_or_default())))
+            .collect(),
+        Some(Value::Sequence(vars)) => vars.iter().filter_map(scalar).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The services a service's `depends_on` waits on with `condition: service_healthy`.

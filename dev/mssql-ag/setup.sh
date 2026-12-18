@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Build the read-scale availability group mssql-ag-primary -> mssql-ag-secondary (idempotent).
 set -euo pipefail
-P=rivet-mssql-ag-primary-1
-S=rivet-mssql-ag-secondary-1
+PROJECT=${RIVET_AG_PROJECT:-rivet}
+P=$PROJECT-mssql-ag-primary-1
+S=$PROJECT-mssql-ag-secondary-1
 PW='Rivet_Passw0rd!'
 sql() { docker exec "$1" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -Q "$2"; }
 
 for c in "$P" "$S"; do
-  n=${c#rivet-}; n=${n%-1}
+  n=${c#"$PROJECT"-}; n=${n%-1}
   sql "$c" "IF NOT EXISTS (SELECT 1 FROM sys.symmetric_keys WHERE name = '##MS_DatabaseMasterKey##') CREATE MASTER KEY ENCRYPTION BY PASSWORD = '$PW';
             IF NOT EXISTS (SELECT 1 FROM sys.certificates WHERE name = '${n//-/_}_cert') CREATE CERTIFICATE ${n//-/_}_cert WITH SUBJECT = '$n';"
   docker exec "$c" rm -f "/tmp/${n}.cer" "/tmp/${n}.pvk"
@@ -48,8 +49,8 @@ sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1
 
 docker cp "$(dirname "$0")/../mssql/stand-init.sql" "$P:/tmp/stand-init.sql"
 docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/stand-init.sql
-if [ "$(sql "$P" "SET NOCOUNT ON; SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'orders'" | tr -dc 0-9)" = 0 ]; then
-  docker cp "$(dirname "$0")/../../seeds/mssql.sql" "$P:/tmp/seed.sql"
+if [ "$(sql "$P" "SET NOCOUNT ON; SELECT CASE WHEN EXISTS (SELECT 1 FROM rivet.sys.tables WHERE name = 'planning_probe') AND NOT EXISTS (SELECT 1 FROM rivet.sys.tables WHERE name = 'seed_d') THEN 1 ELSE 0 END" | tr -dc 0-9)" = 0 ]; then
+  docker cp "${RIVET_AG_SEED:-$(dirname "$0")/../../seeds/mssql.sql}" "$P:/tmp/seed.sql"
   docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/seed.sql
 fi
 sql "$P" "ALTER DATABASE rivet SET RECOVERY FULL; BACKUP DATABASE rivet TO DISK = N'/var/opt/mssql/data/rivet.bak' WITH INIT;
