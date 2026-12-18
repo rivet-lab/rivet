@@ -38,7 +38,7 @@ ROOT = registry.ROOT
 PREFIX = "rivetseedcell"
 SCENARIOS = ("fail", "kill", "control", "gate")
 POLL_S = 2.0
-POISON_TOKEN = "rivet_poison_xk9q"
+POISON_MARK = "rivet_poison_xk9q"
 HEALTH_SUFFIX = "-seeded-health"
 IMAGE_DEFAULT = re.compile(r"\$\{[A-Za-z_]\w*:-([^}]*)\}")
 COUNT = re.compile(r"^\s*(\d+)\s*$")
@@ -448,8 +448,8 @@ def restart(p: Prepared) -> None:
 def fail_reach(setup_script: bool, code: int | None, out: str, logs: str) -> str | None:
     """The reach proof of a `fail` cell, or None when the poison error is absent from the output: a non-zero exit alone is not reach."""
     if setup_script:
-        return f"setup exit {code} with the poison error" if code not in (None, 0) and POISON_TOKEN in out else None
-    return "poison in log" if POISON_TOKEN in logs else None
+        return f"setup exit {code} with the poison error" if code not in (None, 0) and POISON_MARK in out else None
+    return "poison in log" if POISON_MARK in logs else None
 
 
 def reached_poison(p: Prepared, code: int | None, out: str, opts: argparse.Namespace) -> str:
@@ -509,7 +509,7 @@ def grade_gate(p: Prepared, opts: argparse.Namespace) -> str:
     for service in p.cell.services:
         run([*base, "exec", "-T", service, "rm", "-f", *files])
     code, out = run_setup(p, None)
-    if code in (None, 0) or POISON_TOKEN not in out:
+    if code in (None, 0) or POISON_MARK not in out:
         raise CellFault(f"the setup script re-run over a poisoned seed with the marker lost exited {code} without the poison error: the gate skipped the seed")
     counts = [marker_count(p, s) for s in p.cell.services]
     if counts != [0] * len(counts):
@@ -611,9 +611,9 @@ def self_test() -> int:
     assert len(refusals(bad, project, ("a",))) == 5, refusals(bad, project, ("a",))
     assert refusals(safe, "rivet", ("a",))
     assert fail_reach(False, 1, "", "no token here") is None, "a non-zero exit with no poison token was graded as reach"
-    assert fail_reach(False, 0, "", f"ERROR {POISON_TOKEN}") == "poison in log"
-    assert fail_reach(True, 1, "no token", "") is None and fail_reach(True, 0, POISON_TOKEN, "") is None
-    assert fail_reach(True, 3, POISON_TOKEN, "") is not None
+    assert fail_reach(False, 0, "", f"ERROR {POISON_MARK}") == "poison in log"
+    assert fail_reach(True, 1, "no token", "") is None and fail_reach(True, 0, POISON_MARK, "") is None
+    assert fail_reach(True, 3, POISON_MARK, "") is not None
     assert not uncovered_rows(), f"seeded_health rows no cell grades: {uncovered_rows()}"
     every = cells()
     assert {c.loaded_by for c in every} == {"init", "replication", "setup_script"}, {c.loaded_by for c in every}
@@ -624,9 +624,9 @@ def self_test() -> int:
     reg = registry.load()
     for engine in {c.engine for c in every}:
         poison, reads = reg["seed_poison"][engine], reg["seed_read"][engine]
-        assert POISON_TOKEN in poison["fail"], engine
+        assert POISON_MARK in poison["fail"], engine
         elsewhere = [poison["reached"], poison["stall"], *reads.values(), PREFIX]
-        assert not any(POISON_TOKEN in text for text in elsewhere), f"{engine}: the poison token occurs outside its failing statement"
+        assert not any(POISON_MARK in text for text in elsewhere), f"{engine}: the poison token occurs outside its failing statement"
         assert {"client", "reached"} <= set(reads) and "stall" in poison, engine
     for c in every:
         assert not re.search("@[a-z]+@", client_command(c)), c.row
