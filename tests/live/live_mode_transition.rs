@@ -158,13 +158,12 @@ fn transition_with(
 
 /// Export `_id` 1..=10 with `prior`, add 11..=13, switch to `page_size` + `resume`, check the first resumed run.
 fn mongo_switch_to_resume(kind: SourceType, prior: Option<&str>, parallel: bool, expect: Expect) {
-    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_mongo");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("t", 10);
     let dest = Stages::fresh();
-    let mut rig = Rig::mongo_batch("t").source_url(&MongoTest::url(27017, &db));
+    let mut rig = Rig::batch_of(kind, &MongoTest::url(27017, &db), "t");
     if let Some(opts) = prior {
         rig = rig.mongo(opts);
     }
@@ -985,7 +984,6 @@ fn stream_query_repoint(engine: SqlEngine) {
 
 /// Mongo `resume`: export collection `hi` (`_id` 101..=110), then read `lo` (`_id` 1..=10) under the same export name and state.
 fn mongo_stream(kind: SourceType, shared_name: bool) {
-    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_stream");
     let m = MongoTest::connect(27017, &db);
@@ -1004,9 +1002,8 @@ fn mongo_stream(kind: SourceType, shared_name: bool) {
     };
     let name = unique_name("hi");
     let rig_for = |coll: &str, out: &Path| {
-        Rig::mongo_batch(coll)
+        Rig::batch_of(kind, &MongoTest::url(27017, &db), coll)
             .export_named(&name)
-            .source_url(&MongoTest::url(27017, &db))
             .mongo("page_size: 4, resume: true")
             .dest_path(out.to_path_buf())
     };
@@ -1340,7 +1337,6 @@ fn crashed_run_then_checkpoint_removed(engine: SqlEngine, shape: Checkpointed, r
 
 /// MT10 on MongoDB: a `resume: true` run crashes after its first page, then `resume` is removed.
 fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
-    mongo_only(kind);
     require_alive(LiveService::Mongo);
     let db = unique_name("mt_resume_off");
     let m = MongoTest::connect(27017, &db);
@@ -1367,11 +1363,7 @@ fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
             .dest_path(plain_out.path().to_path_buf())
     };
 
-    let run = resumable(
-        Rig::mongo_batch("t")
-            .source_url(&MongoTest::url(27017, &db))
-            .export_named(&db),
-    );
+    let run = resumable(Rig::batch_of(kind, &MongoTest::url(27017, &db), "t").export_named(&db));
     let crash = run.run_with_env("RIVET_TEST_PANIC_AT", "after_keyset_page:0");
     assert!(!crash.status.success(), "the first run must crash");
     assert_eq!(ids(crashed.path()), vec![1, 2, 3, 4], "page 0 landed first");

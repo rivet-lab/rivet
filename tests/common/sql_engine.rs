@@ -14,9 +14,9 @@ use arrow::array::{Array, Int32Array, Int64Array};
 use rivet::config::SourceType;
 use std::path::Path;
 
-/// `(SqlEngine variant, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard reads it.
-pub const SECOND_DATABASE_SERVICES: &[(&str, &str, &str)] =
-    &[("Oracle", "oracle-latin1", "oracle_latin1_url")];
+/// `(source engine, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard and the cell generator read it.
+pub const SECOND_DATABASE_SERVICES: &[(SourceType, &str, &str)] =
+    &[(SourceType::Oracle, "oracle-latin1", "oracle_latin1_url")];
 
 #[derive(Clone, Copy, Debug)]
 pub enum SqlEngine {
@@ -55,14 +55,6 @@ pub fn sql(kind: SourceType) -> SqlEngine {
     match LiveSource::of(kind) {
         LiveSource::Sql(engine) => engine,
         LiveSource::Mongo => stop(format!("{kind:?} has no SQL engine")),
-    }
-}
-
-/// Stop unless `kind` is MongoDB: the guard of a body only the MongoDB cell of its matrix row calls.
-pub fn mongo_only(kind: SourceType) {
-    match LiveSource::of(kind) {
-        LiveSource::Mongo => {}
-        LiveSource::Sql(engine) => stop(format!("{engine:?} is not MongoDB")),
     }
 }
 
@@ -307,7 +299,7 @@ impl SqlEngine {
         if let SqlEngine::Oracle = self {
             let service = SECOND_DATABASE_SERVICES
                 .iter()
-                .find(|r| r.0 == "Oracle")
+                .find(|r| r.0 == SourceType::Oracle)
                 .unwrap()
                 .1;
             super::require_url_reachable(&super::oracle_latin1_url(), service);
