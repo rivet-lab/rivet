@@ -262,8 +262,8 @@ _SELFTEST_CORPUS = [
     "src/init/mysql.rs:136:1: replace density_probe with None",
     "src/init/postgres.rs:193:1: replace density_probe with None",
     # A single-site entry, the ordinary case.
-    "src/manifest.rs:10:5: replace * with + in compute_part_checksums",
-    "src/manifest.rs:12:5: replace * with / in compute_part_checksums",
+    "crates/rivet-load/src/manifest.rs:10:5: replace * with + in compute_part_checksums",
+    "crates/rivet-load/src/manifest.rs:12:5: replace * with / in compute_part_checksums",
     # The prefix case that motivated the original check.
     "src/preflight/mod.rs:1:1: replace == with != in check",
     "crates/rivet-config/src/quality.rs:2:2: replace == with != in check_null_ratios",
@@ -315,7 +315,7 @@ def self_test() -> int:
     assert not oks, oks
 
     errs, oks = grade(["replace \\* with .* in compute_part_checksums"], _SELFTEST_CORPUS, multi_site_ok={})
-    assert not errs and "src/manifest.rs::compute_part_checksums" in oks[0], (errs, oks)
+    assert not errs and "crates/rivet-load/src/manifest.rs::compute_part_checksums" in oks[0], (errs, oks)
 
     errs, _ = grade(["replace == with != in check"], _SELFTEST_CORPUS, multi_site_ok={})
     assert errs and "different functions" in errs[0], errs
@@ -333,7 +333,7 @@ def self_test() -> int:
         _SELFTEST_CORPUS,
         multi_site_ok={
             "replace \\* with \\+ in compute_part_checksums": MultiSite(
-                files=frozenset({"src/manifest.rs", "src/other.rs"}), reason="r"
+                files=frozenset({"crates/rivet-load/src/manifest.rs", "src/other.rs"}), reason="r"
             )
         },
     )

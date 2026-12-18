@@ -82,7 +82,7 @@ fn enforce_sas_expiry(token: &str) -> Result<()> {
             remaining,
         } => {
             let mins = remaining.num_minutes().max(0);
-            log::warn!(
+            log::warn!(target: "rivet::destination::azure",
                 "Azure SAS token expires in {} minute{} ({}). Long exports may fail mid-run; rotate the token before extraction.",
                 mins,
                 if mins == 1 { "" } else { "s" },
@@ -98,7 +98,7 @@ fn enforce_sas_expiry(token: &str) -> Result<()> {
             )
         }
         SasExpiryStatus::Unparseable { raw } => {
-            log::warn!(
+            log::warn!(target: "rivet::destination::azure",
                 "Azure SAS token has unparseable 'se=' value ({:?}); skipping expiry check. The token may still authenticate, but Rivet cannot warn on near-expiry.",
                 raw
             );
@@ -108,10 +108,10 @@ fn enforce_sas_expiry(token: &str) -> Result<()> {
 }
 
 /// Azure Blob Storage destination.
-pub type AzureDestination = CloudDestination<AzureBackend>;
+pub(crate) type AzureDestination = CloudDestination<AzureBackend>;
 
 /// Zero-sized backend marker carrying Azure's operator construction.
-pub struct AzureBackend;
+pub(crate) struct AzureBackend;
 
 /// Read a credential from an env var into a [`crate::secret::Secret`].
 fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Secret> {
@@ -152,7 +152,7 @@ impl CloudBackend for AzureBackend {
 
         match DestinationCredential::choose(config, "destination")? {
             DestinationCredential::Anonymous => {
-                log::info!("Azure: allow_anonymous (Azurite emulator or public container)");
+                log::info!(target: "rivet::destination::azure", "Azure: allow_anonymous (Azurite emulator or public container)");
             }
             DestinationCredential::AzureKey {
                 account_name,

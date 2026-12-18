@@ -3902,7 +3902,6 @@ dependencies = [
  "mongodb",
  "mysql",
  "mysql_common",
- "opendal",
  "openssl",
  "oracledb",
  "parquet",
@@ -3917,6 +3916,7 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
+ "rivet-load",
  "rivet-scenarios",
  "rivet-state",
  "rsa",
@@ -4002,6 +4002,34 @@ dependencies = [
  "tokio",
  "xxhash-rust",
  "zeroize",
+]
+
+[[package]]
+name = "rivet-load"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bytes",
+ "chrono",
+ "csv",
+ "futures-util",
+ "libc",
+ "log",
+ "opendal",
+ "parquet",
+ "reqsign",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

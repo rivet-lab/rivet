@@ -146,7 +146,7 @@ fn oracle_declared_parts_skips_a_failed_manifests_parts() {
 
 /// PAIR: a part the manifest lists but does not mark committed is not
 /// delivered. The non-committed value is `quarantined` — the ONLY other
-/// `PartStatus` the product has (src/manifest.rs); an earlier cut invented
+/// `PartStatus` the product has (crates/rivet-load/src/manifest.rs); an earlier cut invented
 /// `"in-flight"`, a string no writer emits, which made the pair grade a
 /// fictional grammar. Mutant: drop the per-part status filter → RED.
 #[test]

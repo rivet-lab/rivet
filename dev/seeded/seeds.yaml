@@ -1828,7 +1828,7 @@ seeds:
     switch: missing-bucket-read-as-no-manifest
     engines:
       local:
-        na: "the seed edits src/destination/cloud.rs, which only the s3, gcs and azure stores run; a local directory has no bucket to be missing"
+        na: "the seed edits crates/rivet-load/src/destination/cloud.rs, which only the s3, gcs and azure stores run; a local directory has no bucket to be missing"
       s3:
         cells:
           - "validate_fails_on_a_missing_bucket_s3"
@@ -1839,7 +1839,7 @@ seeds:
         cells:
           - "validate_fails_on_a_missing_bucket_azure"
       stdout:
-        na: "the seed edits src/destination/cloud.rs, which only the s3, gcs and azure stores run; stdout writes no bucket"
+        na: "the seed edits crates/rivet-load/src/destination/cloud.rs, which only the s3, gcs and azure stores run; stdout writes no bucket"
       lib:
         cells:
           - "lib:head_refuses_a_missing_container_and_reads_a_missing_key_as_absent"
@@ -3259,7 +3259,7 @@ seeds:
     switch: missing-bucket-uncoded-on-write
     engines:
       local:
-        na: "the seed edits src/destination/cloud.rs, which only the s3, gcs and azure stores run; a local directory has no bucket to be missing"
+        na: "the seed edits crates/rivet-load/src/destination/cloud.rs, which only the s3, gcs and azure stores run; a local directory has no bucket to be missing"
       s3:
         cells:
           - "a_run_into_a_missing_bucket_is_refused_by_code_s3"
@@ -3270,7 +3270,7 @@ seeds:
         cells:
           - "a_run_into_a_missing_bucket_is_refused_by_code_azure"
       stdout:
-        na: "the seed edits src/destination/cloud.rs, which only the s3, gcs and azure stores run; stdout writes no bucket"
+        na: "the seed edits crates/rivet-load/src/destination/cloud.rs, which only the s3, gcs and azure stores run; stdout writes no bucket"
 
   - name: collection-refusal-uncoded-on-run
     class: "one refusal is raised by two paths (the preflight and the export), and only one of them carries the code"
@@ -7830,13 +7830,13 @@ seeds:
     switch: csv-empty-value-written-bare
     engines:
       postgres:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
       mysql:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
       mssql:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
       oracle:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs); its lib cells and the no_silent_null matrix csv cells are the catch for every engine"
       mongo:
         na: "a MongoDB export has no CSV format: the document lands whole in its one column"
       lib:
@@ -8663,13 +8663,13 @@ seeds:
     switch: csv-temporal-out-of-range-written-empty
     engines:
       postgres:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
       mysql:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
       mssql:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
       oracle:
-        na: "the CSV writer is one engine-independent module (src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
+        na: "the CSV writer is one engine-independent module (crates/rivet-load/src/format/csv.rs): no source engine delivers a date or timestamp outside chrono's range, its own conversion refuses it first, so the lib cells over the writer are the catch for every engine (2026-11-23)"
       mongo:
         na: "a MongoDB export has no CSV format: the document lands whole in its one column"
       lib:

@@ -28,7 +28,7 @@ pub trait Format {
 }
 
 /// The coded refusal for the first of `columns` that `format` cannot write.
-pub(crate) fn refuse_unwritable_columns<'a>(
+pub fn refuse_unwritable_columns<'a>(
     format: FormatType,
     columns: impl IntoIterator<Item = (&'a str, &'a arrow::datatypes::DataType)>,
 ) -> Result<()> {

@@ -40,7 +40,7 @@ const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
 pub(crate) fn retry_layer(
     max_times: usize,
     wait: &dyn Fn(Duration) -> Duration,
-) -> RetryLayer<RivetRetryNotify> {
+) -> RetryLayer<impl opendal::layers::RetryInterceptor> {
     RetryLayer::new()
         .with_max_times(max_times)
         .with_min_delay(wait(OBJECT_RETRY_MIN_DELAY))
@@ -56,13 +56,13 @@ impl opendal::layers::RetryInterceptor for RivetRetryNotify {
     fn intercept(&self, err: &opendal::Error, dur: Duration) {
         let n = TRANSIENT_RETRIES.fetch_add(1, Ordering::Relaxed);
         if n == 0 {
-            log::warn!(
+            log::warn!(target: "rivet::destination::cloud",
                 "destination: transient error, retrying in {:.1}s (further retries log at \
                  DEBUG; the run summary reports the total): {err}",
                 dur.as_secs_f64(),
             );
         } else {
-            log::debug!(
+            log::debug!(target: "rivet::destination::cloud",
                 "destination: transient error, retrying in {:.1}s: {err}",
                 dur.as_secs_f64(),
             );
@@ -201,12 +201,12 @@ fn io_runtime_unavailable(e: std::io::Error) -> anyhow::Error {
 }
 
 impl<B: CloudBackend> CloudDestination<B> {
-    pub fn new(config: &DestinationConfig) -> Result<Self> {
+    pub(crate) fn new(config: &DestinationConfig) -> Result<Self> {
         Self::new_with_retries(config, DEFAULT_MAX_RETRIES)
     }
 
     /// Build the destination with an explicit OpenDAL retry budget.
-    pub fn new_with_retries(config: &DestinationConfig, max_times: usize) -> Result<Self> {
+    pub(crate) fn new_with_retries(config: &DestinationConfig, max_times: usize) -> Result<Self> {
         let runtime = io_runtime()?;
         let _guard = runtime.enter();
 
@@ -250,7 +250,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             )
             .and_then(|mut entries| entries.next().transpose());
         if let Some(e) = first_page.as_ref().err() {
-            log::debug!("{}://{}: container probe: {e}", B::SCHEME, self.container);
+            log::debug!(target: "rivet::destination::cloud", "{}://{}: container probe: {e}", B::SCHEME, self.container);
         }
         if listing_says_container_absent::<B>(first_page.as_ref().err().map(opendal::Error::kind)) {
             crate::rivet_bail!(
@@ -300,7 +300,7 @@ impl<B: CloudBackend> CloudDestination<B> {
             dst.close()?;
             super::WriteOutcome::opaque()
         };
-        log::info!("uploaded {}://{} ({size} bytes)", B::SCHEME, key);
+        log::info!(target: "rivet::destination::cloud", "uploaded {}://{} ({size} bytes)", B::SCHEME, key);
         Ok(outcome)
     }
 }

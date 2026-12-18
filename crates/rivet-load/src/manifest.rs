@@ -449,7 +449,7 @@ pub enum PartStatus {
     Superseded,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl RunManifest {
     /// A minimal, VALID manifest for a fixture — built from the type, so it cannot
     /// drift from it.
@@ -464,7 +464,7 @@ impl RunManifest {
     /// `parts` are `(path, rows)`; everything else is a defensible constant. Adjust
     /// what a test cares about with struct-update syntax and let the compiler name
     /// anything new.
-    pub(crate) fn for_test(run_id: &str, parts: &[(&str, i64)]) -> Self {
+    pub fn for_test(run_id: &str, parts: &[(&str, i64)]) -> Self {
         Self {
             manifest_version: MANIFEST_VERSION,
             run_id: run_id.into(),
@@ -488,12 +488,11 @@ impl RunManifest {
             compression: "zstd".into(),
             schema_fingerprint: String::new(),
             row_count: parts.iter().map(|(_, r)| *r).sum(),
-            part_count: u32::try_from(parts.len()).unwrap(),
-            parts: parts
-                .iter()
-                .enumerate()
-                .map(|(i, (path, rows))| ManifestPart {
-                    part_id: u32::try_from(i + 1).unwrap(),
+            part_count: parts.iter().map(|_| 1u32).sum(),
+            parts: (1u32..)
+                .zip(parts.iter().enumerate())
+                .map(|(part_id, (i, (path, rows)))| ManifestPart {
+                    part_id,
                     path: (*path).into(),
                     rows: *rows,
                     size_bytes: 1,
@@ -572,7 +571,7 @@ impl RunManifest {
 ///
 /// The manifest is a record of where data was written, so the URI must
 /// reflect what an operator would type to find the prefix again.
-pub(crate) fn destination_uri_for_manifest(cfg: &DestinationConfig) -> String {
+pub fn destination_uri_for_manifest(cfg: &DestinationConfig) -> String {
     cfg.uri()
 }
 
@@ -585,9 +584,9 @@ pub(crate) fn destination_uri_for_manifest(cfg: &DestinationConfig) -> String {
 /// its full body into a `Vec<u8>`.  An attacker who can write the destination
 /// prefix (a shared bucket prefix, a world-writable export dir) can plant a
 /// multi-GB `manifest.json`; an unbounded read would OOM the next `--resume`,
-/// `--validate`, or `rivet repair`.  [`crate::pipeline::validate_manifest::read_capped`] consults the size the
+/// `--validate`, or `rivet repair`.  `pipeline::validate_manifest::read_capped` consults the size the
 /// `head()` already reports and bails before the read when it exceeds this cap.
-pub(crate) const MANIFEST_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MANIFEST_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 pub use crate::error::ManifestInconsistency;
 
@@ -1014,6 +1013,7 @@ mod mode_guard_tests {
         // fixture) must parse — the field is opt-in.
         let old = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
                 .join("tests/fixtures/compat/v0.16/cdc_manifest.json"),
         )
         .expect("compat fixture");
@@ -1046,6 +1046,7 @@ mod mode_guard_tests {
         // `mode` field — it must parse and read as batch.
         let old = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
                 .join("tests/fixtures/compat/v0.16/cdc_manifest.json"),
         )
         .expect("compat fixture");

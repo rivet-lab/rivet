@@ -111,8 +111,8 @@ SEAMS = (
     ("crates/rivet-config/src/config/", "a config field"),
     ("src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
-    ("src/destination/", "a destination or an output sink"),
-    ("src/format/", "an output sink"),
+    ("crates/rivet-load/src/destination/", "a destination or an output sink"),
+    ("crates/rivet-load/src/format/", "an output sink"),
     ("src/load/", "a write leg"),
 )
 

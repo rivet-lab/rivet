@@ -228,7 +228,8 @@ impl<'a> ManifestCensus<'a> {
     /// co-current units, and a presence check over them would false-fail on a
     /// legitimately cleaned old part. An empty family cannot disambiguate
     /// anything, so it selects nothing.
-    pub fn split_units(&self, family: &str) -> Vec<&CensusRun<'a>> {
+    #[cfg(test)]
+    pub(crate) fn split_units(&self, family: &str) -> Vec<&CensusRun<'a>> {
         if family.is_empty() {
             return Vec::new();
         }
@@ -325,7 +326,7 @@ fn unit_index<'a>(m: &'a RunManifest, family: &str) -> Option<&'a str> {
 /// to a lexical compare only if either fails to parse). Parses as an INSTANT — a
 /// lexical byte compare mis-picks on mixed RFC3339 precision (`…00.5Z` sorts
 /// before `…00Z`) — and never panics on a malformed manifest.
-pub(crate) fn finished_after(a: &str, b: &str) -> bool {
+pub fn finished_after(a: &str, b: &str) -> bool {
     match (
         chrono::DateTime::parse_from_rfc3339(a).ok(),
         chrono::DateTime::parse_from_rfc3339(b).ok(),

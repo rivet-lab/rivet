@@ -6,10 +6,10 @@ use crate::config::{DestinationConfig, DestinationCredential};
 use crate::error::Result;
 
 /// S3 object-store destination.
-pub type S3Destination = CloudDestination<S3Backend>;
+pub(crate) type S3Destination = CloudDestination<S3Backend>;
 
 /// Zero-sized backend marker carrying S3's operator construction.
-pub struct S3Backend;
+pub(crate) struct S3Backend;
 
 /// Read a credential from an env var into a [`crate::secret::Secret`].
 fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Secret> {
@@ -121,7 +121,7 @@ impl CloudBackend for S3Backend {
 
         match DestinationCredential::choose(config, "destination")? {
             DestinationCredential::S3Profile(profile) => {
-                log::info!("S3: using AWS profile '{}'", profile);
+                log::info!(target: "rivet::destination::s3", "S3: using AWS profile '{}'", profile);
                 let loader = reqsign::AwsDefaultLoader::new(
                     reqwest::Client::new(),
                     named_profile_config(&profile)?,

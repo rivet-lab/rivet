@@ -1108,7 +1108,7 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
             # deep — mirrored here rather than an unbounded rglob.
             has_csv = bool(list(csv_dir.glob("*/*.csv")) or list(csv_dir.glob("*.csv")))
             # rivet's INTENDED refusal exits non-zero with a specific message
-            # (src/format/csv.rs: "CSV cannot serialize column ..."). Only THAT is the
+            # (crates/rivet-load/src/format/csv.rs: "CSV cannot serialize column ..."). Only THAT is the
             # golden refusal; any other non-zero exit is a real export FAILURE and must
             # not read as the refusal sentinel (the old elif conflated the two, so a
             # broken csv export on postgres — whose golden IS the refusal — passed green).

@@ -114,6 +114,10 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
     ),
     (
+        "crates/rivet-load/src/manifest/census.rs::CensusRun",
+        "2026-12-18: a type the compiler keeps `pub` because used `pub` methods and a used `pub` function expose it (`ManifestCensus::runs`, `ManifestCensus::latest_generation`, `ensure_single_generation`)",
+    ),
+    (
         "crates/rivet-state/src/state/copy.rs::CopyReport",
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
     ),
