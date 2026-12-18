@@ -19,6 +19,7 @@ pub(crate) use artifact::{
 };
 
 use crate::error::Result;
+use crate::types::ident::{is_creation_stamp, stamp_key};
 
 /// Column metadata fetched from information_schema.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -332,29 +333,6 @@ pub(crate) fn is_coarse_stamp_type(t: &str) -> bool {
 fn is_timestamp_type(t: &str) -> bool {
     let t = t.to_lowercase();
     t.contains("timestamp") || t.contains("datetime") || t == "date"
-}
-
-/// A column name folded for the stamp predicates.
-fn stamp_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// Whether the column name means "when the row came to BE".
-pub(crate) fn is_creation_stamp(name: &str) -> bool {
-    matches!(
-        stamp_key(name).as_str(),
-        "createdat"
-            | "madeat"
-            | "occurredat"
-            | "createdon"
-            | "createddate"
-            | "creationdate"
-            | "datecreated"
-            | "createdtime"
-    )
 }
 
 /// Whether the column name means "this stamp moves when the row CHANGES".

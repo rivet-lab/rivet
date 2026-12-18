@@ -1162,7 +1162,7 @@ fn moving_partition_warning(
     let col = key.column()?;
     (warehouse.dedups_within_a_partition_only()
         && mode == LoadMode::Cdc
-        && !crate::init::is_creation_stamp(col))
+        && !crate::types::ident::is_creation_stamp(col))
     .then(|| {
         format!(
             "  warning: export `{export}`: the change log is partitioned by `{col}`, which is not \
