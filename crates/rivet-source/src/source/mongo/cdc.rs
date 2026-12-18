@@ -440,9 +440,7 @@ impl MongoChangeStream {
                         .await
                 })
                 .unwrap_or_default();
-            if !present.is_empty() {
-                warn_unfound_collections(configured_tables, &present, &db_name);
-            }
+            warn_unfound_collections(configured_tables, &present, &db_name);
         }
         let cap = probe_capability_on(&session);
         cap.log_tier();
@@ -549,8 +547,11 @@ pub(crate) fn pin_checkpoint_at_current(
     .map(|_| ())
 }
 
-/// Warn about each of `configured_tables` that the `present` collections of `db_name` do not hold.
+/// Warn about each of `configured_tables` that the `present` collections of `db_name` do not hold; an empty or unread list warns nothing.
 fn warn_unfound_collections(configured_tables: &[String], present: &[String], db_name: &str) {
+    if present.is_empty() {
+        return;
+    }
     let missing: Vec<&String> = configured_tables
         .iter()
         .filter(|c| {
@@ -1679,6 +1680,16 @@ mod unfound_and_tier_log_tests {
         );
         assert_eq!(
             captured_warnings_mentioning("in database `shop_holds`"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_empty_or_unreadable_collection_list_is_not_warned() {
+        install_warn_capture();
+        warn_unfound_collections(&names(&["orders"]), &[], "shop_unlisted");
+        assert_eq!(
+            captured_warnings_mentioning("in database `shop_unlisted`"),
             Vec::<String>::new()
         );
     }
