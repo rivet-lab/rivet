@@ -5,7 +5,8 @@ use rivet::config::load::LoadTarget;
 use rivet::config::{DestinationType, SourceType};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
@@ -653,6 +654,10 @@ pub struct ComposeService {
     pub healthy_after: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
     pub image: Option<String>,
+    /// The runtime settings the reader records beside the fields above (`restart`, `user`, `mem_limit` and the like), by key.
+    pub settings: BTreeMap<String, String>,
+    /// The compose keys of the service that no reader line looked at, so nothing here understands them.
+    pub unread: Vec<String>,
 }
 
 /// A volume: the host path as written and the container path.
@@ -826,8 +831,52 @@ pub fn parse_entry(service: &str, entry: &Value, lookup: Lookup) -> Result<Publi
     })
 }
 
+/// The compose keys that change nothing a seed or a replication reads, recorded as text and never interpreted.
+const SETTING_KEYS: [&str; 6] = [
+    "hostname",
+    "mem_limit",
+    "platform",
+    "restart",
+    "tmpfs",
+    "user",
+];
+
+/// A service mapping that remembers every key a reader asked for.
+struct Svc<'a> {
+    value: &'a Value,
+    asked: RefCell<BTreeSet<String>>,
+}
+
+impl<'a> Svc<'a> {
+    fn new(value: &'a Value) -> Svc<'a> {
+        Svc {
+            value,
+            asked: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// The value of `key`, noting that a reader looked at it.
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        self.asked.borrow_mut().insert(key.to_string());
+        self.value.get(key)
+    }
+
+    /// The keys of the mapping no `get` asked for.
+    fn unread(&self) -> Vec<String> {
+        let asked = self.asked.borrow();
+        self.value
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, _)| k.as_str())
+            .filter(|k| !asked.contains(*k))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 /// The repository of the service's `image:`, `None` when it builds its image.
-fn image_repo(service: &str, svc: &Value) -> Result<Option<String>, StandError> {
+fn image_repo(service: &str, svc: &Svc) -> Result<Option<String>, StandError> {
     let Some(image) = svc.get("image").and_then(scalar) else {
         return Ok(None);
     };
@@ -850,6 +899,7 @@ fn read_service(
     lookup: Lookup,
 ) -> Result<ComposeService, StandError> {
     let name = key.as_str().unwrap_or("?");
+    let svc = &Svc::new(svc);
     if svc.get("extends").is_some() {
         return Err(StandError::Extends {
             service: name.to_string(),
@@ -862,7 +912,7 @@ fn read_service(
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
-    Ok(ComposeService {
+    let mut service = ComposeService {
         name: name.to_string(),
         container_name: svc
             .get("container_name")
@@ -887,11 +937,18 @@ fn read_service(
             .and_then(|h| h.get("test"))
             .map(text_of),
         healthcheck_spec: svc.get("healthcheck").cloned(),
-    })
+        settings: SETTING_KEYS
+            .iter()
+            .filter_map(|k| Some((k.to_string(), text_of(svc.get(k)?))))
+            .collect(),
+        unread: Vec::new(),
+    };
+    service.unread = svc.unread();
+    Ok(service)
 }
 
 /// A service's environment as `NAME=value` texts, from either the mapping or the list form.
-fn environment(svc: &Value) -> Vec<String> {
+fn environment(svc: &Svc) -> Vec<String> {
     match svc.get("environment") {
         Some(Value::Mapping(vars)) => vars
             .iter()
@@ -903,7 +960,7 @@ fn environment(svc: &Value) -> Vec<String> {
 }
 
 /// The services a service's `depends_on` waits on with `condition: service_healthy`.
-fn healthy_after(svc: &Value) -> Vec<String> {
+fn healthy_after(svc: &Svc) -> Vec<String> {
     svc.get("depends_on")
         .and_then(Value::as_mapping)
         .into_iter()
@@ -930,7 +987,7 @@ fn text_of(value: &Value) -> String {
 }
 
 /// A service's volumes.
-fn mounts(svc: &Value) -> Vec<Mount> {
+fn mounts(svc: &Svc) -> Vec<Mount> {
     let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
         return Vec::new();
     };

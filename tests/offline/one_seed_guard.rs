@@ -683,6 +683,9 @@ exec docker-entrypoint.sh postgres -c wal_level=logical"#;
 /// The one environment a standby may have.
 const STANDBY_ENVIRONMENT: [&str; 1] = ["PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet}"];
 
+/// The one runtime setting a standby may have, by key.
+const STANDBY_SETTINGS: [(&str, &str); 1] = [("user", "postgres")];
+
 /// The non-blank lines of a text, each trimmed.
 fn trimmed_lines(text: &str) -> Vec<&str> {
     text.lines()
@@ -691,13 +694,29 @@ fn trimmed_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Whether a service's entrypoint and environment are, line for line, the canonical standby of `primary`.
+/// Whether a service's entrypoint, environment, volumes and settings are, line for line, the canonical standby of `primary`.
 fn is_standby_of(svc: &ComposeService, primary: &str) -> bool {
     let canonical = STANDBY_ENTRYPOINT.replace("{primary}", primary);
     svc.entrypoint
         .as_deref()
         .is_some_and(|text| trimmed_lines(text) == trimmed_lines(&canonical))
         && svc.environment == STANDBY_ENVIRONMENT
+        && svc.mounts.is_empty()
+        && svc.settings
+            == STANDBY_SETTINGS
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+}
+
+/// Why a seeded service's compose keys are not all read by the stand reader, `None` when every key is.
+fn unread_gap(svc: &ComposeService) -> Option<String> {
+    (!svc.unread.is_empty()).then(|| {
+        format!(
+            "its compose keys {:?} are not read by the stand reader, so nothing grades what they change",
+            svc.unread
+        )
+    })
 }
 
 /// Why a standby's rows are not the ones a seeded primary holds, `None` when it is no self-seeding service, keeps no command and its entrypoint and environment are exactly the canonical standby of one service it waits healthy on that the container's own first boot seeds, of the same engine and file list.
@@ -898,6 +917,27 @@ fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
                     )
                 }),
         );
+    }
+    for (file, services) in &files {
+        for e in stand.entries().iter().filter(|e| {
+            e.file == *file
+                && (e.source
+                    || matches!(
+                        &e.seed,
+                        Seed::Files {
+                            loaded_by: Loader::Replication,
+                            ..
+                        }
+                    ))
+        }) {
+            out.extend(
+                services
+                    .iter()
+                    .find(|s| s.name == e.service)
+                    .and_then(unread_gap)
+                    .map(|why| format!("{file}:{}: {why}", e.service)),
+            );
+        }
     }
     for e in stand.entries().iter().filter(|e| e.role.holds_rows()) {
         let (
@@ -1699,6 +1739,43 @@ fn a_replica_waits_healthy_on_a_seeded_primary() {
         ..svc.clone()
     };
     assert!(replication_gap(s, standby, &bare).is_some());
+    for target in ["/var/lib/postgresql/data", "/usr/bin/pg_basebackup"] {
+        let mounted = ComposeService {
+            mounts: vec![Mount {
+                source: "./prefilled".to_string(),
+                target: target.to_string(),
+            }],
+            ..svc.clone()
+        };
+        assert!(
+            replication_gap(s, standby, &mounted)
+                .is_some_and(|w| w.contains("not the canonical standby")),
+            "{target}"
+        );
+    }
+    for (key, value) in [
+        ("restart", "always"),
+        ("user", "root"),
+        ("tmpfs", "/var/lib/postgresql"),
+    ] {
+        let mut settings = svc.settings.clone();
+        settings.insert(key.to_string(), value.to_string());
+        let changed = ComposeService {
+            settings,
+            ..svc.clone()
+        };
+        assert!(
+            replication_gap(s, standby, &changed)
+                .is_some_and(|w| w.contains("not the canonical standby")),
+            "{key}"
+        );
+    }
+    assert_eq!(unread_gap(&svc), None);
+    let unread = ComposeService {
+        unread: vec!["extra_hosts".to_string()],
+        ..svc.clone()
+    };
+    assert!(unread_gap(&unread).is_some_and(|w| w.contains("extra_hosts")));
     let init = ComposeService {
         mounts: vec![Mount {
             source: "./seeds/postgres.sql".to_string(),
