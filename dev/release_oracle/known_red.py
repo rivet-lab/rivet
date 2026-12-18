@@ -1193,6 +1193,7 @@ REJECTED = (
         "batch refused on value 'stream' refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch regressed: stream-compatible text refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch disagrees: side=batch refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], stream delivered",
+        "batch refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: side=batch refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1], stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1] side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream /tmp/side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
