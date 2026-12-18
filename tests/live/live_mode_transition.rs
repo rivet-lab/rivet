@@ -1540,7 +1540,7 @@ fn full_then_incremental_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn full_then_resume_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     mongo_switch_to_resume(SourceType::Mongo, None, false, Expect::FullPass)
@@ -1634,7 +1634,7 @@ fn keyset_then_incremental_same_key_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn keyset_then_resume_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     mongo_switch_to_resume(
@@ -1704,7 +1704,7 @@ fn parallel_keyset_then_incremental_same_key_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn parallel_keyset_then_resume_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     mongo_switch_to_resume(
@@ -2209,7 +2209,7 @@ fn keyset_incremental_repointed_at_another_table_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn resume_repointed_at_another_collection_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     mongo_stream(SourceType::Mongo, false)
@@ -2274,7 +2274,7 @@ fn incremental_shared_name_another_table_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn resume_shared_name_another_collection_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     mongo_stream(SourceType::Mongo, true)
@@ -2543,7 +2543,7 @@ fn crashed_keyset_then_checkpoint_removed_finish_the_run_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn crashed_resume_then_resume_removed_finish_the_run_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     crashed_resume_then_resume_removed_mongo(SourceType::Mongo, Remedy::FinishTheRun)
@@ -2579,7 +2579,7 @@ fn crashed_keyset_then_checkpoint_removed_reset_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose up -d mongo"]
 fn crashed_resume_then_resume_removed_reset_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     crashed_resume_then_resume_removed_mongo(SourceType::Mongo, Remedy::Reset)

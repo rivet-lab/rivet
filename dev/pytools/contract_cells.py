@@ -128,7 +128,9 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: st
     if key not in served:
         raise MatrixError(f"row {row['id']}: engine {key} has no primary service in the stand registry")
     state = row.get("state")
-    return f"live: requires {served[key]} + {state}" if state else f"live: requires docker compose {served[key]}"
+    if state:
+        return f"live: requires {served[key]} + {state}"
+    return f"live: requires {matrix.get('service_words', {}).get(key, f'docker compose {served[key]}')}"
 
 
 def fn_head(body: str) -> re.Pattern[str]:
