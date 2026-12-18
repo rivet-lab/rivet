@@ -1,17 +1,4 @@
-//! Regression: MySQL `BIGINT UNSIGNED` with a `decimal(p,s)` column override
-//! must materialize the source values, not silently NULL them.
-//!
-//! Pre-fix, [crates/rivet-source/src/source/mysql/arrow_convert.rs] had a `mysql_decimal_to_*`
-//! helper that only handled `Value::Bytes` (text-protocol DECIMAL); when the
-//! source column came back as `Value::UInt(u64)` the row fell into a default
-//! `_ => append_null()` arm. The user-facing symptom: a YAML override like
-//! `c_bigint_u: decimal(20,0)` produced an all-NULL Parquet column, with no
-//! error or warning. This test pins the fix and is the canonical workaround
-//! for Snowflake / BigQuery Parquet readers that reject raw UINT64 > 2^63-1
-//! (see `docs/snowflake-load.md`).
-//!
-//! Discovered during the v0.7.8 type-roundtrip → Snowflake landing exercise.
-//! Auto-memory: `rivet-mysql-uint64-decimal-override-bug`.
+//! Regression: MySQL `BIGINT UNSIGNED` with a `decimal(p,s)` column override materializes the source values, not NULL.
 
 use crate::common::need::{Mysql, needs};
 use crate::common::*;

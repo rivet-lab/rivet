@@ -1,16 +1,4 @@
-//! ROAST-RED live-pg-json-fidelity: PG json/jsonb cells are decoded via a
-//! `serde_json::Value` round-trip (`crates/rivet-source/src/source/postgres/arrow_convert.rs`,
-//! `Type::JSON | Type::JSONB` arm of `build_pg_text_array`), which destroys
-//! byte fidelity:
-//!
-//!   (a) non-integer JSON numbers pass through `f64`, so values with more
-//!       than ~17 significant digits are silently altered;
-//!   (b) for PG `json` (not jsonb) the column stores the ORIGINAL TEXT,
-//!       whitespace included, but re-serialization normalizes it away.
-//!
-//! Key order is NOT tested here — `preserve_order` is active crate-wide, so
-//! order already survives. These tests assert the CORRECT behavior (byte /
-//! digit fidelity) and are expected to FAIL until the fix lands.
+//! ROAST-RED live-pg-json-fidelity: PG json/jsonb cells keep the digits and the text the server holds.
 
 use crate::common::*;
 use arrow::array::{Array, StringArray};

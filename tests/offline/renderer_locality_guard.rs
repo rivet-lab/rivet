@@ -1,6 +1,4 @@
-//! ADR-0038 locality metric: every `TextForm` renders in ONE place, `crates/rivet-core/src/types/delivery.rs`.
-//! Production code under `crates/rivet-source/src/source/` that builds a form's text itself is a local renderer;
-//! the set per form may only shrink.
+//! ADR-0038 locality metric: every `TextForm` renders in one place, `crates/rivet-core/src/types/delivery.rs`; the local renderers under `crates/rivet-source/src/source/` may only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

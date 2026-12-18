@@ -303,7 +303,7 @@ struct PathRef {
     bind: Option<String>,
 }
 
-/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`, `test_items` the named items it declares, `kit_paths` those test-gated modules and items that the `testkit` feature also gates.
+/// What one file contributes: its paths, module declarations, exported and textual-scope macros and bare macro calls; `gated` holds what sits under `#[cfg(test)]`, `test_items` the named items it declares, `kit_paths` those test-gated modules and items that the `testkit` feature also gates, `test_methods` the test-gated methods that take `self`, `methods` the `.name(` calls and `fn_names` the functions it declares outside test gates.
 #[derive(Default)]
 struct FileScan {
     paths: Vec<PathRef>,
@@ -311,6 +311,9 @@ struct FileScan {
     test_mods: Vec<Vec<String>>,
     test_items: Vec<Vec<String>>,
     kit_paths: Vec<Vec<String>>,
+    test_methods: Vec<Vec<String>>,
+    methods: Vec<(usize, String)>,
+    fn_names: Vec<String>,
     inline_mods: Vec<Vec<String>>,
     macros: Vec<String>,
     scoped_macros: Vec<String>,
@@ -359,30 +362,82 @@ pub(crate) fn closer_of(t: &[(Tok, usize)], open: usize) -> usize {
     t.len()
 }
 
-/// Whether an attribute gates its item on `test` or on the rivet-core `testkit` feature; None for a `cfg` shape this guard does not read.
+/// Whether the attribute is exactly `cfg(any(test, feature = "testkit"))`, or that predicate under one `not`.
+fn testkit_shape(attr: &[(Tok, usize)]) -> Option<bool> {
+    let kinds = |not: bool| -> Vec<Tok> {
+        let word = |w: &str| Tok::Ident(w.to_string());
+        let any = [
+            word("any"),
+            Tok::Punct('('),
+            word("test"),
+            Tok::Punct(','),
+            word("feature"),
+            Tok::Punct('='),
+            Tok::Lit("\"testkit\"".to_string()),
+            Tok::Punct(')'),
+        ];
+        let body: Vec<Tok> = if not {
+            [word("not"), Tok::Punct('(')]
+                .into_iter()
+                .chain(any)
+                .chain([Tok::Punct(')')])
+                .collect()
+        } else {
+            any.into()
+        };
+        [word("cfg"), Tok::Punct('(')]
+            .into_iter()
+            .chain(body)
+            .chain([Tok::Punct(')')])
+            .collect()
+    };
+    let have: Vec<Tok> = attr
+        .iter()
+        .map(|(t, _)| match t {
+            Tok::Raw(w) => Tok::Ident(w.clone()),
+            other @ (Tok::Ident(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_)) => other.clone(),
+        })
+        .collect();
+    let is = |want: Vec<Tok>| have == want;
+    if is(kinds(false)) {
+        Some(true)
+    } else if is(kinds(true)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Whether an attribute names the `testkit` feature in any shape.
+fn names_testkit(attr: &[(Tok, usize)]) -> bool {
+    attr.iter()
+        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()))
+}
+
+/// Whether an attribute gates its item on `test` or on exactly `any(test, feature = "testkit")`; None for a `cfg` shape this guard does not read, and for every other shape that names `testkit`.
 pub(crate) fn test_gate(attr: &[(Tok, usize)]) -> Option<bool> {
+    if let Some(on) = testkit_shape(attr) {
+        return Some(on);
+    }
+    if names_testkit(attr) {
+        return None;
+    }
     let words: Vec<&str> = (0..attr.len()).filter_map(|i| name_at(attr, i)).collect();
     if words.first() != Some(&"cfg") || !words.contains(&"test") {
         return Some(false);
     }
     let all = words.get(1) == Some(&"all") && !words.iter().any(|w| matches!(*w, "not" | "any"));
-    let testkit = attr
-        .iter()
-        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()));
     match words.as_slice() {
         ["cfg", "test"] => Some(true),
         ["cfg", "not", "test"] => Some(false),
-        ["cfg", "any", "test", "feature"] if testkit => Some(true),
-        ["cfg", "not", "any", "test", "feature"] if testkit => Some(false),
         _ if all => Some(true),
         _ => None,
     }
 }
 
-/// Whether a test gate also names the `testkit` feature, so the item is reachable from a crate that turns the feature on.
+/// Whether a test gate is exactly the `testkit` shape, so the item is reachable from a crate that turns the feature on.
 fn testkit_gate(attr: &[(Tok, usize)]) -> bool {
-    attr.iter()
-        .any(|(t, _)| *t == Tok::Lit("\"testkit\"".to_string()))
+    testkit_shape(attr) == Some(true)
 }
 
 /// Attributes that change neither which items exist, where a module's file is, nor which macros a module owns.
@@ -634,6 +689,75 @@ fn declared_name(t: &[(Tok, usize)], i: usize) -> Option<&str> {
     }
 }
 
+/// The names of the functions in a test-gated item that take `self`: the item is one such method, or an `impl` or `trait` block holding them; a gated module holds none, its own gate covers what it holds.
+fn self_methods(item: &[(Tok, usize)]) -> Vec<(String, bool)> {
+    let mut head = after_visibility(item, after_attributes(item, 0));
+    while matches!(ident_at(item, head), Some("const" | "async" | "unsafe")) {
+        head += 1;
+    }
+    let range = match ident_at(item, head) {
+        Some("impl" | "trait") => 0..item.len(),
+        Some("fn") => head..item.len(),
+        _ => return Vec::new(),
+    };
+    range
+        .filter(|k| ident_at(item, *k) == Some("fn"))
+        .filter_map(|k| {
+            let name = name_at(item, k + 1)?;
+            let open = match tok(item, k + 2) {
+                Some(Tok::Punct('<')) => generic_list_end(item, k + 2) + 1,
+                _ => k + 2,
+            };
+            (tok(item, open) == Some(&Tok::Punct('(')))
+                .then(|| closer_of(item, open))
+                .and_then(|end| {
+                    let first = (open + 1..end)
+                        .find(|j| matches!(tok(item, *j), Some(Tok::Punct(',' | ':'))));
+                    (open + 1..first.unwrap_or(end))
+                        .any(|j| ident_at(item, j) == Some("self"))
+                        .then(|| (name.to_string(), plain_test_gated_at(item, k)))
+                })
+        })
+        .collect()
+}
+
+/// Whether the `fn` at `k` carries its own `#[cfg(test)]` that is not the testkit gate.
+fn plain_test_gated_at(item: &[(Tok, usize)], k: usize) -> bool {
+    let mut j = k;
+    while j > 0
+        && matches!(
+            ident_at(item, j - 1),
+            Some("pub" | "const" | "async" | "unsafe")
+        )
+    {
+        j -= 1;
+    }
+    while j > 0 && tok(item, j - 1) == Some(&Tok::Punct(']')) {
+        let mut depth = 0usize;
+        let mut open = j - 1;
+        loop {
+            match tok(item, open) {
+                Some(Tok::Punct(']')) => depth += 1,
+                Some(Tok::Punct('[')) => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 || open == 0 {
+                break;
+            }
+            open -= 1;
+        }
+        if open == 0 || tok(item, open - 1) != Some(&Tok::Punct('#')) {
+            return false;
+        }
+        let attr: Vec<(Tok, usize)> = item[open + 1..j - 1].to_vec();
+        if test_gate(&attr) == Some(true) && !testkit_gate(&attr) {
+            return true;
+        }
+        j = open - 1;
+    }
+    false
+}
+
 /// The index after the item, statement, field or arm that starts at `i`.
 pub(crate) fn skip_item(t: &[(Tok, usize)], i: usize) -> usize {
     let mut i = after_attributes(t, i);
@@ -746,6 +870,8 @@ fn keep_gated(out: &mut FileScan, mut sub: FileScan) {
     out.test_mods.append(&mut sub.test_mods);
     out.test_items.append(&mut sub.test_items);
     out.kit_paths.append(&mut sub.kit_paths);
+    out.test_methods.append(&mut sub.test_methods);
+    out.methods.append(&mut sub.methods);
     out.unread.append(&mut sub.unread);
     out.macros.append(&mut sub.macros);
     out.scoped_macros.append(&mut sub.scoped_macros);
@@ -878,8 +1004,13 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                 }
                 match gate {
                     None => {
-                        out.unread
-                            .push(format!("{line}: a `cfg` on `test` this guard cannot read"));
+                        out.unread.push(if names_testkit(attr) {
+                            format!(
+                                "{line}: a `cfg` that names `testkit` and is not exactly `any(test, feature = \"testkit\")`: the testkit gate has one shape"
+                            )
+                        } else {
+                            format!("{line}: a `cfg` on `test` this guard cannot read")
+                        });
                         i = close + 1;
                     }
                     Some(false) => {
@@ -903,6 +1034,9 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                             }
                             out.test_mods.push(path);
                         }
+                        let end = skip_item(t, close + 1);
+                        let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
+                        let item = &t[(close + 1).min(t.len())..stop.min(t.len())];
                         if let Some(name) = declared_name(t, close + 1) {
                             let path = chained(&ctx(&mods), &[name.to_string()]);
                             if testkit_gate(attr) {
@@ -910,9 +1044,14 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                             }
                             out.test_items.push(path);
                         }
-                        let end = skip_item(t, close + 1);
-                        let stop = end + usize::from(tok(t, end) == Some(&Tok::Punct(';')));
-                        let item = &t[(close + 1).min(t.len())..stop.min(t.len())];
+                        for (name, own_gate) in self_methods(item) {
+                            let path = chained(&ctx(&mods), &[name]);
+                            if testkit_gate(attr) && !own_gate {
+                                out.kit_paths.push(path.clone());
+                            }
+                            out.test_items.push(path.clone());
+                            out.test_methods.push(path);
+                        }
                         let carried = std::mem::take(&mut pending);
                         keep_gated(&mut out, scan_item(item, &ctx(&mods), carried));
                         i = end;
@@ -979,8 +1118,20 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     }
                 }
             }
+            Tok::Punct('.') => {
+                let call = tok(t, i + 2) == Some(&Tok::Punct('('))
+                    || (tok(t, i + 2) == Some(&Tok::Sep)
+                        && tok(t, i + 3) == Some(&Tok::Punct('<')));
+                if let (Some(name), true) = (name_at(t, i + 1), call) {
+                    out.methods.push((line, name.to_string()));
+                }
+                i += 1;
+            }
             Tok::Ident(w) | Tok::Raw(w) => {
                 let word = ident_at(t, i);
+                if let (Some("fn"), Some(name)) = (word, name_at(t, i + 1)) {
+                    out.fn_names.push(name.to_string());
+                }
                 if let Some(open) = generic_list_open(t, i) {
                     let end = generic_list_end(t, open);
                     let hash = |k: &usize| {
@@ -1181,6 +1332,66 @@ fn unit_of<'a>(rel: &'a str, text: &str, lexer: fn(&str) -> Toks) -> Unit<'a> {
     }
 }
 
+/// Adds to `test_items` and `kit_paths` the paths a `use` re-exports under another module: a glob exposes each item its module declares, a named `use` the one item it names.
+fn fold_reexports(
+    lib: &[&Unit],
+    modules: &BTreeSet<Vec<String>>,
+    extern_self: &[String],
+    test_items: &mut BTreeSet<Vec<String>>,
+    kit_paths: &mut BTreeSet<Vec<String>>,
+) {
+    let mut uses: Vec<(Vec<String>, Vec<String>, Option<String>)> = Vec::new();
+    for u in lib {
+        let all: Vec<&PathRef> = u.found.paths.iter().collect();
+        let aliases = module_aliases(&all, u.root, modules, extern_self).unwrap_or_default();
+        for p in &u.found.paths {
+            let glob = p.segs.last().is_some_and(|s| s == "*");
+            if !glob && p.bind.is_none() {
+                continue;
+            }
+            let mut head = p.clone();
+            if glob {
+                head.segs.pop();
+            }
+            if head.segs.is_empty() {
+                continue;
+            }
+            if let Some(target) = resolve_path(&head, u.root, &aliases, modules) {
+                uses.push((
+                    p.ctx.clone(),
+                    target,
+                    if glob { None } else { p.bind.clone() },
+                ));
+            }
+        }
+    }
+    loop {
+        let before = (test_items.len(), kit_paths.len());
+        for (ctx, target, bind) in &uses {
+            let exposed: Vec<(Vec<String>, Vec<String>)> = match bind {
+                Some(name) if test_items.contains(target) => {
+                    vec![(target.clone(), chained(ctx, std::slice::from_ref(name)))]
+                }
+                Some(_) => Vec::new(),
+                None => test_items
+                    .iter()
+                    .filter(|i| i.len() == target.len() + 1 && i.starts_with(target))
+                    .map(|i| (i.clone(), chained(ctx, &i[target.len()..])))
+                    .collect(),
+            };
+            for (item, alias) in exposed {
+                if kit_paths.contains(&item) {
+                    kit_paths.insert(alias.clone());
+                }
+                test_items.insert(alias);
+            }
+        }
+        if before == (test_items.len(), kit_paths.len()) {
+            return;
+        }
+    }
+}
+
 /// Every reference between top-level modules of `files` (`src/`-relative path, text), test-only ones flagged, and what the scan could not read.
 fn all_references(files: &[(String, String)]) -> (Vec<Reference>, Vec<String>) {
     all_references_with(files, lex_for_modules)
@@ -1203,16 +1414,16 @@ fn all_references_with(
         .collect();
     let under_test =
         |u: &Unit| library(&u) && (0..=u.base.len()).any(|k| test_mods.contains(&u.base[..k]));
-    let test_items: BTreeSet<&[String]> = units
+    let mut test_items: BTreeSet<Vec<String>> = units
         .iter()
         .filter(library)
         .flat_map(|u| u.found.test_mods.iter().chain(&u.found.test_items))
-        .map(Vec::as_slice)
+        .cloned()
         .collect();
-    let kit_paths: BTreeSet<&[String]> = units
+    let mut kit_paths: BTreeSet<Vec<String>> = units
         .iter()
         .filter(library)
-        .flat_map(|u| u.found.kit_paths.iter().map(Vec::as_slice))
+        .flat_map(|u| u.found.kit_paths.iter().cloned())
         .collect();
     let lib: Vec<&Unit> = units.iter().filter(library).collect();
     let mut modules: BTreeSet<Vec<String>> = lib.iter().map(|u| u.base.clone()).collect();
@@ -1253,6 +1464,24 @@ fn all_references_with(
             .filter_map(|r| r.strip_prefix("crates/")?.strip_suffix("/src"))
             .map(|c| c.replace('-', "_")),
     );
+    fold_reexports(
+        &lib,
+        &modules,
+        &extern_self,
+        &mut test_items,
+        &mut kit_paths,
+    );
+    let mut test_methods: BTreeMap<&str, Vec<&Vec<String>>> = BTreeMap::new();
+    for path in lib.iter().flat_map(|u| &u.found.test_methods) {
+        if let Some(name) = path.last() {
+            test_methods.entry(name.as_str()).or_default().push(path);
+        }
+    }
+    let plain_fns: BTreeSet<&str> = lib
+        .iter()
+        .filter(|u| !under_test(u))
+        .flat_map(|u| u.found.fn_names.iter().map(String::as_str))
+        .collect();
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
         let aliases = module_aliases(
@@ -1329,6 +1558,15 @@ fn all_references_with(
             for (line, name) in &scan.calls {
                 if let Some(owner) = macros.get(name.as_str()) {
                     push(vec![owner.to_string(), name.clone()], *line);
+                }
+            }
+            for (line, name) in scan
+                .methods
+                .iter()
+                .filter(|(_, n)| !plain_fns.contains(n.as_str()))
+            {
+                for decl in test_methods.get(name.as_str()).into_iter().flatten() {
+                    push((*decl).clone(), *line);
                 }
             }
         }
@@ -2076,6 +2314,141 @@ fn a_test_item_used_from_another_crate_is_declared_by_its_testkit_gate() {
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors[0].contains("uses `low::shared`"), "{errors:?}");
     assert!(errors[1].contains("uses `kit`"), "{errors:?}");
+}
+
+#[test]
+fn a_test_item_reached_through_a_re_export_is_declared_by_its_testkit_gate() {
+    let tree = |gate: &str, reexport: &str| {
+        let files = [
+            ("lib.rs", "pub mod low;\npub mod high;\n"),
+            ("low/mod.rs", &format!("mod export;\n{reexport}\n")),
+            (
+                "low/export.rs",
+                &format!("pub fn a() {{}}\n{gate}\npub fn sample() {{}}\n"),
+            ),
+            (
+                "high.rs",
+                "#[cfg(test)]\nmod tests { fn t() { crate::low::sample(); } }\n",
+            ),
+        ];
+        let (refs, unread) = all_references(&in_memory_files(&files));
+        assert_eq!(unread, Vec::<String>::new());
+        testkit_item_verdict(&refs, "rivet-low", &["low"])
+    };
+    for reexport in [
+        "pub use export::*;",
+        "pub use export::sample;",
+        "pub use self::export::sample as sample;",
+    ] {
+        assert_eq!(
+            tree("#[cfg(any(test, feature = \"testkit\"))]", reexport),
+            Vec::<String>::new(),
+            "{reexport}"
+        );
+        let errors = tree("#[cfg(test)]", reexport);
+        assert_eq!(errors.len(), 1, "{reexport}: {errors:?}");
+        assert!(errors[0].contains("uses `low::sample`"), "{errors:?}");
+    }
+}
+
+#[test]
+fn a_test_method_called_from_another_crate_is_declared_by_its_testkit_gate() {
+    let tree = |method_gate: &str, block_gate: &str, other: &str| {
+        let files = [
+            ("lib.rs", "pub mod low;\npub mod high;\n"),
+            (
+                "low.rs",
+                &format!(
+                    "pub struct S;\nimpl S {{\n    {method_gate}\n    pub fn forget(&self) {{}}\n    pub fn kept(&self) {{}}\n}}\n{block_gate}\nimpl S {{\n    pub fn whole(&mut self) {{}}\n}}\n{other}"
+                ),
+            ),
+            (
+                "high.rs",
+                "#[cfg(test)]\nmod tests { fn t(s: &mut crate::low::S) { s.kept(); s.forget(); s.whole::<u8>(); } }\n",
+            ),
+        ];
+        let (refs, unread) = all_references(&in_memory_files(&files));
+        assert_eq!(unread, Vec::<String>::new());
+        testkit_item_verdict(&refs, "rivet-low", &["low"])
+    };
+    let kit = "#[cfg(any(test, feature = \"testkit\"))]";
+    assert_eq!(tree(kit, kit, ""), Vec::<String>::new());
+    let errors = tree("#[cfg(test)]", kit, "");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("uses `low::forget`"), "{errors:?}");
+    let errors = tree(kit, "#[cfg(test)]", "");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("uses `low::whole`"), "{errors:?}");
+    let inner = tree_in_gated_block();
+    assert_eq!(inner.len(), 1, "{inner:?}");
+    assert!(inner[0].contains("uses `low::forget`"), "{inner:?}");
+    assert_eq!(
+        tree(
+            "#[cfg(test)]",
+            kit,
+            "pub struct Other;\nimpl Other { pub fn forget(&self) {} }\n"
+        ),
+        Vec::<String>::new(),
+        "a name another type declares without a gate is not told apart from it"
+    );
+}
+
+/// A method that carries its own `#[cfg(test)]` inside an impl block the testkit feature gates.
+fn tree_in_gated_block() -> Vec<String> {
+    let files = [
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "pub struct S;\n#[cfg(any(test, feature = \"testkit\"))]\nimpl S {\n    #[cfg(test)]\n    pub fn forget(&self) {}\n    pub fn kept(&self) {}\n}\n",
+        ),
+        (
+            "high.rs",
+            "#[cfg(test)]\nmod tests { fn t(s: &crate::low::S) { s.kept(); s.forget(); } }\n",
+        ),
+    ];
+    let (refs, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread, Vec::<String>::new());
+    testkit_item_verdict(&refs, "rivet-low", &["low"])
+}
+
+#[test]
+fn the_testkit_gate_has_exactly_one_shape() {
+    let gate = |attr: &str| {
+        let toks = lex_for_modules(attr);
+        let open = toks
+            .iter()
+            .position(|(t, _)| *t == Tok::Punct('['))
+            .unwrap();
+        let close = closer_of(&toks, open);
+        test_gate(&toks[open + 1..close])
+    };
+    assert_eq!(gate("#[cfg(any(test, feature = \"testkit\"))]"), Some(true));
+    assert_eq!(
+        gate("#[cfg(not(any(test, feature = \"testkit\")))]"),
+        Some(false)
+    );
+    for wrong in [
+        "#[cfg(all(test, feature = \"testkit\"))]",
+        "#[cfg(any(feature = \"testkit\", test))]",
+        "#[cfg(feature = \"testkit\")]",
+        "#[cfg(any(test, feature = \"testkit\", feature = \"seeded\"))]",
+        "#[cfg(not(all(test, feature = \"testkit\")))]",
+    ] {
+        assert_eq!(gate(wrong), None, "{wrong}");
+    }
+    let files = [
+        ("lib.rs", "pub mod low;\n"),
+        (
+            "low.rs",
+            "#[cfg(all(test, feature = \"testkit\"))]\npub fn x() {}\n",
+        ),
+    ];
+    let (_, unread) = all_references(&in_memory_files(&files));
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(
+        unread[0].contains("names `testkit` and is not exactly"),
+        "{unread:?}"
+    );
 }
 
 #[test]

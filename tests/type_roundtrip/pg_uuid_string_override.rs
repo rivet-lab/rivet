@@ -1,13 +1,4 @@
-//! Regression: a PostgreSQL `uuid` column with a `columns: { uid: string }`
-//! override must materialize as canonical hyphenated Utf8 text, not stay
-//! `FixedSizeBinary(16)` (which would disagree with the resolved schema and
-//! make `rows_to_record_batch_typed` bail).
-//!
-//! Pins the target-aware UUID arm in [crates/rivet-source/src/source/postgres/arrow_convert.rs]:
-//! the value dispatch follows the resolved `target_type` (like the NUMERIC
-//! arm), so retyping `uuid -> string` renders text instead of bytes. Before
-//! the fix the override produced a FixedSizeBinary array against a Utf8 field
-//! and failed at batch construction.
+//! Regression: a PostgreSQL `uuid` column with a `columns: { uid: string }` override materializes as canonical hyphenated Utf8 text.
 
 use crate::common::*;
 

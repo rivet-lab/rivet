@@ -87,10 +87,6 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         .iter()
         .map(|v| v.as_str().unwrap_or("").to_string())
         .collect();
-    // DERIVED, like the flags above and like cdc_evidence's engine columns: every
-    // `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree. `assert_eq!(len, 4)` was a
-    // typed-in count — a fifth CDC engine would have arrived with no column
-    // asking about it (matrix audit, 2026-08-29).
     let derived_engines: BTreeSet<String> = {
         let mut out = BTreeSet::new();
         for entry in std::fs::read_dir(repo_root().join("crates/rivet-source/src/source"))

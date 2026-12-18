@@ -49,14 +49,7 @@ grid:
                                      # means emulating ROW_NUMBER with a session variable in a seed
                                      # every other version shares — a change with its own blast
                                      # radius, deliberately not made on the way to a release.
-    # `mariadb-11` was listed as a gap and REMOVED 2026-08-30: MariaDB is not a
-    # source engine at all. `SourceType` is Postgres | Mysql | Mssql | Mongo, and
-    # the only MariaDB-shaped things in the tree are MaxScale PROXY detection
-    # (a front-end for MySQL, crates/rivet-source/src/source/mysql/proxy.rs) and a changelog note
-    # that MariaDB spells `max_statement_time` differently. There is no compose
-    # service, no doc, no README claim and no test — so the row was a debt that
-    # could never be paid, only pretended at: closing it would mean ADDING an
-    # engine, which is a product decision and not a coverage gap.
+    # `mariadb-11` removed 2026-08-30: MariaDB is not a source engine, so the row was a debt that could never be paid.
   mssql:
     gated: ["2022"]
     gaps:  ["2019"]                  # MEASURED 2026-08-30. The tools18-path blocker WAS real and is

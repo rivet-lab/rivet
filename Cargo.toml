@@ -125,7 +125,6 @@ members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-source
 default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]
 
 [dev-dependencies]
-# The Oracle live tests (tests/common/oracle.rs) drive the same thin driver the source uses.
 oracledb = "=26.0.0-beta.4"
 simdutf8 = "0.1"
 atoi = "3"

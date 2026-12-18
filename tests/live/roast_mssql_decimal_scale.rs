@@ -1,16 +1,4 @@
-//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze
-//! at 0 when the first streamed batch is all NULL.
-//!
-//! tiberius drops a decimal column's declared precision/scale, so the MSSQL
-//! source defaults `Decimaln`/`Numericn` to `Decimal{38,0}` and recovers the
-//! real scale via `decimal_scale_from_rows` over the FIRST emitted batch only
-//! (the `PROBE_BATCH_SIZE = 500` probe). When those rows are all NULL the
-//! schema freezes at scale 0 and every later non-null value goes through
-//! `rescale_i128`'s silent integer division: 123.45 exports as 123 — cents
-//! gone, no error (`crates/rivet-source/src/source/mssql/arrow_convert.rs`, `mod.rs`).
-//!
-//! This test seeds 600 leading-NULL rows (> the 500-row probe) followed by one
-//! `123.45` and asserts the exported Parquet still carries exactly 123.45.
+//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze at 0 when the first streamed batch is all NULL.
 
 use crate::common::*;
 use arrow::array::types::Decimal128Type;

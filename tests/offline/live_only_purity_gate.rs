@@ -900,19 +900,6 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
 // ── the guards ───────────────────────────────────────────────────────────
 
 /// A live-only body decides nothing the offline gate has not been shown.
-///
-/// RED-proven twice, mutant applied to the PRODUCT and reverted:
-///
-/// * `let _mutant = true && false;` into the clean body of
-///   `refuse_compressed_binlog` — fails with
-///   `crates/rivet-source/src/source/mysql/cdc.rs::refuse_compressed_binlog: and=1 … — NOT in the
-///   ratchet at all`;
-/// * `let _mutant = if 1 > 0 {…}` into the LISTED body of
-///   `run_with_reconnect` — fails with `cmp=2 > ceiling … cmp=1`.
-///
-/// Also RED against a mutant in the GATE: stubbing [`blank_noncode`] to
-/// `src.to_string()` (the `runner_frame_gate` defect — a lint that grades its
-/// own doc comments) fails this test and the scanner's own test together.
 #[test]
 fn live_only_bodies_decide_only_through_named_predicates() {
     let baseline: BTreeMap<&str, Decisions> = BASELINE

@@ -1,5 +1,6 @@
 //! No build of the product turns a workspace crate's `testkit` feature on: the dependency resolution without dev-dependencies, read from `cargo tree`, holds no `rivet-*` `testkit` feature.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Every `rivet-*` package with its `testkit` feature on in a `cargo tree --prefix depth -f '{p} [{f}]'` listing, with the chain of packages that leads to it.
@@ -51,14 +52,76 @@ fn tree(args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// Every line of a manifest that names `testkit` outside a dev-dependencies table and outside the crate's own `testkit` feature, as `path:line: text`.
+fn manifest_testkit_lines(path: &str, text: &str) -> Vec<String> {
+    let (mut dev, mut features, mut own) = (false, false, false);
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(header) = trimmed.strip_prefix('[') {
+            let header = header.trim_end_matches(']');
+            dev = header.contains("dev-dependencies");
+            features = header == "features";
+            own = false;
+            continue;
+        }
+        if features {
+            let key = trimmed.split_once('=').map(|(k, _)| k.trim());
+            if let Some(key) = key {
+                own = key == "testkit";
+            }
+        }
+        if !dev && !own && trimmed.contains("testkit") && !trimmed.starts_with('#') {
+            found.push(format!("{path}:{}: {trimmed}", n + 1));
+        }
+    }
+    found
+}
+
+/// The manifests of the workspace: the root, `crates/*` and `tests/*`.
+fn workspace_manifests() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = vec![root.join("Cargo.toml")];
+    for dir in ["crates", "tests"] {
+        let mut members: Vec<PathBuf> = std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("Cargo.toml"))
+            .filter(|p| p.is_file())
+            .collect();
+        members.sort();
+        out.extend(members);
+    }
+    out
+}
+
+/// The manifest lines that turn `testkit` on outside a dev-dependencies table, across the workspace.
+fn workspace_testkit_lines() -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    workspace_manifests()
+        .iter()
+        .flat_map(|p| {
+            let text = std::fs::read_to_string(p).unwrap_or_default();
+            let shown = p.strip_prefix(root).unwrap_or(p).display().to_string();
+            manifest_testkit_lines(&shown, &text)
+        })
+        .collect()
+}
+
 fn refusal(args: &[&str]) -> Vec<String> {
-    testkit_chains(&tree(args))
+    let chains = testkit_chains(&tree(args));
+    if chains.is_empty() {
+        return Vec::new();
+    }
+    let lines = workspace_testkit_lines().join("\n  ");
+    chains
         .into_iter()
         .map(|c| {
             format!(
                 "`testkit` is on without dev-dependencies ({c}): `features = [\"testkit\"]` belongs on a `[dev-dependencies]` line only, \
                  and `\"<crate>/testkit\"` in the crate's own `testkit` feature only; \
-                 remove it from the `[dependencies]` line or the `[features]` list that enables it"
+                 remove it from the line that enables it:\n  {lines}"
             )
         })
         .collect()
@@ -75,6 +138,24 @@ fn the_listing_reader_names_the_chain_to_a_testkit_feature() {
         testkit_chains("0rivet-cli v0.1.0 (/x)\n"),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn the_manifest_reader_names_the_line_that_turns_testkit_on() {
+    let manifest = "[package]\nname = \"x\"\n\n[dependencies]\nserde = \"1\"\nrivet-core = { path = \"../c\", features = [\"testkit\"] }\n\n[dev-dependencies]\nrivet-core = { path = \"../c\", features = [\"testkit\"] }\n\n[features]\ndefault = [\n  \"testkit\",\n]\ntestkit = [\"rivet-core/testkit\",\n  \"dep:x\"]\nother = [\"rivet-core/testkit\"]\n";
+    assert_eq!(
+        manifest_testkit_lines("crates/x/Cargo.toml", manifest),
+        [
+            "crates/x/Cargo.toml:6: rivet-core = { path = \"../c\", features = [\"testkit\"] }",
+            "crates/x/Cargo.toml:13: \"testkit\",",
+            "crates/x/Cargo.toml:17: other = [\"rivet-core/testkit\"]",
+        ]
+    );
+}
+
+#[test]
+fn no_manifest_line_outside_dev_dependencies_names_testkit_but_the_crates_own_feature() {
+    assert_eq!(workspace_testkit_lines(), Vec::<String>::new());
 }
 
 #[test]

@@ -1,16 +1,4 @@
-//! Drift guard over `docs/cdc-evidence-matrix.yaml` — the ledger that grades whether
-//! CDC coverage would BITE, not whether it exists.
-//!
-//! The engine columns are DERIVED, from the presence of `crates/rivet-source/src/source/<engine>/cdc.rs`,
-//! never from a list typed into the YAML. The 2026-08 CDC audit found the conformance
-//! gate's four engine columns were tied to nothing, so a fifth CDC engine would have
-//! arrived with no row asking about it — the same shape as a coverage ledger whose
-//! dimension is hand-written. Adding a CDC engine now forces a cell in every shape.
-//!
-//! What this guard cannot do, said plainly: it cannot tell a `sound` cell from a
-//! `vacuous` one. Only applying the mutant can, which is why every shape must NAME its
-//! mutant and why the ratchet below is shrink-only — a cell is promoted by someone
-//! running the mutant, not by editing a word.
+//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source/src/source/<engine>/cdc.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

@@ -1,12 +1,4 @@
-//! Regression: MySQL DECIMAL columns resolve their precision/scale from the
-//! wire column definition — no `columns:` override needed — matching
-//! PostgreSQL's catalog-hint path.
-//!
-//! Before, [crates/rivet-source/src/source/mysql/arrow_convert.rs] mapped DECIMAL/NEWDECIMAL to
-//! `Unsupported` (a stale comment claimed the mysql crate didn't expose
-//! precision/scale on `Column`). In fact `column_length()` is the display
-//! width and `decimals()` is the scale, so `derive_decimal_ps` recovers exact
-//! `(p, s)`. Verified live against DECIMAL(18,2)/(20,6)/(10,2)/(8,0)/UNSIGNED.
+//! Regression: MySQL DECIMAL columns resolve their precision and scale from the wire column definition, with no `columns:` override.
 
 use crate::common::need::{Mysql, needs};
 use crate::common::*;

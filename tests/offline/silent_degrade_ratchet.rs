@@ -1,6 +1,4 @@
-//! A value a decoder cannot read must be refused, never written as NULL or a default.
-//! Every shape below turns "could not read it" into "there was nothing there"; each occurrence
-//! under `crates/rivet-source/src/source/` is a line of the ledger, and a new one needs its own line.
+//! A value a decoder cannot read is refused, never written as NULL or a default; each such shape under `crates/rivet-source/src/source/` is a line of the ledger.
 
 use crate::site_ledger::{enclosing_fn, hold, number};
 

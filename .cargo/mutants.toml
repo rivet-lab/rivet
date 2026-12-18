@@ -47,6 +47,10 @@ exclude_globs = [
     "crates/rivet-core/src/seeded.rs",
     # 2026-12-17: the rivet-source fake MySQL server was `#[cfg(test)]` (never mutated); the `testkit` feature only reopens it to tests above rivet-source (ADR-0044 step 3).
     "crates/rivet-source/src/source/mysql/fake_server.rs",
+    # 2026-12-17: `cargo mutants` skips only a plain `cfg(test)` module, not `cfg(any(test, feature = "testkit"))`; these three test helpers are named by file instead of one `exclude_re` row per function (ADR-0044 step 3).
+    "crates/rivet-source/src/connect/postgres/wire_recorder.rs",
+    "crates/rivet-source/src/source/catalog/scripted.rs",
+    "crates/rivet-source/src/source/keyset_key/samples.rs",
 ]
 
 exclude_re = [
@@ -82,25 +86,7 @@ exclude_re = [
     # `a_skipped_run_on_s3_leaves_no_live_running_marker`.
     "replace Destination::remove -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 
-    # The `escaped` guard in `split_qualified_ident` (crates/rivet-source/src/source/postgres/cdc.rs):
-    # `b'"' if in_quotes && next == b'"'`. Stubbing the guard to `false` is
-    # EQUIVALENT, and the argument is short enough to check rather than trust.
-    #
-    # With the guard off, every quote toggles `in_quotes`. The two quotes of an
-    # escaped pair are ADJACENT, so toggling twice returns to the state the skip
-    # would have preserved — the two versions can only disagree at the position
-    # BETWEEN them, and that position always holds a quote, never the `.` the walk
-    # is looking for. Checked on the malformed case too (an odd number of quotes,
-    # e.g. `"a"".t`): both reach the end without splitting and hand the whole
-    # string to `unquote_ident`.
-    #
-    # So no input distinguishes them, which is what `exclude_re` is for. Noted
-    # because the tell of a WRONG exclusion here is an operator-shaped entry that
-    # should have been a function: this one is a semantic identity, not a decision
-    # someone declined to test. The escape flag's other three failure modes ARE
-    # graded — `the_qualifier_walk_treats_a_doubled_quote_as_an_escape_not_a_
-    # terminator` goes RED on the flag never clearing, the lookahead inverted, and
-    # the flag never set.
+    # 2026-08-24: equivalent: with the guard off an escaped quote pair toggles `in_quotes` twice, so nothing the function returns differs.
     "replace match guard in_quotes && qual.as_bytes\\(\\).get\\(i \\+ 1\\) == Some\\(&b'\"'\\) with false in split_qualified_ident",
     # The two chunk-CHECKPOINT runners' whole-body stubs. Both are live-only by
     # construction (they need a real source, a destination and a state DB, so the
@@ -607,23 +593,7 @@ exclude_re = [
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
     "^crates/rivet-source/src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
-    # `split_top_level_commas` (crates/rivet-source/src/source/postgres/cdc.rs): dropping the
-    # `in_quotes && next == '"'` guard on the escaped-quote arm cannot change what
-    # the function RETURNS, and the reason is arithmetic rather than aesthetic.
-    #
-    # With the guard, a doubled quote is consumed as one unit: zero toggles of
-    # `in_quotes`. Without it, the pair toggles twice: also zero, net. The two
-    # states can therefore differ only at the byte BETWEEN the pair — which the
-    # guard's own condition proves is a `"`, never a comma, so nothing observes the
-    # difference before they re-converge.
-    #
-    # NOT argued into the file: proven by exhaustive search over every string up to
-    # length 7 on the alphabet `",.ax` — 97 655 inputs, ZERO differing outputs. The
-    # SIBLING mutant on the same line (`replace + with -`, the lookahead reading
-    # backward) differs on 5 580 of them, shortest witness `"",`, and is graded by
-    # `a_truncate_is_recognised_across_a_relation_list_and_refused_only_for_ours` with a
-    # name ending in an escaped quote (`"a"""`) — so this exclusion is scoped to the
-    # guard alone and does not blanket the line.
+    # 2026-08-25: equivalent: exhaustive search over every string up to length 7 on `",.ax` found zero differing outputs.
     "replace match guard in_quotes .* in split_top_level_commas",
     # Bitwise-equivalent (round-10 triage): LOCK_EX and LOCK_NB share no bits,
     # so `|`→`^` yields the identical value — no witness input exists.
@@ -1129,57 +1099,5 @@ exclude_re = [
     "replace StateStore::find_in_progress_chunk_run -> ",
     "replace StateStore::harm_rows_for_test -> Vec<\\(String, i64\\)> with ",
     "in StateStore::harm_rows_for_test$",
-    # 2026-12-17: the rivet-source modules and items behind its `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code (ADR-0044 step 3).
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::answering_server( -> .*)? with .*|.* in wire_recorder::answering_server)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::data_row( -> .*)? with .*|.* in wire_recorder::data_row)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::error( -> .*)? with .*|.* in wire_recorder::error)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::int8_columns( -> .*)? with .*|.* in wire_recorder::int8_columns)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::int8_row( -> .*)? with .*|.* in wire_recorder::int8_row)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::message( -> .*)? with .*|.* in wire_recorder::message)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::sent( -> .*)? with .*|.* in wire_recorder::sent)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::serve( -> .*)? with .*|.* in wire_recorder::serve)$",
-    "^crates/rivet-source/src/connect/postgres\\.rs:\\d+:\\d+: (replace wire_recorder::text_columns( -> .*)? with .*|.* in wire_recorder::text_columns)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::column_nullable( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::column_nullable)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::finer_than_microsecond_columns( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::finer_than_microsecond_columns)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::finer_than_microsecond_in_query( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::finer_than_microsecond_in_query)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::native_column_types( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::native_column_types)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::primary_key( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::primary_key)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::readable_columns( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::readable_columns)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Catalog for ScriptedCatalog>::type_mappings( -> .*)? with .*|.* in scripted::<impl Catalog for ScriptedCatalog>::type_mappings)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::catalog( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::catalog)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::export( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::export)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::harm_counters( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::harm_counters)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::introspect_for_chunking( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::introspect_for_chunking)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::query_scalar( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::query_scalar)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::query_scalar_within( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::query_scalar_within)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::refuse_unstreamable( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::refuse_unstreamable)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::replication_slot_exists( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::replication_slot_exists)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::sample_governor_pressure( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::sample_governor_pressure)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::server_context( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::server_context)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::<impl Source for ScriptedSource>::source_type( -> .*)? with .*|.* in scripted::<impl Source for ScriptedSource>::source_type)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::finer_columns( -> .*)? with .*|.* in scripted::ScriptedCatalog::finer_columns)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::finer_in_query( -> .*)? with .*|.* in scripted::ScriptedCatalog::finer_in_query)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::finer_in_query_fails( -> .*)? with .*|.* in scripted::ScriptedCatalog::finer_in_query_fails)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::key_with( -> .*)? with .*|.* in scripted::ScriptedCatalog::key_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::mapping( -> .*)? with .*|.* in scripted::ScriptedCatalog::mapping)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::mapping_fails( -> .*)? with .*|.* in scripted::ScriptedCatalog::mapping_fails)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::mapping_with( -> .*)? with .*|.* in scripted::ScriptedCatalog::mapping_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::nullable( -> .*)? with .*|.* in scripted::ScriptedCatalog::nullable)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::nullable_fails( -> .*)? with .*|.* in scripted::ScriptedCatalog::nullable_fails)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedCatalog::readable( -> .*)? with .*|.* in scripted::ScriptedCatalog::readable)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::context( -> .*)? with .*|.* in scripted::ScriptedSource::context)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::engine( -> .*)? with .*|.* in scripted::ScriptedSource::engine)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::expiring( -> .*)? with .*|.* in scripted::ScriptedSource::expiring)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::export_with( -> .*)? with .*|.* in scripted::ScriptedSource::export_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::exports_nothing( -> .*)? with .*|.* in scripted::ScriptedSource::exports_nothing)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::introspect_with( -> .*)? with .*|.* in scripted::ScriptedSource::introspect_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::over( -> .*)? with .*|.* in scripted::ScriptedSource::over)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::pressure_with( -> .*)? with .*|.* in scripted::ScriptedSource::pressure_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::scalar_with( -> .*)? with .*|.* in scripted::ScriptedSource::scalar_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::slot_with( -> .*)? with .*|.* in scripted::ScriptedSource::slot_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::ScriptedSource::unstreamable_with( -> .*)? with .*|.* in scripted::ScriptedSource::unstreamable_with)$",
-    "^crates/rivet-source/src/source/catalog\\.rs:\\d+:\\d+: (replace scripted::failure( -> .*)? with .*|.* in scripted::failure)$",
-    "^crates/rivet-source/src/source/keyset_key\\.rs:\\d+:\\d+: (replace samples::mapping_of( -> .*)? with .*|.* in samples::mapping_of)$",
-    "^crates/rivet-source/src/source/keyset_key\\.rs:\\d+:\\d+: (replace samples::rivet_type_samples( -> .*)? with .*|.* in samples::rivet_type_samples)$",
     "replace schema3 -> SchemaRef with ",
 ]
