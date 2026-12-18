@@ -1,9 +1,9 @@
 schema: [id, owner, reads, scope, also_in, bypass, exceptions]
 seams:
   - id: manifest-census
-    owner: crates/rivet-load/src/manifest/census.rs::ManifestCensus
+    owner: crates/rivet-delivery/src/manifest/census.rs::ManifestCensus
     reads: "the run manifests under one prefix: which runs live there, their family, split units, supersession and claimed parts"
-    also_in: [crates/rivet-load/src/manifest.rs]
+    also_in: [crates/rivet-delivery/src/manifest.rs]
     bypass:
       - "is_run_unique_manifest_name ("
       - "read_unit_manifests ("
@@ -55,7 +55,7 @@ seams:
       - "userinfo_span ("
     exceptions: []
   - id: object-store-retry
-    owner: crates/rivet-load/src/destination/cloud.rs::retry_layer
+    owner: crates/rivet-delivery/src/destination/cloud.rs::retry_layer
     reads: "the retry policy every object-store operator is wrapped in"
     bypass:
       - "RetryLayer :: new ("
@@ -120,7 +120,7 @@ seams:
   - id: destination-credential
     owner: crates/rivet-config/src/config/destination_credential.rs::DestinationCredential
     reads: "the one credential a destination names: a GCS key file, S3 env keys or profile, Azure account key or SAS token, or anonymous"
-    scope: [crates/rivet-load/src/destination/, src/load/]
+    scope: [crates/rivet-delivery/src/destination/, src/load/]
     bypass:
       - "config . credentials_file"
       - "config . aws_profile"

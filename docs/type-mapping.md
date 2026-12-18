@@ -598,7 +598,7 @@ See [`crates/rivet-core/src/types/fidelity.rs`](https://github.com/rivet-lab/riv
 ## CSV serialization
 
 CSV shares the same Arrow `RecordBatch` as Parquet, so values are identical —
-only the text rendering differs ([`crates/rivet-load/src/format/csv.rs`](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-load/src/format/csv.rs)):
+only the text rendering differs ([`crates/rivet-delivery/src/format/csv.rs`](https://github.com/rivet-lab/rivet/blob/main/crates/rivet-delivery/src/format/csv.rs)):
 
 | RivetType | CSV rendering |
 |-----------|---------------|

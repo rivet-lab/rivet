@@ -286,7 +286,10 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("src/pipeline/commit.rs", Family::Commit),
         ("src/pipeline/run_store.rs", Family::Commit),
         ("src/pipeline/unit_driver.rs", Family::Commit),
-        ("crates/rivet-load/src/destination/local.rs", Family::Commit),
+        (
+            "crates/rivet-delivery/src/destination/local.rs",
+            Family::Commit,
+        ),
         ("src/pipeline/single.rs", Family::Single),
         ("src/pipeline/chunked/", Family::Chunked),
         ("src/pipeline/keyset.rs", Family::Keyset),
@@ -1006,7 +1009,7 @@ impl Axis {
             },
             Axis::Destination => match value {
                 "stdout" => Some("a stdout destination keeps nothing to grade"),
-                _ if cell.hook.file == "crates/rivet-load/src/destination/local.rs" => Some(
+                _ if cell.hook.file == "crates/rivet-delivery/src/destination/local.rs" => Some(
                     "the hook is in the local destination; a cloud destination never reaches it",
                 ),
                 "s3" | "gcs" | "azure" => None,

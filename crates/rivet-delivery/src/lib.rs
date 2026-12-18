@@ -1,4 +1,4 @@
-//! Rivet's load layer (ADR-0044): the file formats, the storage destinations and the run manifest.
+//! Rivet's delivery layer (ADR-0044): the file formats, the storage destinations and the run manifest.
 
 #[macro_use]
 extern crate rivet_core;

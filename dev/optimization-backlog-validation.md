@@ -176,7 +176,7 @@ in the manifest. OPT-5 shrinks from "build a dedup token" to "make the existing
 one a guaranteed, documented dedup key + harden it across parquet lib versions."
 
 **Evidence (exists):**
-- `ManifestPart.content_fingerprint: String` (`crates/rivet-load/src/manifest.rs:160`), an xxh3 of
+- `ManifestPart.content_fingerprint: String` (`crates/rivet-delivery/src/manifest.rs:160`), an xxh3 of
   the file bytes, computed by streaming the temp file
   (`src/pipeline/manifest_writer.rs:168` `compute_part_fingerprint`), at every
   `dest.write()` in the I2/I3 window (`record_committed_part`,
@@ -189,7 +189,7 @@ one a guaranteed, documented dedup key + harden it across parquet lib versions."
 **Residual gaps (the real scope):**
 1. The fingerprint is over **file bytes**, not row content — so two
    re-extractions of the same rows produce the same key **only if Parquet output
-   is byte-deterministic**. `crates/rivet-load/src/format/parquet.rs:59` sets `WriterProperties`
+   is byte-deterministic**. `crates/rivet-delivery/src/format/parquet.rs:59` sets `WriterProperties`
    (compression) but the default `created_by` carries the parquet-rs version
    string; a lib bump changes the bytes for identical rows. **Verify** whether a
    fixed `created_by` / sorted metadata is needed for cross-version stability.
@@ -201,7 +201,7 @@ one a guaranteed, documented dedup key + harden it across parquet lib versions."
    `recipes/idempotent-warehouse-load.md` and `docs/semantics.md` (it currently
    exists but isn't promised).
 2. Pin Parquet determinism: set an explicit, version-independent `created_by`
-   and stable key-value metadata ordering in `crates/rivet-load/src/format/parquet.rs` so identical
+   and stable key-value metadata ordering in `crates/rivet-delivery/src/format/parquet.rs` so identical
    rows → identical bytes → identical fingerprint across releases.
 3. (Optional) Add a logical row-content hash (xxh3 over canonical row encoding)
    alongside the byte hash for consumers who can't depend on parquet bytes.

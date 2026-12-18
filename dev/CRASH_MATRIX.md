@@ -113,7 +113,7 @@ The automated matrix injects **panics**, which *unwind* and run destructors — 
 `ParquetWriter`'s `ArrowWriter::close()` (the footer) and the temp→rename can
 still complete. A real **SIGKILL** runs **no** destructors, so under signals the
 "no corrupt output" property does **not** rest on `Drop` — it rests on the
-destination's commit protocol (`crates/rivet-load/src/destination/mod.rs`):
+destination's commit protocol (`crates/rivet-delivery/src/destination/mod.rs`):
 
 - **Local** (`WriteCommitProtocol::Atomic`) — temp-then-rename. A SIGKILL leaves
   an **abandoned temp** (footerless or whole), never a corrupt *committed* file,

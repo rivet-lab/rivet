@@ -145,7 +145,7 @@ scenarios:
   - id: sigkill_commit_window
     what: "real SIGKILL in the commit window → temp+rename leaves no half-committed file"
     postgres: { test: sigkill_in_commit_window_leaves_no_committed_file }
-    mysql:    { na: "the commit seam (temp file + atomic rename, crates/rivet-load/src/destination/local.rs + pipeline/commit.rs) is engine-agnostic — pinned once on PostgreSQL" }
+    mysql:    { na: "the commit seam (temp file + atomic rename, crates/rivet-delivery/src/destination/local.rs + pipeline/commit.rs) is engine-agnostic — pinned once on PostgreSQL" }
     mssql:    { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }
     mongo:    { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }
     oracle:   { na: "same engine-agnostic commit seam; pinned once on PostgreSQL" }

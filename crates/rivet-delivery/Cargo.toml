@@ -1,14 +1,14 @@
 [package]
-name = "rivet-load"
+name = "rivet-delivery"
 version = "0.34.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/rivet-lab/rivet"
-description = "Rivet's load layer: the Parquet and CSV writers, the local, S3, GCS, Azure and stdout destinations and the run manifest (ADR-0044)."
+description = "Rivet's delivery layer: the Parquet and CSV writers, the local, S3, GCS, Azure and stdout destinations and the run manifest (ADR-0044)."
 
 [lib]
-name = "rivet_load"
+name = "rivet_delivery"
 path = "src/lib.rs"
 
 [dependencies]

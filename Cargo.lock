@@ -3912,7 +3912,7 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
- "rivet-load",
+ "rivet-delivery",
  "rivet-scenarios",
  "rivet-source",
  "rivet-state",
@@ -4002,7 +4002,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rivet-load"
+name = "rivet-delivery"
 version = "0.34.0"
 dependencies = [
  "anyhow",

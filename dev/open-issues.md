@@ -39,7 +39,7 @@ transient source error on a `--resume` before the first NEW part becomes
 ### P3. A manifest deleted between list and stat fails the whole load — pre-existing, now reachable via the branch — **FIXED** (8455923d)
 `load::reconcile::fetch_manifests_keyed` (`src/load/reconcile.rs:78`) lists keys, then
 stats+reads each via `GcsStore::read_each_within`, whose `try_collect`
-(`crates/rivet-load/src/destination/gcs.rs:140`) fails on the first error. `prepare_load` propagates it
+(`crates/rivet-delivery/src/destination/gcs.rs:140`) fails on the first error. `prepare_load` propagates it
 with `?` (`src/load/orchestrate.rs:995`); `pin_plan_to_its_run` (`:345`) already falls
 back on the same error.
 

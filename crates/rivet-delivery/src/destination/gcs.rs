@@ -33,7 +33,7 @@ fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     (buf.len() as u64 > cap).then_some(buf.len() as u64)
 }
 
-/// A blocking GCS handle for the load layer's one-off object ops.
+/// A blocking GCS handle for the delivery layer's one-off object ops.
 pub struct GcsStore {
     _runtime: Arc<tokio::runtime::Runtime>,
     op: opendal::blocking::Operator,

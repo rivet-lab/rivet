@@ -4,7 +4,7 @@
 //! `commit::write_sink_parts` names rotated parts via `part_indexed_name`
 //! (commit.rs:187): a rotated chunk's parts get a `_p{idx}` suffix
 //! (`…_chunk0_p0.parquet`, `…_chunk0_p1.parquet`, …). The cloud write path
-//! (`CloudDestination::write`, crates/rivet-load/src/destination/cloud.rs) is shared by S3 / GCS /
+//! (`CloudDestination::write`, crates/rivet-delivery/src/destination/cloud.rs) is shared by S3 / GCS /
 //! Azure and keys the object solely by that name. So a `part_indexed_name`
 //! regression — dropping the `_p` suffix, or passing `count = 1` so no suffix is
 //! added — would make every rotated part of a chunk PUT to the SAME key,
