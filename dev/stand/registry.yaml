@@ -85,11 +85,18 @@ seeded_health:
     timing: {interval: 10s, timeout: 5s, retries: 30, start_period: 900s}
 
 seed_poison:
-  postgres: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'SELECT pg_sleep(3600);'}
-  mysql: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'DO SLEEP(3600);'}
-  oracle: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'EXEC DBMS_SESSION.SLEEP(3600);'}
-  mongo: {fail: 'throw new Error("rivet_seed_cell");', stall: 'sleep(3600000);'}
-  mssql: {fail: "SELECT * FROM rivet_seed_cell_missing;\nGO", stall: "WAITFOR DELAY '01:00:00';\nGO"}
+  postgres: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'SELECT pg_sleep(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
+  mysql: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'DO SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x int);'}
+  oracle: {fail: 'SELECT * FROM rivet_seed_cell_missing;', stall: 'EXEC DBMS_SESSION.SLEEP(3600);', reached: 'CREATE TABLE IF NOT EXISTS rivet_seed_cell_reached (x NUMBER);'}
+  mongo: {fail: 'throw new Error("rivet_seed_cell");', stall: 'sleep(3600000);', reached: 'db.getSiblingDB("rivet_seed_cell").reached.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}
+  mssql: {fail: "SELECT * FROM rivet_seed_cell_missing;\nGO", stall: "WAITFOR DELAY '01:00:00';\nGO", reached: "IF OBJECT_ID(N'dbo.rivet_seed_cell_reached') IS NULL CREATE TABLE dbo.rivet_seed_cell_reached (x INT);\nGO"}
+
+seed_read:
+  postgres: {client: 'PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tA -c "$1"', marker: "SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'", reached: "SELECT count(*) FROM pg_class WHERE relname = 'rivet_seed_cell_reached'"}
+  mysql: {client: 'mysql -h 127.0.0.1 -uroot @auth@-N -e "$1"', marker: "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'", reached: "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'rivet_seed_cell_reached'"}
+  oracle: {client: 'printf ''%s\n'' "$1" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"', marker: "SELECT COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';", reached: "SELECT COUNT(*) FROM user_tables WHERE table_name = 'RIVET_SEED_CELL_REACHED';"}
+  mongo: {client: 'cli=$(command -v mongosh || command -v mongo); $cli --quiet @auth@--eval "$1"', marker: 'print(db.getSiblingDB("rivet_seeded").done.findOne() ? 1 : 0)', reached: 'print(db.getSiblingDB("rivet_seed_cell").reached.findOne() ? 1 : 0)'}
+  mssql: {client: 'sqlcmd=$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd); $sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -h -1 -Q "SET NOCOUNT ON; $1"', reached: "SELECT COUNT(*) FROM rivet.sys.tables WHERE name = 'rivet_seed_cell_reached'"}
 
 shell_scripts:
   dev/mssql/seed-entrypoint.bash: '2026-12-18 runs as the entrypoint of the SQL Server images, which carry no Python; closes when those images gain one'

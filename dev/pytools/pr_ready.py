@@ -79,7 +79,9 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
-SHELL_SUFFIXES = (".sh", ".bash")
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
+SHELL_NAMES = frozenset({"sh", "bash", "zsh"})
+NEW_SHELL = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -238,10 +240,19 @@ def header_path(line: str) -> str | None:
     return raw[2:] if raw.startswith("b/") else None
 
 
+def shell_shebang(line: str) -> bool:
+    """Whether a first line is a `#!` line that runs sh, bash or zsh, directly or through `env`."""
+    words = line[2:].split() if line.startswith("#!") else []
+    if words and words[0].rsplit("/", 1)[-1] == "env":
+        words = words[1:]
+    return bool(words) and words[0].rsplit("/", 1)[-1] in SHELL_NAMES
+
+
 def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
     """(path, new-file line number, text) for every line a unified diff adds, a note for each new shell script or unreadable diff, and the paths added or changed as symlinks; a file header is read only between hunks, whose line counts say where each ends."""
     out, notes, links = [], [], set()
     path, new_file, link, cur, old_left, new_left = None, False, False, None, 0, 0
+    flagged: set[str] = set()
     rows = diff.split("\n")
     if rows[-1] == "":
         rows.pop()
@@ -254,6 +265,9 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 new_left -= 1
                 if path:
                     out.append((path, cur, line[1:]))
+                if path and new_file and cur == 1 and path not in flagged and shell_shebang(line[1:]) and path not in registry.load()["shell_scripts"]:
+                    notes.append(f"{path}: {NEW_SHELL}")
+                    flagged.add(path)
                 cur = cur + 1 if cur is not None else None
                 continue
             if tag == "-" and old_left:
@@ -277,8 +291,9 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
-            elif path and new_file and path.endswith(SHELL_SUFFIXES) and path not in registry.load()["shell_scripts"]:
-                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)")
+            elif path and new_file and path.lower().endswith(SHELL_SUFFIXES) and path not in registry.load()["shell_scripts"]:
+                notes.append(f"{path}: {NEW_SHELL}")
+                flagged.add(path)
             if path and link:
                 links.add(path)
             link = False
@@ -1224,13 +1239,26 @@ def self_test() -> int:
         ("dev/new.bash", ["echo hi"]),
         ("dev/mssql/seed-entrypoint.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
-        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash"),
+        ("dev/UPPER.SH", ["echo hi"]),
+        ("dev/new.zsh", ["echo hi"]),
+        ("dev/tool", ["#!/usr/bin/env bash", "echo hi"]),
+        ("dev/tool2", ["#!/bin/sh", "echo hi"]),
+        ("dev/tool3", ["#! /bin/zsh -e", "echo hi"]),
+        ("dev/tool4", ["#!/usr/bin/env python3", "echo hi"]),
+        ("dev/tool5", ["echo hi", "#!/bin/bash"]),
+        ("dev/oldtool", ["#!/bin/bash"]),
+        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
-    shell = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
+    shell = NEW_SHELL
     assert got == [
         f"dev/new.sh: {shell}",
         f"dev/new.bash: {shell}",
+        f"dev/UPPER.SH: {shell}",
+        f"dev/new.zsh: {shell}",
+        f"dev/tool: {shell}",
+        f"dev/tool2: {shell}",
+        f"dev/tool3: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",

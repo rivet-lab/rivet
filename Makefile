@@ -161,7 +161,7 @@ seed-mssql:
 	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: seed-never-healthy
-seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per engine and scenario (ARGS="--plan" resolves offline; --engines, --scenarios).
+seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ARGS="--plan" resolves offline; --engines takes a service, row or engine, --scenarios).
 	$(PY) -m dev.pytools.seed_never_healthy $(ARGS)
 
 .PHONY: typed-seed-coverage

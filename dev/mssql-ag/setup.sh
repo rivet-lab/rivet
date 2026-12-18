@@ -49,7 +49,7 @@ sql "$S" "IF NOT EXISTS (SELECT 1 FROM sys.availability_groups WHERE name = 'ag1
 
 docker cp "$(dirname "$0")/../mssql/stand-init.sql" "$P:/tmp/stand-init.sql"
 docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/stand-init.sql
-if [ "$(sql "$P" "SET NOCOUNT ON; SELECT CASE WHEN EXISTS (SELECT 1 FROM rivet.sys.tables WHERE name = 'planning_probe') AND NOT EXISTS (SELECT 1 FROM rivet.sys.tables WHERE name = 'seed_d') THEN 1 ELSE 0 END" | tr -dc 0-9)" = 0 ]; then
+if ! docker exec "$P" test -f /var/opt/mssql/.rivet-seeded; then
   docker cp "${RIVET_AG_SEED:-$(dirname "$0")/../../seeds/mssql.sql}" "$P:/tmp/seed.sql"
   docker exec "$P" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$PW" -C -b -d master -i /tmp/seed.sql
 fi

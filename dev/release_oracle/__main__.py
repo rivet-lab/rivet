@@ -2690,7 +2690,7 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
         p = docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-w", "2000",
                         "-P", "Rivet_Passw0rd!", "-d", "rivet", "-i", "/tmp/s.sql", timeout=900)
     else:
-        p = docker_exec(name, "sh", "-c", "mongosh --quiet || mongo --quiet", stdin=body, timeout=1800)
+        p = docker_exec(name, "sh", "-c", 'cli=$(command -v mongosh || command -v mongo) && exec "$cli" --quiet', stdin=body, timeout=1800)
 
     hay = p.out.lower()
     hits = [ln for ln in p.out.splitlines() if "error" in ln.lower() or "msg " in ln.lower()][:3]

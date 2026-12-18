@@ -124,6 +124,8 @@ mod jemalloc_decay_guard;
 mod keyword_value_credentials;
 #[path = "offline/live_clickhouse_endpoint_guard.rs"]
 mod live_clickhouse_endpoint_guard;
+#[path = "offline/mssql_ag_setup_guard.rs"]
+mod mssql_ag_setup_guard;
 #[path = "offline/mssql_column_data_fixture_guard.rs"]
 mod mssql_column_data_fixture_guard;
 #[path = "offline/mutation_gate_config.rs"]

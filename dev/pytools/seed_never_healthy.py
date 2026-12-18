@@ -1,12 +1,14 @@
-"""A seed that fails, or is killed midway, never turns its container healthy: one throwaway compose project per engine and scenario (ADR-0043 H14).
+"""A seed that fails, or is killed midway, never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ADR-0043 H14).
 
     python3 -m dev.pytools.seed_never_healthy --plan               # offline: resolve every cell with `docker compose config`, refuse an unsafe one, print the plan
-    python3 -m dev.pytools.seed_never_healthy                      # run every engine and scenario (needs a Docker daemon and the images)
-    python3 -m dev.pytools.seed_never_healthy --engines postgres,mssql --scenarios fail,kill
+    python3 -m dev.pytools.seed_never_healthy                      # run every cell and scenario (needs a Docker daemon and the images)
+    python3 -m dev.pytools.seed_never_healthy --engines postgres-standby,mongo-shard --scenarios fail,kill
     python3 -m dev.pytools.seed_never_healthy --self-test
 
-Scenarios: `fail` seeds a statement that errors before the marker, `kill` seeds one that stalls, kills the container and starts it again, `control` seeds the unchanged seed and requires healthy.
-Every cell runs on its own project `rivetseedcell<pid><n>` with no published port, no fixed container name and no external volume or network, and is removed with `down -v` on that project only.
+A cell is one (compose file, `seeded_health` row, image, loader) of the stand; the services come from the compose files and the rows from the registry, never from a list here.
+Scenarios: `fail` seeds a statement that errors before the marker, `kill` seeds one that stalls, kills the containers and starts them again, `control` seeds the unchanged seed and requires healthy, `gate` (setup-script cells) removes the marker after a good run and requires a poisoned re-run to fail and a real one to recover.
+A `fail` or `kill` cell passes only when it proves it reached the poison (the poison error in the container log or a non-zero exit; for `kill` the `reached` object the poisoned seed wrote before it stalled) and reads the marker absent through the engine's own client, never through the healthcheck.
+Every cell runs on its own project `rivetseedcell<uuid>` with no published port, no fixed container name and no external volume or network, and is removed with `down -v` on that project only.
 """
 
 from __future__ import annotations
@@ -15,12 +17,16 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
+
+import yaml
 
 if __package__:
     from . import registry
@@ -30,52 +36,102 @@ else:
 
 ROOT = registry.ROOT
 PREFIX = "rivetseedcell"
-SCENARIOS = ("fail", "kill", "control")
+SCENARIOS = ("fail", "kill", "control", "gate")
 POLL_S = 2.0
+POISON_TOKEN = "rivet_seed_cell"
+HEALTH_SUFFIX = "-seeded-health"
+IMAGE_DEFAULT = re.compile(r"\$\{[A-Za-z_]\w*:-([^}]*)\}")
+COUNT = re.compile(r"^\s*(\d+)\s*$")
 
 
 class CellFault(Exception):
-    """A cell that cannot be run safely or whose plan cannot be derived."""
+    """A cell that cannot be run safely, whose plan cannot be derived or that failed its grade."""
 
 
 @dataclasses.dataclass(frozen=True)
 class Cell:
-    """One stand entry whose seed is graded: its service, engine, compose file, profile, seed files and loader."""
+    """One graded group of the stand: a compose file, a seeded-health row, an image and a loader, with the services it starts in order."""
 
     service: str
+    row: str
     engine: str
     file: str
-    profile: str
+    image: str
     files: tuple[str, ...]
     loaded_by: str
     script: str | None
-    services: tuple[str, ...]
+    loader: str
+    stages: tuple[tuple[tuple[str, ...], bool], ...]
+
+    @property
+    def services(self) -> tuple[str, ...]:
+        """The graded services in start order."""
+        return tuple(s for names, _ in self.stages for s in names)
+
+    @property
+    def scenarios(self) -> tuple[str, ...]:
+        """The scenarios that apply: `gate` only to a setup-script cell."""
+        return tuple(s for s in SCENARIOS if s != "gate" or self.loaded_by == "setup_script")
 
 
-def graded_names(entries: dict[str, dict]) -> list[str]:
-    """The entries whose seed is graded: each engine's primary source loaded by init, and the first entry of each setup script."""
-    init = [k for k, e in entries.items() if e["project"] == "rivet" and e["primary_source"] and (e["seed"] or {}).get("loaded_by") == "init"]
-    first: dict[str, str] = {}
-    for k, e in sorted(entries.items()):
-        script = (e["seed"] or {}).get("script")
-        if script:
-            first.setdefault(script, k)
-    return [*init, *first.values()]
+def compose_env() -> dict[str, str]:
+    """The environment every compose and setup command runs in: the caller's own without any `RIVET_` variable, so every default applies."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("RIVET_")}
+
+
+def health_anchors(doc: dict) -> dict[str, dict]:
+    """The `x-<key>-seeded-health` mappings of a compose document, by row key."""
+    return {k[2 : -len(HEALTH_SUFFIX)]: v for k, v in doc.items() if k.startswith("x-") and k.endswith(HEALTH_SUFFIX)}
+
+
+def row_of(svc: dict, anchors: dict[str, dict]) -> str | None:
+    """The row key whose anchor is exactly the service's healthcheck mapping."""
+    return next((k for k, a in anchors.items() if svc.get("healthcheck") == a), None)
+
+
+def primary_of(doc: dict, entries: dict[str, dict], standby: str) -> str:
+    """The seeded init entry a standby waits healthy on."""
+    wait = doc["services"][standby].get("depends_on") or {}
+    wait = wait if isinstance(wait, dict) else {}
+    mates = [n for n, c in wait.items() if isinstance(c, dict) and c.get("condition") == "service_healthy" and (entries.get(n, {}).get("seed") or {}).get("loaded_by") == "init"]
+    if len(mates) != 1:
+        raise CellFault(f"{standby} waits healthy on {len(mates)} seeded init entries, not one")
+    return mates[0]
+
+
+def group_cell(doc: dict, entries: dict[str, dict], key: tuple, names: list[str]) -> Cell:
+    """The cell of one group of services that share a file, row, image and loader; the representative prefers an empty profile."""
+    file, row, image, loaded_by, script = key
+    names = sorted(names, key=lambda n: (entries[n]["profile"] != "", n))
+    rep = entries[names[0]]
+    if loaded_by == "setup_script":
+        loader, stages = "", ((tuple(names), False),)
+    elif loaded_by == "replication":
+        loader = primary_of(doc, entries, names[0])
+        stages = (((loader,), False), ((names[0],), True))
+    else:
+        loader, stages = names[0], (((names[0],), False),)
+    return Cell(names[0], row, rep["subject"]["engine"], file, image, tuple(rep["seed"]["files"]), loaded_by, script, loader, stages)
 
 
 def cells() -> list[Cell]:
-    """The graded entries with the services their loader builds."""
+    """One cell per (compose file, seeded-health row, image, loader) over every stand entry whose healthcheck is a registry row."""
     entries = registry.stand_entries()
-    out = []
-    for name in graded_names(entries):
-        entry = entries[name]
-        seed = entry["seed"]
-        script = seed.get("script")
-        mates = sorted(k for k, e in entries.items() if script and (e["seed"] or {}).get("script") == script)
-        out.append(
-            Cell(name, entry["subject"]["engine"], entry["file"], entry["profile"], tuple(seed["files"]), seed["loaded_by"], script, tuple(mates) if script else (name,))
-        )
-    return out
+    groups: dict[tuple, list[str]] = {}
+    docs: dict[str, dict] = {}
+    for file in sorted({e["file"] for e in entries.values()}):
+        docs[file] = yaml.safe_load((ROOT / file).read_text())
+        anchors = health_anchors(docs[file])
+        for name, svc in docs[file]["services"].items():
+            row = row_of(svc, anchors)
+            entry = entries.get(name)
+            if row is None or entry is None or entry["file"] != file or not entry["seed"]:
+                continue
+            seed = entry["seed"]
+            image = IMAGE_DEFAULT.sub(r"\1", str(svc.get("image") or svc.get("build") or ""))
+            groups.setdefault((file, row, image, seed["loaded_by"], seed.get("script") or ""), []).append(name)
+    keys = sorted(groups)
+    return [group_cell(docs[k[0]], entries, (*k[:4], k[4] or None), groups[k]) for k in keys]
 
 
 def marker_lines(engine: str) -> list[str]:
@@ -134,16 +190,16 @@ def refusals(config: dict, project: str, roots: tuple[str, ...]) -> list[str]:
 
 
 def compose_argv(project: str, cell: Cell, extra: list[str]) -> list[str]:
-    """The `docker compose` command of one throwaway project over the cell's compose file and an override."""
+    """The `docker compose` command of one throwaway project over the cell's compose file and an override, with every profile on."""
     docker = shutil.which("docker") or "docker"
-    argv = [docker, "compose", "-p", project, "--project-directory", str(ROOT), "-f", str(ROOT / cell.file)]
+    argv = [docker, "compose", "-p", project, "-f", str(ROOT / cell.file)]
     argv += [a for f in extra for a in ("-f", f)]
-    return argv + (["--profile", cell.profile] if cell.profile else [])
+    return [*argv, "--profile", "*"]
 
 
 def run(argv: list[str], **kw) -> subprocess.CompletedProcess:
-    """A subprocess run capturing text output."""
-    return subprocess.run(argv, capture_output=True, text=True, check=False, **kw)
+    """A subprocess run capturing text output in the compose environment."""
+    return subprocess.run(argv, capture_output=True, text=True, check=False, env=kw.pop("env", compose_env()), **kw)
 
 
 def resolved(project: str, cell: Cell, extra: list[str]) -> dict:
@@ -154,15 +210,26 @@ def resolved(project: str, cell: Cell, extra: list[str]) -> dict:
     return json.loads(got.stdout)
 
 
-def files_mounted(config: dict, cell: Cell) -> list[dict]:
-    """The file bind mounts of the cell's service."""
-    mounts = config["services"][cell.service].get("volumes") or []
-    return [m for m in mounts if m.get("type") == "bind" and Path(m["source"]).is_file()]
+@dataclasses.dataclass(frozen=True)
+class Site:
+    """Where a seed is poisoned: the mounted source (a file or a directory), its target in the container, the file inside it that is edited and the marker line to edit before."""
+
+    source: Path
+    target: str | None
+    victim: Path
+    marker: str | None
+
+
+def seed_files(source: Path) -> list[Path]:
+    """The files a seed mount holds: the file itself, or every file of a directory in name order."""
+    return [source] if source.is_file() else sorted(f for f in source.rglob("*") if f.is_file())
 
 
 def seed_mounts(config: dict, cell: Cell) -> list[dict]:
-    """The seed-file bind mounts of the cell's service, in the order the image loads them (by target name)."""
-    mine = [m for m in files_mounted(config, cell) if Path(m["source"]).is_relative_to(ROOT) and str(Path(m["source"]).relative_to(ROOT)) in cell.files]
+    """The bind mounts of the cell's loader whose source is one of the cell's seed files or directories, in the order the image loads them (by target name)."""
+    named = {ROOT / f for f in cell.files}
+    mounts = config["services"][cell.loader].get("volumes") or []
+    mine = [m for m in mounts if m.get("type") == "bind" and Path(m["source"]) in named]
     return sorted(mine, key=lambda m: m["target"])
 
 
@@ -172,19 +239,21 @@ def last_statement(text: str) -> str:
     return rows[-1]
 
 
-def poison_site(config: dict, cell: Cell) -> tuple[Path, str | None, str | None]:
-    """The seed file to poison, the target it is mounted at (None for a setup script) and the line to poison before (None to append)."""
+def poison_site(config: dict, cell: Cell) -> Site:
+    """The seed to poison: the setup script's file before its last statement, else the mounted file holding the engine's marker line, else the last mounted file at its end."""
     if cell.loaded_by == "setup_script":
         path = ROOT / cell.files[-1]
-        return path, None, last_statement(path.read_text())
+        return Site(path, None, path, last_statement(path.read_text()))
     mounts = seed_mounts(config, cell)
     if not mounts:
-        raise CellFault(f"{cell.service} mounts none of its seed files")
+        raise CellFault(f"{cell.loader} mounts none of its seed files")
     for line in marker_lines(cell.engine):
-        for mount in files_mounted(config, cell):
-            if any(row.strip() == line for row in Path(mount["source"]).read_text().splitlines()):
-                return Path(mount["source"]), mount["target"], line
-    return Path(mounts[-1]["source"]), mounts[-1]["target"], None
+        for mount in mounts:
+            for file in seed_files(Path(mount["source"])):
+                if any(row.strip() == line for row in file.read_text().splitlines()):
+                    return Site(Path(mount["source"]), mount["target"], file, line)
+    last = mounts[-1]
+    return Site(Path(last["source"]), last["target"], seed_files(Path(last["source"]))[-1], None)
 
 
 def override_text(config: dict, cell: Cell, target: str | None, source: Path | None) -> str:
@@ -192,7 +261,7 @@ def override_text(config: dict, cell: Cell, target: str | None, source: Path | N
     rows = ["services:"]
     for name in sorted(closure(config, cell.services)):
         svc = config["services"][name]
-        mount = source is not None and target is not None and name == cell.service
+        mount = source is not None and target is not None and name == cell.loader
         if not svc.get("ports") and not mount:
             continue
         rows.append(f"  {name}:")
@@ -215,22 +284,31 @@ class Prepared:
     site: str
 
 
+def statement_of(cell: Cell, scenario: str) -> str | None:
+    """The poison a scenario seeds: the `reached` object, then the failing (fail, gate) or stalling (kill) statement; None for the control."""
+    row = registry.load()["seed_poison"][cell.engine]
+    tail = {"fail": row["fail"], "gate": row["fail"], "kill": row["stall"], "control": None}[scenario]
+    return None if tail is None else f"{row['reached']}\n{tail}"
+
+
 def prepare(cell: Cell, scenario: str, project: str, work: Path) -> Prepared:
     """Write the override and the poisoned seed of one cell, refuse it unless it is a throwaway, and return the plan."""
     base = resolved(project, cell, [])
-    path, target, marker = poison_site(base, cell)
-    poison = registry.load()["seed_poison"][cell.engine]
-    fail, stall = poison["fail"], poison["stall"]
-    statement = {"fail": fail, "kill": stall, "control": None}[scenario]
+    site = poison_site(base, cell)
+    statement = statement_of(cell, scenario)
     seed = None
     if statement is not None:
-        seed = work / f"{project}-{path.name}"
-        seed.write_text(poisoned(path.read_text(), marker, statement))
+        seed = work / f"{project}-{site.source.name}"
+        if site.source.is_dir():
+            shutil.copytree(site.source, seed)
+        victim = seed / site.victim.relative_to(site.source) if site.source.is_dir() else seed
+        victim.write_text(poisoned(site.victim.read_text(), site.marker, statement))
     over = work / f"{project}-override.yaml"
-    over.write_text(override_text(base, cell, target, seed))
+    over.write_text(override_text(base, cell, site.target, seed))
     if bad := refusals(resolved(project, cell, [str(over)]), project, cell.services):
         raise CellFault("; ".join(bad))
-    where = f"{path.relative_to(ROOT)} before {marker!r}" if marker else f"{path.relative_to(ROOT)} at its end"
+    name = site.victim.relative_to(ROOT)
+    where = f"{name} before {site.marker!r}" if site.marker else f"{name} at its end"
     return Prepared(cell, scenario, project, [str(over)], str(seed) if seed else None, where)
 
 
@@ -263,57 +341,101 @@ def watch(p: Prepared, service: str, seconds: float, want_healthy: bool) -> str:
     return status
 
 
-def probe_exit(p: Prepared, service: str, config: dict) -> int:
-    """The exit code of the service's own healthcheck command run inside its container."""
-    test = config["services"][service]["healthcheck"]["test"][1].replace("$$", "$")
-    return run([*compose_argv(p.project, p.cell, p.extra), "exec", "-T", service, "sh", "-c", test]).returncode
+def client_command(cell: Cell) -> str:
+    """The engine's client command of the registry with the row's arguments filled in."""
+    text = registry.load()["seed_read"][cell.engine]["client"]
+    for name, value in registry.load()["seeded_health"][cell.row].get("args", {}).items():
+        text = text.replace(f"@{name}@", value)
+    if left := re.search("@[a-z]+@", text):
+        raise CellFault(f"the client of {cell.engine} still holds {left.group(0)}")
+    return text
+
+
+def read(p: Prepared, service: str, query: str) -> int | None:
+    """The count the engine's own client prints for a query run inside the service's container, None when the client could not answer."""
+    got = run([*compose_argv(p.project, p.cell, p.extra), "exec", "-T", service, "sh", "-c", client_command(p.cell), "sh", query])
+    if got.returncode != 0:
+        return None
+    for line in reversed(got.stdout.splitlines()):
+        if m := COUNT.match(line):
+            return int(m.group(1))
+    return None
+
+
+def marker_count(p: Prepared, service: str) -> int | None:
+    """1 when the seeded marker is present, 0 when absent, None when unreadable: the marker file of a file form, else the engine client's query."""
+    forms = registry.load()["seeded_marker"].values()
+    files = sorted({f["file"] for f in forms if f["engine"] == p.cell.engine and "file" in f})
+    if files:
+        got = run([*compose_argv(p.project, p.cell, p.extra), "exec", "-T", service, "test", "-f", *files])
+        return {0: 1, 1: 0}.get(got.returncode)
+    return read(p, service, registry.load()["seed_read"][p.cell.engine]["marker"])
+
+
+def reached_count(p: Prepared, service: str) -> int | None:
+    """1 when the object the poisoned seed wrote before its poison exists, 0 when not, None when unreadable."""
+    return read(p, service, registry.load()["seed_read"][p.cell.engine]["reached"])
+
+
+def await_count(fetch, seconds: float, want: int | None = None) -> int | None:
+    """The first answer of `fetch` that is not None (and equals `want` when given) within `seconds`, else the last answer."""
+    end = time.monotonic() + seconds
+    while True:
+        got = fetch()
+        if (got is not None and (want is None or got == want)) or time.monotonic() >= end:
+            return got
+        time.sleep(POLL_S)
 
 
 def up(p: Prepared) -> None:
-    """Start the cell's services detached."""
-    got = run([*compose_argv(p.project, p.cell, p.extra), "up", "-d", *p.cell.services])
-    if got.returncode != 0:
-        raise CellFault(f"up failed: {got.stderr.strip()[-300:]}")
+    """Start the cell's services detached, stage by stage; a stage that waits on a seeded service starts without its dependencies."""
+    base = compose_argv(p.project, p.cell, p.extra)
+    for names, alone in p.cell.stages:
+        got = run([*base, "up", "-d", *(["--no-deps"] if alone else []), *names])
+        if got.returncode != 0:
+            raise CellFault(f"up failed: {got.stderr.strip()[-300:]}")
 
 
 def ag_ready(p: Prepared, seconds: float) -> None:
-    """Wait until both availability-group containers answer a query."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if all(run(["docker", "exec", f"{p.project}-{s}-1", "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "Rivet_Passw0rd!", "-C", "-Q", "SELECT 1"]).returncode == 0 for s in p.cell.services):
-            return
-        time.sleep(POLL_S)
-    raise CellFault("the availability-group containers never answered a query")
+    """Wait until every availability-group container answers a query through the engine's client."""
+    def every() -> int | None:
+        """1 when every container answered."""
+        return 1 if all(read(p, s, "SELECT 1") == 1 for s in p.cell.services) else None
+
+    if await_count(every, seconds) is None:
+        raise CellFault("the availability-group containers never answered a query")
 
 
-def setup_env(p: Prepared) -> dict[str, str]:
-    """The environment that points the AG setup script at the throwaway project and the poisoned seed."""
-    env = {**os.environ, "RIVET_AG_PROJECT": p.project}
-    return {**env, "RIVET_AG_SEED": p.seed} if p.seed else env
+def setup_env(p: Prepared, seeded: bool) -> dict[str, str]:
+    """The environment that points the AG setup script at the throwaway project, with the poisoned seed when `seeded`."""
+    env = {**compose_env(), "RIVET_AG_PROJECT": p.project}
+    return {**env, "RIVET_AG_SEED": p.seed} if seeded and p.seed else env
 
 
-def run_setup(p: Prepared, kill_after: float | None) -> int | None:
-    """Run the setup script; with `kill_after`, kill it by pid after that long and return None."""
-    proc = subprocess.Popen(["bash", str(ROOT / (p.cell.script or ""))], env=setup_env(p), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def run_setup(p: Prepared, kill_after: float | None, seeded: bool = True) -> tuple[int | None, str]:
+    """Run the setup script and return its exit code and output; with `kill_after`, kill it by pid after that long and return None."""
+    proc = subprocess.Popen(["bash", str(ROOT / (p.cell.script or ""))], env=setup_env(p, seeded), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        return proc.wait(timeout=kill_after)
+        out, _ = proc.communicate(timeout=kill_after)
+        return proc.returncode, out
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
-        return None
+        out, _ = proc.communicate()
+        return None, out
 
 
-def boot(p: Prepared, opts: argparse.Namespace) -> None:
-    """Bring the cell to the state the scenario grades: services up, and for a setup script the script run (killed midway for `kill`)."""
+def boot(p: Prepared, opts: argparse.Namespace) -> tuple[int | None, str]:
+    """Bring the cell to the state the scenario grades; for a setup script run it (killed midway for `kill`) and return its exit code and output."""
     up(p)
     if p.cell.loaded_by != "setup_script":
-        return
+        return 0, ""
     ag_ready(p, opts.boot_timeout)
-    killed = run_setup(p, opts.settle if p.scenario == "kill" else None)
-    if p.scenario == "fail" and killed == 0:
+    code, out = run_setup(p, opts.settle if p.scenario == "kill" else None)
+    if p.scenario == "fail" and code == 0:
         raise CellFault("the setup script exited 0 over a seed that fails")
-    if p.scenario == "control" and killed != 0:
-        raise CellFault(f"the setup script exited {killed} over the real seed")
+    if p.scenario == "control" and code != 0:
+        raise CellFault(f"the setup script exited {code} over the real seed: {out[-200:]}")
+    return code, out
 
 
 def restart(p: Prepared) -> None:
@@ -323,24 +445,92 @@ def restart(p: Prepared) -> None:
     run([*base, "start", *p.cell.services])
 
 
-def grade(p: Prepared, opts: argparse.Namespace) -> str:
-    """Boot one prepared cell and grade its health; return the outcome line or raise CellFault."""
-    config = resolved(p.project, p.cell, p.extra)
-    boot(p, opts)
-    if p.scenario == "kill":
-        if p.cell.loaded_by == "init":
-            time.sleep(opts.settle)
-        restart(p)
+def reached_poison(p: Prepared, code: int | None, out: str, opts: argparse.Namespace) -> str:
+    """The proof a `fail` or `kill` cell reached its poison, else a CellFault: the poison error in the log or a non-zero exit, and for `kill` the object written just before the stall."""
+    loader = p.cell.loader or p.cell.services[0]
+    if p.scenario == "fail":
+        if p.cell.loaded_by == "setup_script":
+            if code not in (None, 0) and POISON_TOKEN in out:
+                return f"setup exit {code} with the poison error"
+        else:
+            logs = run([*compose_argv(p.project, p.cell, p.extra), "logs", "--no-color", loader]).stdout
+            exit_code = inspect_state(container_id(p, loader)).get("ExitCode", 0)
+            if POISON_TOKEN in logs or exit_code != 0:
+                return "poison in log" if POISON_TOKEN in logs else f"poison exit {exit_code}"
+        raise CellFault("vacuous: no sign the seed reached its failing statement (no poison error in the log, no non-zero exit)")
+    if await_count(lambda: reached_count(p, loader), opts.window, 1) != 1:
+        raise CellFault("vacuous: the object written just before the stall does not exist, so the seed was killed before it reached the poison")
+    return "stall reached"
+
+
+def grade_services(p: Prepared, opts: argparse.Namespace) -> list[str]:
+    """Watch every graded service and read its marker through the engine's client: a control is healthy with the marker present, any other cell never healthy with the marker absent."""
     want = p.scenario == "control"
     seen = []
     for service in p.cell.services:
         got = watch(p, service, opts.control_timeout if want else opts.window, want)
         if want and got != "healthy":
             raise CellFault(f"{service} never turned healthy over the real seed")
-        if got == "running" and (code := probe_exit(p, service, config)) == 0 and not want:
-            raise CellFault(f"{service}: the marker probe passed over a seed that did not finish")
-        seen.append(f"{service}={got}")
-    return " ".join(seen)
+        count = None if got == "exited" else await_count(lambda s=service: marker_count(p, s), opts.window if not want else 1.0)
+        if want and count != 1:
+            raise CellFault(f"{service}: the engine's client reads the marker as {count} over the real seed")
+        if not want and count == 1:
+            raise CellFault(f"{service}: the engine's client reads the marker over a seed that did not finish")
+        if not want and count is None and got != "exited":
+            raise CellFault(f"{service}: the container runs but its client never answered, so the marker was not read absent")
+        seen.append(f"{service}={got}:marker={count}")
+    return seen
+
+
+def recover(p: Prepared, opts: argparse.Namespace) -> str:
+    """Re-run the setup script over the real seed on the same containers: it must exit 0, write the marker and turn every service healthy."""
+    code, out = run_setup(p, None, seeded=False)
+    if code != 0:
+        raise CellFault(f"the setup script re-run over the real seed exited {code}: {out[-200:]}")
+    for service in p.cell.services:
+        if watch(p, service, opts.control_timeout, True) != "healthy" or marker_count(p, service) != 1:
+            raise CellFault(f"{service} never turned healthy with the marker after the re-run")
+    return "re-run healthy"
+
+
+def grade_gate(p: Prepared, opts: argparse.Namespace) -> str:
+    """A setup-script cell whose marker was lost after a good run: a poisoned re-run must fail and leave the marker absent, a real one must recover."""
+    up(p)
+    ag_ready(p, opts.boot_timeout)
+    code, out = run_setup(p, None, seeded=False)
+    if code != 0:
+        raise CellFault(f"the first setup run over the real seed exited {code}: {out[-200:]}")
+    forms = registry.load()["seeded_marker"].values()
+    files = sorted({f["file"] for f in forms if f["engine"] == p.cell.engine and "file" in f})
+    base = compose_argv(p.project, p.cell, p.extra)
+    for service in p.cell.services:
+        run([*base, "exec", "-T", service, "rm", "-f", *files])
+    code, out = run_setup(p, None)
+    if code in (None, 0) or POISON_TOKEN not in out:
+        raise CellFault(f"the setup script re-run over a poisoned seed with the marker lost exited {code} without the poison error: the gate skipped the seed")
+    counts = [marker_count(p, s) for s in p.cell.services]
+    if counts != [0] * len(counts):
+        raise CellFault(f"the marker is {counts} after a failed re-run, not absent on every node")
+    return f"gate re-seeded (exit {code}); {recover(p, opts)}"
+
+
+def grade(p: Prepared, opts: argparse.Namespace) -> str:
+    """Boot one prepared cell and grade it; return the outcome line or raise CellFault."""
+    if p.scenario == "gate":
+        return grade_gate(p, opts)
+    code, out = boot(p, opts)
+    if p.scenario == "kill":
+        if p.cell.loaded_by != "setup_script":
+            time.sleep(opts.settle)
+        restart(p)
+        if p.cell.loaded_by == "setup_script":
+            ag_ready(p, opts.boot_timeout)
+    parts = grade_services(p, opts)
+    if p.scenario != "control":
+        parts.append(reached_poison(p, code, out, opts))
+        if p.cell.loaded_by == "setup_script":
+            parts.append(recover(p, opts))
+    return " ".join(parts)
 
 
 def down(p: Prepared) -> None:
@@ -349,22 +539,24 @@ def down(p: Prepared) -> None:
 
 
 def selected(opts: argparse.Namespace) -> list[tuple[Cell, str]]:
-    """The cells and scenarios the command line names."""
+    """The cells and scenarios the command line names: a name matches a cell's service, row or engine, and a name that matches none is refused."""
     names = set(opts.engines.split(",")) if opts.engines else None
-    scenarios = opts.scenarios.split(",")
-    unknown = [s for s in scenarios if s not in SCENARIOS]
-    if unknown:
+    wanted = opts.scenarios.split(",")
+    if unknown := [s for s in wanted if s not in SCENARIOS]:
         raise CellFault(f"unknown scenario {unknown}")
-    return [(c, s) for c in cells() if names is None or c.service in names or c.engine in names for s in scenarios]
+    every = cells()
+    if names and (lost := names - {n for c in every for n in (c.service, c.row, c.engine)}):
+        raise CellFault(f"no cell is named {sorted(lost)}")
+    return [(c, s) for c in every if names is None or names & {c.service, c.row, c.engine} for s in c.scenarios if s in wanted]
 
 
 def main_run(opts: argparse.Namespace) -> int:
     """Plan or run every selected cell; exit 1 on any failed cell."""
     fails = 0
     with tempfile.TemporaryDirectory(prefix="seed-never-healthy-") as tmp:
-        for n, (cell, scenario) in enumerate(selected(opts)):
-            project = f"{PREFIX}{os.getpid()}{n}"
-            tag = f"{cell.service}/{scenario}"
+        for cell, scenario in selected(opts):
+            project = f"{PREFIX}{uuid.uuid4().hex[:12]}"
+            tag = f"{cell.file}:{cell.row}:{cell.service}/{scenario}"
             try:
                 p = prepare(cell, scenario, project, Path(tmp))
             except CellFault as why:
@@ -372,7 +564,8 @@ def main_run(opts: argparse.Namespace) -> int:
                 fails += 1
                 continue
             if opts.plan:
-                print(f"PLAN {tag}: project {project}, seed poisoned in {p.site}" if p.seed else f"PLAN {tag}: project {project}, the real seed")
+                what = f"seed poisoned in {p.site}" if p.seed else "the real seed"
+                print(f"PLAN {tag}: image {cell.image}, loader {cell.loader or cell.loaded_by}, services {','.join(cell.services)}, {what}")
                 continue
             try:
                 print(f"PASS {tag}: {grade(p, opts)}")
@@ -384,8 +577,13 @@ def main_run(opts: argparse.Namespace) -> int:
     return 1 if fails else 0
 
 
+def uncovered_rows() -> list[str]:
+    """The `seeded_health` rows of the registry that no cell grades."""
+    return sorted(set(registry.load()["seeded_health"]) - {c.row for c in cells()})
+
+
 def self_test() -> int:
-    """Check the pure parts: the poisoned text, the refusals of an unsafe config and the cell list."""
+    """Check the pure parts: the poisoned text, the refusals of an unsafe config, the row coverage and the registry's poison and client rows."""
     assert poisoned("a;\nM;\nb;\n", "M;", "X;") == "a;\nX;\nM;\nb;\n"
     assert poisoned("a;\n", None, "X;") == "a;\nX;\n"
     for text, marker in (("a;\n", "M;"), ("M;\nM;\n", "M;")):
@@ -409,10 +607,21 @@ def self_test() -> int:
     }
     assert len(refusals(bad, project, ("a",))) == 5, refusals(bad, project, ("a",))
     assert refusals(safe, "rivet", ("a",))
-    primary = {e["subject"]["engine"] for e in registry.stand_entries().values() if e["primary_source"] and e["project"] == "rivet" and (e["seed"] or {}).get("loaded_by") == "init"}
-    assert primary <= {c.engine for c in cells() if c.loaded_by == "init"}, primary
-    assert any(c.loaded_by == "setup_script" for c in cells())
-    assert {c.engine for c in cells()} <= set(registry.load()["seed_poison"]), "an engine has no poison"
+    assert not uncovered_rows(), f"seeded_health rows no cell grades: {uncovered_rows()}"
+    every = cells()
+    assert {c.loaded_by for c in every} == {"init", "replication", "setup_script"}, {c.loaded_by for c in every}
+    keys = [(c.file, c.row, c.image, c.loaded_by, c.script) for c in every]
+    assert len(keys) == len(set(keys)), "two cells share a file, row, image and loader"
+    assert all(c.loader and c.loader != c.service for c in every if c.loaded_by == "replication")
+    assert all("gate" in c.scenarios for c in every if c.loaded_by == "setup_script") and all("gate" not in c.scenarios for c in every if c.loaded_by != "setup_script")
+    reg = registry.load()
+    for engine in {c.engine for c in every}:
+        poison, reads = reg["seed_poison"][engine], reg["seed_read"][engine]
+        assert POISON_TOKEN in poison["fail"] and POISON_TOKEN in poison["reached"], engine
+        assert {"client", "reached"} <= set(reads) and "stall" in poison, engine
+    for c in every:
+        assert not re.search("@[a-z]+@", client_command(c)), c.row
+    assert len({uuid.uuid4().hex[:12] for _ in range(1000)}) == 1000
     print("seed_never_healthy self-test: ok")
     return 0
 
@@ -422,7 +631,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--plan", action="store_true", help="resolve and refuse-check every cell offline, run nothing")
-    ap.add_argument("--engines", help="comma list of services or engines (default: all)")
+    ap.add_argument("--engines", help="comma list of services, rows or engines (default: all)")
     ap.add_argument("--scenarios", default=",".join(SCENARIOS))
     ap.add_argument("--window", type=float, default=120.0, help="seconds a failed seed's container is watched")
     ap.add_argument("--settle", type=float, default=60.0, help="seconds a stalled seed runs before the kill")

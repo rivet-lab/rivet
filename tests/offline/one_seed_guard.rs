@@ -410,33 +410,47 @@ fn health_anchors(text: &str) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// The first shell operator outside quotes and `$(...)` that lets another command overrule the last one: `||`, `;`, a newline or `exit`.
-fn shell_gap(test: &str) -> Option<&'static str> {
+/// The first thing outside quotes and `$(...)` that a command built only of `&&` and `|` may not hold: another operator, a comment, an escape, a bare parenthesis, an unbalanced quote or `exit`.
+fn shell_gap(test: &str) -> Option<String> {
     let chars: Vec<char> = test.chars().collect();
     let (mut quote, mut depth, mut top) = (None::<char>, 0usize, String::new());
     let mut at = 0;
     while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
         match (quote, c) {
             (Some('"'), '\\') => at += 1,
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '\'' | '"') => quote = Some(c),
-            (None, '$') if chars.get(at + 1) == Some(&'(') => {
+            (None, '$') if next == Some('(') => {
                 depth += 1;
                 at += 1;
             }
+            (None, '(') if depth > 0 => depth += 1,
             (None, ')') if depth > 0 => depth -= 1,
             (None, _) if depth > 0 => {}
-            (None, '|') if chars.get(at + 1) == Some(&'|') => return Some("`||`"),
-            (None, ';') => return Some("`;`"),
-            (None, '\n') => return Some("a newline"),
+            (None, '&') if next == Some('&') => {
+                top.push(' ');
+                at += 1;
+            }
+            (None, '|') if next == Some('|') => return Some("`||`".to_string()),
+            (None, '|') => top.push(' '),
+            (None, '&' | ';' | '#' | '`' | '(' | ')' | '\\' | '\n') => {
+                return Some(format!("{c:?} outside quotes"));
+            }
             (None, _) => top.push(c),
         }
         at += 1;
     }
+    if quote.is_some() {
+        return Some("an unbalanced quote".to_string());
+    }
+    if depth > 0 {
+        return Some("an unclosed `$(`".to_string());
+    }
     top.split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| word == "exit")
-        .then_some("`exit`")
+        .then(|| "`exit`".to_string())
 }
 
 /// The marker probe of a row's engine with the row's arguments, the token and the marker file filled in.
@@ -657,7 +671,34 @@ fn self_seeding(svc: &ComposeService) -> Option<String> {
         .then(|| "its entrypoint runs the shared seed script".to_string())
 }
 
-/// Why a standby's rows are not the ones a seeded primary holds, `None` when it is no self-seeding service and the primary it names in its entrypoint, command or environment is one it waits healthy on that the container's own first boot seeds, of the same engine and file list.
+/// The hosts a launch text names: the word after `-h` or `--host`, the value of `-h<host>` or `--host=<host>`, and the value of an environment variable whose name ends in `HOST`.
+fn named_hosts(entrypoint: &str, environment: &[String]) -> BTreeSet<String> {
+    let words: Vec<&str> = entrypoint.split_whitespace().collect();
+    let mut hosts: BTreeSet<String> = BTreeSet::new();
+    for (at, word) in words.iter().enumerate() {
+        let attached = word
+            .strip_prefix("--host=")
+            .or_else(|| word.strip_prefix("-h").filter(|rest| !rest.is_empty()));
+        let spaced = matches!(*word, "-h" | "--host")
+            .then(|| words.get(at + 1).copied())
+            .flatten();
+        hosts.extend(
+            attached
+                .or(spaced)
+                .map(|h| h.trim_matches(['"', '\'']).to_string()),
+        );
+    }
+    hosts.extend(
+        environment
+            .iter()
+            .filter_map(|line| line.split_once('='))
+            .filter(|(name, _)| name.ends_with("HOST"))
+            .map(|(_, value)| value.to_string()),
+    );
+    hosts
+}
+
+/// Why a standby's rows are not the ones a seeded primary holds, `None` when it is no self-seeding service, keeps no command and the primary host its entrypoint or environment names is the one service it waits healthy on that the container's own first boot seeds, of the same engine and file list.
 fn replication_gap(stand: &Stand, entry: &Entry, svc: &ComposeService) -> Option<String> {
     let Seed::Files { files, .. } = &entry.seed else {
         return None;
@@ -665,21 +706,24 @@ fn replication_gap(stand: &Stand, entry: &Entry, svc: &ComposeService) -> Option
     if let Some(why) = self_seeding(svc) {
         return Some(why);
     }
-    let launch = [svc.entrypoint.as_deref(), svc.command.as_deref()]
-        .into_iter()
-        .flatten()
-        .chain(svc.environment.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ");
+    if svc.command.is_some() {
+        return Some(
+            "it overrides its command, so the entrypoint is not what loads it".to_string(),
+        );
+    }
+    let hosts = named_hosts(
+        svc.entrypoint.as_deref().unwrap_or_default(),
+        &svc.environment,
+    );
     let seeded_by_init = |other: &Entry| {
         other.file == entry.file
             && other.subject == entry.subject
             && svc.healthy_after.contains(&other.service)
-            && launch.contains(&other.service)
+            && hosts == BTreeSet::from([other.service.clone()])
             && matches!(&other.seed, Seed::Files { files: f, loaded_by: Loader::Init, .. } if f == files)
     };
     (!stand.entries().iter().any(seeded_by_init)).then(|| {
-        "its entrypoint, command and environment name no seeded primary of the same engine and seed files that it waits healthy on"
+        "the primary host its entrypoint or environment names is not the one seeded primary of the same engine and seed files that it waits healthy on"
             .to_string()
     })
 }
@@ -692,7 +736,22 @@ fn setup_line(marker: &Marker) -> Option<String> {
         .map(|file| format!(r#"for c in "$P" "$S"; do docker exec "$c" touch {file}; done"#))
 }
 
-/// Why a setup script's rows are not marked, `None` when the service keeps its image's entrypoint and init hook, the script names its container and the tracked script's last line is the marker form's.
+/// The container names a setup script's last line touches the marker in: each `"$VAR"` of the line resolved by its `VAR=value` assignment in the script.
+fn touched_containers(text: &str) -> Vec<String> {
+    static VAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""\$([A-Za-z_]+)""#).expect("variable regex"));
+    let last = last_line(text);
+    let assigned = |var: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{var}=")))
+            .map(str::to_string)
+    };
+    VAR.captures_iter(last)
+        .filter_map(|c| assigned(c.get(1)?.as_str()))
+        .collect()
+}
+
+/// Why a setup script's rows are not marked, `None` when the service keeps its image's entrypoint, command and init hook, the container the script touches the marker in is exactly the service's, and the tracked script's last line is the marker form's.
 fn setup_gap(
     root: &Path,
     entry: &Entry,
@@ -703,8 +762,11 @@ fn setup_gap(
     if let Some(why) = self_seeding(svc) {
         return Some(why);
     }
-    if svc.entrypoint.is_some() {
-        return Some("it overrides its entrypoint, so the script is not what loads it".to_string());
+    if svc.entrypoint.is_some() || svc.command.is_some() {
+        return Some(
+            "it overrides its entrypoint or command, so the script is not what loads it"
+                .to_string(),
+        );
     }
     let Some(line) = setup_line(marker) else {
         return Some("its form names no marker `file` for a setup script".to_string());
@@ -714,9 +776,9 @@ fn setup_gap(
         .container
         .strip_prefix(&format!("{}-", entry.project))
         .unwrap_or(&entry.container);
-    if !text.contains(name) {
+    if !touched_containers(&text).contains(&format!("$PROJECT-{name}")) {
         return Some(format!(
-            "its script {script} does not name the container {name} of project {}",
+            "its script {script} does not touch the marker in the container {name} of project {}",
             entry.project
         ));
     }
@@ -1306,7 +1368,7 @@ fn an_anchor_other_than_the_registry_mapping_is_named() {
     assert!(anchor_gaps("c.yaml", &health_anchors(unknown))[0].contains("names no row"));
 }
 
-/// Every `seeded_health` row derives a command whose last and only deciding step is its engine's probe, and a step or an argument that holds `||`, `;`, a newline or `exit` outside quotes and `$(...)` is refused.
+/// Every `seeded_health` row derives a command whose last and only deciding step is its engine's probe, and a step or an argument that holds anything but `&&` and `|` outside quotes and `$(...)` is refused.
 #[test]
 fn every_seeded_health_row_derives_a_command_ending_in_its_probe() {
     for (key, health) in healths() {
@@ -1332,6 +1394,15 @@ fn every_seeded_health_row_derives_a_command_ending_in_its_probe() {
         "true; true",
         "true\ntrue",
         "a || b",
+        "true &",
+        "a & b",
+        "true # rest",
+        "echo 'open",
+        "echo \"open",
+        "echo $(open",
+        "(true)",
+        "echo `true`",
+        "true \\; true",
     ] {
         assert!(derived_test(&row(step)).is_err(), "{step:?}");
     }
@@ -1339,6 +1410,8 @@ fn every_seeded_health_row_derives_a_command_ending_in_its_probe() {
         "cli=$$(command -v a || command -v b)",
         "echo 'a; b || c'",
         "echo \"a; exit\"",
+        "echo 'a # b & c'",
+        "true | grep -q x",
     ] {
         assert!(derived_test(&row(step)).is_ok(), "{step:?}");
     }
@@ -1446,8 +1519,23 @@ fn a_setup_script_ends_with_the_marker_step() {
     let (other, _) = entry_and_service("mssql");
     assert!(
         setup_gap(root, other, &svc, script, marker)
-            .is_some_and(|w| w.contains("does not name the container"))
+            .is_some_and(|w| w.contains("does not touch the marker in the container"))
     );
+    let decoy = std::env::temp_dir().join(format!("rivet_r5_{}", std::process::id()));
+    std::fs::create_dir_all(decoy.join("dev/mssql-ag")).expect("a temp dir");
+    let text = std::fs::read_to_string(root.join(script)).expect("the script");
+    let swapped = text.replace("P=$PROJECT-mssql-ag-primary-1", "P=$PROJECT-mssql-decoy-1");
+    std::fs::write(
+        decoy.join(script),
+        format!("echo $PROJECT-mssql-ag-primary-1\n{swapped}"),
+    )
+    .expect("write the decoy");
+    assert!(
+        setup_gap(&decoy, entry, &svc, script, marker)
+            .is_some_and(|w| w.contains("does not touch the marker in the container")),
+        "a script that names the container but touches another is graded by what it touches"
+    );
+    std::fs::remove_dir_all(&decoy).expect("clean the temp dir");
     let init = ComposeService {
         mounts: vec![Mount {
             source: "./seeds/mssql.sql".to_string(),
@@ -1468,11 +1556,19 @@ fn a_setup_script_ends_with_the_marker_step() {
     );
     let own = ComposeService {
         entrypoint: Some("sleep infinity".to_string()),
-        ..svc
+        ..svc.clone()
     };
     assert!(
         setup_gap(root, entry, &own, script, marker)
-            .is_some_and(|w| w.contains("overrides its entrypoint"))
+            .is_some_and(|w| w.contains("overrides its entrypoint or command"))
+    );
+    let command = ComposeService {
+        command: Some("sleep infinity".to_string()),
+        ..svc.clone()
+    };
+    assert!(
+        setup_gap(root, entry, &command, script, marker)
+            .is_some_and(|w| w.contains("overrides its entrypoint or command"))
     );
 }
 
@@ -1515,8 +1611,54 @@ fn a_replica_waits_healthy_on_a_seeded_primary() {
         ..svc.clone()
     };
     assert!(
-        replication_gap(s, standby, &unnamed).is_some_and(|w| w.contains("name no seeded primary"))
+        replication_gap(s, standby, &unnamed)
+            .is_some_and(|w| w.contains("is not the one seeded primary"))
     );
+    let decoy = ComposeService {
+        entrypoint: Some(
+            "pg_basebackup -h pg-cdc-elsewhere -D data; echo pg-cdc-primary".to_string(),
+        ),
+        ..svc.clone()
+    };
+    assert!(
+        replication_gap(s, standby, &decoy).is_some(),
+        "a primary named only in a word that is not its host is no primary"
+    );
+    for entrypoint in [
+        "pg_basebackup -h pg-cdc-primary-clone",
+        "pg_basebackup --host=xpg-cdc-primary",
+        "pg_basebackup -h pg-cdc-primary -h pg-cdc-elsewhere",
+    ] {
+        let near = ComposeService {
+            entrypoint: Some(entrypoint.to_string()),
+            ..svc.clone()
+        };
+        assert!(replication_gap(s, standby, &near).is_some(), "{entrypoint}");
+    }
+    let command = ComposeService {
+        command: Some("postgres".to_string()),
+        ..svc.clone()
+    };
+    assert!(
+        replication_gap(s, standby, &command).is_some_and(|w| w.contains("overrides its command"))
+    );
+    for entrypoint in [
+        "pg_basebackup --host pg-cdc-primary",
+        "pg_basebackup -hpg-cdc-primary",
+        "pg_basebackup --host=pg-cdc-primary",
+    ] {
+        let spelled = ComposeService {
+            entrypoint: Some(entrypoint.to_string()),
+            ..svc.clone()
+        };
+        assert_eq!(replication_gap(s, standby, &spelled), None, "{entrypoint}");
+    }
+    let env = ComposeService {
+        entrypoint: None,
+        environment: vec!["PRIMARY_HOST=pg-cdc-primary".to_string()],
+        ..svc.clone()
+    };
+    assert_eq!(replication_gap(s, standby, &env), None);
     let init = ComposeService {
         mounts: vec![Mount {
             source: "./seeds/postgres.sql".to_string(),
