@@ -139,7 +139,6 @@ SELECT
     TIMESTAMPADD(MINUTE, n * 3, '2025-01-01 00:00:00')
 FROM _numbers WHERE n <= 20000;
 
--- ─── 7) metric_samples — 400k rows, numeric id, no indexed cursor ────────
 DROP TABLE IF EXISTS metric_samples;
 CREATE TABLE metric_samples (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

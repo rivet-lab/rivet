@@ -461,6 +461,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             files: vec!["seeds/generated/postgres.sql".to_string()],
             read_back: stand::ReadBack::Rows,
             loaded_by: stand::Loader::Init,
+            script: None,
         }
     );
     assert_eq!(
@@ -469,6 +470,7 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             files: vec!["seeds/postgres.sql".to_string()],
             read_back: stand::ReadBack::Rows,
             loaded_by: stand::Loader::Init,
+            script: None,
         }
     );
     let replicated = seed(
@@ -484,6 +486,21 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             loaded_by: stand::Loader::Replication,
             ..
         }
+    ));
+    let scripted = seed(
+        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: setup_script, script: dev/a.sh}\n",
+    );
+    assert!(matches!(
+        parse(&scripted)
+            .expect("a setup loader with its script parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::Files {
+            loaded_by: stand::Loader::SetupScript,
+            script: Some(ref script),
+            ..
+        } if script == "dev/a.sh"
     ));
     let no_rows = seed("").replace("role: batch", "role: pooler").replace(
         "      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
@@ -524,6 +541,30 @@ fn an_entry_with_no_seed_or_no_read_back_is_refused() {
             "unknown loader",
             seed("      seed: {files: [a.sql], read_back: rows, loaded_by: magic}\n"),
             bad("seed.loaded_by"),
+        ),
+        (
+            "a setup loader without its script",
+            seed("      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("script"))),
+        ),
+        (
+            "a script on a loader that runs none",
+            seed("      seed: {files: [a.sql], read_back: rows, script: dev/a.sh}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("script"))),
+        ),
+        (
+            "a script out of the repo",
+            seed(
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: ../a.sh}\n",
+            ),
+            bad("seed.script"),
+        ),
+        (
+            "a script that is no shell file",
+            seed(
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: dev/a.py}\n",
+            ),
+            bad("seed.script"),
         ),
         (
             "a path out of the repo",

@@ -1,1 +1,1 @@
-ALTER TABLE st_probe.p COMMENT = 'rivet_seeded';
+ALTER TABLE st_meta.targets COMMENT = 'rivet_seeded';

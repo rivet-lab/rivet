@@ -27,7 +27,8 @@
           "seeds/wide_rows/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Postgres"
@@ -58,7 +59,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -87,7 +89,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -116,7 +119,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -145,7 +149,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -176,7 +181,8 @@
           "seeds/wide_rows/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mysql"
@@ -209,7 +215,8 @@
           "seeds/wide_rows/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mssql"
@@ -241,7 +248,8 @@
           "seeds/generated/oracle.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Oracle"
@@ -272,7 +280,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -301,7 +310,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -330,7 +340,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "replication"
+        "loaded_by": "replication",
+        "script": null
       },
       "live": []
     },
@@ -359,7 +370,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -388,7 +400,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MysqlReset"
@@ -419,7 +432,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -448,7 +462,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "setup_script"
+        "loaded_by": "setup_script",
+        "script": "dev/mssql-ag/setup.sh"
       },
       "live": []
     },
@@ -477,7 +492,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "setup_script"
+        "loaded_by": "setup_script",
+        "script": "dev/mssql-ag/setup.sh"
       },
       "live": []
     },
@@ -506,7 +522,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MssqlGovernor"
@@ -685,7 +702,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MysqlTz"
@@ -845,7 +863,8 @@
           "seeds/wide_rows/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mongo"
@@ -880,7 +899,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MongoRs"
@@ -915,7 +935,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MongoAuth"
@@ -950,7 +971,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MongoAuthRs"
@@ -984,7 +1006,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "MongoShard"
@@ -1153,7 +1176,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1182,7 +1206,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1211,7 +1236,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1240,7 +1266,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1269,7 +1296,8 @@
           "dev/stmt_truth/mysql/seed/"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1298,7 +1326,8 @@
           "dev/stmt_truth/mysql/seed/"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1327,7 +1356,8 @@
           "dev/stmt_truth/mysql/seed/"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1356,7 +1386,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1385,7 +1416,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1414,7 +1446,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1443,7 +1476,8 @@
           "seeds/postgres.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1472,7 +1506,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1501,7 +1536,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1530,7 +1566,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1559,7 +1596,8 @@
           "seeds/mysql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1588,7 +1626,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1617,7 +1656,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1646,7 +1686,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1675,7 +1716,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1704,7 +1746,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1733,7 +1776,8 @@
           "seeds/mongo.js"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1762,7 +1806,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1791,7 +1836,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1820,7 +1866,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     },
@@ -1849,7 +1896,8 @@
           "seeds/mssql.sql"
         ],
         "read_back": "rows",
-        "loaded_by": "init"
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     }

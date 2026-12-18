@@ -56,10 +56,13 @@ sql "$P" "ALTER DATABASE rivet SET RECOVERY FULL; BACKUP DATABASE rivet TO DISK 
           IF NOT EXISTS (SELECT 1 FROM sys.dm_hadr_database_replica_states s JOIN sys.databases d ON d.database_id = s.database_id WHERE d.name = 'rivet')
             ALTER AVAILABILITY GROUP ag1 ADD DATABASE rivet;"
 sql "$P" "USE rivet; IF (SELECT is_cdc_enabled FROM sys.databases WHERE name = 'rivet') = 0 EXEC sys.sp_cdc_enable_db;"
+ready=
 for i in $(seq 1 60); do
   if sql "$S" "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL OR DATABASEPROPERTYEX('rivet','Updateability') IS NULL RAISERROR('wait',16,1);" >/dev/null 2>&1; then
-    echo "availability group ag1 ready: rivet readable on mssql-ag-secondary"; exit 0
+    ready=1; break
   fi
   sleep 2
 done
-echo "rivet never reached the secondary" >&2; exit 1
+[ -n "$ready" ] || { echo "rivet never reached the secondary" >&2; exit 1; }
+echo "availability group ag1 ready: rivet readable on mssql-ag-secondary"
+for c in "$P" "$S"; do docker exec "$c" touch /var/opt/mssql/.rivet-seeded; done

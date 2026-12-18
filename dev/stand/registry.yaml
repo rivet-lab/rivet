@@ -14,12 +14,54 @@ stacks: [core, lean, full, mongo]
 databases: [rivet, rivet_bench]
 
 seeded_marker:
-  postgres: {via: last_file, line: "COMMENT ON TABLE users IS 'rivet_seeded';", probe: rivet_seeded}
-  mysql: {via: last_file, line: "ALTER TABLE users COMMENT = 'rivet_seeded';", probe: rivet_seeded}
-  mysql-stmt: {via: last_file, line: "ALTER TABLE st_probe.p COMMENT = 'rivet_seeded';", probe: rivet_seeded}
-  oracle: {via: last_file, line: "COMMENT ON TABLE users IS 'rivet_seeded';", probe: rivet_seeded}
-  mongo: {via: last_file, line: 'db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});', probe: rivet_seeded, database: rivet_seeded}
-  mssql: {via: entrypoint, line: 'touch "$$marker"', probe: /var/opt/mssql/.rivet-seeded}
+  postgres: {engine: postgres, via: {last_file: "COMMENT ON TABLE users IS 'rivet_seeded';"}}
+  mysql: {engine: mysql, via: {last_file: "ALTER TABLE users COMMENT = 'rivet_seeded';"}}
+  mysql-stmt: {engine: mysql, via: {last_file: "ALTER TABLE st_meta.targets COMMENT = 'rivet_seeded';"}}
+  oracle: {engine: oracle, via: {last_file: "COMMENT ON TABLE users IS 'rivet_seeded';"}}
+  mongo: {engine: mongo, via: {last_file: 'db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});'}, database: rivet_seeded}
+  mssql: {engine: mssql, via: {entrypoint: {script: dev/mssql/seed-entrypoint.bash, target: /rivet-seed-entrypoint.bash}}, setup_line: 'for c in "$P" "$S"; do docker exec "$c" touch /var/opt/mssql/.rivet-seeded; done'}
+
+seeded_health:
+  postgres:
+    marker: postgres
+    test: |-
+      PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc "SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'" | grep -qx 1
+  mysql:
+    marker: mysql
+    test: |-
+      mysql -h 127.0.0.1 -uroot -p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'" 2>/dev/null | grep -qx 1
+  mysql-stmt:
+    marker: mysql-stmt
+    test: |-
+      mysql -h 127.0.0.1 -uroot -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'" 2>/dev/null | grep -qx 1
+  oracle:
+    marker: oracle
+    test: |-
+      healthcheck.sh && printf '%s\n' 'WHENEVER SQLERROR EXIT FAILURE' "SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"
+  mongo:
+    marker: mongo
+    test: |-
+      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+  mongo-rs:
+    marker: mongo
+    test: |-
+      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+  mongo-auth:
+    marker: mongo
+    test: |-
+      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+  mongo-auth-rs:
+    marker: mongo
+    test: |-
+      grep -qx mongod /proc/1/comm && { cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'; }
+  mongo-shard:
+    marker: mongo
+    test: |-
+      cli=mongosh; command -v mongosh >/dev/null || cli=mongo; $$cli --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2&&db.getSiblingDB("rivet_seeded").done.findOne()?quit(0):quit(1)'
+  mssql:
+    marker: mssql
+    test: |-
+      { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b -Q "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b -Q "SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1
 
 slot_hosts: [rivet-pg-cdc-primary-1, rivet-pg-cdc-standby-1]
 

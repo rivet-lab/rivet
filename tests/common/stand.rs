@@ -82,13 +82,14 @@ impl Role {
     }
 }
 
-/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows); `loaded_by` names the loader that is not the container's own first boot.
+/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows); `loaded_by` names the loader that is not the container's own first boot, and `script` the repo script a `setup_script` loader runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seed {
     Files {
         files: Vec<String>,
         read_back: ReadBack,
         loaded_by: Loader,
+        script: Option<String>,
     },
     NoRows,
 }
@@ -630,6 +631,8 @@ pub struct ComposeService {
     pub healthcheck_spec: Option<Value>,
     /// The service's entrypoint as one text, `None` when it keeps its image's.
     pub entrypoint: Option<String>,
+    /// The services it waits for until they report healthy, in compose order.
+    pub healthy_after: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
     pub image: Option<String>,
 }
@@ -852,6 +855,7 @@ fn read_service(
         file: file.to_string(),
         mounts: mounts(svc),
         entrypoint: svc.get("entrypoint").map(text_of),
+        healthy_after: healthy_after(svc),
         image: image_repo(name, svc)?,
         healthcheck: svc
             .get("healthcheck")
@@ -859,6 +863,19 @@ fn read_service(
             .map(text_of),
         healthcheck_spec: svc.get("healthcheck").cloned(),
     })
+}
+
+/// The services a service's `depends_on` waits on with `condition: service_healthy`.
+fn healthy_after(svc: &Value) -> Vec<String> {
+    svc.get("depends_on")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter(|(_, spec)| {
+            spec.get("condition").and_then(Value::as_str) == Some("service_healthy")
+        })
+        .filter_map(|(name, _)| name.as_str().map(str::to_string))
+        .collect()
 }
 
 /// A compose command value as one text: a scalar as it is, a list joined by spaces.
@@ -1320,6 +1337,12 @@ fn is_seed_path(path: &str) -> bool {
         && SEED_SUFFIXES.iter().any(|s| path.ends_with(s))
 }
 
+fn is_script_path(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.split('/').any(|p| p == ".." || p == ".")
+        && path.ends_with(".sh")
+}
+
 fn seed_files(service: &str, value: &Value) -> Result<Vec<String>, StandError> {
     let items = value
         .as_sequence()
@@ -1354,7 +1377,10 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
     }
     let map = value.as_mapping().ok_or_else(|| bad(name, "seed", value))?;
     for key in map.keys() {
-        if !matches!(key.as_str(), Some("files" | "read_back" | "loaded_by")) {
+        if !matches!(
+            key.as_str(),
+            Some("files" | "read_back" | "loaded_by" | "script")
+        ) {
             return Err(StandError::UnknownKey {
                 service: name.to_string(),
                 key: format!("seed.{key:?}"),
@@ -1382,10 +1408,35 @@ fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError>
             .and_then(Loader::parse)
             .ok_or_else(|| bad(name, "seed.loaded_by", v))?,
     };
+    let script = map
+        .get("script")
+        .map(|v| {
+            v.as_str()
+                .filter(|p| is_script_path(p))
+                .map(str::to_string)
+                .ok_or_else(|| bad(name, "seed.script", v))
+        })
+        .transpose()?;
+    match (loaded_by, &script) {
+        (Loader::SetupScript, None) => {
+            return Err(seed_err(
+                name,
+                "`loaded_by: setup_script` names its `script`",
+            ));
+        }
+        (Loader::Init | Loader::Replication, Some(_)) => {
+            return Err(seed_err(
+                name,
+                "only `loaded_by: setup_script` names a `script`",
+            ));
+        }
+        _ => {}
+    }
     Ok(Seed::Files {
         files,
         read_back,
         loaded_by,
+        script,
     })
 }
 
@@ -1700,8 +1751,9 @@ impl Stand {
                         files,
                         read_back,
                         loaded_by,
+                        script,
                     } => {
-                        serde_json::json!({"files": files, "read_back": read_back.label(), "loaded_by": loaded_by.label()})
+                        serde_json::json!({"files": files, "read_back": read_back.label(), "loaded_by": loaded_by.label(), "script": script})
                     }
                     Seed::NoRows => serde_json::Value::Null,
                 };

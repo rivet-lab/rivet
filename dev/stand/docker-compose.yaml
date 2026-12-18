@@ -178,28 +178,7 @@ x-mysql-seeded-health: &mysql-seeded-health
   start_period: 600s
 
 x-mssql-seeded: &mssql-seeded
-  entrypoint:
-    - bash
-    - -c
-    - |
-      /opt/mssql/bin/sqlservr & server=$$!
-      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
-      if [ -x /opt/mssql-tools18/bin/sqlcmd ]; then tools="/opt/mssql-tools18/bin/sqlcmd -C"; else tools=/opt/mssql-tools/bin/sqlcmd; fi
-      sql() { $$tools -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b "$$@"; }
-      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
-        kill -0 $$server 2>/dev/null || exit 1
-        sleep 2
-      done
-      marker=/var/opt/mssql/.rivet-seeded
-      if [ ! -f "$$marker" ]; then
-        db=master
-        for seed in /docker-entrypoint-initdb.d/*.sql; do
-          sql -d "$$db" -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
-          db=rivet
-        done
-        touch "$$marker"
-      fi
-      wait $$server
+  entrypoint: [bash, /rivet-seed-entrypoint.bash]
 
 x-mssql-seeded-health: &mssql-seeded-health
   test: ["CMD-SHELL", "{ /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1"]
@@ -285,6 +264,7 @@ services:
       - mssql2019_batch_data:/var/opt/mssql
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ../mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
 
   mssql2022-batch:
     image: *img-mssql2022
@@ -298,6 +278,7 @@ services:
       - mssql2022_batch_data:/var/opt/mssql
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ../mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
 
   mongo44-batch:
     image: *img-mongo44
@@ -409,6 +390,7 @@ services:
       - mssql2019_cdc_data:/var/opt/mssql
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ../mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
 
   mssql2022-cdc:
     image: *img-mssql2022
@@ -424,6 +406,7 @@ services:
       - mssql2022_cdc_data:/var/opt/mssql
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ../mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
 
   mongo44-cdc:
     image: *img-mongo44

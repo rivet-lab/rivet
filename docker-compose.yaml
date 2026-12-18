@@ -99,13 +99,13 @@ x-stand:
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-ag-primary:
       role: cdc
-      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script}
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-ag-secondary:
       role: cdc
-      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script}
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
@@ -334,30 +334,11 @@ x-mssql-initdb: &mssql-initdb
   volumes:
     - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
     - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
-  entrypoint:
-    - bash
-    - -c
-    - |
-      /opt/mssql/bin/sqlservr & server=$$!
-      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
-      sql() { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b "$$@"; }
-      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
-        kill -0 $$server 2>/dev/null || exit 1
-        sleep 2
-      done
-      marker=/var/opt/mssql/.rivet-seeded
-      if [ ! -f "$$marker" ]; then
-        db=master
-        for seed in /docker-entrypoint-initdb.d/*.sql; do
-          sql -d "$$db" -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
-          db=rivet
-        done
-        touch "$$marker"
-      fi
-      wait $$server
+    - ./dev/mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
+  entrypoint: [bash, /rivet-seed-entrypoint.bash]
 
 x-mssql-seeded-health: &mssql-seeded-health
-  test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" && test -f /var/opt/mssql/.rivet-seeded || exit 1"]
+  test: ["CMD-SHELL", "{ /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\"; } && test -f /var/opt/mssql/.rivet-seeded || exit 1"]
   interval: 10s
   timeout: 5s
   retries: 20
@@ -387,7 +368,7 @@ x-mysql-seeded-health: &mysql-seeded-health
 x-oracle-seeded-health: &oracle-seeded-health
   test:
     - CMD-SHELL
-    - |
+    - |-
       healthcheck.sh && printf '%s\n' 'WHENEVER SQLERROR EXIT FAILURE' "SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';" | sqlplus -s -L "${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1"
   interval: 10s
   timeout: 10s
@@ -556,6 +537,7 @@ services:
     volumes:
       - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
       - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
+      - ./seeds/wide_rows/mysql.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
     healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
@@ -572,6 +554,7 @@ services:
       - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
       - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
       - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
+      - ./dev/mssql/seed-entrypoint.bash:/rivet-seed-entrypoint.bash:ro
 
   oracle:
     image: *img-oracle-free
@@ -674,11 +657,7 @@ services:
         # and the fail-loud test hits a wal_level error instead of the true
         # pg_current_wal_lsn()-in-recovery path the adapter guards.
         exec docker-entrypoint.sh postgres -c wal_level=logical
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} && psql -U ${RIVET_POSTGRES_USER:-rivet} -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
+    healthcheck: *postgres-seeded-health
 
   mysql-cdc:
     image: *img-mysql-cdc
@@ -754,11 +733,7 @@ services:
       MSSQL_ENABLE_HADR: "1"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_AG_PRIMARY_PORT:-1440}:1433"
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    healthcheck: *mssql-seeded-health
 
   mssql-ag-secondary:
     image: *img-mssql2022
@@ -771,11 +746,7 @@ services:
       MSSQL_ENABLE_HADR: "1"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_AG_SECONDARY_PORT:-1441}:1433"
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    healthcheck: *mssql-seeded-health
 
   # ---- SQL Server for the CONCURRENCY GOVERNOR canaries ----------------------
   # A dedicated instance, not a convenience. The governor samples SQL Server's
