@@ -1,16 +1,4 @@
-//! Drift guard over `docs/cdc-evidence-matrix.yaml` — the ledger that grades whether
-//! CDC coverage would BITE, not whether it exists.
-//!
-//! The engine columns are DERIVED, from the presence of `src/source/<engine>/cdc.rs`,
-//! never from a list typed into the YAML. The 2026-08 CDC audit found the conformance
-//! gate's four engine columns were tied to nothing, so a fifth CDC engine would have
-//! arrived with no row asking about it — the same shape as a coverage ledger whose
-//! dimension is hand-written. Adding a CDC engine now forces a cell in every shape.
-//!
-//! What this guard cannot do, said plainly: it cannot tell a `sound` cell from a
-//! `vacuous` one. Only applying the mutant can, which is why every shape must NAME its
-//! mutant and why the ratchet below is shrink-only — a cell is promoted by someone
-//! running the mutant, not by editing a word.
+//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source/src/source/<engine>/cdc.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -21,11 +9,11 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The CDC engine set, derived: every `src/source/<engine>/cdc.rs` in the tree.
+/// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
-    let dir = repo_root().join("src/source");
+    let dir = repo_root().join("crates/rivet-source/src/source");
     let mut out = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).expect("read src/source") {
+    for entry in std::fs::read_dir(&dir).expect("read crates/rivet-source/src/source") {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -35,7 +23,7 @@ fn cdc_engines() -> BTreeSet<String> {
     }
     assert!(
         out.len() >= 4,
-        "derived only {out:?} CDC engines from src/source/*/cdc.rs — the derivation is \
+        "derived only {out:?} CDC engines from crates/rivet-source/src/source/*/cdc.rs — the derivation is \
          broken, and a broken derivation grades nothing while looking green"
     );
     out
@@ -111,7 +99,7 @@ fn every_cdc_engine_has_a_cell_in_every_shape() {
     assert_eq!(
         declared, engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
+         crates/rivet-source/src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
          engine — that is the defect this derivation exists to remove."
     );
     for s in shapes(&m) {

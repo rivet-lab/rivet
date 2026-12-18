@@ -49,6 +49,8 @@ labelled_enum! {
         Store => "store",
         Warehouse => "warehouse",
         Validator => "validator",
+        Member => "member",
+        InfraPooler => "infra-pooler",
     }
 }
 
@@ -63,7 +65,13 @@ impl Role {
     pub const fn holds_rows(self) -> bool {
         match self {
             Role::Batch | Role::Cdc | Role::Router => true,
-            Role::Proxy | Role::Pooler | Role::Store | Role::Warehouse | Role::Validator => false,
+            Role::Proxy
+            | Role::Pooler
+            | Role::Store
+            | Role::Warehouse
+            | Role::Validator
+            | Role::Member
+            | Role::InfraPooler => false,
         }
     }
 }
@@ -85,6 +93,11 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Mongo => "mongo",
+        CdcScout => "cdc-scout",
+        Reader => "reader",
+        CdcSoak => "cdc-soak",
+        Compat => "compat",
+        MysqlStmt => "mysql-stmt",
     }
 }
 
@@ -223,7 +236,7 @@ impl Role {
             Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator => SubjectKind::Infra,
+            Role::Proxy | Role::Validator | Role::Member | Role::InfraPooler => SubjectKind::Infra,
         }
     }
 }

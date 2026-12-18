@@ -2,7 +2,7 @@
 
 use super::need;
 use super::stand::readiness::{Down, Readiness, Version, outside_registry};
-use super::stand::{self, Stand};
+use super::stand::{self, Role, Stand};
 use super::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
 use std::io::{self, Read, Write};
@@ -459,6 +459,32 @@ fn a_pooler_answers_with_its_backend_and_carries_no_version() {
     }
     let postgres = stand.entry("postgres").expect("the postgres entry");
     assert!(postgres.version().is_some(), "{}", postgres.identity());
+}
+
+#[test]
+fn a_server_behind_a_pooler_is_checked_as_itself_and_the_pooler_is_not() {
+    let stand = stand::stand();
+    for entry in stand.entries() {
+        let tagged = entry.image.as_deref().and_then(Version::of_image);
+        match entry.role {
+            Role::Member => assert_eq!(entry.version(), tagged, "{}", entry.service),
+            Role::InfraPooler => assert_eq!(entry.version(), None, "{}", entry.service),
+            Role::Batch
+            | Role::Cdc
+            | Role::Router
+            | Role::Proxy
+            | Role::Pooler
+            | Role::Store
+            | Role::Warehouse
+            | Role::Validator => {}
+        }
+    }
+    let pooler = stand.entry("pgbouncer-state").expect("the state pooler");
+    assert_eq!(pooler.role, Role::InfraPooler, "{}", pooler.service);
+    assert!(!pooler.role.answers_as_itself(), "{}", pooler.service);
+    let replica = stand.entry("mysql-replica").expect("the replica");
+    assert_eq!(replica.role, Role::Member, "{}", replica.service);
+    assert!(replica.version().is_some(), "{}", replica.identity());
 }
 
 #[test]

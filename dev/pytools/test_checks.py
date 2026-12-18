@@ -24,6 +24,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dev.pytools import generated_regions  # noqa: E402
 
 #: The only reasons a test may have no check of its own.
 REASONS = {
@@ -99,21 +101,21 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "src/plan/artifact.rs::integrity_seal_legacy_empty_is_accepted_with_warning": "must not error",
     "crates/rivet-core/src/resource.rs::rss_peak_sampler_stop_returns_value": "unchecked",
     "crates/rivet-core/src/resource.rs::semaphore_admits_up_to_max_without_blocking": "unchecked",
-    "src/source/cdc/mod.rs::max_events_zero_is_a_true_no_op_never_polls_the_stream": "must not error",
-    "src/source/cdc/mod.rs::ndjson_run_drops_poison_for_an_uncaptured_table": "must not error",
-    "src/source/cdc/spill.rs::how_much_disk_does_a_spilled_row_take": "unchecked",
-    "src/source/cdc/value.rs::build_column_is_total_over_arbitrary_cells": "totality",
-    "src/source/cdc/value.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
-    "src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
-    "src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
-    "src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
+    "crates/rivet-source/src/source/cdc/mod.rs::max_events_zero_is_a_true_no_op_never_polls_the_stream": "must not error",
+    "crates/rivet-source/src/source/cdc/mod.rs::ndjson_run_drops_poison_for_an_uncaptured_table": "must not error",
+    "crates/rivet-source/src/source/cdc/spill.rs::how_much_disk_does_a_spilled_row_take": "unchecked",
+    "crates/rivet-source/src/source/cdc/value.rs::build_column_is_total_over_arbitrary_cells": "totality",
+    "crates/rivet-source/src/source/cdc/value.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
+    "crates/rivet-source/src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
+    "crates/rivet-source/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
+    "crates/rivet-source/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
     "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
     "tests/offline/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
-WEAK_ONLY_CEILING = 186  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
+WEAK_ONLY_CEILING = 185  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)
 
 #: Fewer tests than this means the scan stopped matching, not that the tree shrank.
 TESTS_FLOOR = 6000  # ratchet-pin: test-checks-scan-sees-the-tree (review 2027-02-01) min
@@ -126,8 +128,7 @@ SCRUB = re.compile(
 )
 FN = re.compile(r"(?=[#pacuf])((?:#!?\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|unsafe|const)\s+)*fn\s+(\w+)")
 CELL_BODY = re.compile(r"\bstate_cells!\(\s*fn\s+(\w+)")
-GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
-GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
+GENERATED_CELL = re.compile(r"^fn (\w+)\(\) \{\n(?:    let _driven = Driven::\w+\(SourceType::\w+\);\n)?    (\w+)\(\s*SourceType::\w+,?\s*\)\n\}$", re.M)
 CHECK = re.compile(
     r"\b(?:assert\w*|debug_assert\w*|prop_assert\w*|panic|unreachable|unimplemented)!"
     r"|\.expect_err\(|\.unwrap_err\("
@@ -218,7 +219,7 @@ def index(files: dict[str, str]) -> tuple[dict, dict, dict]:
     for path, src in sorted(files.items()):
         text = scrub(src)
         test_from = 0 if path.startswith("tests/") or "/tests/" in path else first_test_gate(text)
-        generated = dict(GENERATED_CELL.findall("".join(GENERATED.findall(src))))
+        generated = dict(GENERATED_CELL.findall(generated_regions.cells(src)))
         cells = set(CELL_BODY.findall(text)) | set(generated.values())
         fns = per_file[path] = [(n, a + "#[test]" if n in cells else a, b, at) for n, a, b, at in functions(text) if n not in generated]
         for name, attrs, body, at in fns:
@@ -314,7 +315,8 @@ mod tests {
         "tests/b.rs": "fn rig_check() { assert!(true) }\n#[test]\nfn via_rig() { rig_check(); }\n#[test]\nfn weak_but_delegates() { assert!(x.is_ok()); rig_check(); }\n",
         "tests/c.rs": "fn cell_checks(s: &StateCell) { assert_eq!(1, 1); }\nfn cell_nothing(s: &StateCell) { let _ = 1; }\nfn not_a_cell() { let _ = 1; }\nstate_cells!(fn cell_checks);\nstate_cells!(fn cell_nothing);\n",
         "tests/d.rs": "fn deep(k: K) { assert!(k.ok()); }\nfn body_checks(kind: SourceType) { middle(kind); }\nfn middle(k: K) { deep(k); }\nfn body_nothing(kind: SourceType) { let _ = kind; }\n"
-        "// @generated begin: x\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
+        + generated_regions.CONTRACT
+        + "\n\n#[test]\nfn body_checks_postgres() {\n    body_checks(SourceType::Postgres)\n}\n\n"
         "#[test]\nfn body_nothing_postgres() {\n    body_nothing(\n        SourceType::Postgres,\n    )\n}\n// @generated end\n",
     }
     got = scan(fixture)

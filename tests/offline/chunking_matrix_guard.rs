@@ -93,10 +93,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "docs/cdc-cli-surface-matrix.yaml",
         "tests/offline/cdc_cli_surface_guard.rs",
     ),
-    // Not a coverage ledger in the same sense as its siblings: its cells grade
-    // whether the evidence would BITE, so its ratchet counts UNSOUND cells rather
-    // than gaps, and its columns are derived from src/source/*/cdc.rs instead of a
-    // declared list.
     (
         "docs/cdc-evidence-matrix.yaml",
         "tests/offline/cdc_evidence_matrix_guard.rs",
@@ -479,6 +475,12 @@ struct Scenario {
     /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
     #[serde(default, rename = "body")]
     _body: Option<String>,
+    /// The state backend a body row runs on; `dev/pytools/contract_cells.py` names it in the cells' ignore reason.
+    #[serde(default, rename = "state")]
+    _state: Option<String>,
+    /// The fixed args a row's body call takes after the engine; `dev/pytools/contract_cells.py` types and renders them.
+    #[serde(default, rename = "args")]
+    _args: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }

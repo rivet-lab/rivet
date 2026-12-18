@@ -69,8 +69,8 @@ You can stick with `rivet run` for everything; plan/apply is only there when you
 
 If you want to track a concept from this glossary back to the implementation:
 
-- `Source` trait + `ExportRequest` — `src/source/mod.rs`
-- Cursor / incremental — `src/source/query.rs` (predicate builder) + `crates/rivet-state/src/state/cursor.rs`
+- `Source` trait + `ExportRequest` — `crates/rivet-source/src/source/mod.rs`
+- Cursor / incremental — `crates/rivet-source/src/source/query.rs` (predicate builder) + `crates/rivet-state/src/state/cursor.rs`
 - Chunked / checkpoint — `src/pipeline/chunked/{mod, sequential_checkpoint, parallel_checkpoint}.rs` + `crates/rivet-state/src/state/checkpoint.rs`
 - File log + Metrics — `crates/rivet-state/src/state/{file_log, metrics}.rs`
 - Journal — `crates/rivet-config/src/journal.rs` (top-level) + `crates/rivet-state/src/state/journal_store.rs`

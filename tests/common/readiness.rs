@@ -166,8 +166,9 @@ impl Role {
             | Role::Router
             | Role::Store
             | Role::Warehouse
-            | Role::Validator => true,
-            Role::Proxy | Role::Pooler => false,
+            | Role::Validator
+            | Role::Member => true,
+            Role::Proxy | Role::Pooler | Role::InfraPooler => false,
         }
     }
 }

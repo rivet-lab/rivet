@@ -159,7 +159,7 @@ open); the excluded tail is deferred to the next run's resume, never lost) or
 config, `create_change_stream`, and every adapter's `open` — it used to travel
 as three differently-aliased bools (`bound_at_open`, `non_block`,
 `until_current`). The termination contract lives on this enum's doc
-(`src/source/cdc/mod.rs`). _Avoid_: bounded flag, non-block mode, until-current
+(`crates/rivet-source/src/source/cdc/mod.rs`). _Avoid_: bounded flag, non-block mode, until-current
 mode (as a type name — `until_current` remains the user-facing config key).
 
 ## Scheduler contract (ADR-0039)

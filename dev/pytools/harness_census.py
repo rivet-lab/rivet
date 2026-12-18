@@ -43,10 +43,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from dev.pytools import contract_cells, generated_regions  # noqa: E402
 from dev.pytools.cycle_matrix import TARGET_TABLE, variants  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, source_keys  # noqa: E402
 from dev.pytools.ledger_cells import ledger_axis, row_cells, varies_over_nothing  # noqa: E402
 from dev.pytools.workspace import product_src  # noqa: E402
+
+BEGIN = generated_regions.CONTRACT
 
 ALIASES = {"postgresql": "postgres", "pg": "postgres", "sqlserver": "mssql", "mongodb": "mongo"}
 SCOPE_DIRS = ("tests/", "dev/")
@@ -55,6 +58,7 @@ EXT = {".rs": "rust", ".py": "py", ".yaml": "yaml", ".yml": "yaml", ".json": "js
 CELL_MACRO = re.compile(r"^\s*macro_rules!\s+(\w*(?:cells?|axis))\b", re.M)
 TEST_ATTRS = ("test", "rstest", "test_case")
 SHORT_STRING = 48
+CRATE_PREFIX = re.compile(r"^\^?crates/[\w-]+/")
 MIN_ENGINES = 3
 MIN_BODY_LINES = 8
 SIMILARITY = fractions.Fraction(4, 5)
@@ -67,10 +71,9 @@ LEDGER = "docs/resilience-matrix.yaml"
 PHASE_ROW = re.compile(r"^  - id: batch_crash_\w+$")
 NA_CELL = re.compile(r"^\s+\w+:\s*\{\s*na:")
 MATRIX_GLOB = "docs/*-matrix.yaml"
-GENERATED = re.compile(r"^// @generated begin\b.*?^// @generated end$", re.M | re.S)
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\(crate\))? )?fn (\w+)\(", re.M)
 LEDGERS = "docs/*-matrix.yaml"
-BODY_DIRS = ("src/", "tests/")
+BODY_DIRS = ("src/", "crates/", "tests/")
 RAW_STRING = re.compile(r'b?r(#*)"')
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^'\\])'")
 KINDS = {3: "word", 4: "open", 5: "close", 6: "pipe", 7: "colon", 8: "other", 9: "str", 10: "str"}
@@ -208,8 +211,8 @@ def _lex(text: str, lang: str) -> list[Tok]:
 
 
 def words_of(tok: Tok, table: dict[str, str]) -> set[str]:
-    """The engines a word or short plain string names, by its camel and snake pieces."""
-    if tok.kind == "str" and (len(tok.text) > SHORT_STRING or " " in tok.text):
+    """The engines a word or short plain string names, by its camel and snake pieces; a path under `crates/<crate>/` is measured without that prefix."""
+    if tok.kind == "str" and (len(CRATE_PREFIX.sub("", tok.text)) > SHORT_STRING or " " in tok.text):
         return set()
     if tok.kind not in ("word", "str"):
         return set()
@@ -489,7 +492,7 @@ def engine_axis_names(matrices: dict[str, str]) -> set[str]:
 
 def hand_cells(rust: dict[str, str], names: set[str]) -> list[str]:
     """`path::fn` of each `#[test]` fn outside a generated region whose name is in `names`."""
-    return [f"{p}::{n}" for p, text in sorted(rust.items()) for n in TEST_FN.findall(GENERATED.sub("", text)) if n in names]
+    return [f"{p}::{n}" for p, text in sorted(rust.items()) for n in TEST_FN.findall(generated_regions.strip(text)) if n in names]
 
 
 def engine_words(root: Path = ROOT) -> set[str]:
@@ -504,7 +507,7 @@ def engine_named_fns(files: dict[str, str], words: set[str]) -> list[str]:
     return [
         f"{p}::{n}"
         for p, text in sorted(files.items())
-        for n in heads[Path(p).suffix].findall(GENERATED.sub("", text) if p.endswith(".rs") else text)
+        for n in heads[Path(p).suffix].findall(generated_regions.strip(text) if p.endswith(".rs") else text)
     ]
 
 
@@ -552,7 +555,7 @@ def ledger_sites(ledgers: dict[str, dict], bodies: dict[str, list[Tok]], table: 
 
 
 def test_bodies(read, names: set[str]) -> dict[str, list[Tok]]:
-    """The body tokens of each Rust fn in `names` under src/ and tests/; a name defined twice keeps both bodies."""
+    """The body tokens of each Rust fn in `names` under src/, crates/ and tests/; a name defined twice keeps both bodies."""
     paths = subprocess.run(["git", "ls-files", "-z", *BODY_DIRS], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\0")
     out: dict[str, list[Tok]] = collections.defaultdict(list)
     for p in paths:
@@ -666,6 +669,8 @@ def self_test() -> None:
     }
     total, crash, _ = copied_lines(files, table)
     assert (total, crash) == (22, 11), (total, crash)
+    emitted = {path: f"{BEGIN}\n{text}// @generated end\n" for path, text in files.items()}
+    assert copied_lines(emitted, table)[:2] == (22, 11), "a copy the generator emits is still counted"
     lone = {"tests/live/a_pg.rs": files["tests/live/a_pg.rs"], "tests/live/a_x.rs": "fn crash() " + body(seed, "pg")}
     assert copied_lines(lone, table)[0] == 0, "one engine is not a per-engine copy"
     assert sibling_families(["tests/live/live_cdc_mysql.rs", "tests/live/live_cdc_mssql.rs", "tests/live/live_init_mysql.rs"], table) == ["tests/live/live_cdc"]
@@ -710,13 +715,13 @@ def self_test() -> None:
         "dev/m.json": json_text,
     }
     fns = {
-        "tests/live/a.rs": "#[test]\nfn one_postgres() {}\npub async fn two_mysql() {}\nfn postgres_helper() {}\nfn plain() {}\n// @generated begin: x\nfn gen_postgres() {}\n// @generated end\nfn after_mysql() {}\n",
+        "tests/live/a.rs": "#[test]\nfn one_postgres() {}\npub async fn two_mysql() {}\nfn postgres_helper() {}\nfn plain() {}\n" + BEGIN + "\nfn gen_postgres() {}\n// @generated end\nfn after_mysql() {}\n",
         "dev/tool.py": "def run_postgres():\n    pass\n\n\ndef run_mongo():\n    pass\n\n\n# fn in_a_py_comment_mysql\n",
         "crates/a/src/lib.rs": "fn check_oracle() {}\n",
     }
     got = engine_named_fns(fns, {"postgres", "mysql", "oracle"})
     assert got == ["crates/a/src/lib.rs::check_oracle", "dev/tool.py::run_postgres", "tests/live/a.rs::one_postgres", "tests/live/a.rs::two_mysql", "tests/live/a.rs::after_mysql"], got
-    assert engine_named_fns({"tests/live/a.rs": "// @generated begin: x\nfn gen_postgres() {}\n"}, {"postgres"}) == ["tests/live/a.rs::gen_postgres"], "an unclosed generated region hides nothing"
+    assert engine_named_fns({"tests/live/a.rs": "" + BEGIN + "\nfn gen_postgres() {}\n"}, {"postgres"}) == ["tests/live/a.rs::gen_postgres"], "an unclosed generated region hides nothing"
     numbers, _ = measure(read=lambda p: scoped.get(p, ""), paths=sorted(scoped), table=table, ledgers={}, bodies={}, matrices=[], fn_files=fns, words={"postgres", "mysql", "oracle"})
     want = {"cell_macros": 1, "engine_lists": 3, "sibling_families": 0, "copied_lines": 11, "copied_crash_lines": 11, "axis_generic_fns": 0, "phase_na_cells": 0, "prose_na_cells": 0, "hand_cells": 0, "engine_named_fns": 5}
     assert numbers == want, numbers
@@ -765,7 +770,7 @@ def self_test() -> None:
     names = engine_axis_names({"docs/a-matrix.yaml": matrix, "docs/b-matrix.yaml": matrix.replace("SourceType", "ExportTarget").replace("two_", "t_")})
     assert names == {"two_postgres", "two_mysql"}, names
     cells = '#[test]\n#[ignore = "x"]\nfn two_postgres() {}\n#[test]\nfn one_postgres() {}\n'
-    region = "// @generated begin: x\n\n#[test]\nfn two_mysql() {}\n// @generated end\n"
+    region = "" + BEGIN + "\n\n#[test]\nfn two_mysql() {}\n// @generated end\n"
     assert hand_cells({"tests/live/a.rs": cells + region}, names) == ["tests/live/a.rs::two_postgres"], hand_cells({"tests/live/a.rs": cells + region}, names)
     print("harness_census self-test: ok")
 
@@ -775,6 +780,10 @@ def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:
         self_test()
         return 0
+    tied = contract_cells.stale(ROOT)
+    if tied:
+        print(f"a generated region is not its generator's output, so it is not left out of any count: {tied}", file=sys.stderr)
+        return 1
     numbers, detail = measure()
     if argv == ["--detail"]:
         print("\n".join(detail))

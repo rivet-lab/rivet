@@ -1,52 +1,167 @@
-"""The gate profiles a CI stack starts, read from the stand view (dev/stand/stand.json), and the guard that a live test's service is started.
+"""The services a CI stack starts, read from the stand view (dev/stand/stand.json): every entry whose `stacks` names the stack.
 
-A gate profile with `stacks: [...]` is started in each of those stacks (the live-stack action's `stack` input, the Mongo job, the
-`live-full` job and the `e2e` job of nightly-live) by `up STACK`, so a workflow names a stack and never a service. The self-test fails when a service a live test
-requires (a `live:` entry of the compose file's `x-stand`, read from dev/stand/stand.json) is in neither a stack's hand-kept compose list nor a profile of that stack.
+A running service of the stack that was started from another checkout is refused before anything is recreated (`STAND-STACK-FOREIGN-CHECKOUT`,
+naming that checkout and the one command that fixes it); a stand with nothing running starts as before.
+
+A workflow, the live-stack action and the jobs of nightly-live name a stack and call `up STACK`; no step starts a compose service by
+name. `up` starts every root-compose entry of the stack in one `compose_up` (the compose profiles come from the entries, `--wait` from
+the stack's `wait` in dev/stand/registry.yaml), then brings the stack's gate profiles up and checks them. The CI files are read by
+`ci_steps` as an allowlist: every command of every `run:` (wrappers, heredocs, `-c` bodies, make recipes, script files and `${{ }}`
+matrix cells read) is judged, and only `compose exec|cp|logs|ps|down`, a foreground `docker run --rm`, `docker stats` and `up STACK`
+may touch a container; any other container command, a command no expansion resolves, a job `services:` block and a `docker://` or
+compose action is a refusal. The self-test fails on a refusal, on an `up` naming no registry stack, on a step that execs or copies into
+a service no earlier step of its cell started, on a cell that runs the live suite with no narrowing filter without starting every
+service of the largest live stack, on a live service in no stack, on a stack with no `wait` flag and on a stack whose entries drift
+from the statement-truth servers.
 
     python3 -m dev.release_oracle.stand_stacks up STACK
+    python3 -m dev.release_oracle.stand_stacks --callers
     python3 -m dev.release_oracle.stand_stacks --self-test
 """
 
 from __future__ import annotations
 
-import re
+import contextlib
+import io
+import os
+import subprocess
 import sys
+import tempfile
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from pathlib import Path
+from unittest import mock
 
 import yaml
 
-from ..pytools import registry
-from . import stand_profiles
+from ..pytools import registry, statement_truth_mysql
+from . import ci_shell, ci_steps, live_run, stand_profiles
+from .ci_steps import ci_files, step_gaps
 from .core import ROOT
 
-ACTION = ROOT / ".github/actions/live-stack/action.yml"
-NIGHTLY = ROOT / ".github/workflows/nightly-live.yml"
 COMPOSE = ROOT / "docker-compose.yaml"
 LIVE_STACKS = ("lean", "full")
-FULL_JOBS = ("live-full", "e2e")
-CALL = "dev.release_oracle.stand_stacks up"
-ACTION_LIST = re.compile(r'(core|lean|\*)\) services="([^"]*)"')
+MODULE = ci_steps.STACK_MODULE
+PROJECT_LABEL = "com.docker.compose.project"
+SERVICE_LABEL = "com.docker.compose.service"
+DIR_LABEL = "com.docker.compose.project.working_dir"
+FOREIGN = "STAND-STACK-FOREIGN-CHECKOUT"
+
+
+@dataclass(frozen=True)
+class Placed:
+    """A running container of the stand project: its compose service and the checkout it was started from."""
+
+    service: str
+    checkout: str
+
+
+class Unreadable(Exception):
+    """Docker could not say which containers run."""
+
+
+def stacks_spec(spec: dict | None = None) -> dict[str, dict]:
+    """stack -> its registry row (`wait`), from dev/stand/registry.yaml."""
+    return registry.load()["stacks"] if spec is None else spec
+
+
+def waits(stack: str, spec: dict | None = None) -> bool:
+    """Whether the stack starts with `--wait`; a stack whose row has no boolean `wait` is an error."""
+    row = stacks_spec(spec)[stack]
+    if not isinstance(row, dict) or not isinstance(row.get("wait"), bool):
+        raise ValueError(f"registry stack {stack!r} declares no boolean `wait`: {row!r}")
+    return row["wait"]
 
 
 def profiles_of(stack: str, profiles: dict[str, dict] | None = None, stacks: list[str] | None = None) -> dict[str, dict]:
     """The gate profiles that name `stack`; a stack the registry does not list is an error, never an empty start."""
     profiles = registry.gate_profiles() if profiles is None else profiles
-    stacks = registry.load()["stacks"] if stacks is None else stacks
+    stacks = list(stacks_spec()) if stacks is None else stacks
     if stack not in stacks:
         raise ValueError(f"stack {stack!r} is not one of the registry's stacks {stacks}")
     return {n: p for n, p in profiles.items() if stack in p.get("stacks", [])}
 
 
-def up(stack: str) -> int:
-    """Start the stack's gate profiles; 0 when every one is up, 1 with the refusal text when one is not, 2 for an unknown stack."""
+def stack_services(stack: str, entries: dict[str, dict] | None = None) -> dict[str, str]:
+    """service -> compose profile of every root-compose entry that names `stack`, in the stand view's order."""
+    entries = registry.stand_entries() if entries is None else entries
+    return {n: e["profile"] for n, e in entries.items() if stack in e["stacks"] and e["file"] == registry.ROOT_COMPOSE}
+
+
+def compose_args(stack: str, entries: dict[str, dict] | None = None, spec: dict | None = None) -> list[str]:
+    """The `compose_up` arguments that start the stack: one `--profile` per compose profile of its entries, `up -d`, `--wait` if the stack waits, the services."""
+    members = stack_services(stack, entries)
+    profiles = sorted({p for p in members.values() if p})
+    flags = [f for p in profiles for f in ("--profile", p)]
+    return ["docker", "compose", *flags, "up", "-d", *(["--wait"] if waits(stack, spec) else []), *members]
+
+
+def project_name() -> str:
+    """The compose project of the stand: `COMPOSE_PROJECT_NAME`, else `rivet`."""
+    return os.environ.get("COMPOSE_PROJECT_NAME") or "rivet"
+
+
+def parse_placed(text: str) -> list[Placed]:
+    """The `service<TAB>checkout` rows of a `docker ps` listing."""
+    rows = [line.split("\t") for line in text.splitlines() if line.strip()]
+    return [Placed(r[0], r[1] if len(r) > 1 else "") for r in rows]
+
+
+def running_placed(project: str) -> list[Placed]:
+    """Every running container of the compose project with the checkout it was started from, read from its compose labels."""
+    fmt = f'{{{{.Label "{SERVICE_LABEL}"}}}}\t{{{{.Label "{DIR_LABEL}"}}}}'
+    try:
+        p = subprocess.run(["docker", "ps", "--filter", f"label={PROJECT_LABEL}={project}", "--format", fmt], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unreadable(f"docker ps: {type(e).__name__}: {e}") from e
+    if p.returncode:
+        raise Unreadable(f"docker ps exited {p.returncode}: {p.stderr.strip()[-200:]}")
+    return parse_placed(p.stdout)
+
+
+def foreign_checkouts(services: Collection[str], placed: list[Placed], here: Path = ROOT) -> dict[str, list[str]]:
+    """checkout -> the stack's services running from it, for every checkout other than `here`."""
+    found: dict[str, list[str]] = {}
+    for item in placed:
+        if item.service in services and os.path.realpath(item.checkout) != os.path.realpath(here):
+            found.setdefault(item.checkout, []).append(item.service)
+    return {c: sorted(s) for c, s in sorted(found.items())}
+
+
+def foreign_refusal(stack: str, project: str, foreign: dict[str, list[str]], here: Path = ROOT) -> str:
+    """The coded refusal naming each other checkout the stack's running services were started from and the remedy; "" when there is none."""
+    if not foreign:
+        return ""
+    parts = []
+    for checkout, services in foreign.items():
+        remedy = f"run `python3 -m {MODULE} up {stack}` from {checkout}" if Path(checkout).is_dir() else f"{checkout} is gone: `docker compose -p {project} down`, then run it again"
+        parts.append(f"{', '.join(services)} run from {checkout} ({remedy})")
+    return f"{FOREIGN}: stack {stack}: nothing was recreated, this checkout is {here}: " + "; ".join(parts)
+
+
+def up(stack: str, running: Callable[[str], list[Placed]] = running_placed) -> int:
+    """Start the stack's entries, then its gate profiles; 0 when every one is up, 1 with the refusal text when one is not or a running service of the stack was started from another checkout, 2 for an unknown stack."""
     try:
         profiles = profiles_of(stack)
+        args = compose_args(stack)
     except ValueError as e:
         print(e, flush=True)
         return 2
+    project = project_name()
+    try:
+        text = foreign_refusal(stack, project, foreign_checkouts(stack_services(stack), running(project)))
+    except Unreadable as e:
+        text = f"stack {stack}: cannot learn which checkout the running services were started from: {e}"
+    if text:
+        print(text, flush=True)
+        return 1
+    started = subprocess.run([sys.executable, "-m", "dev.pytools.compose_up", *args], cwd=ROOT, check=False).returncode
+    if started:
+        print(f"stack {stack}: `{' '.join(args)}` exited {started}", flush=True)
+        return 1
     down = stand_profiles.bring_up(profiles)
     text = stand_profiles.refusal(down, profiles)
-    print(text or f"stack {stack}: gate profiles up: {', '.join(profiles) or 'none'}", flush=True)
+    print(text or f"stack {stack}: {len(stack_services(stack))} services up, gate profiles up: {', '.join(profiles) or 'none'}", flush=True)
     return 1 if text else 0
 
 
@@ -55,48 +170,37 @@ def required_services(live: dict[str, str], compose_services: set[str]) -> set[s
     return {n for n in live if n in compose_services}
 
 
-def profile_services(stack: str, profiles: dict[str, dict] | None = None) -> set[str]:
-    """The compose services of the gate profiles that name `stack`."""
-    return {s for p in profiles_of(stack, profiles).values() for s in p["services"]}
-
-
-def action_started(action: dict, stack: str, profiles: dict[str, dict] | None = None) -> set[str]:
-    """What the live-stack action starts for `stack`: its compose list, plus the stack's gate profiles when the step calls `up`."""
-    step = next(s for s in action["runs"]["steps"] if s.get("name") == "Start services")["run"]
-    lists = {("full" if k == "*" else k): set(v.split()) for k, v in ACTION_LIST.findall(step)}
-    return lists[stack] | (profile_services(stack, profiles) if CALL in step else set())
-
-
-def mongo_job_started(workflow: dict, profiles: dict[str, dict] | None = None) -> set[str]:
-    """What nightly-live's Mongo job starts: its `up -d --wait` list, plus the `mongo` stack's gate profiles when the step calls `up`."""
-    step = next(s for s in workflow["jobs"]["mongo-versions"]["steps"] if s.get("name") == "Start Mongo stack")["run"]
-    listed = set(re.search(r"up -d --wait ([^\n]+)", step).group(1).split())
-    return listed | (profile_services("mongo", profiles) if f"{CALL} mongo" in step else set())
-
-
-def calls_up(workflow: dict, job: str, stack: str) -> bool:
-    """Does a step of the workflow's `job` run `up STACK`?"""
-    return any(f"{CALL} {stack}" in (step.get("run") or "") for step in workflow["jobs"][job]["steps"])
-
-
 def gaps(required: set[str], started: dict[str, set[str]]) -> list[str]:
     """`stack: service` for each required service a stack does not start."""
     return [f"{stack}: {svc}" for stack, have in started.items() for svc in sorted(required - have)]
 
 
+def derived_steps(files: list[str] | None = None) -> list[ci_steps.Step]:
+    """The derived callers: every judged command of the CI files, per matrix cell, in file and step order."""
+    services = set(yaml.safe_load(COMPOSE.read_text())["services"])
+    return [s for f in (ci_files() if files is None else files) for s in ci_steps.steps(f, yaml.safe_load((ROOT / f).read_text()), services)]
+
+
+def stack_sets() -> dict[str, set[str]]:
+    """stack -> the compose services it starts, for every registry stack."""
+    return {s: set(stack_services(s)) for s in stacks_spec()}
+
+
 def live_gaps() -> list[str]:
-    """The gaps of this checkout: the lean and full stacks against every hinted service, the Mongo job against the hinted mongo services."""
-    required = required_services(registry.live_services(), set(yaml.safe_load(COMPOSE.read_text())["services"]))
-    action = yaml.safe_load(ACTION.read_text())
-    found = gaps(required, {s: action_started(action, s) for s in LIVE_STACKS})
-    mongo = {s for s in required if s.startswith("mongo")}
-    nightly = yaml.safe_load(NIGHTLY.read_text())
-    unstarted = [f"{job}: no step runs `{CALL} full`, so its gate profiles are down" for job in FULL_JOBS if not calls_up(nightly, job, "full")]
-    return found + [f"mongo job: {s}" for s in sorted(mongo - mongo_job_started(nightly))] + unstarted
+    """The gaps of this checkout: a live service in no stack, a stack without a `wait` flag, and the step gaps of every CI file."""
+    compose = set(yaml.safe_load(COMPOSE.read_text())["services"])
+    required = required_services(registry.live_services(), compose)
+    found = gaps(required, {s: set(stack_services(s)) for s in LIVE_STACKS})
+    for stack in stacks_spec():
+        try:
+            waits(stack)
+        except ValueError as e:
+            found.append(str(e))
+    return found + step_gaps(derived_steps(), stack_sets(), LIVE_STACKS[-1])
 
 
-def self_test() -> None:
-    """A stack starts exactly the profiles that name it, an unknown stack is refused, and a required service no stack starts is a gap."""
+def unit_cases() -> None:
+    """A stack starts exactly its entries with its registry `wait`, and a registry stack nobody lists is refused."""
     spec = {"a": {"services": ["sa"], "stacks": ["lean"]}, "b": {"services": ["sb1", "sb2"], "stacks": ["lean", "mongo"]}, "c": {"services": ["sc"]}}
     known = ["core", "lean", "mongo"]
     assert list(profiles_of("lean", spec, known)) == ["a", "b"] and list(profiles_of("mongo", spec, known)) == ["b"] and profiles_of("core", spec, known) == {}
@@ -106,36 +210,115 @@ def self_test() -> None:
         pass
     else:
         raise AssertionError("a stack the registry does not list must be refused")
-    assert up("no-such-stack") == 2
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert up("no-such-stack") == 2
+    entry = {"file": registry.ROOT_COMPOSE, "profile": "", "stacks": ["lean", "full"]}
+    view = {"p": entry, "q": {**entry, "profile": "pool"}, "r": {**entry, "stacks": ["full"], "profile": "replica"}, "s": {**entry, "file": "dev/other.yaml"}, "t": {**entry, "stacks": ["mongo"], "profile": "shard"}}
+    flags = {"lean": {"wait": False}, "full": {"wait": False}, "mongo": {"wait": True}, "bare": {}}
+    assert stack_services("lean", view) == {"p": "", "q": "pool"} and compose_args("lean", view, flags) == ["docker", "compose", "--profile", "pool", "up", "-d", "p", "q"]
+    assert compose_args("full", view, flags)[:6] == ["docker", "compose", "--profile", "pool", "--profile", "replica"] and compose_args("full", view, flags)[-3:] == ["p", "q", "r"]
+    assert compose_args("mongo", view, flags) == ["docker", "compose", "--profile", "shard", "up", "-d", "--wait", "t"]
+    try:
+        waits("bare", flags)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a stack with no `wait` flag must be refused")
     assert gaps({"x", "y"}, {"lean": {"x", "y", "z"}, "full": {"x"}}) == ["full: y"]
-    action = {"runs": {"steps": [{"name": "Start services", "run": 'case "$STACK" in\n core) services="p" ;;\n lean) services="p q" ;;\n *) services="p q r" ;;\n esac\n' + CALL + ' "$STACK"'}]}}
-    assert action_started(action, "lean", spec) == {"p", "q", "sa", "sb1", "sb2"} and action_started(action, "full", spec) == {"p", "q", "r"}
-    action["runs"]["steps"][0]["run"] = action["runs"]["steps"][0]["run"].replace(CALL, "true")
-    assert action_started(action, "lean", spec) == {"p", "q"}, "a start step that does not call `up` starts no profile"
-    job = {"jobs": {"mongo-versions": {"steps": [{"name": "Start Mongo stack", "run": f"docker compose up -d --wait m1 m2\n{CALL} mongo"}]}}}
-    assert mongo_job_started(job, spec) == {"m1", "m2", "sb1", "sb2"}
-    job["jobs"]["mongo-versions"]["steps"][0]["run"] = "docker compose up -d --wait m1 m2"
-    assert mongo_job_started(job, spec) == {"m1", "m2"}
-    job = {"jobs": {"j": {"steps": [{"run": f"x\n{CALL} full"}, {"name": "n"}]}}}
-    assert calls_up(job, "j", "full") and not calls_up(job, "j", "lean")
-    job["jobs"]["j"]["steps"][0]["run"] = "x"
-    assert not calls_up(job, "j", "full"), "a job that does not call `up` starts no gate profile"
     assert required_services({"a": "", "b": "p", "z": ""}, {"a", "b", "c"}) == {"a", "b"}
-    assert len(required_services(registry.live_services(), set(yaml.safe_load(COMPOSE.read_text())["services"]))) >= 20, "the stand registry names too few live services; the guard is vacuous"
-    assert set(registry.load()["stacks"]) >= {"core", *LIVE_STACKS, "mongo"}
-    assert {s for p in registry.gate_profiles().values() for s in p.get("stacks", [])} <= set(registry.load()["stacks"]), "a profile names a stack the registry does not list"
-    action_text = yaml.safe_load(ACTION.read_text())["runs"]["steps"]
-    labels = {("full" if k == "*" else k) for k, _ in ACTION_LIST.findall(next(s for s in action_text if s.get("name") == "Start services")["run"])}
-    assert labels <= set(registry.load()["stacks"]), f"the live-stack action starts a stack the registry does not list: {labels}"
+
+
+def up_cases() -> None:
+    """`up STACK` starts the stack through `dev.pytools.compose_up` with `compose_args`, then its gate profiles; a failed start or a down profile exits 1."""
+    ran: list[list[str]] = []
+
+    def fake(cmd: list[str], **_: object) -> mock.Mock:
+        """Records the command and exits as `code` says."""
+        ran.append(cmd)
+        return mock.Mock(returncode=code)
+
+    for code, down, want in ((0, {}, 0), (3, {}, 1), (0, {"mysql-stmt": "down"}, 1)):
+        ran.clear()
+        with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", return_value=down), contextlib.redirect_stdout(io.StringIO()):
+            assert up("mysql-stmt", lambda project: []) == want, f"`up` exited wrongly for compose_up {code}, profiles down {down}"
+        assert ran == [[sys.executable, "-m", "dev.pytools.compose_up", *compose_args("mysql-stmt")]], f"`up` did not start the stack through compose_up: {ran}"
+
+
+def foreign_cases() -> None:
+    """A running service of the stack started from another checkout is refused before anything is recreated; a fresh stand, this checkout and a service outside the stack are not."""
+    here = ROOT
+    services = set(stack_services("mysql-stmt"))
+    one = sorted(services)[0]
+    placed = [Placed(one, "/other/checkout"), Placed("not-in-the-stack", "/third"), Placed(one, str(here)), Placed("blank", "")]
+    assert foreign_checkouts(services, placed, here) == {"/other/checkout": [one]}
+    assert foreign_checkouts(services, [], here) == {} and foreign_checkouts(services, [Placed(one, str(here))], here) == {}
+    assert parse_placed(f"{one}\t/a\n\nb\t\n") == [Placed(one, "/a"), Placed("b", "")]
+    with tempfile.TemporaryDirectory() as tmp:
+        live = foreign_refusal("lean", "rivet", {tmp: ["postgres", "duckdb"]}, here)
+        assert live.startswith(f"{FOREIGN}: stack lean: nothing was recreated") and f"postgres, duckdb run from {tmp}" in live and f"run `python3 -m {MODULE} up lean` from {tmp}" in live, live
+    gone = foreign_refusal("lean", "rivet", {"/no/such/checkout": ["postgres"]}, here)
+    assert "/no/such/checkout is gone" in gone and "docker compose -p rivet down" in gone, gone
+    assert foreign_refusal("lean", "rivet", {}, here) == ""
+    for running, want, started in (([], 0, True), ([Placed(one, str(here))], 0, True), ([Placed(one, "/other/checkout")], 1, False)):
+        ran: list[list[str]] = []
+        brought: list[object] = []
+
+        def fake(cmd: list[str], **_: object) -> mock.Mock:
+            """Records the command and exits 0."""
+            ran.append(cmd)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", lambda profiles: brought.append(profiles) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
+            assert up("mysql-stmt", lambda project: running) == want, f"`up` exited wrongly with {running} running"
+        assert bool(ran) == started and bool(brought) == started, f"`up` recreated or started something past a foreign checkout: {ran}"
+        assert (FOREIGN in out.getvalue()) == (not started), out.getvalue()
+
+    def unreadable(project: str) -> list[Placed]:
+        """A docker that cannot say."""
+        raise Unreadable("daemon down")
+
+    with mock.patch.object(subprocess, "run", side_effect=AssertionError("started past an unreadable docker")), contextlib.redirect_stdout(io.StringIO()) as out:
+        assert up("mysql-stmt", unreadable) == 1 and "daemon down" in out.getvalue()
+
+
+def tree_cases() -> None:
+    """The stand registry, its stacks and the CI files of this checkout agree."""
+    compose = set(yaml.safe_load(COMPOSE.read_text())["services"])
+    assert len(required_services(registry.live_services(), compose)) >= 20, "the stand registry names too few live services; the guard is vacuous"
+    assert set(stacks_spec()) >= {"core", *LIVE_STACKS, "mongo", "mysql-stmt"}
+    assert {s for e in registry.stand_entries().values() for s in e["stacks"]} <= set(stacks_spec()), "an entry names a stack the registry does not list"
+    assert all(stack_services(s) for s in stacks_spec()), "a registry stack no entry names starts nothing"
+    assert set(stack_services("core")) <= set(stack_services("lean")) <= set(stack_services("full")), "a larger stack must hold every service of a smaller one"
+    assert {sv.service for sv in statement_truth_mysql.SERVERS.values()} == set(stack_services("mysql-stmt")), "the statement-truth servers drift from the `mysql-stmt` stack"
+    derived = derived_steps()
+    assert sum(s.kind == "stack" for s in derived) >= 4 and sum(s.kind == "use" for s in derived) >= 10, f"the CI files parsed to too few stack calls or uses; the guard is vacuous: {derived}"
     found = live_gaps()
-    assert not found, f"a service a live test requires is started by no stack's list and no gate profile naming that stack: {found}"
+    assert not found, f"a stack is not derived from the stand entries: {found}"
+
+
+def self_test() -> None:
+    """The stack derivation, `up`, the CI reader (shell, live-run filter, judge and its cases) and this checkout's CI files are all checked."""
+    unit_cases()
+    up_cases()
+    foreign_cases()
+    ci_shell.self_test()
+    live_run.self_test()
+    ci_steps.self_test(set(yaml.safe_load(COMPOSE.read_text())["services"]), stack_sets(), LIVE_STACKS[-1])
+    tree_cases()
     print("stand_stacks self-test ok")
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+    elif sys.argv[1:] == ["--callers"]:
+        rows = dict.fromkeys(
+            "\t".join([s.file, s.job, str(s.index), s.stack or "-", " ".join(s.services) or "-", "action" if " -> " in s.where else "run"])
+            for s in derived_steps()
+            if s.kind in ("stack", "start")
+        )
+        print("\n".join(rows))
     elif len(sys.argv) == 3 and sys.argv[1] == "up":
         sys.exit(up(sys.argv[2]))
     else:
-        sys.exit("usage: python3 -m dev.release_oracle.stand_stacks (up STACK | --self-test)")
+        sys.exit("usage: python3 -m dev.release_oracle.stand_stacks (up STACK | --callers | --self-test)")

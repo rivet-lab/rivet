@@ -6,11 +6,13 @@ use postgres::{Client as PgClient, NoTls};
 
 use super::env::POSTGRES_URL;
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
 /// failure with the driver's message — callers should call `require_alive`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
+    super::drove(SourceType::Postgres);
     PgClient::connect(POSTGRES_URL, NoTls).expect("connect to postgres")
 }
 
@@ -103,12 +105,14 @@ impl Drop for PgTable {
 
 /// The stand server's `postgres` database: a second source beside `rivet` for a same-named table.
 pub fn pg_other_database_url() -> String {
+    super::drove(SourceType::Postgres);
     let (server, _) = POSTGRES_URL.rsplit_once('/').expect("a database path");
     format!("{server}/postgres")
 }
 
 /// Create `table` in the `SqlEngine::table` shape with ids `1..=rows` in the database at `url`, with its drop guard.
 pub fn pg_same_table_on(url: &str, table: &str, rows: i64) -> PgTable {
+    super::drove_url(url);
     PgClient::connect(url, NoTls)
         .expect("connect to the other database")
         .batch_execute(&format!(
@@ -329,6 +333,7 @@ fn url() -> String {
 }
 
 fn connect() -> postgres::Client {
+    super::drove(SourceType::Postgres);
     postgres::Client::connect(&url(), postgres::NoTls).expect("connect postgres-cdc")
 }
 

@@ -457,22 +457,6 @@ fn a_run_without_reconcile_records_no_source_row_count() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
-    // `run --reconcile` reconciles what it exported (a consistent source
-    // snapshot) against a *fresh* source COUNT(*). There is no deterministic
-    // single-snapshot mismatch — by construction the export and the recount read
-    // the same source moments apart — so a real mismatch is a concurrency event:
-    // 50 rows must land AFTER the snapshot opens and BEFORE the end-of-run
-    // recount.
-    //
-    // The window is constructed by the PRODUCT's own pause hook
-    // (`pg_after_snapshot_open`, src/source/postgres/mod.rs), not by racing it.
-    // This fixture's history is the argument for the hook: a 600 ms sleep in the
-    // writer lost to rivet's startup on a loaded box (rows landed BEFORE the
-    // snapshot, export read 250, no mismatch); the pg_stat_activity rewrite that
-    // replaced it turned a CI-green test red for a cause never identified and
-    // was reverted. A pause at the sequence point does not race anything: when
-    // the hook fires, the snapshot IS open, and the writer gets the whole pause
-    // to commit inside the window.
     require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(200);
     let out = tempfile::tempdir().unwrap();
