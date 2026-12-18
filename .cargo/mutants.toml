@@ -474,11 +474,6 @@ exclude_re = [
     # silently_diverging FAILS, and again against the un-addressed variant.
     # ── `crates/rivet-source/src/source/cdc/mod.rs` live-only bodies (bucket 3, 2026-08-27) ──────────
     #
-    # Two bodies that open a real source, a real destination or both, so a
-    # `--lib` run reports every mutant in them MISSED whatever the assertions say.
-    # Each was measured by hand — the stub applied, the LIVE CDC suite run, then
-    # reverted — rather than argued from the code:
-    #
     #   run_capture                -> (vec![], Ok(()))  ⇒  99 of 108 live tests FAIL
     #   CdcSchemaResolver::resolve -> Ok(vec![])        ⇒  65 fail
     #

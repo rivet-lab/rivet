@@ -916,6 +916,9 @@ const LIST_GATE: &str = "a `cfg(test)` on a field, variant, element or parameter
 const INCLUDE_NOT_FOLLOWED: &str =
     "`include!` is not followed by this guard: write the code in the file";
 
+/// Why an `extern crate self` alias is refused: a `::alias::` path is skipped as an extern crate, so it could hide an in-tree edge.
+const EXTERN_CRATE_SELF: &str = "`extern crate self` is refused by this guard: a `::<alias>::` path is read as an extern crate and could hide an in-tree edge; name the root as `crate`";
+
 /// Why a test gate in the attribute chain that starts at `head` cannot be bounded where it stands; None when it can.
 fn unbounded_gate(
     t: &[(Tok, usize)],
@@ -1166,6 +1169,9 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         && ident_at(t, i + 3) == Some("as"))
                     .then(|| name_at(t, i + 4))
                     .flatten();
+                    if name_at(t, i + 2) == Some("self") {
+                        out.unread.push(format!("{line}: {EXTERN_CRATE_SELF}"));
+                    }
                     out.extern_self
                         .extend(alias.filter(|a| *a != "_").map(str::to_string));
                 }
@@ -3496,10 +3502,6 @@ fn a_crate_alias_is_followed_and_a_variable_path_segment_is_an_error() {
         ),
         ("use crate as c;\npub fn g() { c::high::f(); }\n", ""),
         (
-            "pub fn g() { me::high::f(); }\n",
-            "extern crate self as me;\n",
-        ),
-        (
             "use crate::{self as c};\npub fn g() { c::high::f(); }\n",
             "",
         ),
@@ -3510,6 +3512,14 @@ fn a_crate_alias_is_followed_and_a_variable_path_segment_is_an_error() {
         .map(|(low, lib)| format!("{low} {lib} -> {:?}", read(low, lib)))
         .collect();
     assert_eq!(flaws, Vec::<String>::new());
+    for low in [
+        "pub fn g() { me::high::f(); }\n",
+        "pub fn g() { ::me::high::f(); }\n",
+    ] {
+        let (_, unread) = read(low, "extern crate self as me;\n");
+        assert_eq!(unread.len(), 1, "{low} {unread:?}");
+        assert!(unread[0].contains(EXTERN_CRATE_SELF), "{low} {unread:?}");
+    }
     let (_, unread) = low_over_high(
         "use crate::high as x;\nuse crate::low as x;\npub fn g() { x::f(); }\n",
         &[],
