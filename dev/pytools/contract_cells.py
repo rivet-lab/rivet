@@ -43,6 +43,7 @@ URL_CONST = re.compile(r"^pub const (\w+_URL)\s*:", re.M)
 FN_QUALIFIERS = r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+'
 FN_HEAD = re.compile(rf"^(\s*){FN_QUALIFIERS}(\w+)")
 TEST_FN = re.compile(rf"^#\[test\]\n(?:#\[[^\n]*\]\n)*{FN_QUALIFIERS}(\w+)\s*\(", re.M)
+TOP_FN = re.compile(rf"^{FN_QUALIFIERS}(\w+)\s*\(", re.M)
 CITE = re.compile(r"^(docs/[a-z0-9-]+-matrix\.yaml)#([a-z0-9_]+)$")
 STREAM = "mode_cdc"
 OWN_CELL = ("test", "na", "gap")
@@ -147,9 +148,29 @@ def fn_head(body: str) -> re.Pattern[str]:
     return re.compile(rf"^{FN_QUALIFIERS}{body}\s*\(", re.M)
 
 
-def body_files(root: Path, body: str) -> list[Path]:
+class Tree(NamedTuple):
+    """One read of the Rust files under tests/: each file's text, the files that define each top-level `fn`, and the `*_URL` consts of tests/common."""
+
+    texts: dict[Path, str]
+    homes: dict[str, list[Path]]
+    urls: frozenset[str]
+
+
+def tree(root: Path) -> Tree:
+    """Read every `.rs` file under tests/ once and index the files each `fn <name>(` opens in."""
+    texts = {p: p.read_text() for p in sorted((root / "tests").rglob("*.rs"))}
+    homes: dict[str, list[Path]] = {}
+    for path, text in texts.items():
+        for name in dict.fromkeys(TOP_FN.findall(text)):
+            homes.setdefault(name, []).append(path)
+    common = root / "tests/common"
+    urls = frozenset(n for p, t in texts.items() if p.is_relative_to(common) for n in URL_CONST.findall(t))
+    return Tree(texts, homes, urls)
+
+
+def body_files(files: Tree, body: str) -> list[Path]:
     """The files under tests/ that define `fn <body>(`."""
-    return sorted(p for p in (root / "tests").rglob("*.rs") if fn_head(body).search(p.read_text()))
+    return files.homes.get(body, [])
 
 
 def param_types(text: str, body: str) -> list[str]:
@@ -196,15 +217,9 @@ def reached(text: str, start: str) -> list[str]:
     return out
 
 
-def url_consts(root: Path) -> frozenset[str]:
-    """The `*_URL` consts of tests/common: a body naming one connects without the recorder's connection seam."""
-    return frozenset(n for p in (root / "tests/common").rglob("*.rs") for n in URL_CONST.findall(p.read_text()))
-
-
-def recorder_escapes(root: Path, text: str, body: str) -> list[str]:
-    """What the fns `body` reaches name that would open, hold or bypass the cell's recorder: its own `Driven`, a forget of a guard, a `*_URL` const."""
+def recorder_escapes(consts: frozenset[str], text: str, body: str) -> list[str]:
+    """What the fns `body` reaches name that would open, hold or bypass the cell's recorder: its own `Driven`, a forget of a guard, a `*_URL` const of tests/common in `consts`."""
     reach = "\n".join(reached(text, body))
-    consts = url_consts(root)
     return sorted({m.group(0) for m in RECORDER_ESCAPE.finditer(reach)} | {w for w in WORD.findall(reach) if w in consts})
 
 
@@ -260,6 +275,7 @@ def const_defs(text: str) -> list[tuple[str, str]]:
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def own_values(text: str, words: frozenset[str], keys: frozenset[str]) -> Own:
     """The top-level consts and the unit variants of each top-level enum that `text` defines itself; a const or an enum of an engine type in `words` is set apart; `keys` are the engine key names no `{ str: }` arg may spell."""
     consts, engine_consts = set(), set()
@@ -423,7 +439,7 @@ def call_args(root: Path, rel: str, row: dict, cell: dict, variant: str, text: s
     return body, tuple(engine + args)
 
 
-def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
+def row_cells(root: Path, files: Tree, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
     """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>`; a row of two or more engines without a body is refused."""
     tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
     own = sorted(k for k, c in row.items() if isinstance(c, dict) and "ignore" in c)
@@ -437,10 +453,10 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
     unknown = set(tests) - {k for _, k in keyed}
     if unknown:
         raise MatrixError(f"{rel} row {row['id']}: cells of no SourceType: {sorted(unknown)}")
-    homes = body_files(root, body)
+    homes = body_files(files, body)
     if len(homes) != 1:
         raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is defined in {len(homes)} files under tests/")
-    text = homes[0].read_text()
+    text = files.texts[homes[0]]
     seconds, variants = second_databases(root), engine_variants(root)
     binders = binders_for(root, text)
     cells = []
@@ -453,7 +469,7 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         if not name.endswith(f"_{key}"):
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
         called, args = call_args(root, rel, row, tests[key], variant, text, len(tests), binders)
-        escapes = recorder_escapes(root, text, called)
+        escapes = recorder_escapes(files.urls, text, called)
         if escapes:
             raise MatrixError(f"{rel} row {row['id']}: `{called}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const (a connection helper of tests/common records the engine)")
         second = second_service(seconds, variants, text, called, variant)
@@ -469,12 +485,27 @@ class Cited(NamedTuple):
     cell: dict
 
 
+@functools.lru_cache(maxsize=None)
+def parsed(text: str) -> dict:
+    """The YAML document `text`, parsed once per process; an empty document is an empty map."""
+    return yaml.safe_load(text) or {}
+
+
+def load(path: Path) -> dict:
+    """The matrix at `path`, parsed once per text."""
+    return parsed(path.read_text())
+
+
+@functools.lru_cache(maxsize=None)
+def rows_by_id(text: str) -> dict[str, dict]:
+    """The rows of the matrix `text`, by id."""
+    return {row["id"]: row for row in parsed(text).get("scenarios") or []}
+
+
 def matrix_rows(root: Path, rel: str) -> dict[str, dict]:
     """The rows of the matrix at `rel`, by id; an empty map when no such matrix exists."""
     path = root / rel
-    if not path.is_file():
-        return {}
-    return {row["id"]: row for row in (yaml.safe_load(path.read_text()) or {}).get("scenarios") or []}
+    return rows_by_id(path.read_text()) if path.is_file() else {}
 
 
 def cite_target(root: Path, where: str, target: object) -> tuple[str, dict]:
@@ -523,7 +554,7 @@ def citations(root: Path = ROOT) -> dict[str, dict[str, dict[str, dict]]]:
     out: dict[str, dict[str, dict[str, dict]]] = {}
     for path in sorted((root / "docs").glob("*-matrix.yaml")):
         rel = path.relative_to(root).as_posix()
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = load(path)
         for row in doc.get("scenarios") or []:
             cited = cited_cells(root, rel, row, doc.get("engines") or [k for _, k in engines(root)])
             if cited:
@@ -533,22 +564,22 @@ def citations(root: Path = ROOT) -> dict[str, dict[str, dict[str, dict]]]:
 
 def generated(root: Path = ROOT) -> dict[Path, str]:
     """Each body file and the region the matrices generate into it."""
-    keyed, gated, served = engines(root), features(root), services()
+    keyed, gated, served, files = engines(root), features(root), services(), tree(root)
     out: dict[Path, list[str]] = {}
     made: dict[str, str] = {}
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         if "hand_rows" in matrix:
             raise MatrixError(f"{rel}: `hand_rows` is gone; a row of two or more engines names its `body:`")
         for row in matrix["scenarios"]:
             cited_cells(root, rel, row, matrix.get("engines") or [k for _, k in keyed])
-            cells = row_cells(root, rel, matrix, row, keyed, gated, served)
+            cells = row_cells(root, files, rel, matrix, row, keyed, gated, served)
             for c in cells:
                 if c.name in made:
                     raise MatrixError(f"{rel} row {row['id']}: the cell `{c.name}` is also generated by {made[c.name]}")
                 made[c.name] = f"{rel} row {row['id']}"
             if cells:
-                out.setdefault(body_files(root, row["body"])[0], []).extend(c.render() for c in cells)
+                out.setdefault(body_files(files, row["body"])[0], []).extend(c.render() for c in cells)
     return {path: "\n".join(cells) for path, cells in out.items()}
 
 
@@ -586,7 +617,7 @@ def hand(root: Path = ROOT) -> list[str]:
     """The `#[test]` fns outside a generated region that a row grading two or more engines names."""
     names = set()
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         for row in matrix["scenarios"]:
             tests = {c["test"] for c in row.values() if isinstance(c, dict) and "test" in c}
             if len(tests) >= 2:
@@ -605,7 +636,7 @@ def counts(root: Path = ROOT) -> dict[str, int]:
     cells = sum(len(TEST_FN.findall(text)) for text in want.values())
     rows = 0
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         rows += sum(1 for row in matrix["scenarios"] if row.get("body"))
     return {"generated_cells": cells, "body_rows": rows, "hand_cells": len(hand(root))}
 

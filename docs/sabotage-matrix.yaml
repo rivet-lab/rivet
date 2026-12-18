@@ -74,7 +74,9 @@
 # through that row's own cell, and `{ cites: <matrix>#<row id> }` grades one column; the generator
 # refuses a dangling target, a cited row with no own cell for the column and a row that names a cell
 # it cites. Two scenarios of one code on different engines are rows of their own, the second one
-# `refusal_<code>_<scenario>` with `code:`.
+# `refusal_<code>_<scenario>` with `code:`. A cited cell grades the scenario the citing row's `what`
+# states, so rows that cite each other state the one scenario all their cells assert and name the
+# case of their own cell.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
@@ -450,7 +452,7 @@ scenarios:
     mssql:    { na: "no SQL Server site: the server itself refuses TRUNCATE on a table enabled for CDC (the capture stays whole), so there is no truncate inside the stream to refuse" }
 
   - id: refusal_source_cdc_undecodable
-    what: "RIVET_SOURCE_CDC_UNDECODABLE: a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since)"
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode. The MySQL cell is a backlog the stream cannot name (rows logged under `binlog_row_metadata = MINIMAL` and reordered since); the Oracle column is the cell of the row it cites"
     postgres: { na: "raised only by the MySQL (binlog_row_metadata=MINIMAL) and Oracle (a change older than an ALTER) streams; the shared sink site needs an image without names, which no production stream builds" }
     mysql:    { test: a_nameless_backlog_is_refused_by_code_mysql }
     mssql:    { na: "raised only by the MySQL (binlog_row_metadata=MINIMAL) and Oracle (a change older than an ALTER) streams; the shared sink site needs an image without names, which no production stream builds" }
@@ -459,7 +461,7 @@ scenarios:
 
   - id: refusal_source_cdc_undecodable_after_an_alter
     code: RIVET_SOURCE_CDC_UNDECODABLE
-    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change written before an ALTER of its table, which the stream cannot decode against the table as it is now"
+    what: "RIVET_SOURCE_CDC_UNDECODABLE: a change the stream cannot decode, the scenario of refusal_source_cdc_undecodable. The Oracle cell is a change written before an ALTER of its table, which the stream cannot decode against the table as it is now; each other column is the cell of the row it cites"
     cites: docs/sabotage-matrix.yaml#refusal_source_cdc_undecodable
     oracle:   { test: a_change_older_than_an_alter_is_refused_by_code_oracle }
 
@@ -472,7 +474,7 @@ scenarios:
     oracle:   { na: "the server rounds a NUMBER to its declared scale at insert and refuses one past its precision, so every mined NUMBER text fits its Decimal column; BINARY_FLOAT/BINARY_DOUBLE NaN and Infinity are Float values; a date is mined in `SYYYY` form and parses; the sink's `build_column` has no Oracle cell to refuse (a redo whose text `decode` cannot read is the undecodable class, refusal_source_cdc_undecodable)" }
 
   - id: refusal_source_value_unrepresentable
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value no output type holds, read with no declared type: refused twice, and casting it in the query or declaring it `text` delivers"
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold. The PostgreSQL cell reads it with no declared type: refused twice, and casting it in the query or declaring it `text` delivers; each other column is the cell of the row it cites"
     postgres:  { test: an_unrepresentable_value_is_refused_by_code_postgres }
     mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
     mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
@@ -481,7 +483,7 @@ scenarios:
 
   - id: refusal_source_value_unrepresentable_under_a_declared_type
     code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers"
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The MySQL cell is a value the type declared under `columns:` cannot hold: refused twice, and declaring a type that holds it or removing the declaration delivers; each other column is the cell of the row it cites"
     postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
     mysql:     { test: an_unrepresentable_value_is_refused_by_code_mysql }
     mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
@@ -490,7 +492,7 @@ scenarios:
 
   - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type
     code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers"
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The SQL Server cell is each temporal type under a `timestamp_ns` declaration, with a value past 1677-09-21..2262-04-11: refused before any part is written, never written as NULL, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
     postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
     mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
     mssql:     { test: a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql }
@@ -499,7 +501,7 @@ scenarios:
 
   - id: refusal_source_value_unrepresentable_past_the_nanosecond_range_of_one_column
     code: RIVET_SOURCE_VALUE_UNREPRESENTABLE
-    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers"
+    what: "RIVET_SOURCE_VALUE_UNREPRESENTABLE: a source value the output type cannot hold, the scenario of refusal_source_value_unrepresentable. The Oracle cell is one TIMESTAMP(9) column under a `timestamp_ns` declaration, with a value past Arrow's nanosecond range: refused before any part is written, and `text`, `timestamp` or a CAST in the query delivers; each other column is the cell of the row it cites"
     postgres:  { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable }
     mysql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_under_a_declared_type }
     mssql:     { cites: docs/sabotage-matrix.yaml#refusal_source_value_unrepresentable_past_the_nanosecond_range_of_each_temporal_type }
@@ -884,7 +886,7 @@ scenarios:
   - id: beside_run_same_instant
     body: runs_at_one_instant
     args: [Shape::Incremental]
-    what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)"
+    what: "runs of one unthrottled single-runner export (`mode: incremental`; `full` names its part through the same function) started together, in rounds on a fresh state and destination: each delivers or refuses by code, no part is declared by two runs, every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, and a run then delivers the source and `validate` passes. The MongoDB column is the cell of beside_run_same_instant_parallel_reader, one run of the parallel reader and the name only: a MongoDB export is `mode: full`, and two `full` runs started together are the beside_run_full row. Before the part was named after its run, two runs that ended their read in one millisecond wrote one file name (`rig oracle: COUNTER: this run's Success manifests declare 1600 rows, their parts hold 600`)"
     postgres: { test: incremental_runs_started_together_each_declare_their_own_part_postgres }
     mysql:    { test: incremental_runs_started_together_each_declare_their_own_part_mysql }
     mssql:    { test: incremental_runs_started_together_each_declare_their_own_part_mssql }
@@ -892,7 +894,7 @@ scenarios:
     oracle:   { test: incremental_runs_started_together_each_declare_their_own_part_oracle }
 
   - id: beside_run_same_instant_parallel_reader
-    what: "one run of the MongoDB parallel reader: every part is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after the run that declares it, a MongoDB export is `mode: full`, and two `full` runs started together are the beside_run_full row"
+    what: "every part a run declares is named `<export>_<yyyymmdd>_<hhmmss>_<mmm>_<pid>_<nonce>` after that run. The MongoDB cell is one run of the parallel reader: a MongoDB export is `mode: full`, and two `full` runs started together are the beside_run_full row; each other column is the cell of beside_run_same_instant, whose runs are started together"
     cites: docs/sabotage-matrix.yaml#beside_run_same_instant
     mongo:    { test: parallel_parts_are_named_after_their_run_mongo }
 
