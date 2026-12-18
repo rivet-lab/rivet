@@ -205,14 +205,18 @@ x-stand:
       stacks: [lean, full, mysql-stmt]
     mysql-stmt-80:
       role: member
+      wire: mysql
       port: 3306
       stacks: [mysql-stmt]
     mysql-stmt-84:
       role: member
+      wire: mysql
       port: 3306
       stacks: [mysql-stmt]
     postgres-state:
       role: member
+      wire: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
       port: 5432
       stacks: [core, lean, full]
     pgbouncer-state:
@@ -221,22 +225,29 @@ x-stand:
       stacks: [lean, full]
     mysql-primary:
       role: member
+      wire: mysql
       port: 3306
       stacks: [full]
     mysql-replica:
       role: member
+      wire: mysql
       port: 3306
       stacks: [full]
     mysql-replica-nolog:
       role: member
+      wire: mysql
       port: 3306
       stacks: [full]
     mongo-rs2-a:
       role: member
+      wire: mongo
+      dsn: "mongodb://{addr}"
       port: 27017
       stacks: [mongo]
     mongo-rs2-b:
       role: member
+      wire: mongo
+      dsn: "mongodb://{addr}"
       port: 27017
       stacks: [mongo]
 
@@ -848,7 +859,7 @@ services:
   minio:
     image: *img-minio
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/live HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *' 200 '* ]]"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/cluster HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *' 200 '* ]]"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -885,7 +896,7 @@ services:
   azurite:
     image: *img-azurite
     healthcheck:
-      test: ["CMD", "node", "-e", "require('net').connect(10000, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:10000/devstoreaccount1?comp=list', (r) => process.exit(String(r.headers.server).startsWith('Azurite-Blob/') ? 0 : 1)).on('error', () => process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 20

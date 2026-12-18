@@ -793,7 +793,7 @@
       "profile": "mysql-stmt",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mysql"
       },
       "primary_source": false,
       "source": false,
@@ -818,7 +818,7 @@
       "profile": "mysql-stmt",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mysql"
       },
       "primary_source": false,
       "source": false,
@@ -843,14 +843,14 @@
       "profile": "",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "postgres"
       },
       "primary_source": false,
       "source": false,
       "host_port": 5433,
       "host_port_var": "RIVET_POSTGRES_STATE_PORT",
       "port_env": null,
-      "url": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5433/rivet_state",
       "gate": null,
       "stacks": [
         "core",
@@ -896,7 +896,7 @@
       "profile": "replica",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mysql"
       },
       "primary_source": false,
       "source": false,
@@ -921,7 +921,7 @@
       "profile": "replica",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mysql"
       },
       "primary_source": false,
       "source": false,
@@ -946,7 +946,7 @@
       "profile": "replica",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mysql"
       },
       "primary_source": false,
       "source": false,
@@ -971,14 +971,14 @@
       "profile": "replica",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mongo"
       },
       "primary_source": false,
       "source": false,
       "host_port": 27022,
       "host_port_var": "RIVET_MONGO_RS2_A_PORT",
       "port_env": null,
-      "url": null,
+      "url": "mongodb://127.0.0.1:27022",
       "gate": null,
       "stacks": [
         "mongo"
@@ -996,14 +996,14 @@
       "profile": "replica",
       "role": "member",
       "subject": {
-        "infra": ""
+        "member": "mongo"
       },
       "primary_source": false,
       "source": false,
       "host_port": 27023,
       "host_port_var": "RIVET_MONGO_RS2_B_PORT",
       "port_env": null,
-      "url": null,
+      "url": "mongodb://127.0.0.1:27023",
       "gate": null,
       "stacks": [
         "mongo"

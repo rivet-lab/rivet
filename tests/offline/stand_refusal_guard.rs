@@ -270,6 +270,35 @@ fn a_role_serves_one_kind_of_subject_and_the_dsn_speaks_the_subject_scheme() {
             with("role: batch\n      engine: postgres", "role: validator"),
             is(scheme),
         ),
+        (
+            "member serving an engine",
+            with("role: batch", "role: member"),
+            is(role_subject),
+        ),
+        (
+            "member with no wire",
+            with(
+                "role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n",
+                "role: member\n",
+            ),
+            is(role_subject),
+        ),
+        (
+            "infra-pooler with a wire",
+            with(
+                "role: batch\n      engine: postgres",
+                "role: infra-pooler\n      wire: postgres",
+            ),
+            is(role_subject),
+        ),
+        (
+            "member with a foreign scheme",
+            with(
+                "role: batch\n      engine: postgres",
+                "role: member\n      wire: mysql",
+            ),
+            is(scheme),
+        ),
     ]);
 }
 
@@ -419,6 +448,13 @@ fn entries_that_collide_are_refused_across_the_stand() {
                 .replace("role: batch", "role: store")
                 .replace("engine: postgres", "destination: s3")
                 .replace("postgresql://rivet@{addr}/rivet", "http://{addr}"),
+            is(|e| matches!(e, E::Source { .. })),
+        ),
+        (
+            "source on a member entry",
+            add("source: true")
+                .replace("role: batch", "role: member")
+                .replace("engine: postgres", "wire: postgres"),
             is(|e| matches!(e, E::Source { .. })),
         ),
     ]);

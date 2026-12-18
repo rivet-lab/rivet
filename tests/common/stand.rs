@@ -206,6 +206,7 @@ pub enum Subject {
     Engine(SourceType),
     Destination(DestinationType),
     Warehouse(WarehouseKind),
+    Member(SourceType),
     Infra,
 }
 
@@ -215,6 +216,7 @@ pub enum SubjectKind {
     Engine,
     Destination,
     Warehouse,
+    Member,
     Infra,
 }
 
@@ -224,6 +226,7 @@ impl SubjectKind {
             SubjectKind::Engine => "engine",
             SubjectKind::Destination => "destination",
             SubjectKind::Warehouse => "warehouse",
+            SubjectKind::Member => "member",
             SubjectKind::Infra => "infra",
         }
     }
@@ -236,7 +239,8 @@ impl Role {
             Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator | Role::Member | Role::InfraPooler => SubjectKind::Infra,
+            Role::Member => SubjectKind::Member,
+            Role::Proxy | Role::Validator | Role::InfraPooler => SubjectKind::Infra,
         }
     }
 }
@@ -247,6 +251,7 @@ impl Subject {
             Subject::Engine(_) => SubjectKind::Engine,
             Subject::Destination(_) => SubjectKind::Destination,
             Subject::Warehouse(_) => SubjectKind::Warehouse,
+            Subject::Member(_) => SubjectKind::Member,
             Subject::Infra => SubjectKind::Infra,
         }
     }
@@ -934,11 +939,12 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 15] = [
+const ENTRY_KEYS: [&str; 16] = [
     "role",
     "primary",
     "source",
     "engine",
+    "wire",
     "destination",
     "warehouse",
     "dsn",
@@ -1063,29 +1069,33 @@ impl<'a> Fields<'a> {
 
 fn subject_of(f: &Fields) -> Result<Subject, StandError> {
     let name = f.service;
+    let engine = |key: &str, label: &str| {
+        SourceType::ALL
+            .into_iter()
+            .find(|s| s.label() == label)
+            .ok_or_else(|| bad(name, key, &label))
+    };
     match (
         f.text("engine")?,
         f.text("destination")?,
         f.text("warehouse")?,
+        f.text("wire")?,
     ) {
-        (Some(e), None, None) => SourceType::ALL
-            .into_iter()
-            .find(|s| s.label() == e)
-            .map(Subject::Engine)
-            .ok_or_else(|| bad(name, "engine", &e)),
-        (None, Some(d), None) => DESTINATIONS
+        (Some(e), None, None, None) => engine("engine", e).map(Subject::Engine),
+        (None, Some(d), None, None) => DESTINATIONS
             .into_iter()
             .find(|t| t.label() == d)
             .map(Subject::Destination)
             .ok_or_else(|| bad(name, "destination", &d)),
-        (None, None, Some(w)) => WarehouseKind::parse(w)
+        (None, None, Some(w), None) => WarehouseKind::parse(w)
             .map(Subject::Warehouse)
             .ok_or_else(|| bad(name, "warehouse", &w)),
-        (None, None, None) => Ok(Subject::Infra),
+        (None, None, None, Some(w)) => engine("wire", w).map(Subject::Member),
+        (None, None, None, None) => Ok(Subject::Infra),
         _ => Err(bad(
             name,
             "engine",
-            &"more than one of engine, destination, warehouse",
+            &"more than one of engine, destination, warehouse, wire",
         )),
     }
 }
@@ -1157,7 +1167,9 @@ fn dsn_of(
         });
     }
     let scheme_ok = match subject {
-        Subject::Engine(engine) => SourceType::from_url_scheme(&dsn) == Some(engine),
+        Subject::Engine(engine) | Subject::Member(engine) => {
+            SourceType::from_url_scheme(&dsn) == Some(engine)
+        }
         Subject::Destination(_) | Subject::Warehouse(_) => dsn.starts_with("http://"),
         Subject::Infra => false,
     };
@@ -1554,6 +1566,7 @@ impl Stand {
                     Subject::Engine(s) => ("engine", s.label()),
                     Subject::Destination(d) => ("destination", d.label()),
                     Subject::Warehouse(w) => ("warehouse", w.label()),
+                    Subject::Member(s) => ("member", s.label()),
                     Subject::Infra => ("infra", ""),
                 };
                 let endpoint = e.primary.as_ref();

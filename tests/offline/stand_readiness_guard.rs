@@ -2,7 +2,7 @@
 
 use super::need;
 use super::stand::readiness::{Down, Readiness, Version, outside_registry};
-use super::stand::{self, Role, Stand};
+use super::stand::{self, Entry, Stand, Subject};
 use super::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
 use std::io::{self, Read, Write};
@@ -28,15 +28,13 @@ fn fake_server(greeting: Vec<u8>) -> u16 {
 }
 
 /// A server on a free loopback port that runs `session` on every connection, each on its own thread.
-fn fake_session(
-    session: fn(&mut TcpStream, &'static str) -> io::Result<()>,
-    version: &'static str,
-) -> u16 {
+fn fake_session(session: fn(&mut TcpStream, &str) -> io::Result<()>, version: String) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
     let port = listener.local_addr().expect("local addr").port();
     std::thread::spawn(move || {
         for mut client in listener.incoming().flatten() {
-            std::thread::spawn(move || session(&mut client, version));
+            let version = version.clone();
+            std::thread::spawn(move || session(&mut client, &version));
         }
     });
     port
@@ -68,7 +66,7 @@ fn pg_message(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
 }
 
 /// A PostgreSQL server that trusts every login and answers `SHOW server_version` with `version`.
-fn postgres_session(socket: &mut TcpStream, version: &'static str) -> io::Result<()> {
+fn postgres_session(socket: &mut TcpStream, version: &str) -> io::Result<()> {
     loop {
         let mut len = [0u8; 4];
         socket.read_exact(&mut len)?;
@@ -142,7 +140,7 @@ fn mongo_reply(command: &Document, version: &str) -> Document {
 }
 
 /// A MongoDB server that speaks OP_MSG and answers `buildInfo` with `version`.
-fn mongo_session(socket: &mut TcpStream, version: &'static str) -> io::Result<()> {
+fn mongo_session(socket: &mut TcpStream, version: &str) -> io::Result<()> {
     loop {
         let mut len = [0u8; 4];
         socket.read_exact(&mut len)?;
@@ -211,7 +209,7 @@ fn mysql_stand(image: &str, port: u16) -> Stand {
 struct LoginWire {
     engine: &'static str,
     dsn: &'static str,
-    session: fn(&mut TcpStream, &'static str) -> io::Result<()>,
+    session: fn(&mut TcpStream, &str) -> io::Result<()>,
     image: &'static str,
     own: &'static str,
     stale: &'static str,
@@ -238,7 +236,7 @@ const LOGIN_WIRES: [LoginWire; 2] = [
 
 /// The fake server of `wire` answering as `version`, and the readiness of a fixture entry on its port, with the wire's DSN when `dsn`.
 fn login_readiness(wire: &LoginWire, version: &'static str, dsn: bool) -> (u16, Readiness) {
-    let port = fake_session(wire.session, version);
+    let port = fake_session(wire.session, version.to_string());
     let stand = entry_stand(wire.engine, wire.image, dsn.then_some(wire.dsn), port);
     let readiness = stand
         .entry(wire.engine)
@@ -461,30 +459,169 @@ fn a_pooler_answers_with_its_backend_and_carries_no_version() {
     assert!(postgres.version().is_some(), "{}", postgres.identity());
 }
 
-#[test]
-fn a_server_behind_a_pooler_is_checked_as_itself_and_the_pooler_is_not() {
-    let stand = stand::stand();
-    for entry in stand.entries() {
-        let tagged = entry.image.as_deref().and_then(Version::of_image);
-        match entry.role {
-            Role::Member => assert_eq!(entry.version(), tagged, "{}", entry.service),
-            Role::InfraPooler => assert_eq!(entry.version(), None, "{}", entry.service),
-            Role::Batch
-            | Role::Cdc
-            | Role::Router
-            | Role::Proxy
-            | Role::Pooler
-            | Role::Store
-            | Role::Warehouse
-            | Role::Validator => {}
+/// A loopback stranger answering as `version` on whichever wire the client speaks, so no entry's wire is chosen for it.
+fn serve_any_wire(version: String) -> u16 {
+    fake_session(any_wire_session, version)
+}
+
+/// The MySQL greeting to a client that waits for the server, else a MongoDB session to an OP_MSG and a PostgreSQL session to any other first message.
+fn any_wire_session(socket: &mut TcpStream, version: &str) -> io::Result<()> {
+    socket.set_read_timeout(Some(CLIENT_FIRST))?;
+    let mut head = [0u8; 16];
+    let mut seen = 0;
+    for _ in 0..CLIENT_FIRST_TRIES {
+        seen = socket.peek(&mut head).unwrap_or(0);
+        let [a, b, c, d, ..] = head;
+        let declared = usize::try_from(u32::from_be_bytes([a, b, c, d])).unwrap_or(usize::MAX);
+        if seen == 0 || seen == head.len() || seen == declared {
+            break;
+        }
+        std::thread::sleep(CLIENT_FIRST / CLIENT_FIRST_TRIES);
+    }
+    socket.set_read_timeout(None)?;
+    if seen == 0 {
+        return socket.write_all(&mysql_greeting(version));
+    }
+    if head.get(12..16) == Some(&MONGO_OP_MSG.to_le_bytes()[..]) {
+        return mongo_session(socket, version);
+    }
+    postgres_session(socket, version)
+}
+
+/// How long a stranger waits for a client that speaks first before it greets as MySQL, and in how many looks.
+const CLIENT_FIRST: std::time::Duration = std::time::Duration::from_millis(300);
+const CLIENT_FIRST_TRIES: u32 = 30;
+
+/// A version no stand image runs.
+const STRANGER_VERSION: &str = "0.0.1";
+
+/// The image repository of an image reference: `mysql:8.0.46@sha256:..` is `mysql`.
+fn repository(image: &str) -> &str {
+    let reference = image.split('@').next().unwrap_or_default();
+    match reference.rsplit_once(':') {
+        Some((repo, tag)) if !tag.contains('/') => repo,
+        Some(_) | None => reference,
+    }
+}
+
+/// Whether the server an entry's image runs answers as itself, read from the engine entries that run the same image; `None` when no engine entry runs it.
+fn kin_answers_as_itself(stand: &Stand, entry: &Entry) -> Result<Option<bool>, String> {
+    let Some(repo) = entry.image.as_deref().map(repository) else {
+        return Ok(None);
+    };
+    let kin: std::collections::BTreeSet<bool> = stand
+        .entries()
+        .iter()
+        .filter(|other| matches!(other.subject, Subject::Engine(_)))
+        .filter(|other| other.image.as_deref().map(repository) == Some(repo))
+        .map(|other| other.role.answers_as_itself())
+        .collect();
+    match kin.into_iter().collect::<Vec<_>>().as_slice() {
+        [] => Ok(None),
+        [itself] => Ok(Some(*itself)),
+        [_, _, ..] => Err(format!(
+            "{}: engine entries running `{repo}` disagree on whether it answers as itself",
+            entry.service
+        )),
+    }
+}
+
+/// How an entry was graded against the server its image runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checked {
+    AsItself,
+    BehindAPooler,
+    ReleaseTrain,
+    ByHealth,
+    NoEngineImage,
+}
+
+/// The grade of one entry: a stranger on its port is refused exactly when the server its image runs answers as itself.
+fn grade_entry(stand: &Stand, entry: &Entry, stranger: u16) -> Result<Checked, String> {
+    let name = &entry.service;
+    let role = entry.role.label();
+    let Some(itself) = kin_answers_as_itself(stand, entry)? else {
+        return Ok(Checked::NoEngineImage);
+    };
+    if entry.role.answers_as_itself() != itself {
+        return Err(format!(
+            "{name}: role `{role}` says answers-as-itself={}, but the engine entries running its image say {itself}",
+            entry.role.answers_as_itself()
+        ));
+    }
+    if entry.published_at().is_none() {
+        return Ok(Checked::ByHealth);
+    }
+    let refused = entry.readiness_at("127.0.0.1", stranger);
+    let named = matches!(refused, Readiness::Down(Down::Stranger { .. }));
+    match (itself, entry.image.as_deref().and_then(Version::of_image)) {
+        (false, _) if !named && entry.version().is_none() => Ok(Checked::BehindAPooler),
+        (false, _) => Err(format!(
+            "{name}: a server behind a pooler was identity-checked: version {:?}, stranger {refused:?}",
+            entry.version()
+        )),
+        (true, None) => Ok(Checked::ReleaseTrain),
+        (true, Some(version)) => {
+            let own = serve_any_wire(version.to_string());
+            let accepted = entry.readiness_at("127.0.0.1", own);
+            if named && accepted == Readiness::Up {
+                Ok(Checked::AsItself)
+            } else {
+                Err(format!(
+                    "{name}: runs {version} as itself, but its readiness does not tell it from a stranger: stranger {refused:?}, own {accepted:?}"
+                ))
+            }
         }
     }
-    let pooler = stand.entry("pgbouncer-state").expect("the state pooler");
-    assert_eq!(pooler.role, Role::InfraPooler, "{}", pooler.service);
-    assert!(!pooler.role.answers_as_itself(), "{}", pooler.service);
-    let replica = stand.entry("mysql-replica").expect("the replica");
-    assert_eq!(replica.role, Role::Member, "{}", replica.service);
-    assert!(replica.version().is_some(), "{}", replica.identity());
+}
+
+#[test]
+fn every_stand_entry_is_checked_as_the_server_its_image_runs() {
+    let stand = stand::stand();
+    let stranger = serve_any_wire(STRANGER_VERSION.to_string());
+    let grades: Vec<(&Entry, Result<Checked, String>)> = std::thread::scope(|scope| {
+        let reads: Vec<_> = stand
+            .entries()
+            .iter()
+            .map(|entry| {
+                (
+                    entry,
+                    scope.spawn(move || grade_entry(stand, entry, stranger)),
+                )
+            })
+            .collect();
+        reads
+            .into_iter()
+            .map(|(entry, read)| (entry, read.join().expect("an entry's grade")))
+            .collect()
+    });
+    let mut wrong = Vec::new();
+    for (entry, grade) in &grades {
+        println!("{} ({}): {grade:?}", entry.service, entry.role.label());
+        if let Err(fault) = grade {
+            wrong.push(fault.clone());
+        }
+    }
+    assert_eq!(
+        wrong,
+        Vec::<String>::new(),
+        "stand entries not checked as the server their image runs"
+    );
+    let unchecked_members: Vec<&str> = grades
+        .iter()
+        .filter(|(entry, grade)| {
+            entry.role.answers_as_itself()
+                && entry.wire().is_some()
+                && entry.version().is_some()
+                && *grade != Ok(Checked::AsItself)
+        })
+        .map(|(entry, _)| entry.service.as_str())
+        .collect();
+    assert_eq!(
+        unchecked_members,
+        Vec::<&str>::new(),
+        "an entry with a wire and a version that answers as itself was not identity-checked"
+    );
 }
 
 #[test]
@@ -618,7 +755,10 @@ fn every_live_helper_refuses_a_stranger_on_the_entry_port() {
         return;
     }
     let mysql = fake_server(mysql_greeting("5.5.62"));
-    let pg18 = fake_session(postgres_session, "12.22 (Debian 12.22-1.pgdg120+1)");
+    let pg18 = fake_session(
+        postgres_session,
+        "12.22 (Debian 12.22-1.pgdg120+1)".to_string(),
+    );
     let test = module_path!()
         .split_once("::")
         .map_or_else(String::new, |(_, module)| {

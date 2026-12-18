@@ -185,7 +185,7 @@ impl Entry {
     /// The kind of server this entry is, as a refusal names it.
     fn server(&self) -> &str {
         match self.subject {
-            Subject::Engine(engine) => engine.label(),
+            Subject::Engine(engine) | Subject::Member(engine) => engine.label(),
             Subject::Destination(destination) => destination.label(),
             Subject::Warehouse(warehouse) => warehouse.label(),
             Subject::Infra => self.service.as_str(),
@@ -198,6 +198,14 @@ impl Entry {
         match self.version() {
             Some(version) => format!("{server} {version}"),
             None => format!("{server} (any version)"),
+        }
+    }
+
+    /// The wire this entry's server speaks: its engine, or a member's `wire`; `None` for a server read by its port alone.
+    pub fn wire(&self) -> Option<SourceType> {
+        match self.subject {
+            Subject::Engine(engine) | Subject::Member(engine) => Some(engine),
+            Subject::Destination(_) | Subject::Warehouse(_) | Subject::Infra => None,
         }
     }
 
@@ -239,20 +247,9 @@ impl Entry {
                 addr,
             });
         };
-        let answer = match self.subject {
-            Subject::Engine(engine) => match engine {
-                SourceType::Mysql => mysql_greeting(socket).map(Some),
-                SourceType::Postgres => self
-                    .dsn_at(host, port)
-                    .and_then(|url| postgres_version(&url))
-                    .map(Some),
-                SourceType::Mongo => self
-                    .dsn_at(host, port)
-                    .and_then(|url| mongo_version(&url))
-                    .map(Some),
-                SourceType::Mssql | SourceType::Oracle => Ok(None),
-            },
-            Subject::Destination(_) | Subject::Warehouse(_) | Subject::Infra => Ok(None),
+        let answer = match self.wire() {
+            Some(wire) => identity_on(wire, socket, self.dsn_at(host, port)),
+            None => Ok(None),
         };
         self.judge(addr, answer)
     }
@@ -303,6 +300,35 @@ pub fn outside_registry(service: &str, host: &str, port: u16) -> Readiness {
             addr,
         }),
     }
+}
+
+/// What the server on `socket` says it is, read the way `wire` answers: the one place that names each engine's reader.
+fn identity_on(
+    wire: SourceType,
+    socket: TcpStream,
+    dsn: Result<String, String>,
+) -> Result<Option<String>, String> {
+    match wire {
+        SourceType::Mysql => mysql_greeting(socket).map(Some),
+        SourceType::Postgres => dsn
+            .and_then(|url| within(move || postgres_version(&url)))
+            .map(Some),
+        SourceType::Mongo => dsn
+            .and_then(|url| within(move || mongo_version(&url)))
+            .map(Some),
+        SourceType::Mssql | SourceType::Oracle => Ok(None),
+    }
+}
+
+/// What `read` answered within twice `ANSWER`; a server that accepts and never answers is not waited for.
+fn within(
+    read: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Result<String, String> {
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || answered.send(read()).ok());
+    answer
+        .recv_timeout(ANSWER * 2)
+        .unwrap_or_else(|_| Err(format!("no answer within {:?}", ANSWER * 2)))
 }
 
 /// The first `SHOWN` printable characters of what a server sent.
@@ -373,7 +399,7 @@ fn postgres_version(url: &str) -> Result<String, String> {
         .ok_or_else(|| "SHOW server_version returned no row".to_string())
 }
 
-/// The version a MongoDB server reports to `buildInfo`, asked of the server on this port alone.
+/// The version a MongoDB server reports to `buildInfo`, asked of the server on this port alone and before any login.
 fn mongo_version(url: &str) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -384,6 +410,7 @@ fn mongo_version(url: &str) -> Result<String, String> {
             .await
             .map_err(|e| e.to_string())?;
         options.direct_connection = Some(true);
+        options.credential = None;
         options.server_selection_timeout = Some(ANSWER);
         options.connect_timeout = Some(ANSWER);
         let client = mongodb::Client::with_options(options).map_err(|e| e.to_string())?;
