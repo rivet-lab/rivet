@@ -12,6 +12,7 @@ enum Fault {
     CorruptedValue,
     LateRowsTwice,
     ManifestBeforeTheFirstWrite,
+    CursorBeforeManifest,
 }
 
 struct Part {
@@ -150,9 +151,11 @@ impl Stand for Model {
                 }
             }
             UnitPhase::CursorCommit => {
-                let written = self.export(1, to, true, usize::MAX);
+                let declared = !(self.fault == Fault::CursorBeforeManifest && self.tracks);
+                let written = self.export(1, to, declared, usize::MAX);
                 self.manifest.set(self.manifest.get() + signed(written));
-                self.manifest_files.set(self.manifest_files.get() + 1);
+                self.manifest_files
+                    .set(self.manifest_files.get() + usize::from(declared));
                 self.cursor.set(self.tracks.then_some(to));
             }
         }
@@ -186,7 +189,8 @@ impl Stand for Model {
             Fault::None
             | Fault::CorruptedValue
             | Fault::LateRowsTwice
-            | Fault::ManifestBeforeTheFirstWrite => {}
+            | Fault::ManifestBeforeTheFirstWrite
+            | Fault::CursorBeforeManifest => {}
             Fault::StrayEmptyPart => self.parts.borrow_mut().push(Part {
                 ids: Vec::new(),
                 declared: false,
@@ -367,4 +371,14 @@ fn a_manifest_before_the_first_write_fails_the_body_unless_the_stand_declares_a_
         undeclared,
         Fault::ManifestBeforeTheFirstWrite
     ));
+}
+
+#[test]
+fn a_cursor_committed_before_the_parts_are_declared_fails_the_cursor_commit_body_where_a_cursor_is_kept()
+ {
+    let got = every_config(UnitPhase::CursorCommit, Fault::CursorBeforeManifest);
+    assert!(
+        got.iter().all(|&(c, ok)| ok != c.tracks),
+        "cursor_commit passes a cursor committed before its parts are declared: {got:?}"
+    );
 }
