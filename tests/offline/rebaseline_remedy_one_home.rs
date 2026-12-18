@@ -8,7 +8,10 @@ const OWN_WORDING: &[(&str, &str)] = &[
         "crates/rivet-core/src/error.rs",
         "CDC: then re-snapshot the table)",
     ),
-    ("src/source/cdc/value.rs", "then re-snapshot \\"),
+    (
+        "crates/rivet-source/src/source/cdc/value.rs",
+        "then re-snapshot \\",
+    ),
 ];
 
 /// Every `.rs` file under `dir`.

@@ -11,7 +11,7 @@
 // 553 -> 458 (2026-10-15): every error site under `src/load/` carries a registered code (-95).
 // 458 -> 338 (2026-10-15): every error site under `src/pipeline/`, the rebuilt resolve_url error in
 // `src/plan/build.rs`, and the two test-hook faults carry a registered code (-120).
-// 338 -> 152 (2026-10-15): every error site under `src/source/` (the five engines and the shared
+// 338 -> 152 (2026-10-15): every error site under `crates/rivet-source/src/source/` (the five engines and the shared
 // CDC, spill, checksum and validate modules) carries a registered code (-186).
 // 152 -> 0 (2026-10-15): every remaining site (cli, destination, plan, init, state, preflight,
 // enrich, format, manifest, mcp, types, connect, scalar, workers) carries a
@@ -115,12 +115,16 @@ pub(crate) fn code_only(text: &str) -> String {
     out
 }
 
-/// `text`'s product code: no comments, blank literals, and no `#[cfg(test)]` item (a `mod`, `fn` or `impl` with a body).
+/// `text`'s product code: no comments, blank literals, and no item under a `TEST_GATES` gate (a `mod`, `fn` or `impl` with a body).
 pub(crate) fn product_code(text: &str) -> String {
     let code = code_only(text);
     let mut out = String::new();
     let mut rest = code.as_str();
-    while let Some(at) = rest.find("#[cfg(test)]") {
+    while let Some((at, gate)) = TEST_GATES
+        .iter()
+        .filter_map(|g| rest.find(g).map(|at| (at, *g)))
+        .min()
+    {
         out.push_str(&rest[..at]);
         let after = &rest[at..];
         let head_end = after.find(['{', ';']).unwrap_or(after.len());
@@ -142,8 +146,8 @@ pub(crate) fn product_code(text: &str) -> String {
             }
             rest = &after[end..];
         } else {
-            out.push_str("#[cfg(test)]");
-            rest = &after["#[cfg(test)]".len()..];
+            out.push_str(gate);
+            rest = &after[gate.len()..];
         }
     }
     out.push_str(rest);

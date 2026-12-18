@@ -25,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-const SRC: &str = "src/source/mssql/cdc.rs";
+const SRC: &str = "crates/rivet-source/src/source/mssql/cdc.rs";
 
 /// Variants no unit test can reach, each with the live test that does.
 ///

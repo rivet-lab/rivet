@@ -28,7 +28,7 @@ const MATRIX: &str = "docs/cdc-axis-matrix.yaml";
 const CONFIG: &str = "crates/rivet-config/src/config/cdc.rs";
 const SINK: &str = "src/pipeline/cdc/sink.rs";
 const CAPTURE: &str = "src/pipeline/cdc/mod.rs";
-const CDC_MOD: &str = "src/source/cdc/mod.rs";
+const CDC_MOD: &str = "crates/rivet-source/src/source/cdc/mod.rs";
 const SWEEP: &str = "dev/pytools/cdc_sweep.py";
 
 /// Rows with `coverage: gap`. LOWER when one gets covered; never raise without

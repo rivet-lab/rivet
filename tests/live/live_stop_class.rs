@@ -501,18 +501,21 @@ fn an_unresolvable_state_host_exits_as_an_unresolvable_source_host_does() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mssql)
 }
 
@@ -520,30 +523,35 @@ fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_relation_exits_by_its_code_whatever_its_name_holds_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     a_missing_relation_exits_by_its_code_whatever_its_name_holds(SourceType::Mongo)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Mssql)
 }
 
@@ -551,24 +559,28 @@ fn a_missing_column_exits_by_its_code_whatever_its_name_holds_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_missing_column_exits_by_its_code_whatever_its_name_holds_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     a_missing_column_exits_by_its_code_whatever_its_name_holds(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unknown_function_named_for_a_resolver_is_not_retried_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unknown_function_named_for_a_resolver_is_not_retried_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Mssql)
 }
 
@@ -576,24 +588,28 @@ fn an_unknown_function_named_for_a_resolver_is_not_retried_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unknown_function_named_for_a_resolver_is_not_retried_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_unknown_function_named_for_a_resolver_is_not_retried(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_error_quoting_a_resolver_phrase_is_not_retried_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_error_quoting_a_resolver_phrase_is_not_retried_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_error_quoting_a_resolver_phrase_is_not_retried_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Mssql)
 }
 
@@ -601,42 +617,49 @@ fn an_error_quoting_a_resolver_phrase_is_not_retried_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_error_quoting_a_resolver_phrase_is_not_retried_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_error_quoting_a_resolver_phrase_is_not_retried(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     a_server_refusal_quoting_a_resolver_phrase_exits_final(SourceType::Mssql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unresolvable_source_host_exits_retryable_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     an_unresolvable_source_host_exits_retryable(SourceType::Postgres)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unresolvable_source_host_exits_retryable_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
     an_unresolvable_source_host_exits_retryable(SourceType::Mysql)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unresolvable_source_host_exits_retryable_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
     an_unresolvable_source_host_exits_retryable(SourceType::Mssql)
 }
 
@@ -644,12 +667,14 @@ fn an_unresolvable_source_host_exits_retryable_mssql() {
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unresolvable_source_host_exits_retryable_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
     an_unresolvable_source_host_exits_retryable(SourceType::Oracle)
 }
 
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn an_unresolvable_source_host_exits_retryable_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
     an_unresolvable_source_host_exits_retryable(SourceType::Mongo)
 }
 
