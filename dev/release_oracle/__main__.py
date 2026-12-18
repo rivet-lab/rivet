@@ -706,12 +706,12 @@ def _skip_cause_self_test() -> None:
     kept = skip_allow.EXCUSES
     far = (date.today() + timedelta(days=30)).isoformat()
     try:
-        skip_allow.EXCUSES = (skip_allow.Excuse("verify_failed_run_tail", "*", "-", "self-test fixture", far),)
+        skip_allow.EXCUSES = tuple(skip_allow.Excuse("verify_failed_run_tail", e, "-", "self-test fixture", far) for e in (skip_allow.SourceEngine.POSTGRES, skip_allow.SourceEngine.MONGO))
         rc, _, line, refusal = run_gate(stage_down(), core.FULL_GATE)
         assert rc == 0 and line["verdict"] == "RELEASE-READY" and refusal is None, (rc, line, refusal)
         rc, _, line, refusal = run_gate(stage_down(), ISLAND_GATE)
         assert rc == 0 and line["verdict"] == "RELEASE-READY" and refusal is None, "a dated excuse covers an island env skip too"
-        skip_allow.EXCUSES = (skip_allow.Excuse("verify_failed_run_tail", "*", "-", "self-test fixture", "2000-01-01"),)
+        skip_allow.EXCUSES = tuple(skip_allow.Excuse("verify_failed_run_tail", e, "-", "self-test fixture", "2000-01-01") for e in (skip_allow.SourceEngine.POSTGRES, skip_allow.SourceEngine.MONGO))
         rc, _, line, refusal = run_gate(stage_down(), core.FULL_GATE)
         assert rc == 1 and line["verdict"] == "NOT GRADED" and refusal is not None, "an expired excuse stops excusing"
         rc, _, line, refusal = run_gate(stage_down(), ISLAND_GATE)
@@ -732,6 +732,17 @@ def _skip_cause_self_test() -> None:
     scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in ("postgres", "mysql", "mssql", "mongo")]
     assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
     assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
+        "no excuse names another cell or a misspelled engine"
+    assert skip_allow.excused("memory", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
+                lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
+                lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
+        try:
+            bad()
+        except (TypeError, ValueError):
+            continue
+        raise AssertionError("a skip excuse keyed by a string engine, a misspelled engine, a pattern or an untyped cause is accepted")
 
     parent, child = Ledger(colour=False), Ledger(colour=False)
     child._buf = []
