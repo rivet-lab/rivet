@@ -1,89 +1,77 @@
-//! The nightly's `e2e` job and `live-full` job each hand-maintain a `docker compose … up -d` service
-//! list, and hand-maintained twins drift: `mssql-governor` was added to the E2E stack on 2026-08-17 and
-//! missed in the nightly full run, so both governor canaries failed the 08-19 nightly with "requires
-//! MssqlGovernor reachable on :1435" — the runner-bypass class, in workflow YAML.
-//!
-//! The invariant is directional, not equality: `live-full` runs the full live suite (a superset of
-//! the E2E matrix), so every service the `e2e` job starts must be started by `live-full` too.
-
-use std::collections::BTreeSet;
+//! Every CI step starts its compose services through `stand_stacks up STACK`, judged on the parsed steps by stand_stacks (ADR-0043 H7).
 
 const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 
-/// Every service named across all `docker compose … up -d …` lines of one job — flags (`--wait`,
-/// `--profile x`) stripped, the union taken because the list may span several steps.
-fn compose_services(path: &str, job: &str) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("read {path}: {e} (run from the repo root)"));
-    let doc: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"));
-    let steps = doc["jobs"][job]["steps"]
-        .as_sequence()
-        .unwrap_or_else(|| panic!("{path}: no job `{job}` with steps"));
-    let mut out = BTreeSet::new();
-    for line in steps
+/// The output of `python3 -m dev.release_oracle.stand_stacks ARGS`, which reads the CI files as parsed steps; the exit status is part of it.
+fn stand_stacks(args: &[&str]) -> (bool, String) {
+    let out = std::process::Command::new("python3")
+        .args(["-m", "dev.release_oracle.stand_stacks"])
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run python3 -m dev.release_oracle.stand_stacks");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.success(), text)
+}
+
+#[test]
+fn no_ci_step_starts_a_compose_service_outside_a_stack() {
+    let (ok, text) = stand_stacks(&["--self-test"]);
+    assert!(
+        ok,
+        "stand_stacks --self-test failed: a CI step starts compose services by hand, an `up` names no stack, or a job uses a service it never started:\n{text}"
+    );
+}
+
+/// One step that starts a stack or compose services, as `stand_stacks --callers` derives it from the parsed CI files.
+pub(crate) struct Caller {
+    pub file: String,
+    pub job: String,
+    pub index: usize,
+    pub stack: Option<String>,
+    pub via_action: bool,
+}
+
+/// The derived callers of this checkout.
+pub(crate) fn callers() -> Vec<Caller> {
+    let (ok, text) = stand_stacks(&["--callers"]);
+    assert!(ok, "stand_stacks --callers failed:\n{text}");
+    text.lines()
+        .map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 6, "a --callers row is not 6 columns: {line:?}");
+            Caller {
+                file: cols[0].to_string(),
+                job: cols[1].to_string(),
+                index: cols[2].parse().expect("a step index"),
+                stack: (cols[3] != "-").then(|| cols[3].to_string()),
+                via_action: cols[5] == "action",
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn every_derived_caller_starts_a_named_stack() {
+    let rows = callers();
+    assert!(
+        rows.len() >= 4,
+        "the parsed CI steps hold {} stack callers; the reader lost its target",
+        rows.len()
+    );
+    let hand: Vec<String> = rows
         .iter()
-        .filter_map(|s| s["run"].as_str())
-        .flat_map(|r| r.lines())
-    {
-        let Some(idx) = line.find("up -d") else {
-            continue;
-        };
-        if !line.contains("docker compose") {
-            continue;
-        }
-        let mut words = line[idx + "up -d".len()..].split_whitespace().peekable();
-        while let Some(w) = words.next() {
-            // A redirect or control operator ends the service list (`… oracle > log &`).
-            if w.starts_with('>') || w.starts_with(['&', '|', ')', ';']) {
-                break;
-            }
-            if w == "--wait" {
-                continue;
-            }
-            if w == "--profile" {
-                words.next(); // the profile name is not a service
-                continue;
-            }
-            if w.starts_with("--") || w.starts_with('#') {
-                continue;
-            }
-            out.insert(w.trim_end_matches(&['"', '\''][..]).to_string());
-        }
-    }
+        .filter(|r| r.stack.is_none())
+        .map(|r| format!("{}: {} step {}", r.file, r.job, r.index + 1))
+        .collect();
     assert!(
-        !out.is_empty(),
-        "{path} `{job}`: no `docker compose … up -d` service lists found — if the startup moved to \
-         a script, point this guard at it rather than letting it pass on an empty set"
+        hand.is_empty(),
+        "steps that start compose services with no stack: {hand:?}"
     );
-    out
-}
-
-#[test]
-fn the_full_live_job_covers_every_service_the_e2e_job_starts() {
-    let e2e = compose_services(NIGHTLY, "e2e");
-    let full = compose_services(NIGHTLY, "live-full");
-    let missing: Vec<&String> = e2e.difference(&full).collect();
-    assert!(
-        missing.is_empty(),
-        "nightly-live.yml `live-full` does not start {missing:?}, which its `e2e` job does. \
-         `live-full` runs the FULL live suite — a superset of the E2E matrix — so a service the \
-         E2E tests need is a service it needs too. Add it to the `docker compose … up -d` line \
-         (and its wait/seed steps); this exact drift is how both governor canaries failed the \
-         2026-08-19 nightly."
-    );
-}
-
-#[test]
-fn the_guard_reads_real_lists_not_an_empty_parse() {
-    let e2e = compose_services(NIGHTLY, "e2e");
-    for known in ["postgres", "mysql", "mssql", "mssql-governor", "minio"] {
-        assert!(
-            e2e.contains(known),
-            "parser lost `{known}` from the e2e job — the subset check above is grading a \
-             truncated list; parsed: {e2e:?}"
-        );
-    }
 }
 
 const STACK_FILES: [&str; 2] = [".github/actions/live-stack/action.yml", NIGHTLY];
@@ -189,67 +177,4 @@ fn the_stack_check_goes_red_on_each_spelling_it_guards() {
         stack_problems("# for i in $(seq 1 3); do x; done").is_empty(),
         "a comment was graded"
     );
-}
-
-const COMPOSE_UP_TOOL: &str = "python3 -m dev.pytools.compose_up docker compose";
-
-/// Lines of `text` that run `docker compose … up` without the pull-retry tool in front of them.
-fn bare_compose_ups(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && !l.starts_with("echo"))
-        .filter(|l| l.contains("docker compose") && l.split_whitespace().any(|w| w == "up"))
-        .filter(|l| !l.contains(COMPOSE_UP_TOOL))
-        .map(str::to_string)
-        .collect()
-}
-
-fn workflow_and_action_files() -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(".github/workflows").expect("list workflows") {
-        out.push(entry.expect("workflow entry").path());
-    }
-    for entry in std::fs::read_dir(".github/actions").expect("list actions") {
-        let path = entry.expect("action entry").path().join("action.yml");
-        if path.exists() {
-            out.push(path);
-        }
-    }
-    out
-}
-
-#[test]
-fn every_compose_up_in_ci_pulls_through_the_retry_tool() {
-    let mut seen = 0;
-    for path in workflow_and_action_files() {
-        let text = std::fs::read_to_string(&path).expect("read workflow or action");
-        seen += text.matches(COMPOSE_UP_TOOL).count();
-        let bare = bare_compose_ups(&text);
-        assert!(
-            bare.is_empty(),
-            "{}: `docker compose … up` without `{COMPOSE_UP_TOOL}` (a registry error on the pull fails the \
-             whole step, as in gate run 45232816173): {}",
-            path.display(),
-            bare[0]
-        );
-    }
-    assert!(
-        seen >= 2,
-        "found {seen} wrapped compose ups: the scan lost its target"
-    );
-}
-
-#[test]
-fn the_compose_up_check_goes_red_on_a_bare_up() {
-    assert_eq!(
-        bare_compose_ups("run: docker compose up -d postgres").len(),
-        1
-    );
-    assert_eq!(
-        bare_compose_ups("( docker compose --profile cdc up -d x > log 2>&1 ) &").len(),
-        1
-    );
-    assert!(bare_compose_ups(&format!("run: {COMPOSE_UP_TOOL} up -d postgres")).is_empty());
-    assert!(bare_compose_ups("docker compose exec -T postgres psql").is_empty());
-    assert!(bare_compose_ups("echo \"::error::docker compose up did not finish\"").is_empty());
 }

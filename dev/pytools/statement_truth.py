@@ -113,15 +113,6 @@ def compose(profile: str, *args: str) -> int:
     return subprocess.call(["docker", "compose", "--profile", profile, *args], cwd=ROOT, env=env)
 
 
-def cmd_up(engine: str, servers: list[str], subset: str | None) -> int:
-    """Start the stand services of the servers and wait for their healthchecks."""
-    mod = engine_module(engine)
-    start = time.monotonic()
-    rc = compose(mod.PROFILE, "up", "-d", "--wait", *[mod.SERVERS[s].service for s in servers])
-    print(f"stand up in {time.monotonic() - start:.0f}s")
-    return rc
-
-
 def cmd_down(engine: str, servers: list[str], subset: str | None) -> int:
     """Stop and remove only the stand services of the servers."""
     mod = engine_module(engine)
@@ -149,7 +140,7 @@ def run_slice(engine: str, servers: list[str], subset: str, dump_to: str | None 
     return 0
 
 
-COMMANDS = {"up": cmd_up, "down": cmd_down, "seed": cmd_seed, "generate": cmd_generate, "check": cmd_check}
+COMMANDS = {"down": cmd_down, "seed": cmd_seed, "generate": cmd_generate, "check": cmd_check}
 
 
 def self_test() -> int:
@@ -166,7 +157,7 @@ def self_test() -> int:
 
 
 def main() -> int:
-    """Command line: <engine> <up|down|seed|generate|check> [--server NAME ...] or --self-test."""
+    """Command line: <engine> <down|seed|generate|check> [--server NAME ...] or --self-test."""
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
     ap = argparse.ArgumentParser(description=__doc__)
