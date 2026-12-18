@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -346,11 +347,12 @@ def watch(p: Prepared, service: str, end: float, want_healthy: bool) -> str:
 
 
 def await_logs(p: Prepared, service: str, token: str, seconds: float) -> str:
-    """The service's log once it holds `token`, else its last read when the container exits or `seconds` pass."""
+    """The service's log once it holds `token`, else its log read after the container was seen exited, or after `seconds` pass."""
     end = time.monotonic() + seconds
     while True:
+        gone = inspect_state(container_id(p, service)).get("Status") in ("exited", "dead")
         logs = run([*compose_argv(p.project, p.cell, p.extra), "logs", "--no-color", service]).stdout
-        if token in logs or inspect_state(container_id(p, service)).get("Status") in ("exited", "dead") or time.monotonic() >= end:
+        if token in logs or gone or time.monotonic() >= end:
             return logs
         time.sleep(POLL_S)
 
@@ -678,6 +680,24 @@ def await_reached_bounds() -> None:
         reached_count, reseeded = kept
 
 
+def await_logs_sees_the_exit_log() -> None:
+    """A container that exits between one log read and the next state read is returned with the log it wrote on its way out."""
+    global inspect_state, container_id, compose_argv, run
+    kept = inspect_state, container_id, compose_argv, run
+    reads = [0]
+
+    def logs(*_a, **_k) -> types.SimpleNamespace:
+        reads[0] += 1
+        return types.SimpleNamespace(stdout="boot\n" if reads[0] < 2 else f"boot\n{POISON_MARK}\n")
+
+    inspect_state, container_id, compose_argv, run = (lambda _id: {"Status": "exited" if reads[0] >= 1 else "running"}), (lambda *_: "id"), (lambda *_: []), logs
+    try:
+        fake = types.SimpleNamespace(project="x", cell=None, extra=None)
+        assert POISON_MARK in await_logs(fake, "s", "never-printed", 60.0), "the log read before the exit was returned"
+    finally:
+        inspect_state, container_id, compose_argv, run = kept
+
+
 def self_test() -> int:
     """Check the pure parts: the poisoned text, the refusals of an unsafe config, the row coverage and the registry's poison and client rows."""
     assert poisoned("a;\nM;\nb;\n", "M;", "X;") == "a;\nX;\nM;\nb;\n"
@@ -729,6 +749,7 @@ def self_test() -> int:
     assert len({uuid.uuid4().hex[:12] for _ in range(1000)}) == 1000
     setup_script_bounds()
     await_reached_bounds()
+    await_logs_sees_the_exit_log()
     print("seed_never_healthy self-test: ok")
     return 0
 
