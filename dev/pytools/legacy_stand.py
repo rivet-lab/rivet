@@ -115,9 +115,10 @@ from typing import Callable, Sequence
 from urllib.parse import urlsplit
 
 try:  # `python3 -m dev.pytools.legacy_stand`
-    from . import shell
+    from . import registry, shell
 except ImportError:  # `python3 dev/pytools/legacy_stand.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
 
 ROOT = shell.ROOT
@@ -865,46 +866,37 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
     return True
 
 
-# Pinned label:port pairs, in the shell's order.
-ONE_SEED_SQL: tuple[tuple[str, int, str], ...] = (
-    ("pg14:5514", 5514, "pg"), ("pg18:5518", 5518, "pg"),
-    ("mysql57:3557", 3557, "mysql"), ("mysql80:3580", 3580, "mysql"),
-    ("pg14-cdc:5614", 5614, "pg"), ("pg18-cdc:5618", 5618, "pg"),
-    ("mysql57-cdc:3657", 3657, "mysql"), ("mysql80-cdc:3680", 3680, "mysql"),
-)
-MSSQL_SQL_CELLS: tuple[tuple[str, int, str], ...] = (
-    ("mssql19:1519", 1519, "mssql"), ("mssql22:1522", 1522, "mssql"),
-    ("mssql19-cdc:1619", 1619, "mssql"), ("mssql22-cdc:1622", 1622, "mssql"),
-)
-BATCH_MONGO: tuple[tuple[str, int], ...] = (
-    ("mongo44:27104", 27104), ("mongo50:27105", 27105), ("mongo80:27108", 27108),
-)
-CDC_MONGO: tuple[tuple[str, int], ...] = (
-    ("mongo44:27204", 27204), ("mongo50:27205", 27205), ("mongo80:27208", 27208),
-)
-
-_SQL_CLIENTS: dict[str, Callable[[str, int], Cell]] = {
-    "pg": pg_tuple, "mysql": mysql_tuple, "mssql": mssql_tuple,
+_SQL_CLIENTS: dict[str, tuple[str, Callable[[str, int], Cell]]] = {
+    "postgres": ("one seed SQL (postgres, mysql)", pg_tuple),
+    "mysql": ("one seed SQL (postgres, mysql)", mysql_tuple),
+    "mssql": ("mssql seed", mssql_tuple),
 }
+STAND_COMPOSE = "dev/stand/docker-compose.yaml"
+
+
+def _stand_groups() -> dict[str, tuple[re.Pattern[str], list[Cell]]]:
+    """The cells of every seeded service of the stand compose file, grouped by what their tuples must equal."""
+    groups: dict[str, tuple[re.Pattern[str], list[Cell]]] = {}
+    for service, e in registry.stand_entries().items():
+        if e["file"] != STAND_COMPOSE or not (e["seed"] or {}).get("files"):
+            continue
+        engine, port = e["subject"]["engine"], registry.port_of(e)
+        label = f"{service}:{port}"
+        if engine == "mongo":
+            title = f"{e['role']} Mongo (orders|events doc counts)"
+            groups.setdefault(title, (MONGO_TUPLE, []))[1].append(mongo_counts(label, port))
+        else:
+            title, client = _SQL_CLIENTS[engine]
+            groups.setdefault(title, (SQL_TUPLE, []))[1].append(client(label, port))
+    return groups
 
 
 def stand_verify() -> int:
     """Cross-engine seed parity. Exit 0 when every group
     agrees, 1 on any mismatch or unusable cell."""
     fail = 0
-    for name, spec in (
-        ("one seed SQL (postgres, mysql)", ONE_SEED_SQL),
-        ("mssql seed", MSSQL_SQL_CELLS),
-    ):
-        cells = [_SQL_CLIENTS[kind](label, port) for label, port, kind in spec]
-        if not check_group(name, cells, SQL_TUPLE):
-            fail = 1
-    for name, mspec in (
-        ("batch Mongo (orders|events doc counts)", BATCH_MONGO),
-        ("cdc Mongo (orders|events doc counts)", CDC_MONGO),
-    ):
-        cells = [mongo_counts(label, port) for label, port in mspec]
-        if not check_group(name, cells, MONGO_TUPLE):
+    for name, (pattern, cells) in _stand_groups().items():
+        if not check_group(name, cells, pattern):
             fail = 1
     return fail
 

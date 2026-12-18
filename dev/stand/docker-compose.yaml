@@ -164,14 +164,14 @@ x-mssql-limits: &mssql-limits
   mem_limit: 3g
 
 x-pg-seeded-health: &pg-seeded-health
-  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
+  test: ["CMD-SHELL", "PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc \"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\" | grep -qx 1"]
   interval: 5s
   timeout: 3s
   retries: 30
   start_period: 600s
 
 x-mysql-seeded-health: &mysql-seeded-health
-  test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
+  test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} -N -e \"SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'\" 2>/dev/null | grep -qx 1"]
   interval: 5s
   timeout: 3s
   retries: 30
@@ -211,20 +211,15 @@ x-mssql-seeded: &mssql-seeded
     retries: 30
     start_period: 900s
 
-# Standalone mongod health: plain ping (mongosh on 5+, mongo on 4.4).
-x-mongo-health: &mongo-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
+x-mongo-seeded-health: &mongo-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
   start_period: 60s
 
-# Replica-set mongod health: idempotently initiate rs0 and report healthy only
-# once THIS node is PRIMARY (else change streams error 13436). Gate on
-# `!rs.status().ok` (4.4's legacy shell RETURNS {ok:0} instead of throwing) and
-# on isMaster().ismaster (hello is 5.0+). Same trick as the canonical compose.
-x-mongo-rs-health: &mongo-rs-health
-  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
+x-mongo-rs-seeded-health: &mongo-rs-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
   interval: 5s
   timeout: 5s
   retries: 60
@@ -305,7 +300,6 @@ services:
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
-  # Mongo batch: standalone, the one seed mounted at first boot.
   mongo44-batch:
     image: *img-mongo44
     profiles: ["batch"]
@@ -314,7 +308,7 @@ services:
     volumes:
       - mongo44_batch_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
-    healthcheck: *mongo-health
+    healthcheck: *mongo-seeded-health
 
   mongo50-batch:
     image: *img-mongo50
@@ -324,7 +318,7 @@ services:
     volumes:
       - mongo50_batch_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
-    healthcheck: *mongo-health
+    healthcheck: *mongo-seeded-health
 
   mongo80-batch:
     image: *img-mongo80
@@ -334,7 +328,7 @@ services:
     volumes:
       - mongo80_batch_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
-    healthcheck: *mongo-health
+    healthcheck: *mongo-seeded-health
 
   # ════════════════════════════ CDC TIER ═════════════════════════════════
 
@@ -430,7 +424,6 @@ services:
       - ../mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
       - ../../seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
 
-  # Mongo CDC: single-node replica sets (change streams need one), the one seed mounted at first boot. Clients connect with ?directConnection=true.
   mongo44-cdc:
     image: *img-mongo44
     profiles: ["cdc"]
@@ -441,7 +434,7 @@ services:
       - mongo44_cdc_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
       - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
-    healthcheck: *mongo-rs-health
+    healthcheck: *mongo-rs-seeded-health
 
   mongo50-cdc:
     image: *img-mongo50
@@ -453,7 +446,7 @@ services:
       - mongo50_cdc_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
       - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
-    healthcheck: *mongo-rs-health
+    healthcheck: *mongo-rs-seeded-health
 
   mongo80-cdc:
     image: *img-mongo80
@@ -465,7 +458,7 @@ services:
       - mongo80_cdc_data:/data/db
       - ../../seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
       - ../mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
-    healthcheck: *mongo-rs-health
+    healthcheck: *mongo-rs-seeded-health
 
 volumes:
   pg14_batch_data:

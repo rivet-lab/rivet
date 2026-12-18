@@ -613,12 +613,43 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
-    /// The host paths, as written, that the service mounts into its image's init hook (`*-entrypoint-initdb.d`).
-    pub init_seeds: Vec<String>,
+    /// The volumes the service mounts at or under its image's init hook (`*-entrypoint-initdb.d`), in compose order.
+    pub init_mounts: Vec<InitMount>,
     /// The healthcheck's test as one text, `None` when the service has none.
     pub healthcheck: Option<String>,
+    /// The service's entrypoint as one text, `None` when it keeps its image's.
+    pub entrypoint: Option<String>,
+    /// The container paths the service keeps in memory (`tmpfs`), which a restart empties.
+    pub tmpfs: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
     pub image: Option<String>,
+}
+
+/// A volume mounted at or under an image's init hook: the host path as written and the container path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitMount {
+    pub source: String,
+    pub target: String,
+}
+
+impl ComposeService {
+    /// The host paths, as written, that the service mounts into its image's init hook.
+    pub fn init_seeds(&self) -> Vec<&str> {
+        self.init_mounts.iter().map(|m| m.source.as_str()).collect()
+    }
+
+    /// The mount the image's init hook runs last: of the files directly under the hook, the one whose name sorts last.
+    pub fn last_init_mount(&self) -> Option<&InitMount> {
+        self.init_mounts
+            .iter()
+            .filter(|m| {
+                Path::new(&m.target)
+                    .parent()
+                    .and_then(Path::to_str)
+                    .is_some_and(|dir| dir.ends_with("-entrypoint-initdb.d"))
+            })
+            .max_by(|a, b| a.target.cmp(&b.target))
+    }
 }
 
 /// A compose image string split into repository (registry host and port kept), tag and sha256 digest.
@@ -797,25 +828,37 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
-        init_seeds: init_seeds(svc),
+        init_mounts: init_mounts(svc),
+        entrypoint: svc.get("entrypoint").map(text_of),
+        tmpfs: svc
+            .get("tmpfs")
+            .and_then(Value::as_sequence)
+            .map(|p| p.iter().filter_map(scalar).collect())
+            .unwrap_or_default(),
         image: image_repo(name, svc)?,
-        healthcheck: svc.get("healthcheck").and_then(|h| h.get("test")).map(|t| {
-            t.as_sequence().map_or_else(
-                || scalar(t).unwrap_or_default(),
-                |parts| {
-                    parts
-                        .iter()
-                        .filter_map(scalar)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                },
-            )
-        }),
+        healthcheck: svc
+            .get("healthcheck")
+            .and_then(|h| h.get("test"))
+            .map(text_of),
     })
 }
 
-/// The host sources of a service's volumes whose container target lies in an image init hook directory.
-fn init_seeds(svc: &Value) -> Vec<String> {
+/// A compose command value as one text: a scalar as it is, a list joined by spaces.
+fn text_of(value: &Value) -> String {
+    value.as_sequence().map_or_else(
+        || scalar(value).unwrap_or_default(),
+        |parts| {
+            parts
+                .iter()
+                .filter_map(scalar)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    )
+}
+
+/// A service's volumes whose container target lies in an image init hook directory.
+fn init_mounts(svc: &Value) -> Vec<InitMount> {
     let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
         return Vec::new();
     };
@@ -833,7 +876,7 @@ fn init_seeds(svc: &Value) -> Vec<String> {
             }
         })
         .filter(|(_, target)| target.contains("-entrypoint-initdb.d"))
-        .map(|(source, _)| source)
+        .map(|(source, target)| InitMount { source, target })
         .collect()
 }
 

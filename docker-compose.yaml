@@ -374,18 +374,38 @@ x-oracle-healthcheck: &oracle-healthcheck
   start_period: 900s
 
 x-pg-seeded-health: &pg-seeded-health
-  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet}"]
+  test: ["CMD-SHELL", "PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc \"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\" | grep -qx 1"]
   interval: 5s
   timeout: 3s
   retries: 10
   start_period: 600s
 
 x-mysql-seeded-health: &mysql-seeded-health
-  test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
+  test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} -N -e \"SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'\" 2>/dev/null | grep -qx 1"]
   interval: 5s
   timeout: 3s
   retries: 10
   start_period: 600s
+
+x-oracle-seeded-health: &oracle-seeded-health
+  test:
+    - CMD-SHELL
+    - |
+      healthcheck.sh && sqlplus -s -L rivet/rivet@//localhost/FREEPDB1 <<'SQL'
+      WHENEVER SQLERROR EXIT FAILURE
+      SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';
+      SQL
+  interval: 10s
+  timeout: 10s
+  retries: 30
+  start_period: 900s
+
+x-mongo-seeded-health: &mongo-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 60s
 
 x-proxysql-healthcheck: &proxysql-healthcheck
   test: ["CMD-SHELL", "bash -c '(echo > /dev/tcp/127.0.0.1/6033)' || exit 1"]
@@ -404,8 +424,8 @@ services:
       - "127.0.0.1:${RIVET_POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-      - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
-      - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/wide_rows.sql:ro
+      - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
+      - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
     healthcheck: *pg-seeded-health
 
   # ---- Rivet state backend (RIVET_STATE_URL) -----------------------------------
@@ -506,7 +526,7 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_PORT:-3306}:3306"
     volumes:
       - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-      - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
+      - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
     healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
@@ -537,7 +557,7 @@ services:
       - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
       - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.sql:ro
       - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.sql:ro
-    healthcheck: *oracle-healthcheck
+    healthcheck: *oracle-seeded-health
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the
   # non-Unicode character-type tests. Its own container: a PDB of another character set in
@@ -1177,27 +1197,15 @@ services:
       retries: 30
       start_period: 15s
 
-  # MongoDB source engine (batch JSON-blob export). Standalone is enough for the
-  # batch read path; change-stream CDC needs the replica set below.
   mongo:
     image: *img-mongo
     ports:
       - "127.0.0.1:${RIVET_MONGO_PORT:-27017}:27017"
     volumes:
-      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
       - ./seeds/wide_rows/mongo.js:/docker-entrypoint-initdb.d/02-wide_rows.js:ro
-    healthcheck:
-      # `mongosh` on 5.0+, `mongo` on 4.x — try mongosh, fall back to mongo.
-      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 60s
+    healthcheck: *mongo-seeded-health
 
-  # Single-node replica set for change-stream CDC (a change stream cannot run on
-  # a standalone mongod). The healthcheck initiates the set idempotently. Clients
-  # connect with `?directConnection=true` — the set advertises the in-container
-  # host, which a port-mapped host client can't re-resolve.
   mongo-rs:
     image: *img-mongo
     command: ["--replSet", "rs0", "--bind_ip_all"]
@@ -1205,16 +1213,9 @@ services:
       - "127.0.0.1:${MONGO_RS_HOST_PORT:-27018}:27017"
     volumes:
       - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
-      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
     healthcheck:
-      # Healthy ONLY when this node is an elected PRIMARY, so `--wait` blocks until
-      # `db.watch()` can actually run (else error 13436 NotPrimaryOrSecondary).
-      # Initiate on `!rs.status().ok`, NOT on a thrown error: on 4.4's legacy `mongo`
-      # shell rs.status() RETURNS `{ok:0}` on an uninitiated RS without throwing, so a
-      # `catch`-based initiate never fires and the RS is never initiated (verified on
-      # a real mongo:4.4). `hello` is 5.0+, so gate on `isMaster().ismaster`
-      # (cross-version 4.4→8.0). `mongo` is the 4.4 fallback (no mongosh there).
-      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -1250,10 +1251,6 @@ services:
       retries: 30
       start_period: 10s
 
-  # Auth-enabled Mongo (root + a least-privilege read-only `reader` created by
-  # dev/mongo/init-auth.js) for the harm-permission test: a login without
-  # clusterMonitor cannot run serverStatus, so the source-harm probe must degrade
-  # to absent rather than fail the export.
   mongo-auth:
     image: *img-mongo
     ports:
@@ -1262,16 +1259,15 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${RIVET_MONGO_USER:-root}
       MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     volumes:
-      - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/init-auth.js:ro
-      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/01-init-auth.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
     healthcheck:
-      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'; }"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 3s
       retries: 30
       start_period: 60s
 
-  # Auth-enabled single-node replica set (keyFile) for `columns_from: grants` change streams.
   mongo-auth-rs:
     image: *img-mongo
     entrypoint: ["bash", "-c", "openssl rand -base64 756 > /tmp/kf && chmod 400 /tmp/kf && chown mongodb:mongodb /tmp/kf && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/kf --bind_ip_all"]
@@ -1282,9 +1278,9 @@ services:
       - "127.0.0.1:${MONGO_AUTH_RS_HOST_PORT:-27021}:27017"
     volumes:
       - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
-      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/01-seed.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
     healthcheck:
-      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'; }"]
+      test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && { mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 10s
       retries: 30
@@ -1339,7 +1335,8 @@ services:
         run() { mongosh --quiet "$$@" || mongo --quiet "$$@"; }
         until run --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; do sleep 1; done
         run --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf("sharda")<0){sh.addShard("sharda/mongo-shard-a:27017")}; if(n.indexOf("shardb")<0){sh.addShard("shardb/mongo-shard-b:27017")}'
-        run /seed/mongo.js && touch /tmp/seeded
+        rm -f /tmp/rivet_seeded
+        run /seed/mongo.js && touch /tmp/rivet_seeded
         wait $$pid
     ports:
       - "127.0.0.1:${RIVET_MONGOS_PORT_27017:-27991}:27017"
@@ -1351,7 +1348,7 @@ services:
       mongo-shard-a: {condition: service_healthy}
       mongo-shard-b: {condition: service_healthy}
     healthcheck:
-      test: ["CMD-SHELL", "test -f /tmp/seeded && { mongosh --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)' || mongo --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)'; }"]
+      test: ["CMD-SHELL", "test -f /tmp/rivet_seeded && { mongosh --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)' || mongo --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)'; }"]
       interval: 5s
       timeout: 10s
       retries: 30

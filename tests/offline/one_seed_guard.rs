@@ -36,15 +36,15 @@ fn created_tables(text: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// Every collection a mongosh text creates, lowercased: a `fill("name", ...)` of the seed helper, a `createCollection("name")`, or an insert into `name`.
+/// Every collection a mongosh text creates or writes, lowercased: a `fill("name", ...)` of the seed helper, a `createCollection("name")`, any `getCollection("name")`, or a write to `name` spelled `.name.` or `["name"].`.
 fn created_collections(text: &str) -> BTreeSet<String> {
     static COMMENT: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/|//[^\n]*").expect("comment regex"));
     static MADE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r#"\b(?:fill|createCollection)\(\s*["'](\w+)["']"#,
-            r#"|\bgetCollection\(\s*["'](\w+)["']\s*\)\s*\.\s*(?:insert\w*|bulkWrite|save)\("#,
-            r"|\.\s*(\w+)\s*\.\s*(?:insert\w*|bulkWrite|save)\(",
+            r#"\b(?:fill|createCollection|createView|getCollection)\(\s*["'](\w+)["']"#,
+            r#"|\[\s*["'](\w+)["']\s*\]\s*\.\s*(?:insert\w*|bulkWrite|save|replaceOne|update\w*|createIndex)\("#,
+            r"|\.\s*(\w+)\s*\.\s*(?:insert\w*|bulkWrite|save|replaceOne|update\w*|createIndex)\(",
         ))
         .expect("collection regex")
     });
@@ -196,35 +196,9 @@ fn seed_engine(path: &str) -> Option<SourceType> {
     SourceType::ALL.iter().copied().find(|e| e.label() == name)
 }
 
-/// The schema a table named without one belongs to on the engine.
-fn default_schema(engine: SourceType) -> &'static str {
-    match engine {
-        SourceType::Postgres => "public",
-        SourceType::Mssql => "dbo",
-        SourceType::Mysql => "",
-        SourceType::Oracle => "",
-        SourceType::Mongo => "",
-    }
-}
-
-/// The tables a SQL text creates, each as `(schema, table)` with a bare name put in the engine's default schema.
-fn qualified_tables(engine: SourceType, text: &str) -> BTreeSet<(String, String)> {
-    created_tables(text)
-        .into_iter()
-        .map(|(schema, table)| {
-            let schema = if schema.is_empty() {
-                default_schema(engine).to_string()
-            } else {
-                schema
-            };
-            (schema, table)
-        })
-        .collect()
-}
-
-/// Whether a file's text recreates a table or collection the engine's seed text creates; a table in a database or schema only the file creates is another object.
-fn recreates_seed_table(engine: SourceType, seed: &str, text: &str) -> bool {
-    if engine == SourceType::Mongo {
+/// Whether a file's text recreates a table or collection the seed text creates, read in the form of the seed path (`.js` as collections, any other as SQL tables); a bare table name matches the same name in any schema, and a table in a database or schema only the file creates is another object.
+fn recreates_seed_table(seed_path: &str, seed: &str, text: &str) -> bool {
+    if seed_path.ends_with(".js") {
         let seeded = created_collections(seed);
         return created_collections(text).iter().any(|c| seeded.contains(c));
     }
@@ -233,32 +207,44 @@ fn recreates_seed_table(engine: SourceType, seed: &str, text: &str) -> bool {
         .difference(&seed_own)
         .cloned()
         .collect();
-    let seeded = qualified_tables(engine, seed);
-    qualified_tables(engine, text)
+    let seeded = created_tables(seed);
+    created_tables(text)
         .iter()
-        .any(|t| seeded.contains(t) && !own.contains(&t.0))
+        .filter(|(schema, _)| !own.contains(schema))
+        .any(|(schema, table)| {
+            seeded
+                .iter()
+                .any(|(s, t)| t == table && (s.is_empty() || schema.is_empty() || s == schema))
+        })
 }
 
-/// Every `file (engine seed)` pair where a tracked `.sql` or `.js` file outside every engine's one seed recreates a table that engine's seed creates; a file no entry names is not compared, and one the stand names as seed files of other engines only is not compared.
+/// Whether two paths are the same form of seed text, both mongosh or both SQL.
+fn same_form(a: &str, b: &str) -> bool {
+    a.ends_with(".js") == b.ends_with(".js")
+}
+
+/// Every `file (engine seed)` pair where a tracked `.sql` or `.js` file outside every engine's one seed recreates a table or collection that seed creates, of the same form; a file the stand names is compared with the seeds of the engines whose entries name it, a file no entry names with every seed.
 fn seed_tables_created_elsewhere(root: &Path, stand: &Stand) -> Vec<String> {
     let paths = seed_shaped_paths(root);
     let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_default();
-    let seeds: Vec<(SourceType, String)> = paths
+    let seeds: Vec<(SourceType, &String, String)> = paths
         .iter()
-        .filter_map(|p| seed_engine(p).map(|e| (e, read(p))))
+        .filter_map(|p| seed_engine(p).map(|e| (e, p, read(p))))
         .collect();
-    let named = file_engines(stand);
+    let (named, folded) = (file_engines(stand), folded(&paths));
     paths
         .iter()
         .filter(|p| seed_engine(p).is_none())
         .flat_map(|p| {
             let text = read(p);
-            let at_stake = linked_engines(p, &named, &folded(&paths)).unwrap_or_default();
+            let at_stake = linked_engines(p, &named, &folded).unwrap_or_else(|| folded.clone());
             seeds
                 .iter()
-                .filter(|(engine, _)| at_stake.contains(engine))
-                .filter(|(engine, seed)| recreates_seed_table(*engine, seed, &text))
-                .map(|(engine, _)| format!("{p} ({} seed)", engine.label()))
+                .filter(|(engine, seed_path, _)| {
+                    at_stake.contains(engine) && same_form(p, seed_path)
+                })
+                .filter(|(_, seed_path, seed)| recreates_seed_table(seed_path, seed, &text))
+                .map(|(engine, _, _)| format!("{p} ({} seed)", engine.label()))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -318,6 +304,58 @@ fn stand_files(root: &Path, stand: &Stand) -> Vec<(String, Vec<ComposeService>)>
         .map(|f| {
             let text = std::fs::read_to_string(root.join(f)).expect("a stand compose file reads");
             (f.to_string(), read_services(&text, f))
+        })
+        .collect()
+}
+
+/// Whether a text names the seeded marker a seed's last step writes and a healthcheck requires.
+fn names_marker(text: &str) -> bool {
+    static MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"rivet[_-]seeded").expect("marker regex"));
+    MARKER.is_match(text)
+}
+
+/// The last non-blank line of a text.
+fn last_line(text: &str) -> &str {
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+}
+
+/// Why a seeded service can come up healthy on a data directory a failed first boot left part-loaded, `None` when it cannot: a service whose data lives in memory is emptied by a restart, one with no init hook and no seeding entrypoint is loaded from elsewhere (a base backup, a setup script); any other writes the marker last and requires it in its healthcheck.
+fn marker_gap(svc: &ComposeService, read: &dyn Fn(&str) -> String) -> Option<&'static str> {
+    let by_entrypoint = svc.entrypoint.as_deref().is_some_and(names_marker);
+    if !svc.tmpfs.is_empty() || (svc.init_mounts.is_empty() && !by_entrypoint) {
+        return None;
+    }
+    if !svc.healthcheck.as_deref().is_some_and(names_marker) {
+        return Some("its healthcheck does not require the seeded marker");
+    }
+    let by_init_hook = svc
+        .last_init_mount()
+        .is_some_and(|m| names_marker(last_line(&read(&m.source))));
+    (!by_entrypoint && !by_init_hook)
+        .then_some("neither its entrypoint nor the last file of its init hook ends by writing the seeded marker")
+}
+
+/// Every seeded entry's service, as `file:service: reason`, that can come up healthy on a part-loaded data directory.
+fn unmarked(root: &Path, stand: &Stand) -> Vec<String> {
+    stand
+        .entries()
+        .iter()
+        .filter(|e| e.role.holds_rows() && matches!(e.seed, Seed::Files { .. }))
+        .filter_map(|e| {
+            let dir = root.join(&e.file).parent()?.to_path_buf();
+            let text = std::fs::read_to_string(root.join(&e.file)).ok()?;
+            let svc = read_services(&text, &e.file)
+                .into_iter()
+                .find(|s| s.name == e.service)?;
+            let read = |source: &str| {
+                std::fs::read_to_string(dir.join(source.trim_start_matches("./")))
+                    .unwrap_or_default()
+            };
+            marker_gap(&svc, &read).map(|why| format!("{}:{}: {why}", e.file, e.service))
         })
         .collect()
 }
@@ -400,7 +438,7 @@ fn a_table_of_the_seed_created_elsewhere_counts() {
     assert_eq!(seed_engine("seeds/common/mysql.sql"), None);
     assert_eq!(seed_engine("seeds/fixture.sql"), None);
     let seed = "CREATE SCHEMA ext;\nCREATE TABLE ext.bigint_pk_dual_ts (id INT);\nCREATE TABLE page_views (id INT);\nCREATE TABLE content_items (id INT);";
-    let counts = |text: &str| recreates_seed_table(SourceType::Postgres, seed, text);
+    let counts = |text: &str| recreates_seed_table("seeds/postgres.sql", seed, text);
     assert!(counts("CREATE TABLE ext.bigint_pk_dual_ts (id INT);"));
     assert!(counts("CREATE TABLE page_views (id INT);"));
     assert!(counts("CREATE TABLE content_items (id INT);"));
@@ -414,20 +452,21 @@ fn a_table_of_the_seed_created_elsewhere_counts() {
     assert!(counts(
         "CREATE SCHEMA ext;\nCREATE TABLE ext.bigint_pk_dual_ts (id INT);"
     ));
-    assert!(!counts("CREATE TABLE other.page_views (id INT);"));
+    assert!(counts("CREATE TABLE other.page_views (id INT);"));
+    assert!(!counts("CREATE TABLE other.bigint_pk_dual_ts (id INT);"));
     assert!(!counts("CREATE TABLE page_views_archive (id INT);"));
     assert!(!counts(
         "CREATE SCHEMA other;\nCREATE TABLE other.page_views (id INT);"
     ));
-    assert!(!recreates_seed_table(
-        SourceType::Mssql,
-        "CREATE TABLE page_views (id INT);",
-        "CREATE TABLE public.page_views (id INT);"
-    ));
     assert!(recreates_seed_table(
-        SourceType::Mssql,
-        "CREATE TABLE page_views (id INT);",
-        "CREATE TABLE [dbo].[page_views] (id INT);"
+        "seeds/mssql.sql",
+        "CREATE TABLE dbo.page_views (id INT);",
+        "CREATE TABLE page_views (id INT);"
+    ));
+    assert!(!recreates_seed_table(
+        "seeds/mssql.sql",
+        "CREATE TABLE dbo.page_views (id INT);",
+        "CREATE TABLE [other].[page_views] (id INT);"
     ));
 }
 
@@ -476,6 +515,12 @@ fn a_collection_counts_in_any_mongosh_spelling() {
         created_collections("db.getSiblingDB(\"harmdb\").t.insertMany([{}]);"),
         set(&["t"])
     );
+    assert_eq!(
+        created_collections(
+            "db[\"content_items\"].insertOne({});\nD['Pages'].updateOne({}, {});\nconst c = db.getCollection(\"views\");\ndb.done.replaceOne({}, {}, {});\ndb.audit.createIndex({a: 1});"
+        ),
+        set(&["content_items", "pages", "views", "done", "audit"])
+    );
     assert!(
         created_collections("// fill(\"users\", 1, f, 1)\n/* db.users.insertOne({}) */\ndb.users.find({});\ndb.users.drop();").is_empty()
     );
@@ -498,14 +543,48 @@ fn a_collection_of_the_mongo_seed_created_elsewhere_counts() {
     assert_eq!(seed_engine("seeds/wide_rows/mongo.js"), None);
     assert_eq!(seed_engine("seeds/fixture.js"), None);
     let seed = "fill(\"users\", 1, f, 1);\nfill(\"content_items\", 1, f, 1);";
-    let counts = |text: &str| recreates_seed_table(SourceType::Mongo, seed, text);
+    let counts = |text: &str| recreates_seed_table("seeds/mongo.js", seed, text);
     assert!(counts("db.content_items.insertMany([{}]);"));
     assert!(counts("D.createCollection(\"users\");"));
     assert!(!counts("db.getSiblingDB(\"harmdb\").t.insertMany([{}]);"));
     assert!(!counts("db.users.find({});"));
-    assert!(!recreates_seed_table(
-        SourceType::Postgres,
-        "CREATE TABLE users (id INT);",
-        "db.users.insertMany([{}]);"
-    ));
+    assert!(same_form("a.js", "b.js") && same_form("a.sql", "b.sql"));
+    assert!(!same_form("a.sql", "b.js"));
+}
+
+/// A seeded service must write the seeded marker as the last step of its seed and require it in its healthcheck, so a first boot that failed or was killed is unhealthy after a restart; a service whose data lives in memory is exempt.
+#[test]
+fn every_seeded_service_requires_its_seeded_marker() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert_eq!(unmarked(root, stand()), Vec::<String>::new());
+}
+
+/// The marker is required by the healthcheck and written last by the entrypoint or the init file that sorts last; neither, or a later file without it, is a gap; memory-held data and data loaded from elsewhere are exempt.
+#[test]
+fn a_seeded_service_with_a_gap_in_its_marker_is_named() {
+    let compose = "services:\n  ok:\n    volumes:\n      - ./a.sql:/docker-entrypoint-initdb.d/01-a.sql:ro\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"probe rivet_seeded\"]\n  \
+        unchecked:\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n  \
+        not_last:\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/00-seed.sql:ro\n      - ./a.sql:/docker-entrypoint-initdb.d/01-a.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"probe rivet_seeded\"]\n  \
+        entry:\n    entrypoint: [\"bash\", \"-c\", \"touch /x/.rivet-seeded\"]\n    healthcheck:\n      test: [\"CMD-SHELL\", \"test -f /x/.rivet-seeded\"]\n  \
+        memory:\n    tmpfs: [\"/data/db\"]\n    volumes:\n      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n  \
+        loaded_elsewhere:\n    healthcheck:\n      test: [\"CMD-SHELL\", \"ping\"]\n";
+    let read = |source: &str| match source {
+        "./seed.sql" => {
+            "INSERT INTO t VALUES (1);\nCOMMENT ON TABLE t IS 'rivet_seeded';\n\n".to_string()
+        }
+        _ => "INSERT INTO u VALUES (1);\n".to_string(),
+    };
+    let services = read_services(compose, "c.yaml");
+    let gap = |n: &str| {
+        marker_gap(
+            services.iter().find(|s| s.name == n).expect("service"),
+            &read,
+        )
+    };
+    assert_eq!(gap("ok"), None);
+    assert!(gap("unchecked").is_some_and(|w| w.contains("healthcheck")));
+    assert!(gap("not_last").is_some_and(|w| w.contains("last file")));
+    assert_eq!(gap("entry"), None);
+    assert_eq!(gap("memory"), None);
+    assert_eq!(gap("loaded_elsewhere"), None);
 }

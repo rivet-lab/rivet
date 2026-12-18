@@ -349,3 +349,5 @@ INSERT INTO row_hash_probe (id, a, b) VALUES
     (4, '',             'x');
 
 ANALYZE row_hash_probe;
+
+COMMENT ON TABLE users IS 'rivet_seeded';

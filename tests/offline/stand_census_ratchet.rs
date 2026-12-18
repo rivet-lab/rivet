@@ -39,7 +39,8 @@ const NEXTEST: &str = ".config/nextest.toml";
 // 812 -> 785 (2026-12-12): ADR-0043 H1 PR 1, the CDC URL consts, LiveService::addr and the registry.rs lookups read the stand registry; each further migration lowers it.
 // 785 -> 782 (2026-12-15): ADR-0043 H7 PR 1, dev/mongo/seed.js and the dev/stand Mongo seed fold into seeds/mongo_seed.py, which takes its URL from the stand.
 // 782 -> 778 (2026-12-17): ADR-0043 H14 step 2, the deleted MySQL seed files and the init/e2e SQL named ports.
-const PORT_LITERAL_PIN: usize = 778; // ratchet-pin: stand-port-literals (review 2027-02-01)
+// 778 -> 746 (2026-12-18): ADR-0043 H14 step 2, the hand port lists of dev/pytools/legacy_stand.py derived from the x-stand entries.
+const PORT_LITERAL_PIN: usize = 746; // ratchet-pin: stand-port-literals (review 2027-02-01)
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.

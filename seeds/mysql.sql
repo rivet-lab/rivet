@@ -280,3 +280,5 @@ ANALYZE TABLE ext_bigint_pk_dual_ts, ext_int_pk_dual_ts, ext_bigint_unsigned_pk,
 
 DROP TABLE seed_d, seed_k, seed_n;
 SET FOREIGN_KEY_CHECKS = 1;
+
+ALTER TABLE users COMMENT = 'rivet_seeded';

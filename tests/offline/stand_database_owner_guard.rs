@@ -56,8 +56,8 @@ fn owners_in(compose: &Path, services: &[ComposeService]) -> Vec<Owner> {
         .iter()
         .filter_map(|svc| {
             let seeds: Vec<PathBuf> = svc
-                .init_seeds
-                .iter()
+                .init_seeds()
+                .into_iter()
                 .flat_map(|s| seed_files(dir, s))
                 .collect();
             let mut databases: Vec<String> = seeds
@@ -401,8 +401,8 @@ fn the_compose_reader_finds_init_hook_mounts_in_both_volume_forms() {
                 healthcheck:\n      test: [\"CMD-SHELL\", \"probe 'rivet'\"]\n";
     let services = read_services(text, "t.yaml");
     let by = |n: &str| services.iter().find(|s| s.name == n).expect("service");
-    assert_eq!(by("a").init_seeds, ["./s.sql"]);
-    assert_eq!(by("b").init_seeds, ["./d"]);
+    assert_eq!(by("a").init_seeds(), ["./s.sql"]);
+    assert_eq!(by("b").init_seeds(), ["./d"]);
     assert_eq!(
         by("b").healthcheck.as_deref(),
         Some("CMD-SHELL probe 'rivet'")

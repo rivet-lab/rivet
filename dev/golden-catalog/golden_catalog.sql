@@ -9,10 +9,6 @@
 --   build:  python3 -m dev.pytools.golden_catalog   (regenerates golden_catalog.db)
 --   query:  SELECT * FROM golden_seed WHERE category='garbage' AND engine='postgres';
 --
--- `category`: 'normal' = a clean golden whose exact counts are pinned; 'garbage'
--- = an anonymized field-DB profile that TRIGGERS a specific strategy / bug guard
--- (`seeds/<engine>.sql`). Both feed the pre-release dogfood.
---
 -- Seed count is PER ENGINE (the PRIMARY KEY is (name, engine)): the garbage set
 -- exists in all three SQL engines (PG `ext.` schema, MySQL `ext_` prefix, MSSQL
 -- `ext.` schema), plus two engine-specific hazards — MySQL `bigint_unsigned_pk`
@@ -50,7 +46,6 @@ INSERT INTO golden_seed VALUES
  ('keyset_sparse','normal','mssql','dbo.keyset_sparse','id','bigint',10000000,'997','9970000000',997.0,'keyset-parallel',4,500000,10000000,21,'parallel keyset fan-out on a very-sparse key (MSSQL OFFSET..FETCH percentile sampling)','dev/parallel_keyset/golden/fixture_mssql.sql'),
  ('keyset_sparse_unsigned','normal','mysql','keyset_sparse_unsigned','id','bigint unsigned',10000000,'10000000000100000000','10001000000000000000',100000000.0,'keyset-parallel',4,500000,10000000,21,'unsigned key ENTIRELY above i64::MAX — boundary literals + paging cursor must round-trip as u64 (the field unsigned-keyset bug regime)','dev/parallel_keyset/golden/fixture_mysql_unsigned.sql');
 
--- ── GARBAGE: anonymized field-DB profiles (`seeds/<engine>.sql`) ─
 -- Each triggers a specific strategy / diagnostic / bug guard. 150K rows/table
 -- (past init's 100K keyset threshold, so init scaffolds the real strategy). The
 -- shared 9 profiles exist in all three engines; MySQL adds bigint_unsigned_pk and

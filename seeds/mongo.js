@@ -63,7 +63,7 @@ fill("content_items", SIZES.content_items, function (i) {
 
 var events = fill("events", SIZES.events, function (n) {
   return {
-    _id: NumberLong(n),
+    _id: NumberLong(String(n)),
     user_id: NumberInt((n % Math.max(1, SIZES.users)) + 1),
     event_type: EVENT_TYPES[n % EVENT_TYPES.length],
     payload: {seq: NumberInt(n), grp: NumberInt(n % 100)},
@@ -72,3 +72,4 @@ var events = fill("events", SIZES.events, function (n) {
 }, 5000);
 events.createIndex({user_id: 1});
 events.createIndex({occurred_at: 1});
+db.getSiblingDB("rivet_seeded").done.replaceOne({_id: 1}, {_id: 1}, {upsert: true});

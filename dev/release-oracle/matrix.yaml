@@ -28,7 +28,6 @@ engines:
       - { tag: "16", image: "postgres:16.14@sha256:f8e2cc2a36ddb8700e639570f0bc70d0c1495951ba61df903a015dc87db07d02", port: 55016 }
       - { tag: "18", image: "postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a", port: 55018 }
   mysql:
-    # 5.7 is not in the list below: a supported version the gate does not exercise (2026-12-17; seeds/mysql.sql loads on 5.7 and 8, so a row can be added).
     driver: mysql
     url: "mysql://rivet:rivet@127.0.0.1:%PORT%/rivet"
     seed: seeds/mysql.sql
