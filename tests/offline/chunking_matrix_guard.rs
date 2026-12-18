@@ -93,10 +93,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "docs/cdc-cli-surface-matrix.yaml",
         "tests/offline/cdc_cli_surface_guard.rs",
     ),
-    // Not a coverage ledger in the same sense as its siblings: its cells grade
-    // whether the evidence would BITE, so its ratchet counts UNSOUND cells rather
-    // than gaps, and its columns are derived from src/source/*/cdc.rs instead of a
-    // declared list.
     (
         "docs/cdc-evidence-matrix.yaml",
         "tests/offline/cdc_evidence_matrix_guard.rs",

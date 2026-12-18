@@ -31,7 +31,7 @@
 
 use std::collections::BTreeSet;
 
-const SRC: &str = "src/source/mysql/arrow_convert.rs";
+const SRC: &str = "crates/rivet-source/src/source/mysql/arrow_convert.rs";
 
 /// Types the CLIENT PROTOCOL cannot deliver, so no fixture row can exist.
 ///

@@ -58,6 +58,8 @@ mod seek_order_matrix;
 mod skip;
 #[path = "offline/skip_is_not_a_pass_guard.rs"]
 mod skip_is_not_a_pass_guard;
+#[path = "offline/testkit_release_guard.rs"]
+mod testkit_release_guard;
 #[path = "offline/tls_ca_file_sole_anchor.rs"]
 mod tls_ca_file_sole_anchor;
 #[path = "offline/validate_cdc_union.rs"]

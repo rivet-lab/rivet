@@ -209,7 +209,7 @@ shapes:
       arm passes today because nothing observes the degradation.
     postgres:
       sound: "TRUNCATE — the one that mattered — now bails: truncate_targets +
-        truncate_is_ours + truncate_refusal_message (src/source/postgres/cdc.rs),
+        truncate_is_ours + truncate_refusal_message (crates/rivet-source/src/source/postgres/cdc.rs),
         graded offline by a_truncate_is_recognised_across_a_relation_list_and_refused_only_for_ours
         and live by roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging.
         RED against two mutants on different asserts: the guard removed (back to the
@@ -220,8 +220,8 @@ shapes:
     mysql:
       sound: "the Xid-less group is closed by is_commit_statement (COMMIT / XA COMMIT,
         #ebc9d87), and the OTHER silent QUERY-event drop — TRUNCATE — now bails:
-        truncate_target + truncate_refusal_message (src/source/mysql/cdc.rs), graded by
-        a_mysql_truncate_statement_resolves_the_table_it_names (src/source/mysql/cdc.rs) offline and
+        truncate_target + truncate_refusal_message (crates/rivet-source/src/source/mysql/cdc.rs), graded by
+        a_mysql_truncate_statement_resolves_the_table_it_names (crates/rivet-source/src/source/mysql/cdc.rs) offline and
         roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging live. RED
         against two mutants on different asserts: the guard disabled (back to the
         measured `status: success, rows: 2` over an EMPTY source) and the addressing
@@ -230,7 +230,7 @@ shapes:
         captured database and partition TRUNCATE/DROP/EXCHANGE (query_refusal), graded by the
         statement-truth replay and the cells of cdc_mysql_no_policy_* in docs/cdc-matrix.yaml."
     mssql:
-      sound: "closed 2026-08-25 (src/source/mssql/cdc.rs::resume_from_checkpoint). A
+      sound: "closed 2026-08-25 (crates/rivet-source/src/source/mssql/cdc.rs::resume_from_checkpoint). A
         checkpoint that PARSES but carries no 'lsn' yielded None via `.and_then`, which
         fill_sql turns into fn_cdc_get_min_lsn — the entire retained change table re-read
         and re-delivered under a green exit (MEASURED live: ids [1,2,3,4] where [4] was
@@ -241,7 +241,7 @@ shapes:
         shapes, and live by
         mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everything."
     mongo:
-      sound: "until_current_bound (src/source/mongo/cdc.rs) replaces the `.ok()` that
+      sound: "until_current_bound (crates/rivet-source/src/source/mongo/cdc.rs) replaces the `.ok()` that
         swallowed every `hello` failure: a bounded run with no cluster-time ceiling now
         REFUSES. Mongo is the engine where this matters — the SQL engines keep a
         catch-up exit and terminate late without their bound, while past_time_bound is
@@ -255,7 +255,7 @@ shapes:
         roast_until_current_terminates_under_sustained_writes_and_keeps_backlog, which
         HANGS at its 30s ceiling when the bound is disabled — the exact state a silent
         None used to reach by accident."
-    oracle: { sound: "two boundaries in src/source/oracle/cdc.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
+    oracle: { sound: "two boundaries in crates/rivet-source/src/source/oracle/cdc.rs, both RED-proven 2026-09-28 by unit tests there: a checkpoint that parses but lacks an SCN is refused (a_checkpoint_round_trips_its_scns_and_identity_and_a_hollow_one_is_refused went RED when it was accepted as 0), and a column absent from the image its op carries is refused rather than written NULL (a_column_missing_from_the_image_its_op_carries_is_refused_not_nulled went RED when image_sides returned no side)" }
 
   - id: fault_hook_has_a_crash_test
     what: >
@@ -534,7 +534,7 @@ shapes:
 
   - id: key_change_retracts_the_old_key
     what: "an UPDATE that changes the key must reach the destination as a delete of the old key before an insert of the new row (ADR-0030); an update(new) alone leaves the old key live under every latest-image-per-key merge while row counts still reconcile, so only a read-back of the delivered keys against the source sees it"
-    mutant: "src/source/cdc/partition_guard.rs::split_move skips key_moves for one engine (dev/seeded/pk-move-without-delete/<engine>.patch), the SQL Server change table's delete dropped before its insert (mssql.patch), MovedIn::push never swapping a renumbered delete, same_row always true, and another_row ignoring the row identity (dev/seeded/renumber-equal-images/oracle.patch drops it in the adapter)"
+    mutant: "crates/rivet-source/src/source/cdc/partition_guard.rs::split_move skips key_moves for one engine (dev/seeded/pk-move-without-delete/<engine>.patch), the SQL Server change table's delete dropped before its insert (mssql.patch), MovedIn::push never swapping a renumbered delete, same_row always true, and another_row ignoring the row identity (dev/seeded/renumber-equal-images/oracle.patch drops it in the adapter)"
     postgres: { sound: "pg_cdc_pk_changing_update_captures_and_does_not_brick (live_cdc_mbt.rs) and a_postgres_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source (live_clickhouse_load.rs), the key not the leading column. RED 2026-10-03 under postgres.patch: the rig oracle read source 1, delivered 2, and source 6, delivered 7 in the ClickHouse view; with the text reader's old before-image layout restored, source 1, delivered 2; pg_cdc_a_renumber_under_a_deferrable_key_keeps_every_row (no row identity, the image rule): RED with same_row always true, source 3, delivered 1. BigQuery base+buffer: a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_postgres (live_cdc_compact.rs), RED source 2, delivered 4" }
     mysql:    { sound: "mysql_cdc_a_composite_key_move_is_a_delete_then_an_insert (live_cdc_mbt.rs) and a_mysql_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source (live_clickhouse_load.rs). RED 2026-10-03 under mysql.patch: source 2, delivered 3, and source 6, delivered 7. BigQuery base+buffer: a_key_move_leaves_one_live_row_per_key_in_a_partitioned_base_mysql (live_cdc_compact.rs), RED source 2, delivered 3" }
     mssql:    { sound: "a_sql_server_cdc_stream_loads_into_clickhouse_and_the_view_matches_the_source (live_clickhouse_load.rs): the change table records the key update as a delete and an insert. RED 2026-10-03 under mssql.patch (the delete dropped): source 6, delivered 7" }
@@ -545,7 +545,7 @@ shapes:
     what: "an old image that does not carry a key column (PostgreSQL's replica identity logs only its own columns; a positional partial image) must not count that column as changed: a key change needs every key cell in both images, or the split writes a delete whose key is NULL - a tombstone that retracts nothing, and a NULL key ClickHouse refuses to load"
     mutant: "the PostgreSQL reader pads the old image to the row's width with NULL (dev/seeded/absent-old-cell-read-as-moved-key/postgres.patch), and partition_guard::named reads an image whose cells are not all named (the `absent-old-cell-read-as-moved-key` switch)"
     postgres: { sound: "pg_cdc_an_update_of_a_replica_identity_index_that_is_not_the_key_stays_one_update and pg_cdc_a_declared_key_absent_from_the_old_key_does_not_split (live_cdc_mbt.rs). RED 2026-10-03 on the first cut of ADR-0030 (the padded image): `delete (id NULL)` + `insert` for an UPDATE of a replica identity index `email`, and `delete (code NULL)` for an UPDATE of `id` under a declared `load.pk: [code]`. Through BigQuery: an_update_of_a_replica_identity_index_reaches_the_base_as_one_update_postgres (live_cdc_compact.rs), RED under postgres.patch: the buffer held one delete with a NULL `id`" }
-    mysql:    { sound: "the shared guard `named` in src/source/cdc/partition_guard.rs, graded by the unit a_key_moves_only_when_a_key_column_differs_between_full_images (a NOBLOB-shaped image `[id, v]` under names `[blob, id, v]`). RED 2026-10-03 under the `absent-old-cell-read-as-moved-key` switch, which reads an image whose cells are not all named: `left: true`. A MINIMAL image is refused at open and by the sink's arity guard (named_image_arity_mismatch), which reads the before image too: cdc_to_files_refuses_a_partial_before_image_mysql (live_operator_contract.rs) keeps a MINIMAL primary-key move and a NOBLOB update with a short before image out of the file sink (`rivet cdc --output` and `mode: cdc`), RED 2026-11-07: exit 0 with the row delivered" }
+    mysql:    { sound: "the shared guard `named` in crates/rivet-source/src/source/cdc/partition_guard.rs, graded by the unit a_key_moves_only_when_a_key_column_differs_between_full_images (a NOBLOB-shaped image `[id, v]` under names `[blob, id, v]`). RED 2026-10-03 under the `absent-old-cell-read-as-moved-key` switch, which reads an image whose cells are not all named: `left: true`. A MINIMAL image is refused at open and by the sink's arity guard (named_image_arity_mismatch), which reads the before image too: cdc_to_files_refuses_a_partial_before_image_mysql (live_operator_contract.rs) keeps a MINIMAL primary-key move and a NOBLOB update with a short before image out of the file sink (`rivet cdc --output` and `mode: cdc`), RED 2026-11-07: exit 0 with the row delivered" }
     mssql:    { na: "rivet reads fn_cdc_get_all_changes with N'all', which returns only an UPDATE's new row (op 4; map_op drops op 3), so an UPDATE reaches split_move with no old image and key_moves never reads one. A primary-key UPDATE arrives as the change table's own delete + insert (measured 2026-10-03 on a clustered key and on a nonclustered key over a heap)" }
     mongo:    { na: "_id is immutable, so no UPDATE can change a document's key; the stream carries no old image to read a key from, and split_move never sees a key change" }
     oracle:   { na: "a change whose redo lacks any captured column's value is refused in `mined` (image_sides, ALL COLUMNS supplemental logging), so an Oracle image never has an absent cell" }
