@@ -26,17 +26,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from dev.pytools import generated_regions  # noqa: E402
 from dev.pytools.contract_cells import engines, features  # noqa: E402
 from dev.pytools.registry import stand_entries  # noqa: E402
 
 MATRIX = "docs/cycle-matrix.yaml"
-CELLS = "tests/live/live_three_cycles.rs"
+CELLS = generated_regions.CYCLE_FILE
 STREAM_MODE = "cdc"
 MODE_TABLE = ("crates/rivet-config/src/config/export.rs", "fn as_str")
 TARGET_TABLE = ("crates/rivet-core/src/types/target.rs", "pub fn label")
 SELF_ARM = re.compile(r'Self::(\w+) => "(\w+)"')
-BEGIN = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix"
-END = "// @generated end"
+BEGIN = generated_regions.CYCLE
 FN_CALL_WIDTH = 60
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*fn (\w+)\(", re.M)
 
@@ -175,17 +175,19 @@ def region_text(rows: list[dict]) -> str:
 
 
 def region(text: str) -> str | None:
-    """The generated region of a file's text, or None when it has none."""
-    if BEGIN not in text:
-        return None
-    return text.split(BEGIN + "\n", 1)[1].split(END, 1)[0].strip("\n") + "\n"
+    """The one generated region of a file's text, or None when it has none; a second region is refused."""
+    found = generated_regions.of(text, BEGIN)
+    if len(found) > 1:
+        raise AxisError(f"{len(found)} `{BEGIN}` regions in one file")
+    return found[0].body if found else None
 
 
 def with_region(text: str, body: str) -> str:
     """`text` with its region replaced by `body`, appended at the end when absent."""
-    head = text.split(BEGIN, 1)[0].rstrip("\n") + "\n"
-    tail = text.split(END + "\n", 1)[1] if END + "\n" in text else ""
-    return f"{head}\n{BEGIN}\n\n{body}\n{END}\n{tail}"
+    try:
+        return generated_regions.with_regions(text, BEGIN, body)
+    except ValueError as e:
+        raise AxisError(str(e)) from e
 
 
 def first_difference(rel: str, have: str, want: str) -> str:
@@ -207,8 +209,9 @@ def wanted(root: Path, axes: dict) -> dict[str, str]:
 
 
 def stale(root: Path, axes: dict) -> list[str]:
-    """The first difference of each file whose committed text is not the generator's output."""
-    return [first_difference(rel, (root / rel).read_text(), text) for rel, text in wanted(root, axes).items() if (root / rel).read_text() != text]
+    """The first difference of each file whose committed text is not the generator's output, and every region of the tree no generator owns (the contract cells' own check judges theirs)."""
+    differ = [first_difference(rel, (root / rel).read_text(), text) for rel, text in wanted(root, axes).items() if (root / rel).read_text() != text]
+    return differ + generated_regions.foreign(root, {BEGIN: {root / CELLS}, generated_regions.CONTRACT: set(generated_regions.rust_files(root))})
 
 
 def write(root: Path, axes: dict) -> None:
@@ -279,6 +282,15 @@ def self_test() -> None:
         wide = "    batch_cycles(\n        ExportMode::Full,\n        ExportTarget::BigQuery,\n        SourceType::Postgres,\n    )\n}\n"
         assert "fn full_into_bigquery_three_cycles_postgres() {\n" + wide in text, text
         assert TEST_FN.findall(region(text) or "") == [r["name"] for r in (c for row in cells(root, FIXTURE_AXES) for c in row["cells"])]
+        extra = root / "tests/live/other.rs"
+        (root / CELLS).write_text(text + f"{BEGIN}\nfn hand_postgres() {{}}\n{generated_regions.CLOSE}\n")
+        assert any("a second" in s for s in stale(root, FIXTURE_AXES)), "a second region in the cell file is stale"
+        (root / CELLS).write_text(text)
+        extra.write_text(f"{BEGIN}\nfn hand_postgres() {{}}\n{generated_regions.CLOSE}\n")
+        assert any(s.startswith("tests/live/other.rs") for s in stale(root, FIXTURE_AXES)), "a cycle region in another file is stale"
+        extra.write_text("// @generated begin: x\nfn hand_postgres() {}\n// @generated end\n")
+        assert any("no generator's marker" in s for s in stale(root, FIXTURE_AXES)), "a region of an unowned marker is stale"
+        extra.unlink()
         (root / CELLS).write_text(text.replace("fn full_into_duckdb_three_cycles_postgres() {\n    batch_cycles(ExportMode::Full, ExportTarget::DuckDb, SourceType::Postgres)\n}\n", ""))
         gone = stale(root, FIXTURE_AXES)
         assert len(gone) == 1 and gone[0].startswith(f"{CELLS}:"), "a deleted cell leaves the cell file stale"
