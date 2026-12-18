@@ -35,7 +35,7 @@ from . import red_heads
 from .live_owners import ROOT, SOURCE_ENGINES, Engine
 from .perf_matrix import SCENARIO as PERF_SCENARIO
 from .property_no_silent_null import FAIL_CLASSES
-from .red_axes import SIDE_FORMS, Code, Leftover, Side, SourceEngine, codes_in
+from .red_axes import REFUSAL_FORMS, SIDE_FORMS, Code, Leftover, Side, SourceEngine, codes_in
 
 
 def key_forms() -> tuple[str, ...]:
@@ -267,27 +267,27 @@ _FIELDS = {Shape.EXIT: ("step", "who", "exit"), Shape.DIFFERS: ("fields",), Shap
 _UNTYPED = (Panic.PANIC, Panic.UNWRAP)
 
 
-_REFUSED = re.compile(rf"(?:(?<!\S)side=(?P<side>{'|'.join(SIDE_FORMS)}) )?refused\[(?P<code>\w+) exit (?P<exit>-?\d+)\]")
+_REFUSED = re.compile(rf"(?:(?<!\S)side=(?P<side>{'|'.join(SIDE_FORMS)}) )?refused\[(?P<code>\w+) exit (?P<exit>-?\d+|signal)\]")
 
 
-def refusal_of(detail: str) -> tuple[Side, tuple[int, ...]]:
-    """The side and the exits of the `refused[CODE exit N]` tokens the harness prints (`Side::refused`): the one `side=<leg>` token adjacent to a refusal, `Side.NONE` when there is none, `Side.AMBIGUOUS` when there are several or a `side=` stands anywhere else."""
+def refusal_of(detail: str) -> tuple[Side, tuple[tuple[str | None, int | None], ...]]:
+    """The side and the `(code, exit)` of each `refused[CODE exit N]` token the harness prints (`refusal`, `Side::refused`), `None` for an uncoded code or a signal: the one `side=<leg>` token adjacent to a refusal, `Side.NONE` when there is none, `Side.AMBIGUOUS` when there are several or a `side=` stands anywhere else."""
     found = list(_REFUSED.finditer(detail))
     sides = [m["side"] for m in found if m["side"]]
     side = Side.AMBIGUOUS if len(sides) > 1 or detail.count("side=") != len(sides) else Side(sides[0]) if sides else Side.NONE
-    return side, tuple(int(m["exit"]) for m in found)
+    return side, tuple((None if m["code"] == "uncoded" else m["code"], None if m["exit"] == "signal" else int(m["exit"])) for m in found)
 
 
 @dataclass(frozen=True)
 class RedCode:
-    """The typed code of a red line: its shape, the `RIVET_*` codes it carries, the shape's own fields, the `Side` that refused and the exit of each refusal; `words` only for a line that carries nothing typed."""
+    """The typed code of a red line: its shape, the `RIVET_*` codes it carries, the shape's own fields, the `Side` that refused and the `(code, exit)` of each refusal token; `words` only for a line that carries nothing typed."""
 
     shape: Shape
     codes: frozenset = frozenset()
     fields: tuple = ()
     words: str | None = None
     side: Side = Side.NONE
-    exits: tuple[int, ...] = ()
+    refusals: tuple[tuple[str | None, int | None], ...] = ()
 
     def members(self) -> frozenset:
         """Every typed member an entry may name as its pin."""
@@ -322,8 +322,8 @@ def code_of(line: RedKey) -> RedCode:
 
 
 def agrees(line: RedCode, recorded: RedCode) -> bool:
-    """Whether a line's code is the recorded one: shape, codes, fields, side and exits equal, and the words, when untyped, equal up to the drift `same` allows."""
-    return (line.shape, line.codes, line.fields, line.side, line.exits) == (recorded.shape, recorded.codes, recorded.fields, recorded.side, recorded.exits) \
+    """Whether a line's code is the recorded one: shape, codes, fields, side and each refusal's `(code, exit)` equal, and the words, when untyped, equal up to the drift `same` allows."""
+    return (line.shape, line.codes, line.fields, line.side, line.refusals) == (recorded.shape, recorded.codes, recorded.fields, recorded.side, recorded.refusals) \
         and (line.words is None) == (recorded.words is None) and (line.words is None or same(line.words, recorded.words))
 
 
@@ -545,9 +545,9 @@ KNOWN_RED: tuple[KnownRed, ...] = (
           Leftover.SUCCESS_MARKER, Cause.PRODUCT, _dt.date(2026, 12, 5),
           "2026-12-05: GCS anonymous write double-encodes object names (opendal 0.55); closes with #1388; " + RENEWED),
     _open("check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run",
-          "refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)",
+          "refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
           Code.RIVET_TYPE_UNSAFE_MAPPING, Cause.PRODUCT, _dt.date(2026, 11, 24),
-          "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; " + RENEWED),
+          "2026-11-24: `SELECT NULL AS g` reads as binary through check's derived-table probe and as wire type NULL through the run, which refuses RIVET_TYPE_UNSAFE_MAPPING; closes when check reads the wire type the run reads; found in the MySQL spatial change, not fixed there; the ledger horizon is shared, so the entry is renewed with it; reviewed 2026-11-28 on main cfefd496: make open-defects on the live stand ran the cell and printed this symptom, still red; re-keyed 2026-12-18 to the refusal token remedy.rs now prints for the expected refusal (`refusal`), derived from the cell's code, not re-run on the stand; " + RENEWED),
 )
 
 
@@ -1170,6 +1170,7 @@ PROBE = (
 
 
 _PG_TS = "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — "
+_CHECK = "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with "
 
 
 REJECTED = (
@@ -1199,7 +1200,25 @@ REJECTED = (
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream /tmp/side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=STREAM refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
         "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 5]",
+        "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit signal]",
+        "batch and the stream disagree on a timestamp declared text: batch delivered, stream side=stream refused[uncoded exit 1] (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH)",
     )),
+    *(f"{_CHECK}{d}, expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)" for d in (
+        "no RIVET_* code (exit 2)", "no RIVET_* code (exit 101)", "no RIVET_* code (a signal)",
+        "[RIVET_TYPE_UNSAFE_MAPPING] (exit 5)", "[RIVET_TYPE_UNSAFE_MAPPING] (exit 3)",
+    )),
+    *(f"{_CHECK}{d}" for d in (
+        "refused[uncoded exit 2], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "refused[uncoded exit 101], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "refused[uncoded exit signal], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "refused[RIVET_TYPE_UNSAFE_MAPPING exit 5], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "refused[RIVET_TYPE_UNSAFE_MAPPING exit 3], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "refused[RIVET_TYPE_UNSAFE_MAPPING exit signal], expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]",
+        "success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 5]",
+        "success (exit 0), expected refused[uncoded exit 1], a known defect (RIVET_TYPE_UNSAFE_MAPPING)",
+    )),
+    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: "
+    "known defect now passes: cycle 1 ended with refused[RIVET_TYPE_UNSAFE_MAPPING exit 5]; expect the refusal by code",
 )
 
 
@@ -1217,8 +1236,7 @@ BENIGN = (
     "ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
     "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression) /rows/lost",
     "live_partition_cloud::open_defect_gcs_anonymous_partition_names — rig oracle: success-marker: created_at=2023-01-01/{export}/_SUCCESS added (22 bytes) /permission-denied",
-    "check_override_wire::open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run — refusal contract: the invocation ended with success (exit 0), "
-    "expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1) at src/check.rs:1",
+    f"{_CHECK}success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1] at src/check.rs:1",
     "live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream — batch and the stream disagree on a timestamp declared text: "
     "batch delivered, stream /refused/elsewhere side=stream refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]",
 )
@@ -1245,7 +1263,7 @@ def _no_entry_accepts_what_the_recorded_lines_reject() -> None:
 
 
 def _the_side_is_part_of_the_key() -> None:
-    """A batch-side regression is refused by the stream-side entry, the stream-side red and its benign rewordings stay held, and the side is read only from the harness's own token, whose form the view `Side::refused` prints."""
+    """A batch-side regression is refused by the stream-side entry, the stream-side red and its benign rewordings stay held, and the side and each refusal's code and exit are read only from the harness's own token, whose forms the view `Side::refused` and `refusal` print."""
     day = _dt.date(2026, 12, 16)
     entry = next(k for k in KNOWN_RED if k.key.cell == _PG_TS.partition(" — ")[0])
     wire = Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH.value
@@ -1255,7 +1273,9 @@ def _the_side_is_part_of_the_key() -> None:
     assert match(batch.text, day)[0] is None and match(stream.text, day)[0] is entry, "match reads the same key as holds"
     assert all(match(line, day)[0] is not None for line in BENIGN), "an appended location, timing, temp path or word stays held"
     for slug, form in SIDE_FORMS.items():
-        assert refusal_of(f"x: {form}, y") == (Side(slug), (1,)), f"the form Side::refused prints is read back: {form}"
+        assert refusal_of(f"x: {form}, y") == (Side(slug), (("RIVET_CODE", 1),)), f"the form Side::refused prints is read back: {form}"
+    for code, exit_, form in REFUSAL_FORMS:
+        assert refusal_of(f"x: {form}, y") == (Side.NONE, ((code, exit_),)), f"the form `refusal` prints is read back as its code and exit: {form}"
     for detail in ("the stream refused[X exit 1]", "batch and the stream both refused[X exit 1]", "BATCH at /tmp/stream/x refused[X exit 1]", "refused[X exit 1]"):
         assert refusal_of(detail)[0] is Side.NONE, f"a leg named in words is no side: {detail}"
     for detail in ("side=batch refused[X exit 1], side=stream refused[X exit 1]", "side=stream refused[X exit 1] side=stream refused[X exit 1]",

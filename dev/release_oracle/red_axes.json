@@ -255,5 +255,32 @@
   "sides": {
     "batch": "side=batch refused[RIVET_CODE exit 1]",
     "stream": "side=stream refused[RIVET_CODE exit 1]"
-  }
+  },
+  "refusals": [
+    [
+      "RIVET_CODE",
+      1,
+      "refused[RIVET_CODE exit 1]"
+    ],
+    [
+      null,
+      2,
+      "refused[uncoded exit 2]"
+    ],
+    [
+      null,
+      101,
+      "refused[uncoded exit 101]"
+    ],
+    [
+      "RIVET_CODE",
+      null,
+      "refused[RIVET_CODE exit signal]"
+    ],
+    [
+      null,
+      null,
+      "refused[uncoded exit signal]"
+    ]
+  ]
 }

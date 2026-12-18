@@ -2814,7 +2814,7 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
     ));
     wait_for_capture(&ci, 2);
-    let want = |side: Side| Err(side.refused("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5));
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
     assert_eq!(
         run_cells(&rig.run(), Side::Stream, &out, "id", &["t7"]),
         want(Side::Stream),
@@ -2860,7 +2860,7 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
     let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
     assert_eq!(
         streamed,
-        Err(Side::Stream.refused("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1)),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a pending baseline is refused by code"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
@@ -2874,7 +2874,7 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
             "id",
             &["t7"]
         ),
-        Err(Side::Stream.refused("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1)),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a stream-only export is refused by code"
     );
     let batch_out = tempfile::tempdir().unwrap();

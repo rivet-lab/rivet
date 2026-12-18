@@ -214,13 +214,21 @@ fn the_entry_parser_reads_every_shape() {
     assert_eq!(nightly, ["m_x"]);
 }
 
-/// The typed axes a ledger key is read against, from the product's and the harness's own declarations: `codes::ALL`, `Leftover::ALL`, and `Side::ALL` with the refusal each side prints.
+/// The typed axes a ledger key is read against, from the product's and the harness's own declarations: `codes::ALL`, `Leftover::ALL`, `Side::ALL` with the refusal each side prints, and the `(code, exit, printed)` of every end `refusal` spells.
 fn axes_view() -> String {
-    use rivet_scenarios::side::Side;
+    use rivet_scenarios::side::{Side, refusal};
+    let ends = [
+        (Some("RIVET_CODE"), Some(1)),
+        (None, Some(2)),
+        (None, Some(101)),
+        (Some("RIVET_CODE"), None),
+        (None, None),
+    ];
     let view = serde_json::json!({
         "codes": rivet::error::codes::ALL.iter().map(|c| c.id).collect::<Vec<_>>(),
         "leftovers": rivet_scenarios::leftover::Leftover::ALL.iter().map(|l| l.slug()).collect::<Vec<_>>(),
-        "sides": Side::ALL.iter().map(|s| (s.slug(), s.refused("RIVET_CODE", 1))).collect::<std::collections::BTreeMap<_, _>>(),
+        "sides": Side::ALL.iter().map(|s| (s.slug(), s.refused(Some("RIVET_CODE"), Some(1)))).collect::<std::collections::BTreeMap<_, _>>(),
+        "refusals": ends.iter().map(|&(code, exit)| serde_json::json!([code, exit, refusal(code, exit)])).collect::<Vec<_>>(),
     });
     let mut out = serde_json::to_string_pretty(&view).expect("view serialises");
     out.push('\n');

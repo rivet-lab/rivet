@@ -77,7 +77,7 @@ _SAMPLE = """
         FAIL [   1.0s] (4/5) rivet-cli::live_suite m::open_defect_nobody_recorded
         PASS [   1.0s] (5/5) rivet-cli::live_suite m::a_regular_cell
     thread 'm::open_defect_as_recorded' (1) panicked at tests/x.rs:1:1:
-    refusal contract: the invocation ended with success (exit 0), expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)
+    refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]
     thread 'm::open_defect_broken_by_a_fixture' (2) panicked at tests/x.rs:2:2:
     mysql exec: Unknown column 'label' in 'field list'
     thread 'm::open_defect_nobody_recorded' (4) panicked at tests/x.rs:4:4:
@@ -90,7 +90,7 @@ def _self_test() -> None:
         """A ledger entry of the fixture, keyed by its cell and the one product code its line carries."""
         return known_red.KnownRed(known_red.held(f"m::{cell} — {line}", known_red.Code.RIVET_TYPE_UNSAFE_MAPPING), known_red.Cause.PRODUCT, "self-test", "2099-01-01", datetime.date(2026, 1, 1))
 
-    coded = "expected [RIVET_TYPE_UNSAFE_MAPPING] (exit 1)"
+    coded = "expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]"
     ledger = {f"m::{c}": entry(c, line) for c, line in [
         ("open_defect_as_recorded", f"refusal contract: ended 0 where the run refused, {coded}"),
         ("open_defect_broken_by_a_fixture", f"refusal contract: {coded}"),

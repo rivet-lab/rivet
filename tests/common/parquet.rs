@@ -1373,11 +1373,8 @@ pub fn run_cells(
     use arrow::datatypes::{DataType, Int64Type};
     if !run.status.success() {
         let err = String::from_utf8_lossy(&run.stderr).to_string();
-        let code = err
-            .split(['[', ']'])
-            .find(|w| w.starts_with("RIVET_"))
-            .unwrap_or("uncoded");
-        return Err(side.refused(code, run.status.code().unwrap_or(-1)));
+        let code = err.split(['[', ']']).find(|w| w.starts_with("RIVET_"));
+        return Err(side.refused(code, run.status.code()));
     }
     let mut rows = std::collections::BTreeMap::new();
     for b in super::read_all_parts(dir) {

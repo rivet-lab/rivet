@@ -1780,7 +1780,7 @@ fn oracle_timestamp9_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc()
         &TS9_SEED,
         &[far],
     );
-    let want = |side: Side| Err(side.refused("RIVET_SOURCE_VALUE_UNREPRESENTABLE", 5));
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
     assert_eq!(legs.batch_after, want(Side::Batch));
     assert_eq!(legs.stream, want(Side::Stream));
 }
@@ -1827,7 +1827,7 @@ fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapsho
         2,
         "TIMESTAMP '9999-12-31 10:00:00 +00:00'",
     );
-    let want = |side: Side, code: &str| Err(side.refused(code, 5));
+    let want = |side: Side, code: &str| Err(side.refused(Some(code), Some(5)));
     let stream_run = ungraded(rig(&t, &ckpt, &stream)).run();
     assert_eq!(
         run_cells(&stream_run, Side::Stream, &stream, "ID", &["L"]),
