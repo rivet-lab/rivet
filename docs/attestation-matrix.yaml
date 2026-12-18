@@ -37,7 +37,7 @@
 claims:
   - id: row_hash_column
     what: "`_rivet_row_hash` — the per-row change-detection digest."
-    verified_by: "gate cell `row_hash`: DuckDB re-reads the parquet, a Python implementation rebuilds the canonical image from the spec in src/enrich.rs and hashes it with `xxhash`, and the digests are compared; a second check asserts injectivity on a probe carrying the v1 collision pair."
+    verified_by: "gate cell `row_hash`: DuckDB re-reads the parquet, a Python implementation rebuilds the canonical image from the spec in crates/rivet-config/src/enrich.rs and hashes it with `xxhash`, and the digests are compared; a second check asserts injectivity on a probe carrying the v1 collision pair."
     independence: independent
     evidence: "dev/release_oracle/rowhash.py; PASS on postgres/mysql/mssql 2026-08-02"
     note: "the IN-TREE auditor recomputes with rivet's own `enrich` by design — that is a `self` check and stays one; this row is about the gate's second opinion."

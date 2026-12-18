@@ -47,7 +47,7 @@ d03_dest_s3 check/stderr + AWS_ACCESS_KEY_ID
 # These two lines used to assert the warnings fire here. They no longer do,
 # and in both cases the code is right and the expectation was left behind:
 #
-#   * plaintext password — src/config/source.rs warns only for
+#   * plaintext password — crates/rivet-config/src/config/source.rs warns only for
 #     `UrlSource::InlineYaml`, i.e. a password committed in the YAML. These
 #     fixtures use `url_env:`, which is the RECOMMENDED form; scolding an
 #     operator who already moved the secret out of the file is a false alarm,

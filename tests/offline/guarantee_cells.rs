@@ -397,7 +397,7 @@ fn a_guarantee_cell_in_a_row_no_body_grades_is_reported() {
     assert!(placement_in(&known, &held, "two", "One").is_some());
 }
 
-/// Every `SourceType` variant of `src/config/source.rs`, parsed through the config's own spelling.
+/// Every `SourceType` variant of `crates/rivet-config/src/config/source.rs`, parsed through the config's own spelling.
 fn source_types() -> Vec<SourceType> {
     let mut labels: Vec<String> = super::chunking_matrix_guard::source_engine_variants()
         .into_iter()

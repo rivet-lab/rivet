@@ -34,7 +34,7 @@ seams:
       - {at: src/pipeline/split.rs::list_split_prefix, dated: 2026-12-04, reason: "split unit census lists the prefix itself", closes: "ADR-0041 step 2: split::skip_completed asks the verdict per window"}
       - {at: src/pipeline/dead_parts.rs::of_runs, dated: 2026-12-10, reason: "lists a dead run's parts for removal, not a resume decision", closes: "inspect returns untracked parts keyed by run (#1456)"}
   - id: run-set
-    owner: src/config/cdc.rs::declared_exports
+    owner: crates/rivet-config/src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"
     scope: [src/pipeline/, src/cli/, src/preflight/, src/load/, src/plan/]
     also_in: [src/pipeline/run_set.rs]
@@ -67,7 +67,7 @@ seams:
       - "poll_interval ("
     exceptions: []
   - id: cdc-captured-tables
-    owner: src/config/cdc.rs::cdc_captured_tables
+    owner: crates/rivet-config/src/config/cdc.rs::cdc_captured_tables
     reads: "the tables one mode cdc export captures, folding table and tables"
     bypass:
       - "& export . tables , & export . table )"
@@ -94,7 +94,7 @@ seams:
       - "has_active_running_manifest ("
     exceptions: []
   - id: config-knob-quantity
-    owner: src/config/quantity.rs::Knob
+    owner: crates/rivet-config/src/config/quantity.rs::Knob
     reads: "a numeric config knob or CLI flag: its range, what 0 means, and the bytes, rows, key span or ratio the runtime uses"
     bypass:
       - "chunk_size as i64"
@@ -118,7 +118,7 @@ seams:
       - ". keyset_keys . extend ("
     exceptions: []
   - id: destination-credential
-    owner: src/config/destination_credential.rs::DestinationCredential
+    owner: crates/rivet-config/src/config/destination_credential.rs::DestinationCredential
     reads: "the one credential a destination names: a GCS key file, S3 env keys or profile, Azure account key or SAS token, or anonymous"
     scope: [src/destination/, src/load/]
     bypass:

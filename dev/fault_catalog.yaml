@@ -152,7 +152,7 @@
 # The mutant restores the v1 shape (tag + length removed, \x1f appended) the RED-proven test names.
 - id: row-hash-separator-framing
   class: "Row hash loses its length framing (v1 bare \\x1f separator) -> a value forges a field boundary, two rows share a hash"
-  file: src/enrich.rs
+  file: crates/rivet-config/src/enrich.rs
   old: |2-
         let _ = write!(buf, "{}", fmt.value(row));
         let len = (buf.len() - len_at - 4) as u32;
@@ -185,7 +185,7 @@
 
 - id: cursor-scope-ignored
   class: "Incremental cursor read ignores its v30 scope -> same-named configs read each other's cursor and skip rows"
-  file: src/state/cursor.rs
+  file: crates/rivet-state/src/state/cursor.rs
   old: |2-
                     "SELECT last_cursor_value, last_run_at, cursor_column FROM export_state \
                      WHERE export_name = ?1 AND (prefix = ?2 OR prefix = '') \
@@ -224,7 +224,7 @@
 # (clock-free). This mutates the SQLite flock arm; the Postgres arm is graded live in live_pg_state.rs.
 - id: state-load-lease-not-exclusive
   class: "Load lease always granted -> two loads of one warehouse table run concurrently"
-  file: src/state/load_lease.rs
+  file: crates/rivet-state/src/state/load_lease.rs
   old: |2-
                     if rc == 0 {
   new: |2-

@@ -250,7 +250,7 @@ def exclusion_regexes(mutants: list[str]) -> list[str]:
     """`--exclude-re` patterns that remove EXACTLY these mutants and no others.
 
     cargo-mutants matches `--exclude-re` against the full name — verified on
-    cargo-mutants 27.1.0: `^src/tuning/adaptive.rs:34:5: replace … with 0$`
+    cargo-mutants 27.1.0: `^crates/rivet-config/src/tuning/adaptive.rs:34:5: replace … with 0$`
     removes that one mutant and leaves its line-mates. So each pattern is the
     anchored, regex-ESCAPED whole name: a mutant description carries `->`, `*`,
     `+`, `(`, `[` and `.`, and an unescaped one is the over-broad exclusion this

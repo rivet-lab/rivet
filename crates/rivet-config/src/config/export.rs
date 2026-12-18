@@ -1,0 +1,1424 @@
+//! Per-export configuration: query/table/mode, chunking, format, destination link.
+
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::IncrementalCursorMode;
+use super::cdc::CdcExportConfig;
+use super::destination::DestinationConfig;
+use super::format::{CompressionProfile, CompressionType, FormatType, ParquetConfig};
+use super::resolve::{parse_file_size, resolve_vars};
+use crate::tuning::TuningConfig;
+
+/// A keyset key: one column, or a composite primary key's columns in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkKey(Vec<String>);
+
+impl ChunkKey {
+    /// A key over these columns; `None` when the list is empty.
+    pub fn new(columns: Vec<String>) -> Option<Self> {
+        (!columns.is_empty()).then_some(Self(columns))
+    }
+
+    /// The first column, which orders the seek and names the cursor.
+    pub fn lead(&self) -> &str {
+        &self.0[0]
+    }
+
+    /// The columns after the lead, empty for a single-column key.
+    pub fn rest(&self) -> &[String] {
+        &self.0[1..]
+    }
+
+    /// Every key column in order.
+    pub fn columns(&self) -> &[String] {
+        &self.0
+    }
+
+    /// True when the key spans more than one column.
+    pub fn is_composite(&self) -> bool {
+        self.0.len() > 1
+    }
+}
+
+impl From<&str> for ChunkKey {
+    fn from(c: &str) -> Self {
+        Self(vec![c.to_string()])
+    }
+}
+
+impl From<String> for ChunkKey {
+    fn from(c: String) -> Self {
+        Self(vec![c])
+    }
+}
+
+impl std::fmt::Display for ChunkKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_composite() {
+            write!(f, "[{}]", self.0.join(", "))
+        } else {
+            f.write_str(self.lead())
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ChunkKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            One(String),
+            List(Vec<String>),
+        }
+        match Raw::deserialize(d)? {
+            Raw::One(c) => Ok(Self(vec![c])),
+            Raw::List(cols) => Self::new(cols).ok_or_else(|| {
+                serde::de::Error::custom("chunk_by_key list must name at least one column")
+            }),
+        }
+    }
+}
+
+impl Serialize for ChunkKey {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.is_composite() {
+            self.0.serialize(s)
+        } else {
+            self.lead().serialize(s)
+        }
+    }
+}
+
+impl JsonSchema for ChunkKey {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ChunkKey".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "One key column, or the primary key's columns in order",
+            "anyOf": [
+                { "type": "string" },
+                { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            ]
+        })
+    }
+}
+
+/// What to do when structural schema drift is detected (column added, removed, or retyped).
+///
+/// ```yaml
+/// exports:
+///   - name: orders
+///     on_schema_drift: fail   # warn (default), continue, fail
+/// ```
+/// How deep `--validate` must verify each part's integrity.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyMode {
+    /// Accept size-only verification when no content checksum is available.
+    #[default]
+    Size,
+    /// Require every part's content to be MD5-verified against the store's
+    /// listing; fail validation for any part that is only size-verified.
+    Content,
+}
+
+impl VerifyMode {
+    /// Whether content (not just size) verification is required.
+    pub fn requires_content(self) -> bool {
+        matches!(self, VerifyMode::Content)
+    }
+
+    /// Whether no validation can meet this mode on `destination`, whose listing carries no part MD5.
+    pub fn unmeetable_on(self, destination: super::DestinationType) -> bool {
+        self.requires_content()
+            && matches!(
+                destination,
+                super::DestinationType::Local | super::DestinationType::S3
+            )
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaDriftPolicy {
+    /// Log a warning and continue. The new schema fingerprint is stored. (Default.)
+    #[default]
+    Warn,
+    /// Silently accept schema changes — store the new schema, no log output.
+    Continue,
+    /// Abort the run with a non-zero exit. The schema store is NOT updated so the
+    /// next run will detect the same change again.
+    Fail,
+}
+/// The synthesis marker a range sub-export carries under `apply --pool --split` (#167).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartitionSynth {
+    /// The declared export this bucket was expanded from.
+    pub parent: String,
+    /// The `partition_by` column.
+    pub column: String,
+    /// Half-open `[lo, hi)` day bounds; `None` is the NULL bucket.
+    pub range: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitSynth {
+    /// The parent export's FAMILY — every sub-export folds to it so the load view recombines them as one table.
+    pub parent: String,
+    /// The key column the window is expressed over (the export's `chunk_by_key` / `chunk_column`).
+    pub key_column: String,
+    /// Exclusive lower bound (`key > lo`); `None` for the first window (no floor).
+    pub lo: Option<String>,
+    /// Inclusive upper bound (`key <= hi`); `None` for the last window (no ceil).
+    pub hi: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ExportConfig {
+    pub name: String,
+    /// Set ONLY on the CDC snapshot leg `cdc_job` synthesizes.
+    #[serde(skip)]
+    pub snapshot_parent: Option<String>,
+
+    /// The CONFIGURED table string this snapshot leg stands for, when it differs from the relation the leg READS.
+    #[serde(skip)]
+    pub snapshot_label: Option<String>,
+    /// The `SELECT` a `table:` read runs instead of `SELECT *`: a `columns_from: grants` snapshot leg.
+    #[serde(skip)]
+    pub table_select: Option<String>,
+    /// Set ONLY on a range sub-export the pool synthesizes under `apply --pool --split` (#167).
+    #[serde(skip)]
+    pub split: Option<SplitSynth>,
+    /// Set ONLY on a `partition_by` child `run` synthesizes.
+    #[serde(skip)]
+    pub partition_window: Option<PartitionSynth>,
+    /// The inline `query:` as the config file spells it, `${...}` placeholders in place.
+    #[serde(skip)]
+    pub query_as_written: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    pub query_file: Option<String>,
+    /// Shortcut for `query: "SELECT * FROM <schema>.<table>"`.
+    ///
+    /// Accepts `table` or `schema.table` with ASCII-only identifiers
+    /// (`[A-Za-z_][A-Za-z0-9_]*`). Generates an unquoted single-table
+    /// query so the Postgres NUMERIC catalog-hint resolver recognises it
+    /// and auto-types `numeric(p,s)` columns without manual overrides.
+    ///
+    /// Mutually exclusive with `query` and `query_file`.
+    #[serde(default)]
+    pub table: Option<String>,
+    /// CDC only: capture **several** tables through ONE change stream (one
+    /// PostgreSQL slot / one MySQL binlog connection) instead of one export —
+    /// and one slot — per table. Each table's parts land under
+    /// `<destination>/<table>/` with their own `manifest.json` + `_SUCCESS`;
+    /// the checkpoint (stream position) is shared. Mutually exclusive with
+    /// `table:`. Not yet supported for SQL Server (capture instances are
+    /// per-table).
+    #[serde(default)]
+    pub tables: Option<Vec<String>>,
+    #[serde(default = "default_mode")]
+    pub mode: ExportMode,
+    /// Change-data-capture settings, required when `mode: cdc`. Reuses the
+    /// export's `table`, `destination`, and `format`; carries only the
+    /// CDC-specific knobs (resume checkpoint, per-engine stream params).
+    #[serde(default)]
+    pub cdc: Option<CdcExportConfig>,
+    pub cursor_column: Option<String>,
+    /// Secondary column for [`IncrementalCursorMode::Coalesce`] only (see ADR-0007).
+    #[serde(default)]
+    pub cursor_fallback_column: Option<String>,
+    /// How primary (and optional fallback) columns drive incremental progression.
+    #[serde(default)]
+    pub incremental_cursor_mode: IncrementalCursorMode,
+    /// Incremental only: export a row once it is older than `settle.after` (source clock).
+    #[serde(default)]
+    pub settle: Option<SettleConfig>,
+    pub chunk_column: Option<String>,
+    /// Removed. Kept only so a config that still sets `chunk_dense: true` is refused at load.
+    #[serde(default)]
+    pub chunk_dense: bool,
+    #[serde(default = "default_chunk_size")]
+    pub chunk_size: usize,
+    /// Target memory budget per chunk in MB. When set, `chunk_size` is derived
+    /// from this budget at plan-build time using the engine's row-size estimate
+    /// (PostgreSQL `pg_relation_size / reltuples`; MySQL `information_schema`
+    /// average row length; a defensive 512 B/row default when no estimate
+    /// exists, e.g. SQL Server), clamped to `[10_000, 5_000_000]` rows.
+    ///
+    /// Mutually exclusive with an explicit non-default `chunk_size:`. Requires
+    /// `mode: chunked` and the `table:` shortcut (the row-size probe needs a
+    /// known relation); any SQL engine works.
+    ///
+    /// ```yaml
+    /// exports:
+    ///   - name: page_views
+    ///     table: public.page_views
+    ///     mode: chunked
+    ///     chunk_size_memory_mb: 256
+    /// ```
+    #[serde(default)]
+    pub chunk_size_memory_mb: Option<u64>,
+    /// Divide the column range into exactly this many equal chunks.
+    /// Mutually exclusive with `chunk_by_days`.
+    /// When set, `chunk_size` is computed dynamically from min/max.
+    pub chunk_count: Option<usize>,
+    pub chunk_by_days: Option<u32>,
+    /// Keyset (seek) pagination on an index-backed unique key: one column, or the primary key's columns in order.
+    pub chunk_by_key: Option<ChunkKey>,
+    /// Concurrent chunk/page workers (default 1). On a RANGE chunk (`chunk_column`)
+    /// or KEYSET (`chunk_by_key`) export, `parallel: N` fans the table into N
+    /// key ranges that seek concurrently over separate connections — the
+    /// half-open intervals partition the key, so the union reads every row exactly
+    /// once (structural parity, all engines). Extraction is I/O-bound, so the win
+    /// plateaus early (~3x at N=4, little beyond). `rivet init` scaffolds a row-scaled
+    /// value (<=500K -> 1, <5M -> 2, >=5M -> 4); a preflight warns past ~5M rows (peak
+    /// RSS ~= N x chunk_size). The KEYSET range sampler costs N+1 index seeks at any
+    /// table size: it splits the key's MIN..MAX evenly by VALUE, so a skewed key (dense
+    /// in one corner, or a few far outliers) gets uneven ranges, down to one worker
+    /// with a warning.
+    #[serde(default = "default_parallel")]
+    pub parallel: usize,
+
+    /// Advisory execution wave (1 = highest priority, run first). Written by
+    /// `rivet plan` from the source-aware prioritization score (see ADR-0006)
+    /// and consumed by `rivet apply`, which runs exports wave-by-wave in
+    /// ascending order. `None` = unscheduled (apply treats it as the last wave).
+    /// Operators may hand-edit it; a later `rivet plan` refreshes it in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave: Option<u32>,
+
+    /// Whether this export is cheap enough to run concurrently with its
+    /// wave-mates under `rivet apply --parallel-export-processes`. Written by
+    /// `rivet plan` (true when the source-aware cost class is `Low`, i.e.
+    /// < ~100K rows); a heavier table already chunk-parallelizes internally, so
+    /// two of them at once would overload the source. `None`/`false` → the
+    /// export runs alone within its wave. Operators may hand-edit it; a later
+    /// `rivet plan` refreshes it in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_safe: Option<bool>,
+    pub time_column: Option<String>,
+    #[serde(default = "default_time_column_type")]
+    pub time_column_type: TimeColumnType,
+    pub days_window: Option<u32>,
+
+    /// Date/time output partitioning: split this export's rows into one
+    /// destination sub-prefix per calendar bucket of this **DATE or TIMESTAMP**
+    /// column, bucketed by `partition_granularity`
+    /// (`day` / `month` / `year`), in a Hive-style `col=value/` layout
+    /// (`created_at=2023-01-01/`, `created_at=2023-01/`, `created_at=2023/`).
+    /// Requires a `{partition}` token in `destination.path` /
+    /// `destination.prefix`.
+    ///
+    /// This is **not** arbitrary value partitioning: the column's min/max is
+    /// read and parsed as a date to generate contiguous calendar buckets, so a
+    /// non-temporal column (e.g. `partition_by: status`) fails at run time with
+    /// "could not parse partition min `<value>` from column `<col>` as a date".
+    /// To split by a categorical column, write one export per value with a
+    /// `WHERE` filter instead.
+    ///
+    /// Applies to `full`, `chunked` and `incremental` exports on a SQL source:
+    /// each partition runs the export's own mode, so `mode: chunked` chunks
+    /// *within* a day. Rows whose partition column is NULL land in
+    /// `col=__HIVE_DEFAULT_PARTITION__/` (Hive default partition) so no row is
+    /// silently dropped. Not compatible with `mode: time_window`, `mode: cdc`,
+    /// `chunk_by_key`, a `load:` block (per-export or top-level), or a MongoDB
+    /// source — each is refused when the config loads.
+    ///
+    /// ```yaml
+    /// exports:
+    ///   - name: events
+    ///     table: events
+    ///     partition_by: created_at        # must be a DATE or TIMESTAMP column
+    ///     partition_granularity: day
+    ///     destination:
+    ///       type: s3
+    ///       bucket: my-bucket
+    ///       prefix: "events/{partition}/"   # → events/created_at=2023-01-01/
+    /// ```
+    #[serde(default)]
+    pub partition_by: Option<String>,
+
+    /// Calendar bucket width for `partition_by`:
+    /// `day` (default), `month`, or `year`. Determines how the partition
+    /// column's date/timestamp range is split into contiguous Hive buckets
+    /// (`col=2023-01-01/` / `col=2023-01/` / `col=2023/`). Has no effect
+    /// unless `partition_by` is set.
+    #[serde(default)]
+    pub partition_granularity: PartitionGranularity,
+    pub format: FormatType,
+    #[serde(default)]
+    pub compression: CompressionType,
+    pub compression_level: Option<u32>,
+    pub compression_profile: Option<CompressionProfile>,
+    /// Record a batch run that delivers 0 rows as `skipped` (with a reason) instead
+    /// of `success`, on every batch runner. No file is written for 0 rows either way,
+    /// and a skipped run leaves the prefix describing the last run that delivered, so
+    /// a full load keeps the previous data. `mode: cdc` does not read it.
+    #[serde(default)]
+    pub skip_empty: bool,
+    pub destination: DestinationConfig,
+    /// Integrity depth `--validate` requires: `size` (default), or `content` (every part's MD5 as the store lists it; validation is refused on `local` and `s3`).
+    #[serde(default)]
+    pub verify: VerifyMode,
+    #[serde(default)]
+    pub meta_columns: MetaColumns,
+    #[serde(default)]
+    pub quality: Option<QualityConfig>,
+    /// Rotate to a new part when the current file reaches this size.
+    /// Accepts `B`/`KB`/`MB`/`GB` (case-insensitive) or a bare byte count;
+    /// a fractional value is allowed (`1.5GB`). Units are binary (IEC-style):
+    /// `KB` = 1024 bytes, `MB` = 1024 KB, `GB` = 1024 MB. Example: `256MB`.
+    /// Parquet row groups are capped at a quarter of it, so a part stays within
+    /// about one row group of the size whatever `parquet.row_group_strategy` says.
+    pub max_file_size: Option<String>,
+    /// Persist per-chunk / per-page progress so a **crashed** run resumes from the
+    /// last durably committed point instead of re-reading from the start. This is
+    /// pure crash-recovery: a *clean* re-run (the prior run finished) still does a
+    /// full pass — it never silently skips already-exported rows. Safe to enable
+    /// on any table; `rivet init` defaults it on for chunked and keyset exports.
+    #[serde(default)]
+    pub chunk_checkpoint: bool,
+    /// Keyset only (`chunk_by_key`): on a **clean** re-run, continue from the last
+    /// exported key — pull ONLY rows with a key past the high-water mark. This is
+    /// incremental-by-key, correct ONLY for APPEND-ONLY tables (a mutable row whose
+    /// key already passed is silently never re-read). Opt-in and off by default;
+    /// crash-recovery does not need it (that is `chunk_checkpoint`). For a mutable
+    /// table use `mode: incremental` on a timestamp cursor instead.
+    #[serde(default)]
+    pub keyset_incremental: bool,
+    pub chunk_max_attempts: Option<u32>,
+    #[serde(default)]
+    pub tuning: Option<TuningConfig>,
+    /// Optional logical group for shared source capacity (replica, host). Advisory prioritization only.
+    #[serde(default)]
+    pub source_group: Option<String>,
+    /// Hint (Epic C / ADR-0006) that this export should always be treated as reconcile-heavy
+    /// by planning, independent of the `--reconcile` CLI flag. Advisory only.
+    #[serde(default)]
+    pub reconcile_required: bool,
+
+    /// Per-column type overrides (roadmap §8). Keys are column names; values
+    /// are short type strings such as `decimal(18,2)`, `timestamp_tz`, `json`.
+    ///
+    /// ```yaml
+    /// exports:
+    ///   - name: payments
+    ///     columns:
+    ///       amount: decimal(18,2)
+    ///       fee: decimal(18,6)
+    ///       created_at: timestamp_tz
+    /// ```
+    ///
+    /// Overrides take priority over autodetection and are validated at
+    /// plan time — an invalid type string fails before the export runs.
+    #[serde(default)]
+    pub columns: std::collections::HashMap<String, String>,
+
+    /// Downstream warehouse this export targets (`bigquery` / `bq`,
+    /// `duckdb`). When set, `rivet check --type-report` resolves each column
+    /// against it (native type, honest autoload type, recovery hint) without
+    /// needing `--target` on the CLI — the CLI flag still wins when both are
+    /// present. The Parquet interchange stays target-neutral (ADR-0014 T2);
+    /// `target:` only drives guidance and the future load-schema artifact.
+    ///
+    /// ```yaml
+    /// exports:
+    ///   - name: payments
+    ///     target: bigquery
+    /// ```
+    #[serde(default)]
+    pub target: Option<String>,
+
+    /// Per-export overrides for the top-level `load:` block (`pk`,
+    /// `cleanup_source`, `gc_orphans`, `cluster_by`, `partition`,
+    /// `allow_source_drift`); any field omitted here inherits the top-level
+    /// value. The warehouse `target` is shared and stays in the top-level
+    /// `load:` — it cannot be overridden per export.
+    ///
+    /// ```yaml
+    /// load: { target: bigquery, project: p, dataset: d }   # shared default
+    /// exports:
+    ///   - name: orders
+    ///     table: orders
+    ///     mode: cdc
+    ///     load:
+    ///       pk: [id]                                        # this table's pk
+    ///       partition: { column: created_at, granularity: day, expiration_days: 400 }
+    /// ```
+    #[serde(default)]
+    pub load: Option<crate::config::load::LoadOverride>,
+
+    /// Policy applied when structural schema drift is detected (column added, removed, or retyped).
+    /// Defaults to `warn`: log a warning and continue.
+    #[serde(default)]
+    pub on_schema_drift: SchemaDriftPolicy,
+
+    /// Growth-factor threshold for data shape drift warnings (Epic 8).
+    /// When a string/binary column's max observed byte length in the current run
+    /// exceeds `stored_max * shape_drift_warn_factor`, Rivet logs a warning.
+    /// `None` uses the default of 2.0. Set to `0.0` to disable shape tracking.
+    /// Applies to every batch mode — multi-part runs compare the largest value any
+    /// chunk, page or worker saw. `mode: cdc` does not check it.
+    #[serde(default)]
+    pub shape_drift_warn_factor: Option<f64>,
+
+    /// Parquet row group tuning. Only meaningful when `format: parquet`.
+    /// When absent, the parquet library default (1,048,576 rows/group) is used.
+    #[serde(default)]
+    pub parquet: Option<ParquetConfig>,
+}
+
+impl ExportConfig {
+    /// The keyset key's lead column, when `chunk_by_key` is set.
+    pub fn chunk_key_lead(&self) -> Option<&str> {
+        self.chunk_by_key.as_ref().map(ChunkKey::lead)
+    }
+
+    /// The name the CLI takes for this export: a `partition_by` child answers with its parent.
+    pub fn declared_name(&self) -> &str {
+        self.partition_window
+            .as_ref()
+            .map_or(&self.name, |w| &w.parent)
+    }
+
+    /// The export FAMILY this export's runs belong to.
+    pub fn family(&self) -> String {
+        if let Some(s) = &self.split {
+            return s.parent.clone();
+        }
+        self.snapshot_parent
+            .clone()
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// The tables of a MULTIPLEX capture — a `mode.
+    pub fn multiplex_tables(&self) -> Option<&[String]> {
+        if self.mode != ExportMode::Cdc {
+            return None;
+        }
+        self.tables.as_deref().filter(|t| !t.is_empty())
+    }
+
+    /// Resolve the effective `(CompressionType, level)` for this export.
+    pub fn effective_compression(&self) -> (CompressionType, Option<u32>) {
+        if self.format == FormatType::Csv {
+            return (CompressionType::None, None);
+        }
+        if let Some(profile) = self.compression_profile {
+            let explicit_codec =
+                (self.compression != CompressionType::default()).then_some(self.compression);
+            if let Some(msg) = super::format::compression_profile_override_warning(
+                profile,
+                explicit_codec,
+                self.compression_level,
+            ) {
+                log::warn!(target: "rivet::config::export", "export '{}': {}", self.name, msg);
+            }
+            profile.to_codec()
+        } else {
+            (self.compression, self.compression_level)
+        }
+    }
+
+    pub fn max_file_size_bytes(&self) -> Option<u64> {
+        self.max_file_size
+            .as_ref()
+            .and_then(|s| parse_file_size(s).ok())
+    }
+
+    pub fn resolve_query(
+        &self,
+        config_dir: &Path,
+        params: Option<&std::collections::HashMap<String, String>>,
+    ) -> crate::error::Result<String> {
+        Ok(self.resolve_query_and_template(config_dir, params)?.0)
+    }
+
+    /// The export's query with its placeholders substituted, and the same query as written (`${...}` in place) when that spelling is known and resolves to it.
+    pub fn resolve_query_and_template(
+        &self,
+        config_dir: &Path,
+        params: Option<&std::collections::HashMap<String, String>>,
+    ) -> crate::error::Result<(String, Option<String>)> {
+        if let Some(tbl) = &self.table {
+            validate_table_shortcut_ident(&self.name, tbl)?;
+            let select = self.table_select.clone();
+            return Ok((
+                select.unwrap_or_else(|| format!("SELECT * FROM {tbl}")),
+                None,
+            ));
+        }
+        let (q, written) = match (&self.query, &self.query_file) {
+            (Some(q), None) => {
+                let written = self.query_as_written.clone();
+                let written = written.filter(|w| resolve_vars(w, params).is_ok_and(|r| r == *q));
+                if params.is_some() {
+                    resolve_vars(q, params).map(|q| (q, written))
+                } else {
+                    Ok((q.clone(), written))
+                }
+            }
+            (None, Some(file)) => {
+                check_query_file_path(&self.name, file)?;
+                let joined = config_dir.join(file);
+                if let Ok(canonical) = joined.canonicalize() {
+                    let base = config_dir
+                        .canonicalize()
+                        .unwrap_or_else(|_| config_dir.to_path_buf());
+                    if !canonical.starts_with(&base) {
+                        crate::config_bail!(
+                            crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                            "export '{}': query_file '{}' resolves outside the config directory",
+                            self.name,
+                            file
+                        );
+                    }
+                }
+                let raw = std::fs::read_to_string(&joined)?;
+                resolve_vars(&raw, params).map(|q| (q, Some(raw)))
+            }
+            (Some(_), Some(_)) => {
+                crate::config_bail!(
+                    crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                    "export '{}': specify either 'query' or 'query_file', not both",
+                    self.name
+                )
+            }
+            (None, None) => {
+                crate::config_bail!(
+                    crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                    "export '{}': must specify exactly one of 'query', 'query_file', or 'table'",
+                    self.name
+                )
+            }
+        }?;
+        let wrappable = |q: &String| wrappable_query(q);
+        Ok((wrappable(&q), written.as_ref().map(wrappable)))
+    }
+}
+
+/// Refuse a `query_file` that is absolute or climbs out with `..`.
+pub(crate) fn check_query_file_path(export_name: &str, file: &str) -> crate::error::Result<()> {
+    let p = std::path::Path::new(file);
+    if p.is_absolute() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+            "export '{export_name}': query_file must be a relative path: '{file}'"
+        );
+    }
+    if p.components().any(|c| c == std::path::Component::ParentDir) {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+            "export '{export_name}': query_file path must not contain '..': '{file}'"
+        );
+    }
+    Ok(())
+}
+
+/// Validate the value of the `table:` YAML shortcut.
+pub(crate) fn validate_table_shortcut_ident(
+    export_name: &str,
+    raw: &str,
+) -> crate::error::Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+            "export '{export_name}': 'table' is empty"
+        );
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() > 2 {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+            "export '{export_name}': 'table' must be `<name>` or `<schema>.<name>` (got '{raw}')"
+        );
+    }
+    for part in &parts {
+        if part.is_empty() {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                "export '{export_name}': 'table' has an empty segment in '{raw}'"
+            );
+        }
+        let mut chars = part.chars();
+        #[expect(clippy::unwrap_used)]
+        let first = chars.next().unwrap();
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                "export '{export_name}': 'table' segment '{part}' must start with a letter or underscore (use 'query:' for quoted identifiers)"
+            );
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_EXPORT_SOURCE_INVALID,
+                "export '{export_name}': 'table' segment '{part}' contains non-identifier characters (use 'query:' for quoted identifiers)"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct QualityConfig {
+    pub row_count_min: Option<usize>,
+    pub row_count_max: Option<usize>,
+    #[serde(default)]
+    pub null_ratio_max: std::collections::HashMap<String, f64>,
+    #[serde(default)]
+    pub unique_columns: Vec<String>,
+    /// Cap on the number of distinct values tracked per column during uniqueness checks.
+    /// When the limit is hit, a Warn issue is emitted and tracking stops for that column.
+    /// Prevents unbounded HashSet growth on high-cardinality columns.
+    pub unique_max_entries: Option<usize>,
+}
+
+/// What `_rivet_row_hash` covers.
+///
+/// `true` folds every column of the export's result set — the original
+/// behaviour, kept because it is what existing configs say. It is the weaker
+/// form: neither side of a later comparison can state WHICH columns were
+/// hashed, so coverage has to be inferred from the query, and a column whose
+/// value legitimately differs between two systems (a load timestamp, a
+/// surrogate key) cannot be excluded without dropping it from the export.
+///
+/// A declared list fixes both. The covered set is recorded in the run
+/// manifest, so a reader can check coverage instead of assuming it.
+///
+/// ```yaml
+/// meta_columns:
+///   row_hash: [id, status, updated_at]   # or: row_hash: true
+/// ```
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum RowHash {
+    /// `row_hash: true` / `false` — every column, or none.
+    All(bool),
+    /// `row_hash: [a, b]` — exactly these, in this order. Order matters: it is
+    /// the order the canonical text is built in.
+    Columns(Vec<String>),
+}
+
+impl Default for RowHash {
+    fn default() -> Self {
+        RowHash::All(false)
+    }
+}
+
+impl RowHash {
+    /// Whether a hash column is emitted at all.
+    pub fn enabled(&self) -> bool {
+        match self {
+            RowHash::All(b) => *b,
+            RowHash::Columns(_) => true,
+        }
+    }
+
+    /// The declared column list, if the operator gave one.
+    pub fn declared(&self) -> Option<&[String]> {
+        match self {
+            RowHash::Columns(c) => Some(c),
+            RowHash::All(_) => None,
+        }
+    }
+
+    /// Config-time validation — the shape errors that need no schema.
+    pub fn validate(&self, export_name: &str) -> crate::error::Result<()> {
+        let Some(cols) = self.declared() else {
+            return Ok(());
+        };
+        if cols.is_empty() {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_ROW_HASH_INVALID,
+                "export '{export_name}': meta_columns.row_hash is an empty list — that attests \
+                 nothing. Use `row_hash: true` for every column, or name the columns to cover."
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = cols.iter().find(|c| !seen.insert(c.as_str())) {
+            crate::config_bail!(
+                crate::error::codes::CONFIG_ROW_HASH_INVALID,
+                "export '{export_name}': meta_columns.row_hash lists '{dup}' twice — the covered \
+                 set must be a set"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Settle window for `mode: incremental`: hold rows back until they stop changing.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SettleConfig {
+    /// Date/timestamp column to age; defaults to the cursor. Zone-less values are UTC.
+    #[serde(default)]
+    pub column: Option<String>,
+    /// Minimum age before a row exports: `<n>s`, `<n>m`, `<n>h` or `<n>d`, e.g. `1h`.
+    pub after: String,
+}
+
+impl SettleConfig {
+    /// `after` in whole seconds.
+    pub fn after_secs(&self) -> crate::error::Result<u64> {
+        parse_settle_after(&self.after)
+    }
+}
+
+/// Parse `90s` / `30m` / `1h` / `2d` into seconds (positive, at most `i32::MAX`).
+pub(crate) fn parse_settle_after(raw: &str) -> crate::error::Result<u64> {
+    let s = raw.trim();
+    let bad = || {
+        crate::error::coded(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            format!(
+                "settle.after `{raw}` is not a duration — use a positive number with a unit: \
+                 `90s`, `30m`, `1h` or `2d`"
+            ),
+        )
+    };
+    let unit = s.chars().last().ok_or_else(bad)?;
+    let multiplier: u64 = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return Err(bad()),
+    };
+    let digits = &s[..s.len() - unit.len_utf8()];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let secs = digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(multiplier))
+        .ok_or_else(bad)?;
+    if secs == 0 {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            "settle.after `{raw}` is zero — a settle window needs a positive age"
+        );
+    }
+    #[expect(clippy::as_conversions)]
+    if secs > i32::MAX as u64 {
+        crate::config_bail!(
+            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            "settle.after `{raw}` exceeds {} seconds (~68 years), the largest age every source \
+             can compute",
+            i32::MAX
+        );
+    }
+    Ok(secs)
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MetaColumns {
+    #[serde(default)]
+    pub exported_at: bool,
+    #[serde(default)]
+    pub row_hash: RowHash,
+    /// INTERNAL (never user-config, serde-skipped).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub cdc_snapshot_pos: Option<String>,
+    /// INTERNAL (never user-config): the baseline leg of a base-and-buffer CDC stream writes a constant `__is_deleted = false` into every row, so the base table's delete flag is populated by the Parquet itself.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub deleted_flag: bool,
+}
+
+fn default_mode() -> ExportMode {
+    ExportMode::Full
+}
+
+pub(crate) fn default_chunk_size() -> usize {
+    super::quantity::DEFAULT_COUNT
+}
+
+/// Whether `parallel` workers fan a read out: the one predicate behind every fan-out decision.
+pub const fn parallel_fans_out(parallel: usize) -> bool {
+    parallel > 1
+}
+
+fn default_parallel() -> usize {
+    1
+}
+
+fn default_time_column_type() -> TimeColumnType {
+    TimeColumnType::Timestamp
+}
+
+crate::engine::enum_with_all! {
+    #[derive(Debug, Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ExportMode {
+        Full,
+        Incremental,
+        Chunked,
+        TimeWindow,
+        /// Log-based change data capture (see [`CdcExportConfig`]): stream
+        /// INSERT/UPDATE/DELETE from the source's transaction log instead of querying
+        /// the table. Reuses the export's `table` / `destination` / `format`.
+        Cdc,
+    }
+}
+
+impl ExportMode {
+    /// The mode a `mode:` spelling names, or `None` for a spelling no mode has.
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == label)
+    }
+
+    /// The `mode:` spelling in a config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Incremental => "incremental",
+            Self::Chunked => "chunked",
+            Self::TimeWindow => "time_window",
+            Self::Cdc => "cdc",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeColumnType {
+    Timestamp,
+    Unix,
+}
+
+/// Calendar bucket width for date/timestamp output partitioning
+/// ([`ExportConfig::partition_by`]). The partition column must be a DATE or
+/// TIMESTAMP column; this picks how its range is split into contiguous Hive
+/// buckets. It is not a knob for partitioning by arbitrary column values.
+#[derive(Debug, Deserialize, Serialize, JsonSchema, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PartitionGranularity {
+    /// One bucket per calendar day (`col=2023-01-01/`). Default.
+    #[default]
+    Day,
+    /// One bucket per calendar month (`col=2023-01/`).
+    Month,
+    /// One bucket per calendar year (`col=2023/`).
+    Year,
+}
+
+/// A user query made safe to wrap as `FROM (<query>)`.
+pub(crate) fn wrappable_query(query: &str) -> String {
+    let q = query.trim_end_matches(|c: char| c.is_whitespace() || c == ';');
+    match q.lines().last() {
+        Some(last) if last.contains("--") => format!("{q}\n"),
+        _ => q.to_string(),
+    }
+}
+
+/// Canonical fully-populated [`ExportConfig`] for tests across the crate.
+#[cfg(any(test, feature = "testkit"))]
+pub fn sample_export(name: &str) -> ExportConfig {
+    ExportConfig {
+        snapshot_parent: None,
+        snapshot_label: None,
+        table_select: None,
+        split: None,
+        partition_window: None,
+        query_as_written: None,
+        name: name.into(),
+        target: None,
+        load: None,
+        settle: None,
+        verify: VerifyMode::Size,
+        query: Some("SELECT 1".into()),
+        query_file: None,
+        table: None,
+        tables: None,
+        mode: ExportMode::Full,
+        cdc: None,
+        cursor_column: None,
+        cursor_fallback_column: None,
+        incremental_cursor_mode: Default::default(),
+        chunk_column: None,
+        chunk_dense: false,
+        chunk_size: default_chunk_size(),
+        chunk_size_memory_mb: None,
+        chunk_count: None,
+        chunk_by_days: None,
+        chunk_by_key: None,
+        parallel: 1,
+        wave: None,
+        parallel_safe: None,
+        time_column: None,
+        time_column_type: TimeColumnType::Timestamp,
+        days_window: None,
+        partition_by: None,
+        partition_granularity: PartitionGranularity::Day,
+        format: FormatType::Parquet,
+        compression: CompressionType::None,
+        compression_level: None,
+        compression_profile: None,
+        skip_empty: false,
+        destination: crate::config::DestinationConfig {
+            destination_type: crate::config::DestinationType::Local,
+            path: Some("/tmp".into()),
+            ..Default::default()
+        },
+        meta_columns: MetaColumns::default(),
+        quality: None,
+        max_file_size: None,
+        chunk_checkpoint: false,
+        keyset_incremental: false,
+        chunk_max_attempts: None,
+        tuning: None,
+        source_group: None,
+        reconcile_required: false,
+        columns: Default::default(),
+        on_schema_drift: Default::default(),
+        shape_drift_warn_factor: None,
+        parquet: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ExportMode::ALL` lists every mode once, in declaration order, and `from_label` reads back what `as_str` spells.
+    #[test]
+    fn every_export_mode_is_listed_once_and_reads_back_from_its_label() {
+        fn position(mode: ExportMode) -> usize {
+            match mode {
+                ExportMode::Full => 0,
+                ExportMode::Incremental => 1,
+                ExportMode::Chunked => 2,
+                ExportMode::TimeWindow => 3,
+                ExportMode::Cdc => 4,
+            }
+        }
+        for (i, mode) in ExportMode::ALL.into_iter().enumerate() {
+            assert_eq!(position(mode), i, "{mode:?}");
+            assert_eq!(ExportMode::from_label(mode.as_str()), Some(mode));
+        }
+        assert_eq!(ExportMode::from_label("bogus"), None);
+        assert_eq!(ExportMode::from_label("Full"), None);
+    }
+
+    /// The config schema accepts chunk_by_key as a column name or a non-empty list of names.
+    #[test]
+    fn chunk_key_schema_is_a_string_or_a_non_empty_list() {
+        let schema = serde_json::to_value(schemars::schema_for!(ChunkKey)).unwrap();
+        let any_of = schema["anyOf"].as_array().expect("anyOf");
+        assert_eq!(any_of[0]["type"], "string");
+        assert_eq!(any_of[1]["type"], "array");
+        assert_eq!(any_of[1]["minItems"], 1);
+    }
+
+    /// chunk_by_key reads a column or a non-empty list and writes back the same shape.
+    #[test]
+    fn chunk_key_is_a_column_or_a_non_empty_list() {
+        let one: ChunkKey = serde_yaml_ng::from_str("id").unwrap();
+        assert!(!one.is_composite());
+        assert_eq!(serde_json::to_string(&one).unwrap(), r#""id""#);
+        let two: ChunkKey = serde_yaml_ng::from_str("[id, kind]").unwrap();
+        assert_eq!(two.lead(), "id");
+        assert_eq!(two.rest(), ["kind".to_string()]);
+        assert_eq!(two.to_string(), "[id, kind]");
+        assert_eq!(serde_json::to_string(&two).unwrap(), r#"["id","kind"]"#);
+        let err = serde_yaml_ng::from_str::<ChunkKey>("[]").unwrap_err();
+        assert!(err.to_string().contains("at least one column"), "{err}");
+    }
+
+    /// A settle age is a whole number with one of four units, positive and at most `i32::MAX` seconds.
+    #[test]
+    fn a_settle_age_is_whole_seconds_minutes_hours_or_days() {
+        for (raw, seconds) in [
+            ("90s", 90),
+            ("30m", 1_800),
+            ("1h", 3_600),
+            ("2d", 172_800),
+            (" 5m ", 300),
+            ("2147483647s", u64::try_from(i32::MAX).unwrap()),
+        ] {
+            assert_eq!(parse_settle_after(raw).ok(), Some(seconds), "{raw:?}");
+        }
+        for raw in [
+            "",
+            "m",
+            "5",
+            "5x",
+            "+5m",
+            "-5m",
+            "1.5h",
+            "5 m",
+            "0s",
+            "0d",
+            "2147483648s",
+            "99999999999999999999s",
+            "24856d",
+        ] {
+            assert!(parse_settle_after(raw).is_err(), "{raw:?} must be refused");
+        }
+    }
+
+    /// Only `verify: content` asks for every part's content to be checked.
+    #[test]
+    fn only_content_verification_requires_content() {
+        assert!(VerifyMode::Content.requires_content());
+        assert!(!VerifyMode::Size.requires_content());
+    }
+
+    /// #167: a `--split` sub-export named `daily#0` must fold to family `daily` so the load view recombines the N range units as one logical table.
+    #[test]
+    fn split_subexport_folds_to_parent_family() {
+        let mut e = sample_export("daily#0");
+        assert_eq!(
+            e.family(),
+            "daily#0",
+            "no split marker → family is the name"
+        );
+        e.split = Some(SplitSynth {
+            parent: "daily".into(),
+            key_column: "id".into(),
+            lo: Some("1000".into()),
+            hi: Some("2000".into()),
+        });
+        assert_eq!(
+            e.family(),
+            "daily",
+            "a split sub-export must fold to the parent family for the merge-back"
+        );
+    }
+
+    /// The one decision "is this export ONE unit or N?".
+    #[test]
+    fn multiplex_tables_is_some_only_for_a_cdc_export_with_a_non_empty_list() {
+        let mut e = sample_export("cdc");
+        assert_eq!(e.multiplex_tables(), None, "no `tables:` → not a multiplex");
+
+        e.tables = Some(vec!["orders".into(), "customers".into()]);
+        assert_eq!(
+            e.multiplex_tables(),
+            None,
+            "`mode: full` is never a multiplex, whatever `tables:` says"
+        );
+
+        e.mode = ExportMode::Cdc;
+        assert_eq!(
+            e.multiplex_tables(),
+            Some(&["orders".to_string(), "customers".to_string()][..]),
+            "a `mode: cdc` export with `tables:` is N units"
+        );
+
+        e.tables = Some(vec![]);
+        assert_eq!(
+            e.multiplex_tables(),
+            None,
+            "an EMPTY list must not present as a multiplex — fanning out over zero \
+             tables plans zero loads and moves no data, silently"
+        );
+    }
+
+    fn make_export_yaml(name: &str, extra: &str) -> ExportConfig {
+        let yaml = format!(
+            "name: {name}\nquery: \"SELECT 1\"\nformat: parquet\ndestination:\n  type: local\n  path: /tmp\n{extra}"
+        );
+        serde_yaml_ng::from_str(&yaml).expect("parse ExportConfig")
+    }
+
+    #[test]
+    fn max_file_size_bytes_none_when_unset() {
+        let exp = make_export_yaml("no_limit", "");
+        assert!(exp.max_file_size_bytes().is_none());
+    }
+
+    #[test]
+    fn max_file_size_bytes_parses_mb() {
+        let exp = make_export_yaml("sized", "max_file_size: \"128MB\"\n");
+        assert_eq!(exp.max_file_size_bytes(), Some(128 * 1024 * 1024));
+    }
+
+    #[test]
+    fn max_file_size_bytes_parses_gb() {
+        let exp = make_export_yaml("sized_gb", "max_file_size: \"2GB\"\n");
+        assert_eq!(exp.max_file_size_bytes(), Some(2 * 1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn max_file_size_bytes_returns_none_on_invalid() {
+        let exp = make_export_yaml("bad_size", "max_file_size: \"notanumber\"\n");
+        assert!(exp.max_file_size_bytes().is_none());
+    }
+
+    fn make_export_direct(query: Option<&str>, query_file: Option<&str>) -> ExportConfig {
+        ExportConfig {
+            query: query.map(|s| s.to_string()),
+            query_file: query_file.map(|s| s.to_string()),
+            ..sample_export("test")
+        }
+    }
+
+    fn params(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn resolve_query_inline_no_params_returns_query_as_is() {
+        let exp = make_export_direct(Some("SELECT id FROM orders"), None);
+        let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
+        assert_eq!(q, "SELECT id FROM orders");
+    }
+
+    #[test]
+    fn resolve_query_inline_with_params_substitutes_vars() {
+        let exp = make_export_direct(Some("SELECT ${col} FROM ${table}"), None);
+        let p = params(&[("col", "id"), ("table", "orders")]);
+        let q = exp.resolve_query(Path::new("/tmp"), Some(&p)).unwrap();
+        assert_eq!(q, "SELECT id FROM orders");
+    }
+
+    /// The spelling recorded at load is the template only while it resolves to the export's query.
+    #[test]
+    fn a_recorded_spelling_is_the_template_only_while_it_resolves_to_the_query() {
+        let template = |as_written: Option<&str>, a: &str| {
+            let exp = ExportConfig {
+                query_as_written: as_written.map(str::to_string),
+                ..make_export_direct(Some("SELECT id FROM t WHERE a = 5;"), None)
+            };
+            let p = params(&[("a", a)]);
+            let (q, written) = exp
+                .resolve_query_and_template(Path::new("/tmp"), Some(&p))
+                .unwrap();
+            assert_eq!(q, "SELECT id FROM t WHERE a = 5");
+            written
+        };
+        let spelled = "SELECT id FROM t WHERE a = ${a};";
+        assert_eq!(
+            template(Some(spelled), "5").as_deref(),
+            Some("SELECT id FROM t WHERE a = ${a}"),
+            "the template is made wrappable as the query is"
+        );
+        assert_eq!(
+            template(Some(spelled), "6"),
+            None,
+            "the query was changed since"
+        );
+        assert_eq!(template(Some("SELECT ${RIVET_ACC_UNSET_VAR}"), "5"), None);
+        assert_eq!(template(None, "5"), None);
+    }
+
+    #[test]
+    fn resolve_query_inline_params_empty_map_is_noop() {
+        let exp = make_export_direct(Some("SELECT 1"), None);
+        let p = params(&[]);
+        let q = exp.resolve_query(Path::new("/tmp"), Some(&p)).unwrap();
+        assert_eq!(q, "SELECT 1");
+    }
+
+    #[test]
+    fn resolve_query_inline_missing_var_returns_error() {
+        crate::host_env::remove("UNSET_RIVET_TEST_VAR");
+        let exp = make_export_direct(Some("SELECT ${UNSET_RIVET_TEST_VAR}"), None);
+        let p = params(&[]);
+        let result = exp.resolve_query(Path::new("/tmp"), Some(&p));
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("UNSET_RIVET_TEST_VAR") || msg.contains("not set"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_file_reads_content() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sql_path = dir.path().join("query.sql");
+        std::fs::write(&sql_path, "SELECT * FROM customers").unwrap();
+        let exp = make_export_direct(None, Some("query.sql"));
+        let q = exp.resolve_query(dir.path(), None).unwrap();
+        assert_eq!(q, "SELECT * FROM customers");
+    }
+
+    #[test]
+    fn resolve_query_file_with_params_substitutes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sql_path = dir.path().join("q.sql");
+        std::fs::write(&sql_path, "SELECT ${col} FROM ${tbl}").unwrap();
+        let exp = make_export_direct(None, Some("q.sql"));
+        let p = params(&[("col", "name"), ("tbl", "users")]);
+        let q = exp.resolve_query(dir.path(), Some(&p)).unwrap();
+        assert_eq!(q, "SELECT name FROM users");
+    }
+
+    #[test]
+    fn resolve_query_table_shortcut_qualified() {
+        let mut exp = make_export_direct(None, None);
+        exp.table = Some("public.users".into());
+        let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
+        assert_eq!(q, "SELECT * FROM public.users");
+    }
+
+    #[test]
+    fn resolve_query_table_shortcut_unqualified() {
+        let mut exp = make_export_direct(None, None);
+        exp.table = Some("orders".into());
+        let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
+        assert_eq!(q, "SELECT * FROM orders");
+    }
+
+    #[test]
+    fn resolve_query_table_shortcut_rejects_three_part_name() {
+        let mut exp = make_export_direct(None, None);
+        exp.table = Some("db.public.users".into());
+        let err = exp.resolve_query(Path::new("/tmp"), None).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("<schema>.<name>"), "got: {msg}");
+    }
+
+    #[test]
+    fn resolve_query_table_shortcut_rejects_sql_injection() {
+        for bad in [
+            "users; DROP TABLE x",
+            "users--",
+            "users'",
+            "users\"",
+            "public.\"My Table\"",
+            "0starts_with_digit",
+            "",
+            ".trailing",
+            "leading.",
+            "two..dots",
+        ] {
+            let mut exp = make_export_direct(None, None);
+            exp.table = Some(bad.into());
+            assert!(
+                exp.resolve_query(Path::new("/tmp"), None).is_err(),
+                "should reject `table:` value '{bad}'",
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_query_table_shortcut_takes_precedence_over_query() {
+        let mut exp = make_export_direct(Some("SELECT id FROM x"), None);
+        exp.table = Some("public.y".into());
+        let q = exp.resolve_query(Path::new("/tmp"), None).unwrap();
+        assert_eq!(q, "SELECT * FROM public.y");
+    }
+
+    #[test]
+    fn resolve_query_file_missing_returns_error() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exp = make_export_direct(None, Some("nonexistent.sql"));
+        let result = exp.resolve_query(dir.path(), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("nonexistent.sql") || msg.contains("No such file"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_both_set_returns_error() {
+        let mut exp = make_export_direct(Some("SELECT 1"), None);
+        exp.query_file = Some("file.sql".into());
+        let result = exp.resolve_query(Path::new("/tmp"), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("not both") || msg.contains("query_file"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_neither_set_returns_error() {
+        let exp = make_export_direct(None, None);
+        let result = exp.resolve_query(Path::new("/tmp"), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("query") || msg.contains("query_file"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_file_dotdot_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exp = make_export_direct(None, Some("../secret.sql"));
+        let result = exp.resolve_query(dir.path(), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("..") || msg.contains("traversal"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_file_nested_dotdot_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exp = make_export_direct(None, Some("subdir/../../etc/passwd"));
+        let result = exp.resolve_query(dir.path(), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("..") || msg.contains("traversal"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_file_absolute_path_is_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exp = make_export_direct(None, Some("/etc/passwd"));
+        let result = exp.resolve_query(dir.path(), None);
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("relative") || msg.contains("absolute"),
+            "got: {msg}"
+        );
+    }
+
+    #[test]
+    fn resolve_query_file_in_subdir_is_allowed() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let subdir = dir.path().join("queries");
+        std::fs::create_dir(&subdir).unwrap();
+        std::fs::write(subdir.join("orders.sql"), "SELECT * FROM orders").unwrap();
+        let exp = make_export_direct(None, Some("queries/orders.sql"));
+        let q = exp.resolve_query(dir.path(), None).unwrap();
+        assert_eq!(q, "SELECT * FROM orders");
+    }
+}
+
+#[cfg(test)]
+mod wrappable_query_tests {
+    use super::wrappable_query;
+
+    #[test]
+    fn wrappable_query_drops_the_semicolon_and_ends_a_trailing_comment() {
+        assert_eq!(wrappable_query("SELECT 1 ;\n  "), "SELECT 1");
+        assert_eq!(wrappable_query("SELECT 1;;"), "SELECT 1");
+        assert_eq!(
+            wrappable_query("SELECT 1\n-- the tail\n"),
+            "SELECT 1\n-- the tail\n"
+        );
+        assert_eq!(wrappable_query("SELECT 1 -- c"), "SELECT 1 -- c\n");
+        assert_eq!(wrappable_query("SELECT 1"), "SELECT 1");
+    }
+}

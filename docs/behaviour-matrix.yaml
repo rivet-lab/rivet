@@ -53,7 +53,7 @@ scenarios:
   - id: config_var_substitution
     what: "${VAR} substitution from params/env; strict mode errors on an unresolved ref (no silent empty-string in a URL)"
     postgres: { test: resolve_query_inline_with_params_substitutes_vars }
-    mysql:    { na: "engine-agnostic config-layer feature (src/config/resolve.rs); one offline test covers every engine — see the postgres cell" }
+    mysql:    { na: "engine-agnostic config-layer feature (crates/rivet-config/src/config/resolve.rs); one offline test covers every engine — see the postgres cell" }
     mssql:    { na: "engine-agnostic — see the postgres cell" }
     mongo:    { na: "engine-agnostic — see the postgres cell" }
     oracle:   { na: "engine-agnostic — see the postgres cell" }

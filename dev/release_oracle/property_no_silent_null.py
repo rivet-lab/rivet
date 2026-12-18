@@ -120,8 +120,8 @@ def axes() -> dict:
     """Engines, modes, formats and override targets, as the product declares them."""
     return {
         "engines": list(source_keys()),
-        "modes": _enum_variants("src/config/export.rs", "ExportMode"),
-        "formats": _enum_variants("src/config/format.rs", "FormatType"),
+        "modes": _enum_variants("crates/rivet-config/src/config/export.rs", "ExportMode"),
+        "formats": _enum_variants("crates/rivet-config/src/config/format.rs", "FormatType"),
         "targets": ["none", *override_targets()],
         "rivet_types": rivet_types(),
     }
