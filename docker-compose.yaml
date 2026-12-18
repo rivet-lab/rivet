@@ -68,6 +68,7 @@ x-stand:
       stream: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [lean, full, cdc-scout]
     pg-cdc-primary:
       role: cdc
       seed: {files: [seeds/postgres.sql], read_back: rows}
@@ -80,7 +81,6 @@ x-stand:
       source: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
-      stacks: [lean, full, cdc-scout]
     mysql-cdc:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
@@ -104,6 +104,7 @@ x-stand:
       stream: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+      stacks: [lean, full]
     mssql-ag-primary:
       role: cdc
       seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
@@ -116,7 +117,6 @@ x-stand:
       source: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
-      stacks: [lean, full]
     mssql-governor:
       role: batch
       seed: {files: [seeds/mssql.sql], read_back: rows}

@@ -220,6 +220,30 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
     assert_ne!(at("3399").as_deref(), Some(env::mysql_cdc_url()));
 }
 
+/// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
+#[test]
+fn every_stream_source_is_in_every_live_stack() {
+    let mut seen = 0;
+    for entry in compose_defaults().entries() {
+        if !entry.stream_source {
+            continue;
+        }
+        seen += 1;
+        for stack in [stand::Stack::Lean, stand::Stack::Full] {
+            assert!(
+                entry.stacks.contains(&stack),
+                "stream source `{}` is not in the `{}` stack, so that lane starts no CDC source for it",
+                entry.service,
+                stack.label()
+            );
+        }
+    }
+    assert!(
+        seen >= 4,
+        "the stand names too few stream sources ({seen}); the guard is vacuous"
+    );
+}
+
 #[test]
 fn the_json_view_is_the_committed_stand_json() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/stand/stand.json");

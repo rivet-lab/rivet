@@ -289,7 +289,11 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5434/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full",
+        "cdc-scout"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -349,11 +353,7 @@
       "port_env": null,
       "url": "postgresql://rivet:rivet@127.0.0.1:5436/rivet",
       "gate": null,
-      "stacks": [
-        "lean",
-        "full",
-        "cdc-scout"
-      ],
+      "stacks": [],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -453,7 +453,10 @@
       "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1434/rivet",
       "gate": null,
-      "stacks": [],
+      "stacks": [
+        "lean",
+        "full"
+      ],
       "half": null,
       "seed_sql": null,
       "seed": {
@@ -513,10 +516,7 @@
       "port_env": null,
       "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1441/rivet",
       "gate": null,
-      "stacks": [
-        "lean",
-        "full"
-      ],
+      "stacks": [],
       "half": null,
       "seed_sql": null,
       "seed": {
