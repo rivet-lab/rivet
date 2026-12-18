@@ -476,7 +476,7 @@ fn every_stand_container_declares_its_health() {
             if service.project.is_none() {
                 continue;
             }
-            if !service.healthcheck {
+            if service.healthcheck.is_none() {
                 without_health.push(format!("{rel}:{}", service.name));
             }
         }

@@ -1870,7 +1870,7 @@ fn stand_time_window_mssql() {
 // ── cross-config scenarios (docs/cross-config-matrix.yaml) ──────────────────
 
 /// `meta_columns` — the export gains `_rivet_exported_at` + `_rivet_row_hash`.
-/// Engine-agnostic post-read enrichment (src/enrich.rs), so one e2e run proves
+/// Engine-agnostic post-read enrichment (crates/rivet-config/src/enrich.rs), so one e2e run proves
 /// the columns actually land in a real export (previously unit-only).
 fn run_meta_columns(eng: Eng) {
     eng.require();

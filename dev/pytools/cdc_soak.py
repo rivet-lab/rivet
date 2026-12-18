@@ -275,6 +275,7 @@ class Tally:
     total: int = 0
     match: int = 0
     failed: int = 0
+    run_failed: int = 0
 
 
 def norm(value: str) -> str:
@@ -368,9 +369,24 @@ def cdc_run(t: Tally, rivet: Path, engine: str, url: str, cdc_opts: str, out: Pa
         f"    cdc: {{ {cdc_opts} }}\n"
         f'    destination: {{ type: local, path: "{out}" }}\n',
     )
-    if not shell.run([str(rivet), "run", "--config", str(cfg)], cwd=ROOT, timeout=None).ok:
-        print("  rivet FAILED")
-        t.failed += 1
+    run_rivet(t, rivet, cfg)
+
+
+def run_rivet(t: Tally, rivet: Path, cfg: Path) -> None:
+    """Run `rivet run --config cfg`; a failed run is tallied as a failed run, with its exit code and stderr tail, never as a value divergence."""
+    proc = shell.run([str(rivet), "run", "--config", str(cfg)], cwd=ROOT, timeout=None)
+    if not proc.ok:
+        print("  " + shell.failure_report("rivet run", proc), flush=True)
+        t.run_failed += 1
+
+
+def verdict(t: Tally, label: str) -> None:
+    """Print the sweep's tally and raise `Fail` for a divergence (corruption, exit 1) or a failed rivet run (no verdict on the values, exit 1)."""
+    print(f"{label}: {t.match}/{t.total} independent checks matched the source ({t.failed} diverged, {t.run_failed} rivet runs failed)")
+    if t.failed:
+        raise shell.Fail("SILENT-CORRUPTION DETECTED")
+    if t.run_failed:
+        raise shell.Fail(f"RIVET-RUN-FAILED: {t.run_failed} rivet run(s) exited non-zero, so the values they should have delivered were not compared")
 
 
 def _sweep_postgres(t: Tally, rivet: Path, out: Path) -> None:
@@ -586,9 +602,74 @@ def source_parity(binary: str | Path | None = None) -> int:
         shutil.rmtree(out, ignore_errors=True)
 
     print("#############################################")
-    print(f"CDC: {t.match}/{t.total} independent checks matched the source ({t.failed} failed)")
-    if t.failed:
-        raise shell.Fail("SILENT-CORRUPTION DETECTED")
+    verdict(t, "CDC")
+    return 0
+
+
+def masked_url_text_in_one_pass() -> None:
+    """The URL password scan reads a megabyte of each hostile shape inside a watchdog budget and gives the exact output."""
+    import threading
+
+    from dev.release_oracle.cloud_replay import url_passwords
+
+    url = "x" + "://u:"
+    shapes = {
+        url * 200_000: url * 200_000,
+        url * 200_000 + "p@h": url * 199_999 + url + "<MASKED:password>@h",
+        "a" * 1_000_000 + "://u:p@h": "a" * 1_000_000 + "://u:<MASKED:password>@h",
+        url + "@" * 1_000_000: url + "<MASKED:password>@",
+    }
+    for text, want in shapes.items():
+        got: list[str] = []
+        worker = threading.Thread(target=lambda t=text: got.append(url_passwords(t)), daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), f"url_passwords took over 5 s on a megabyte of {text[:12]!r}"
+        assert got == [want], f"url_passwords on a megabyte of {text[:12]!r}"
+
+
+def self_test() -> int:
+    """A failed rivet run is a failed run with its exit code and masked stderr tail, a divergence is corruption, and the Rust cell reads both by the words this module prints."""
+    import contextlib
+    import io
+
+    work = Path(tempfile.mkdtemp(prefix="cdc-soak-self-test-"))
+    try:
+        fake, engine = work / "rivet", "postgres"
+        url = f"{engine}://sa:Hunter2pw@h/db"
+        fake.write_text(f"#!/bin/sh\necho 'Error: connecting to {url} failed' >&2\nexit 3\n")
+        fake.chmod(0o755)
+        seen = io.StringIO()
+        t = Tally()
+        with contextlib.redirect_stdout(seen):
+            cdc_run(t, fake, engine, url, "slot: s", work / "out")
+        said = seen.getvalue()
+        assert (t.failed, t.run_failed) == (0, 1), f"a failed run is not a value divergence: {t}"
+        assert "rivet run FAILED (exit 3)" in said and f"connecting to {engine}://sa:<MASKED:password>@h/db failed" in said, said
+        assert "Hunter2pw" not in said, "the password reached the report"
+        for rest, secret in (("u:p@ss@h/db", "ss"), ("u:a/b@h/db", "a/b"), ("u:p w@h", "p w"), ("u:x;password=Zq9@h", "Zq9")):
+            url = f"{engine}://{rest}"
+            report = shell.failure_report("rivet run", shell.Proc((), 1, "", f"Error: connecting to {url} failed\n"))
+            assert secret not in report.split("connecting to ", 1)[1].replace("<MASKED:password>", ""), f"{url}: {report}"
+        key = "-----BEGIN " + "PRIVATE KEY-----\n" + "\n".join(f"KEYLINE{i:02d}" for i in range(20)) + "\n-----END " + "PRIVATE KEY-----\n"
+        report = shell.failure_report("rivet run", shell.Proc((), 1, "", key), tail=15)
+        assert "KEYLINE" not in report, f"a credential cut before it was masked: {report}"
+        masked_url_text_in_one_pass()
+        for tally, want in ((Tally(run_failed=1), "RIVET-RUN-FAILED"), (Tally(failed=1), "SILENT-CORRUPTION DETECTED"), (Tally(failed=1, run_failed=1), "SILENT-CORRUPTION DETECTED")):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    verdict(tally, "CDC")
+            except shell.Fail as e:
+                assert want in e.message, f"{tally}: {e.message}"
+            else:
+                raise AssertionError(f"{tally} graded green")
+        verdict(Tally(total=1, match=1), "CDC")
+        cell = (ROOT / "tests" / "live" / "live_source_parity_sweep.rs").read_text()
+        for words in ("rivet run FAILED (exit", "RIVET-RUN-FAILED", "MISMATCH"):
+            assert words in cell, f"tests/live/live_source_parity_sweep.rs no longer reads `{words}`"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("cdc_soak self-test: ok")
     return 0
 
 
@@ -598,6 +679,8 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
     cmd = args[0] if args else ""
     rest = args[1:]
 
+    if cmd == "--self-test":
+        return self_test()
     if cmd == "soak":
         # Positional, as in the bash: [minutes] [rivet-binary].
         minutes = int(rest[0]) if rest else 10

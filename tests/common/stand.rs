@@ -601,7 +601,10 @@ pub struct ComposeService {
     pub project: Option<String>,
     pub file: String,
     pub image: Option<String>,
-    pub healthcheck: bool,
+    /// The host paths, as written, that the service mounts into its image's init hook (`*-entrypoint-initdb.d`).
+    pub init_seeds: Vec<String>,
+    /// The healthcheck's test as one text, `None` when the service has none or disables it.
+    pub healthcheck: Option<String>,
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -720,23 +723,52 @@ fn read_service(
         project,
         file: file.to_string(),
         image: svc.get("image").and_then(Value::as_str).map(str::to_string),
-        healthcheck: declares_health(svc.get("healthcheck")),
+        init_seeds: init_seeds(svc),
+        healthcheck: health_test(svc.get("healthcheck")),
     })
 }
 
-/// Whether a compose `healthcheck:` block defines a check: `disable: true` or a `NONE` test defines none.
-fn declares_health(block: Option<&Value>) -> bool {
-    let Some(block) = block else {
-        return false;
+/// The test text of a compose `healthcheck:` block; `disable: true` or a `NONE` test defines none.
+fn health_test(block: Option<&Value>) -> Option<String> {
+    let block = block?;
+    if block.get("disable").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let test = block.get("test")?;
+    let text = test.as_sequence().map_or_else(
+        || scalar(test).unwrap_or_default(),
+        |parts| {
+            parts
+                .iter()
+                .filter_map(scalar)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    );
+    (text != "NONE").then_some(text)
+}
+
+/// The host sources of a service's volumes whose container target lies in an image init hook directory.
+fn init_seeds(svc: &Value) -> Vec<String> {
+    let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
+        return Vec::new();
     };
-    let disabled = block.get("disable").and_then(Value::as_bool) == Some(true);
-    let none = block
-        .get("test")
-        .and_then(Value::as_sequence)
-        .and_then(|test| test.first())
-        .and_then(Value::as_str)
-        == Some("NONE");
-    !(disabled || none)
+    volumes
+        .iter()
+        .filter_map(|v| match v.as_mapping() {
+            Some(map) => {
+                let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
+                Some((get("source")?, get("target")?))
+            }
+            None => {
+                let spec = scalar(v)?;
+                let mut parts = spec.split(':');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            }
+        })
+        .filter(|(_, target)| target.contains("-entrypoint-initdb.d"))
+        .map(|(source, _)| source)
+        .collect()
 }
 
 /// A compose file read: its services and its `x-stand` block, if it has one.
@@ -1614,6 +1646,21 @@ pub fn repo_files(dir: &Path, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBu
             out.push(path);
         }
     }
+}
+
+/// Every path `git ls-files` lists under `root`: the one file census the offline guards read.
+pub fn tracked_paths(root: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .expect("git is a prerequisite of this repo's offline guards");
+    assert!(out.status.success(), "git ls-files failed");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The compose files under `root`, found by name so a new one is graded without a list.

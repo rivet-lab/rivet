@@ -64,7 +64,6 @@ x-stand:
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
-      seed_sql: "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet"
       live: {MssqlGovernor: 1433}
     minio:
       role: store
@@ -218,6 +217,34 @@ x-mssql-env: &mssql-env
 
 x-mssql-limits: &mssql-limits
   mem_limit: 3g
+
+x-mssql-initdb: &mssql-initdb
+  volumes:
+    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/stand-init.sql:ro
+  entrypoint:
+    - bash
+    - -c
+    - |
+      /opt/mssql/bin/sqlservr & server=$$!
+      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
+      sql() { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b "$$@"; }
+      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
+        kill -0 $$server 2>/dev/null || exit 1
+        sleep 2
+      done
+      for seed in /docker-entrypoint-initdb.d/*.sql; do
+        sql -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
+      done
+      wait $$server
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || exit 1",
+      ]
+    interval: 10s
+    timeout: 5s
+    retries: 20
 
 x-oracle-healthcheck: &oracle-healthcheck
   test: ["CMD", "healthcheck.sh"]
@@ -570,21 +597,12 @@ services:
   mssql-cdc:
     image: *img-mssql2022
     profiles: ["cdc"]
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_CDC_PORT:-1434}:1433"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
 
   # A read-scale Always On availability group (no cluster) whose readable SECONDARY rivet
   # reads CDC from. dev/mssql-ag/setup.sh builds the group, the database and its capture.
@@ -644,20 +662,11 @@ services:
   mssql-governor:
     image: *img-mssql2022
     profiles: ["governor"]
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
     environment:
       <<: *mssql-env
     ports:
       - "127.0.0.1:${RIVET_MSSQL_GOVERNOR_PORT:-1435}:1433"
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
 
   # ---- MySQL primary → replica (replica profile) ----------------------------
   # Proves CDC can read a *replica's* binlog (the "no master access" case): the

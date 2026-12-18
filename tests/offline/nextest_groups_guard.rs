@@ -115,10 +115,16 @@ fn engine_arms(root: &std::path::Path) -> Vec<(String, String)> {
 /// The text a generated cell runs: its body's arm for the cell's engine and the helpers that arm calls; any other test's own body.
 fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> String {
     let call: String = cell.calls.split_whitespace().collect();
-    let Some((name, rest)) = call.split_once("(SourceType::") else {
+    let Some((name, args)) = call.split_once('(') else {
         return cell.calls.clone();
     };
-    let variant = rest.trim_end_matches(')').trim_end_matches(',');
+    let Some(variant) = args
+        .strip_suffix(')')
+        .and_then(|a| a.trim_end_matches(',').rsplit(',').next())
+        .and_then(|a| a.strip_prefix("SourceType::"))
+    else {
+        return cell.calls.clone();
+    };
     let Some(body) = items
         .iter()
         .find(|i| !i.is_test && i.module == cell.module && i.name == name)

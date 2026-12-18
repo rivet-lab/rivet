@@ -91,7 +91,7 @@ fn diagnose_pg(
 
     let (range_min, range_max) = if export.mode == ExportMode::Incremental {
         if let Some(expr) = incremental_key_expr(export, crate::sql::dialect::SqlEngine::Postgres) {
-            let range_query = match crate::pipeline::chunked::strip_select_star_from(base_query) {
+            let range_query = match crate::sql::strip_select_star_from(base_query) {
                 Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
                 None => format!(
                     "SELECT min({expr})::text, max({expr})::text FROM ({base_query}) AS _rivet"
@@ -223,7 +223,7 @@ fn get_cursor_range_pg(
     cursor_col: &str,
 ) -> (Option<String>, Option<String>) {
     let expr = crate::sql::quote_ident(crate::sql::dialect::SqlEngine::Postgres, cursor_col);
-    let range_query = match crate::pipeline::chunked::strip_select_star_from(base_query) {
+    let range_query = match crate::sql::strip_select_star_from(base_query) {
         Some(tbl) => format!("SELECT min({expr})::text, max({expr})::text FROM {tbl}"),
         None => {
             format!("SELECT min({expr})::text, max({expr})::text FROM ({base_query}) AS _rivet")
@@ -559,10 +559,7 @@ mod tests {
             .expect("table shortcut resolves");
         assert_eq!(base, "SELECT * FROM orders");
         assert_ne!(base, "SELECT 1");
-        assert_eq!(
-            crate::pipeline::chunked::strip_select_star_from(&base),
-            Some("orders")
-        );
+        assert_eq!(crate::sql::strip_select_star_from(&base), Some("orders"));
         assert_eq!(table_from_simple_query(&base).as_deref(), Some("orders"));
     }
 
@@ -576,7 +573,7 @@ mod tests {
             .expect("schema-qualified table shortcut resolves");
         assert_eq!(base, "SELECT * FROM public.orders");
         assert_eq!(
-            crate::pipeline::chunked::strip_select_star_from(&base),
+            crate::sql::strip_select_star_from(&base),
             Some("public.orders")
         );
     }

@@ -106,6 +106,20 @@ impl Rig {
         Some(old)
     }
 
+    /// The `[major, minor, patch]` of the release this handle's binary is, read from `rivet --version`.
+    pub fn release_version(&self) -> [u64; 3] {
+        let out = self
+            .rivet_command(&["--version".to_string()], &[])
+            .output()
+            .expect("run `rivet --version`");
+        parse_release_version(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    /// Whether this handle's binary is release `from` or a later one.
+    pub fn is_release_from(&self, from: [u64; 3]) -> bool {
+        self.release_version() >= from
+    }
+
     /// Run to completion and collect the output.
     fn invoke(&self, argv: &[String], envs: &[(&str, &str)]) -> std::process::Output {
         self.invoke_in(argv, envs, self.cwd_override.as_deref())
@@ -730,4 +744,37 @@ mod tests {
         let rig = Rig::mongo_cdc("t").measure_peak_memory();
         let _ = rig.run_with_envs_bounded(&[], std::time::Duration::from_secs(1));
     }
+}
+
+/// `[major, minor, patch]` of a `rivet --version` line (`rivet 0.34.0 (26fd1314b)`); a pre-release suffix is dropped.
+fn parse_release_version(line: &str) -> [u64; 3] {
+    let token = line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("no version in `{line}`"));
+    let mut parts = token
+        .split('-')
+        .next()
+        .unwrap_or(token)
+        .split('.')
+        .map(|n| {
+            n.parse::<u64>()
+                .unwrap_or_else(|_| panic!("version `{token}` is not numeric"))
+        });
+    let mut next = || {
+        parts
+            .next()
+            .unwrap_or_else(|| panic!("version `{token}` has fewer than three parts"))
+    };
+    [next(), next(), next()]
+}
+
+#[test]
+fn a_release_version_line_reads_as_three_numbers() {
+    assert_eq!(
+        parse_release_version("rivet 0.34.0 (26fd1314b)\n"),
+        [0, 34, 0]
+    );
+    assert_eq!(parse_release_version("rivet 1.2.10-rc.1 (abc)"), [1, 2, 10]);
+    assert!([0, 34, 0] >= [0, 34, 0] && [0, 33, 9] < [0, 34, 0] && [1, 0, 0] > [0, 99, 99]);
 }

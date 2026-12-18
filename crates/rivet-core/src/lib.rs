@@ -22,6 +22,7 @@ pub mod test_arrow;
 pub mod test_budget;
 pub mod test_hook;
 #[cfg(any(test, feature = "testkit"))]
+#[cfg(any(test, feature = "testkit"))]
 pub mod test_num;
 #[cfg(any(test, feature = "testkit"))]
 pub mod test_stub;

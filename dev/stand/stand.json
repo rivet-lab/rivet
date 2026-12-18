@@ -239,7 +239,7 @@
       "gate": "governor",
       "stacks": [],
       "half": null,
-      "seed_sql": "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet",
+      "seed_sql": null,
       "seed": "cells",
       "live": [
         "MssqlGovernor"

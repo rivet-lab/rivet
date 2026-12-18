@@ -3,21 +3,12 @@
 use anyhow::{Context, Result};
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::config::load::LoadTarget;
 use crate::destination::gcs::GcsStore;
-use crate::types::target::{BIGQUERY_TEMPORAL_RANGES, TemporalKind, ValueRange};
+use crate::types::target::{TemporalKind, ValueRange};
 
 pub(crate) const FOOTER_READERS: usize = 8;
 
 pub(crate) type Ranges = [(TemporalKind, ValueRange)];
-
-/// The ranges `execute_load` checks for `target`; a ClickHouse load checks the footers it reads itself.
-pub(crate) fn orchestrated_ranges(target: &LoadTarget) -> &'static Ranges {
-    match target {
-        LoadTarget::Bigquery { .. } => &BIGQUERY_TEMPORAL_RANGES,
-        LoadTarget::Snowflake { .. } | LoadTarget::Clickhouse { .. } => &[],
-    }
-}
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
 pub(crate) fn refuse_outside_ranges(
@@ -85,13 +76,14 @@ pub(crate) fn refuse_unholdable_parts(
     plan: &super::plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
+    let warehouse = super::assemble::warehouse_of(&plan.load.target);
     let ranges = match plan.specs.iter().any(holds_temporal)
         && !seeded!("bq-load-skips-range-guard", true, false)
     {
-        true => orchestrated_ranges(&plan.load.target),
+        true => warehouse.orchestrated_ranges(),
         false => &[],
     };
-    let lists = matches!(plan.load.target, LoadTarget::Bigquery { .. })
+    let lists = warehouse.refuses_null_lists()
         && plan.specs.iter().any(holds_list)
         && !seeded!("bigquery-null-array-loads-as-empty", true, false);
     if ranges.is_empty() && !lists {
@@ -149,6 +141,7 @@ fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::target::BIGQUERY_TEMPORAL_RANGES;
     use crate::types::target::CLICKHOUSE_TEMPORAL_RANGES;
     use arrow::array::{Date32Array, TimestampMicrosecondArray};
     use arrow::record_batch::RecordBatch;
@@ -310,9 +303,10 @@ mod tests {
             project: String::new(),
             dataset: String::new(),
         };
-        assert_eq!(orchestrated_ranges(&bq).len(), 2);
-        assert!(orchestrated_ranges(&sf).is_empty());
-        assert!(orchestrated_ranges(&ch).is_empty());
+        let ranges = |t: &LoadTarget| crate::load::assemble::warehouse_of(t).orchestrated_ranges();
+        assert_eq!(ranges(&bq).len(), 2);
+        assert!(ranges(&sf).is_empty());
+        assert!(ranges(&ch).is_empty());
     }
 
     /// A column is temporal when BigQuery declares it a date or timestamp, or a list of them, and for no other warehouse.

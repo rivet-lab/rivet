@@ -761,7 +761,7 @@ mod tests {
             crate::load::snowflake::Place::NoDatabase,
             crate::load::snowflake::Place::NoSchema,
         ] {
-            let missing = crate::load::missing_snowflake_place(found, "d", "s").unwrap();
+            let missing = crate::load::snowflake::missing_snowflake_place(found, "d", "s").unwrap();
             assert_eq!(Some(missing.code.id), load);
         }
         assert_eq!(load, Some("RIVET_LOAD_WAREHOUSE_REJECTED"));

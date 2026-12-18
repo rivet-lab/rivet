@@ -1,4 +1,4 @@
-//! Loopback stub listeners whose accept loops end, and whose sockets close, with the test thread that bound them.
+//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand and a WARN log capture.
 
 use std::cell::RefCell;
 use std::io;
@@ -298,5 +298,100 @@ mod tests {
             Vec::<String>::new(),
             "bind through crate::test_stub::bind"
         );
+    }
+}
+
+/// The process logger for tests: it keeps every WARN and ERROR record, so a test can read what was warned.
+pub mod warn_log {
+    use std::sync::Mutex;
+
+    /// Keeps WARN and ERROR records in `LINES`.
+    struct Capture;
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static CAPTURE: Capture = Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Warn
+        }
+        fn log(&self, r: &log::Record) {
+            if r.level() <= log::Level::Warn {
+                LINES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(r.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    /// Installs the capture as the process logger, once per process.
+    pub fn install_warn_capture() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_logger(&CAPTURE);
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+    }
+
+    /// The captured WARN and ERROR lines that contain `needle`.
+    pub fn captured_warnings_mentioning(needle: &str) -> Vec<String> {
+        LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|l| l.contains(needle))
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use log::Log;
+
+        /// A record at `level` that says `text`, handed to the capture directly.
+        fn hand(level: log::Level, text: &str) {
+            CAPTURE.log(
+                &log::Record::builder()
+                    .level(level)
+                    .args(format_args!("{text}"))
+                    .build(),
+            );
+        }
+
+        /// The capture takes WARN and ERROR records and nothing below them.
+        #[test]
+        fn the_capture_takes_warn_and_error_records_and_nothing_below() {
+            for (level, wanted) in [
+                (log::Level::Error, true),
+                (log::Level::Warn, true),
+                (log::Level::Info, false),
+                (log::Level::Debug, false),
+            ] {
+                let meta = log::Metadata::builder().level(level).build();
+                assert_eq!(CAPTURE.enabled(&meta), wanted, "{level}");
+                let text = format!("warn_log hand {level}");
+                hand(level, &text);
+                assert_eq!(
+                    captured_warnings_mentioning(&text),
+                    if wanted { vec![text.clone()] } else { vec![] },
+                    "{level}"
+                );
+            }
+        }
+
+        /// Once installed, a `log::warn!` anywhere in the binary is captured, and only lines holding the needle are returned.
+        #[test]
+        fn an_installed_capture_returns_the_warnings_holding_the_needle_only() {
+            install_warn_capture();
+            log::warn!("warn_log installed: one");
+            log::warn!("warn_log installed: two");
+            assert_eq!(
+                captured_warnings_mentioning("warn_log installed: one"),
+                vec!["warn_log installed: one".to_string()]
+            );
+            assert!(captured_warnings_mentioning("warn_log never said").is_empty());
+        }
     }
 }

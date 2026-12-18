@@ -4527,9 +4527,7 @@ mod tests {
     /// The count is read on the held connection and compared with the committed parts' rows.
     #[test]
     fn the_reconcile_count_is_read_on_the_held_connection_and_compared_with_what_was_committed() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let source = unreachable_source();
         let reconciled = |export: &str,
@@ -4645,9 +4643,7 @@ mod tests {
     /// One WARN per nulled column, each naming the column and its count.
     #[test]
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
         assert_eq!(

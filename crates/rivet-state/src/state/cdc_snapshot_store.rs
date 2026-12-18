@@ -1,0 +1,300 @@
+use crate::error::Result;
+
+use super::{ProgressKey, StateStore};
+
+/// Whether `table` is none of the `captured` tables (a bare name may be the qualified one).
+pub fn joins_capture(captured: &[String], table: &str) -> bool {
+    captured
+        .iter()
+        .all(|c| super::cursor::streams_differ(c, table))
+}
+
+impl StateStore {
+    /// Record that `cdc.initial: snapshot`'s backfill for `(export_name, table_name)` completed, on run `run_id`.
+    pub fn mark_snapshot_done(
+        &self,
+        export_name: &str,
+        table_name: &str,
+        prefix: &str,
+        run_id: &str,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.execute(
+            "INSERT INTO cdc_snapshot (export_name, table_name, prefix, run_id, completed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (export_name, table_name, prefix) DO UPDATE SET
+                 run_id       = excluded.run_id,
+                 completed_at = excluded.completed_at",
+            &[
+                export_name.into(),
+                table_name.into(),
+                prefix.into(),
+                run_id.into(),
+                now.into(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `(export_name, table_name)`'s baseline under `prefix` has completed per the state DB.
+    pub fn snapshot_done(&self, export_name: &str, table_name: &str, prefix: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT COUNT(*) FROM cdc_snapshot
+                 WHERE export_name = ?1 AND table_name = ?2 AND (prefix = ?3 OR prefix = '')",
+                &[export_name.into(), table_name.into(), prefix.into()],
+                |r| r.i64(0),
+            )?
+            .unwrap_or(0)
+            > 0)
+    }
+
+    /// The tables the CDC stream of `key` captured into `destination` on its last run.
+    pub fn captured_tables(
+        &self,
+        key: &ProgressKey,
+        destination: &str,
+    ) -> Result<Option<Vec<String>>> {
+        let row = self.query_opt(
+            "SELECT stream, destination FROM export_state WHERE export_name = ?1 AND prefix = ?2",
+            &[key.export_name.as_str().into(), key.source.as_str().into()],
+            |r| (r.opt_text(0), r.opt_text(1)),
+        )?;
+        Ok(match row {
+            Some((Some(stream), Some(dest))) if dest == destination => {
+                serde_json::from_str(&stream).ok()
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether the state DB holds any delivery of the CDC export `export_name`.
+    pub fn cdc_delivery_recorded(&self, export_name: &str) -> Result<bool> {
+        Ok(self
+            .query_opt(
+                "SELECT (SELECT COUNT(*) FROM cdc_snapshot WHERE export_name = ?1) \
+                      + (SELECT COUNT(*) FROM file_log WHERE export_name = ?1)",
+                &[export_name.into()],
+                |r| r.i64(0),
+            )?
+            .unwrap_or(0)
+            > 0)
+    }
+
+    /// Forget the tables recorded for `key` into `destination`, leaving any other progress on the row, and a row a batch run wrote.
+    pub fn forget_captured_tables(&self, key: &ProgressKey, destination: &str) -> Result<()> {
+        self.execute(
+            "UPDATE export_state SET stream = NULL, destination = NULL \
+             WHERE export_name = ?1 AND prefix = ?2 AND destination = ?3 AND stream = ?4",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                destination.into(),
+                key.stream.as_str().into(),
+            ],
+        )?;
+        self.execute(
+            "DELETE FROM export_state WHERE export_name = ?1 AND prefix = ?2 \
+             AND stream IS NULL AND destination IS NULL AND last_cursor_value IS NULL \
+             AND last_run_at IS NULL AND resume_run_id IS NULL AND cursor_column IS NULL \
+             AND resume_owner IS NULL AND source_schema IS NULL AND population IS NULL",
+            &[key.export_name.as_str().into(), key.source.as_str().into()],
+        )?;
+        Ok(())
+    }
+
+    /// Record the tables of `key` as what its CDC stream captures into `destination` from this run on.
+    pub fn record_captured_tables(&self, key: &ProgressKey, destination: &str) -> Result<()> {
+        self.execute(
+            "INSERT INTO export_state (export_name, prefix, stream, destination)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(export_name, prefix) DO UPDATE SET
+                stream = excluded.stream,
+                destination = excluded.destination",
+            &[
+                key.export_name.as_str().into(),
+                key.source.as_str().into(),
+                key.stream.as_str().into(),
+                destination.into(),
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const P: &str = "b/cdc/customers/snapshot";
+
+    #[test]
+    fn snapshot_done_is_false_until_marked_then_true() {
+        let s = StateStore::open_in_memory().unwrap();
+        assert!(!s.snapshot_done("customers", "customers", P).unwrap());
+        s.mark_snapshot_done("customers", "customers", P, "run_1")
+            .unwrap();
+        assert!(s.snapshot_done("customers", "customers", P).unwrap());
+        assert!(!s.snapshot_done("customers", "orders", P).unwrap());
+    }
+
+    #[test]
+    fn mark_snapshot_done_is_idempotent() {
+        let s = StateStore::open_in_memory().unwrap();
+        s.mark_snapshot_done("e", "t", P, "run_1").unwrap();
+        s.mark_snapshot_done("e", "t", P, "run_2").unwrap();
+        assert!(s.snapshot_done("e", "t", P).unwrap());
+    }
+
+    /// Two configs on one state DB, both exporting `users` into different destinations.
+    #[test]
+    fn a_same_named_export_on_another_prefix_has_its_own_baseline() {
+        let s = StateStore::open_in_memory().unwrap();
+        s.mark_snapshot_done("users", "users", "b/pa/users/snapshot", "a1")
+            .unwrap();
+        assert!(
+            !s.snapshot_done("users", "users", "b/pb/users/snapshot")
+                .unwrap()
+        );
+        s.mark_snapshot_done("users", "users", "b/pb/users/snapshot", "b1")
+            .unwrap();
+        assert!(
+            s.snapshot_done("users", "users", "b/pa/users/snapshot")
+                .unwrap()
+        );
+        assert!(
+            s.snapshot_done("users", "users", "b/pb/users/snapshot")
+                .unwrap()
+        );
+    }
+
+    fn names(t: &[&str]) -> Vec<String> {
+        t.iter().map(|t| t.to_string()).collect()
+    }
+
+    /// The captured set is what the last run recorded, for its own source and destination only.
+    #[test]
+    fn a_stream_remembers_the_tables_of_its_last_run_per_source_and_destination() {
+        let s = StateStore::open_in_memory().unwrap();
+        let key = |tables: &[&str]| ProgressKey::cdc("e", "pg://h/db", &names(tables));
+        assert_eq!(s.captured_tables(&key(&["a"]), "b/out").unwrap(), None);
+        s.record_captured_tables(&key(&["b", "a,x"]), "b/out")
+            .unwrap();
+        assert_eq!(
+            s.captured_tables(&key(&["a"]), "b/out").unwrap(),
+            Some(names(&["a,x", "b"]))
+        );
+        assert_eq!(s.captured_tables(&key(&["a"]), "b/other").unwrap(), None);
+        let elsewhere = ProgressKey::cdc("e", "pg://h/other", &names(&["a"]));
+        assert_eq!(s.captured_tables(&elsewhere, "b/out").unwrap(), None);
+        s.record_captured_tables(&key(&["b"]), "b/out").unwrap();
+        assert_eq!(
+            s.captured_tables(&key(&["a"]), "b/out").unwrap(),
+            Some(names(&["b"]))
+        );
+    }
+
+    /// A row a batch run of the same name wrote holds a relation, not a table set: nothing is known.
+    #[test]
+    fn a_stream_recorded_by_a_batch_run_is_not_a_captured_set() {
+        let s = StateStore::open_in_memory().unwrap();
+        let key = ProgressKey::cdc("e", "pg://h/db", &names(&["a"]));
+        s.record_captured_tables(&key, "b/out").unwrap();
+        s.execute("UPDATE export_state SET stream = 'public.a'", &[])
+            .unwrap();
+        assert_eq!(s.captured_tables(&key, "b/out").unwrap(), None);
+    }
+
+    /// Forgetting a stream's tables removes a bare row, keeps the progress another run wrote on the row, and leaves a batch run's relation alone.
+    #[test]
+    fn forgetting_the_captured_tables_removes_only_what_the_record_wrote() {
+        let s = StateStore::open_in_memory().unwrap();
+        let key = ProgressKey::cdc("e", "pg://h/db", &names(&["a"]));
+        let rows = |s: &StateStore| {
+            s.query_opt("SELECT COUNT(*) FROM export_state", &[], |r| r.i64(0))
+                .unwrap()
+                .unwrap()
+        };
+        s.record_captured_tables(&key, "b/out").unwrap();
+        s.forget_captured_tables(&key, "b/out").unwrap();
+        assert_eq!(
+            (rows(&s), s.captured_tables(&key, "b/out").unwrap()),
+            (0, None)
+        );
+
+        s.record_captured_tables(&key, "b/out").unwrap();
+        s.execute("UPDATE export_state SET last_cursor_value = '7'", &[])
+            .unwrap();
+        s.forget_captured_tables(&key, "b/out").unwrap();
+        assert_eq!(
+            (rows(&s), s.captured_tables(&key, "b/out").unwrap()),
+            (1, None)
+        );
+
+        let batch = StateStore::open_in_memory().unwrap();
+        batch.record_captured_tables(&key, "b/out").unwrap();
+        batch
+            .execute("UPDATE export_state SET stream = 'public.a'", &[])
+            .unwrap();
+        batch.forget_captured_tables(&key, "b/out").unwrap();
+        assert_eq!(rows(&batch), 1);
+
+        let other = StateStore::open_in_memory().unwrap();
+        other.record_captured_tables(&key, "b/out").unwrap();
+        other.forget_captured_tables(&key, "b/elsewhere").unwrap();
+        assert_eq!(
+            other.captured_tables(&key, "b/out").unwrap(),
+            Some(names(&["a"]))
+        );
+    }
+
+    /// A finished baseline or a durable part of the export is a delivery; a captured set alone is not.
+    #[test]
+    fn a_baseline_or_a_durable_part_is_a_recorded_delivery() {
+        let s = StateStore::open_in_memory().unwrap();
+        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        s.record_captured_tables(&ProgressKey::cdc("e", "pg://h/db", &names(&["a"])), "b/out")
+            .unwrap();
+        assert!(!s.cdc_delivery_recorded("e").unwrap());
+        s.mark_snapshot_done("e", "a", "b/out/snapshot", "r1")
+            .unwrap();
+        assert!(s.cdc_delivery_recorded("e").unwrap());
+        assert!(!s.cdc_delivery_recorded("other").unwrap());
+        let t = StateStore::open_in_memory().unwrap();
+        t.record_file(crate::state::FilePart {
+            run_id: "r1",
+            export_name: "e",
+            file_name: "cdc-0",
+            rows: 1,
+            bytes: 1,
+            format: "parquet",
+            compression: None,
+            cursor_high: None,
+        })
+        .unwrap();
+        assert!(t.cdc_delivery_recorded("e").unwrap());
+        assert!(!t.cdc_delivery_recorded("other").unwrap());
+    }
+
+    #[test]
+    fn a_table_joins_a_capture_that_names_it_in_no_spelling() {
+        let captured = names(&["public.a", "b"]);
+        assert!(!joins_capture(&captured, "a"));
+        assert!(!joins_capture(&captured, "public.b"));
+        assert!(!joins_capture(&captured, "b"));
+        assert!(joins_capture(&captured, "c"));
+        assert!(joins_capture(&captured, "xa"));
+        assert!(joins_capture(&[], "a"));
+    }
+
+    /// A row recorded before v29 has no prefix: it stays "done" wherever asked, so an upgrade never re-baselines a stream that already has one.
+    #[test]
+    fn a_legacy_row_without_a_prefix_counts_for_every_prefix() {
+        let s = StateStore::open_in_memory().unwrap();
+        s.mark_snapshot_done("orders", "orders", "", "old").unwrap();
+        assert!(
+            s.snapshot_done("orders", "orders", "b/anything/snapshot")
+                .unwrap()
+        );
+    }
+}

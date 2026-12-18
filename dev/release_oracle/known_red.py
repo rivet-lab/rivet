@@ -997,7 +997,7 @@ PROBE = (
 
 REJECTED = (
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} /and/then/RIVET_STATE_CORRUPT",
-    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at src/state/migrate.rs:77",
+    f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} at crates/rivet-state/src/state/migrate.rs:77",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK} after 600s",
     f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK.replace(' config ', ' config /tmp/r/rivet.yaml ')} (12.4s)",
     "ab-diff: 1 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above",

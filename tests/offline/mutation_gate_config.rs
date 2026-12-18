@@ -13,7 +13,7 @@
 //!
 //! Measured on the tree that shipped it (2026-08-14): 18,670 mutants without
 //! the entry, 102 with it — 99.5% of the corpus gone, including EVERY mutant in
-//! `src/pipeline/run.rs`, `pool.rs`, `governor.rs` and `src/tuning/adaptive.rs`.
+//! `src/pipeline/run.rs`, `pool.rs`, `governor.rs` and `crates/rivet-config/src/tuning/adaptive.rs`.
 //! The PR gate ran `cargo mutants --in-diff` against a 2,265-line diff, printed
 //! `INFO No mutants to filter`, and exited 0 in 23 seconds on all eight CI runs
 //! of #227/#229/#230. It is `continue-on-error: true`, so it could not have
@@ -260,7 +260,7 @@ fn exclude_patterns_are_not_over_broad() {
         "src/plan/waves.rs:109:38: replace && with || in pack",
         "src/manifest.rs:119:52: replace && with || in identity_family",
         "src/pipeline/run.rs:651:33: replace || with && in run_waves",
-        "src/tuning/adaptive.rs:251:31: replace < with <= in GovernorState::observe",
+        "crates/rivet-config/src/tuning/adaptive.rs:251:31: replace < with <= in GovernorState::observe",
         "src/plan/waves.rs:112:21: replace += with *= in pack",
         // Delete-expression and delete-match-arm shapes.
         "src/manifest.rs:114:8: delete ! in identity_family",
@@ -269,7 +269,7 @@ fn exclude_patterns_are_not_over_broad() {
         // Function-stub shapes.
         "src/pipeline/run.rs:100:1: replace next_eligible -> Option<usize> with None",
         "src/pipeline/pool.rs:100:1: replace predict_secs -> PredictedFrom with Default::default()",
-        "src/tuning/adaptive.rs:100:1: replace GovernorState::observe -> Option<usize> with None",
+        "crates/rivet-config/src/tuning/adaptive.rs:100:1: replace GovernorState::observe -> Option<usize> with None",
         "src/pipeline/governor.rs:100:1: replace blind_signal_warning -> Option<String> with None",
         "crates/rivet-core/src/types/target.rs:100:1: replace decimal -> Resolved with Default::default()",
     ];
