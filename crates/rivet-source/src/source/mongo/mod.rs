@@ -1426,6 +1426,29 @@ mod collection_identity_tests {
     }
 
     #[test]
+    fn a_collection_whose_first_and_last_id_differ_in_type_is_warned_and_a_uniform_one_is_not() {
+        crate::test_stub::warn_log::install_warn_capture();
+        let warned = |collection: &str| {
+            !crate::test_stub::warn_log::captured_warnings_mentioning(&format!(
+                "collection '{collection}' has heterogeneous `_id` types"
+            ))
+            .is_empty()
+        };
+        let mixed = FakeMongo::serving(&FIRST, documents(1));
+        mixed.shelf.lock().unwrap().on_find = Some(Box::new(|shelf, _| {
+            shelf.docs = vec![if shelf.finds == 1 {
+                doc! { "_id": 1 }
+            } else {
+                doc! { "_id": "one" }
+            }];
+        }));
+        source(&mixed).warn_if_heterogeneous_id("mixed_ids");
+        assert!(warned("mixed_ids"));
+        source(&FakeMongo::serving(&FIRST, documents(3))).warn_if_heterogeneous_id("uniform_ids");
+        assert!(!warned("uniform_ids"));
+    }
+
+    #[test]
     fn a_collection_that_stays_the_same_is_read_whole() {
         let fake = FakeMongo::serving(&FIRST, documents(5));
         let (outcome, rows) = read(&mut source(&fake), None);

@@ -119,7 +119,27 @@ pub mod wire_recorder;
 
 #[cfg(test)]
 mod tests {
-    use super::wire_recorder::{BEGIN_PINNED, BEGIN_PINNED_TEXT, recording_server, sent};
+    use super::wire_recorder::{
+        Answer, BEGIN_PINNED, BEGIN_PINNED_TEXT, answering_server, recording_server, sent,
+    };
+
+    /// Whether the pooler probe reads a transaction-mode pooler off a server that answers its pid statements with `answer`.
+    fn pooled(answer: Answer) -> bool {
+        let (url, _queries) = answering_server(answer);
+        let mut client = super::connect_client(&url, None).unwrap();
+        super::detect_pg_transaction_pooler(&mut client)
+    }
+
+    #[test]
+    fn a_backend_pid_that_changes_between_two_statements_is_a_transaction_pooler() {
+        assert!(pooled(Answer::Pids(vec![7, 8])));
+    }
+
+    #[test]
+    fn a_backend_pid_that_stays_is_no_pooler_and_a_refused_probe_is_none_either() {
+        assert!(!pooled(Answer::Pids(vec![7, 7])));
+        assert!(!pooled(Answer::Error("XX000")));
+    }
 
     #[test]
     fn the_dial_sends_no_statement() {

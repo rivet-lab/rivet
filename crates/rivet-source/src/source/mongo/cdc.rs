@@ -441,43 +441,11 @@ impl MongoChangeStream {
                 })
                 .unwrap_or_default();
             if !present.is_empty() {
-                let missing: Vec<&String> = configured_tables
-                    .iter()
-                    .filter(|c| {
-                        !present.iter().any(|p| {
-                            crate::source::cdc::sink::table_matches(
-                                crate::config::SourceType::Mongo,
-                                c,
-                                &db_name,
-                                p,
-                            )
-                        })
-                    })
-                    .collect();
-                if !missing.is_empty() {
-                    log::warn!(target: "rivet::source::mongo::cdc",
-                        "mongodb cdc: could not find {missing:?} in database `{db_name}` — it \
-                         holds {present:?}. A collection is created by its first write, so \
-                         this is fine if the app has not written yet; if it is a typo the \
-                         capture will report success over zero rows forever."
-                    );
-                }
+                warn_unfound_collections(configured_tables, &present, &db_name);
             }
         }
         let cap = probe_capability_on(&session);
-        if cap.major >= 6 {
-            log::info!(target: "rivet::source::mongo::cdc",
-                "mongodb cdc: server {} — capture tier: {}",
-                cap.server_version,
-                cap.tier()
-            );
-        } else {
-            log::warn!(target: "rivet::source::mongo::cdc",
-                "mongodb cdc: server {} — capture tier: {}",
-                cap.server_version,
-                cap.tier()
-            );
-        }
+        cap.log_tier();
         let stream = session
             .block_on(async {
                 session
@@ -581,6 +549,31 @@ pub(crate) fn pin_checkpoint_at_current(
     .map(|_| ())
 }
 
+/// Warn about each of `configured_tables` that the `present` collections of `db_name` do not hold.
+fn warn_unfound_collections(configured_tables: &[String], present: &[String], db_name: &str) {
+    let missing: Vec<&String> = configured_tables
+        .iter()
+        .filter(|c| {
+            !present.iter().any(|p| {
+                crate::source::cdc::sink::table_matches(
+                    crate::config::SourceType::Mongo,
+                    c,
+                    db_name,
+                    p,
+                )
+            })
+        })
+        .collect();
+    if !missing.is_empty() {
+        log::warn!(target: "rivet::source::mongo::cdc",
+            "mongodb cdc: could not find {missing:?} in database `{db_name}` — it \
+             holds {present:?}. A collection is created by its first write, so \
+             this is fine if the app has not written yet; if it is a typo the \
+             capture will report success over zero rows forever."
+        );
+    }
+}
+
 /// What a MongoDB CDC run actually delivers.
 pub struct MongoCdcCapability {
     pub server_version: String,
@@ -597,6 +590,23 @@ impl MongoCdcCapability {
             (self.major == 0 || self.major >= 6)
                 .then_some(FullDocumentBeforeChangeType::WhenAvailable)
         )
+    }
+
+    /// Log the capture tier: at info from 6.0, at warn below it.
+    fn log_tier(&self) {
+        if self.major >= 6 {
+            log::info!(target: "rivet::source::mongo::cdc",
+                "mongodb cdc: server {} — capture tier: {}",
+                self.server_version,
+                self.tier()
+            );
+        } else {
+            log::warn!(target: "rivet::source::mongo::cdc",
+                "mongodb cdc: server {} — capture tier: {}",
+                self.server_version,
+                self.tier()
+            );
+        }
     }
 
     /// One-line fidelity declaration for the log / `doctor`.
@@ -1629,6 +1639,65 @@ mod vanished_document_tests {
             } else {
                 assert!(tier.contains("DELETE pre-images"), "{major}.x: {tier}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod unfound_and_tier_log_tests {
+    use super::{MongoCdcCapability, warn_unfound_collections};
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+
+    fn names(of: &[&str]) -> Vec<String> {
+        of.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_configured_collection_the_database_lacks_is_warned_with_what_it_holds() {
+        install_warn_capture();
+        warn_unfound_collections(
+            &names(&["orders", "typo"]),
+            &names(&["orders", "users"]),
+            "shop_lacks",
+        );
+        let lines = captured_warnings_mentioning("in database `shop_lacks`");
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("could not find [\"typo\"] in database")
+                && lines[0].contains("holds [\"orders\", \"users\"]"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn collections_the_database_holds_are_not_warned() {
+        install_warn_capture();
+        warn_unfound_collections(
+            &names(&["orders"]),
+            &names(&["orders", "users"]),
+            "shop_holds",
+        );
+        assert_eq!(
+            captured_warnings_mentioning("in database `shop_holds`"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_server_below_six_is_warned_for_its_capture_tier_and_one_from_six_is_not() {
+        install_warn_capture();
+        for (major, warned) in [(5, true), (6, false), (7, false)] {
+            let cap = MongoCdcCapability {
+                server_version: format!("{major}.9.9"),
+                major,
+                is_replica_set: true,
+            };
+            cap.log_tier();
+            assert_eq!(
+                !captured_warnings_mentioning(&format!("server {major}.9.9 ")).is_empty(),
+                warned,
+                "{major}"
+            );
         }
     }
 }

@@ -889,6 +889,34 @@ pub fn warn_if_tls_disabled(config: &SourceConfig) {
 
 pub use crate::config::url::{host_is_loopback, url_tls};
 
+#[cfg(test)]
+mod tls_nudge_tests {
+    use super::warn_if_tls_disabled;
+    use crate::config::SourceConfig;
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+
+    fn source(host: &str, tls: &str) -> SourceConfig {
+        serde_yaml_ng::from_str(&format!(
+            "type: postgres\nhost: {host}\nuser: u\npassword: p\ndatabase: d\n{tls}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn plaintext_to_a_remote_host_is_warned_once_and_enforced_tls_or_loopback_never() {
+        install_warn_capture();
+        warn_if_tls_disabled(&source("db.example", "tls: { mode: verify-full }\n"));
+        warn_if_tls_disabled(&source("127.0.0.1", ""));
+        assert_eq!(
+            captured_warnings_mentioning("TLS is not enforced"),
+            Vec::<String>::new()
+        );
+        warn_if_tls_disabled(&source("db.example", ""));
+        warn_if_tls_disabled(&source("other.example", ""));
+        assert_eq!(captured_warnings_mentioning("TLS is not enforced").len(), 1);
+    }
+}
+
 /// Batch positional-mapping guard: every engine's batch decoder indexes wire rows by the RESOLVE-time column order (`SELECT *` is positional at the protocol level), so a DDL slipping between chunk reads (parallel-worker idle gaps, a chunk retry on a fresh connection) would misalign values silently.
 pub(crate) fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<()> {
     if expected.len() != wire.len()

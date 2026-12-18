@@ -10,6 +10,8 @@ pub enum Answer {
     Int8(Vec<i64>),
     /// One row of a `boolean` and a `bigint` cell, to a statement of one `text` parameter.
     Slot(bool, i64),
+    /// One `int4` cell per execution: these pids in turn, the last one again once they run out.
+    Pids(Vec<i32>),
 }
 
 /// A PostgreSQL server for one client: every simple query is answered (with an error when it says `fail`); a prepared statement is recorded and the connection closed. The statements are handed over when the client leaves.
@@ -82,8 +84,8 @@ fn data_row(cells: &[Option<&str>]) -> Vec<u8> {
     message(b'D', &body)
 }
 
-/// The RowDescription of `columns` bigint columns.
-fn int8_columns(columns: usize) -> Vec<u8> {
+/// The RowDescription of `columns` binary columns of type `oid` and `width` bytes.
+fn binary_columns(columns: usize, oid: u32, width: i16) -> Vec<u8> {
     let mut body = u16::try_from(columns)
         .unwrap_or_else(|e| panic!("{e:?}"))
         .to_be_bytes()
@@ -91,12 +93,17 @@ fn int8_columns(columns: usize) -> Vec<u8> {
     for i in 0..columns {
         body.extend(format!("c{i}\0").as_bytes());
         body.extend([0u8; 6]);
-        body.extend(20u32.to_be_bytes());
-        body.extend(8i16.to_be_bytes());
+        body.extend(oid.to_be_bytes());
+        body.extend(width.to_be_bytes());
         body.extend((-1i32).to_be_bytes());
         body.extend(1u16.to_be_bytes());
     }
     message(b'T', &body)
+}
+
+/// The RowDescription of `columns` bigint columns.
+fn int8_columns(columns: usize) -> Vec<u8> {
+    binary_columns(columns, 20, 8)
 }
 
 /// One DataRow of bigint cells in the binary format.
@@ -147,6 +154,7 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
         let mut seen = Vec::new();
         let mut tag = [0u8; 1];
         let mut skipping = false;
+        let mut executed = 0usize;
         while conn.read_exact(&mut tag).is_ok() {
             let Some(body) = read_body(&mut conn) else {
                 break;
@@ -172,9 +180,12 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                             skipping = true;
                             error(sqlstate)
                         }
-                        Some(Answer::Rows(..)) => message(b'1', b""),
-                        Some(Answer::Int8(..)) => message(b'1', b""),
-                        Some(Answer::Slot(..)) => message(b'1', b""),
+                        Some(
+                            Answer::Rows(..)
+                            | Answer::Int8(..)
+                            | Answer::Slot(..)
+                            | Answer::Pids(..),
+                        ) => message(b'1', b""),
                     }
                 }
                 (b'S', Some(_)) => {
@@ -190,6 +201,11 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 (b'D', Some(Answer::Int8(cells))) => {
                     let mut reply = message(b't', &[0, 0]);
                     reply.extend(int8_columns(cells.len()));
+                    reply
+                }
+                (b'D', Some(Answer::Pids(_))) => {
+                    let mut reply = message(b't', &[0, 0]);
+                    reply.extend(binary_columns(1, 23, 4));
                     reply
                 }
                 (b'D', Some(Answer::Slot(..))) => {
@@ -216,6 +232,16 @@ fn serve(answer: Option<Answer>) -> (String, std::sync::mpsc::Receiver<Vec<Strin
                 }
                 (b'E', Some(Answer::Int8(cells))) => {
                     let mut reply = int8_row(cells);
+                    reply.extend(message(b'C', b"SELECT 1\0"));
+                    reply
+                }
+                (b'E', Some(Answer::Pids(pids))) => {
+                    let pid = pids.get(executed).or(pids.last()).copied().unwrap_or(0);
+                    executed += 1;
+                    let mut body = 1u16.to_be_bytes().to_vec();
+                    body.extend(4i32.to_be_bytes());
+                    body.extend(pid.to_be_bytes());
+                    let mut reply = message(b'D', &body);
                     reply.extend(message(b'C', b"SELECT 1\0"));
                     reply
                 }

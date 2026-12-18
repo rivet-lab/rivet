@@ -153,7 +153,26 @@ pub(super) fn warn_proxy_kind(kind: MysqlProxyKind) {
 #[cfg(test)]
 mod tests {
     use super::{MysqlProxyKind, classify_mysql_proxy};
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
     use mysql::prelude::Queryable;
+
+    #[test]
+    fn a_proxy_kind_with_a_message_is_warned_with_it_and_a_direct_one_is_not() {
+        install_warn_capture();
+        for kind in [
+            MysqlProxyKind::ProxySql,
+            MysqlProxyKind::MaxScale,
+            MysqlProxyKind::Multiplexed,
+        ] {
+            let message = kind.warn_message().unwrap();
+            super::warn_proxy_kind(kind);
+            assert!(
+                !captured_warnings_mentioning(message).is_empty(),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(MysqlProxyKind::Direct.warn_message(), None);
+    }
 
     #[test]
     fn proxy_classify_direct_when_no_signals() {
