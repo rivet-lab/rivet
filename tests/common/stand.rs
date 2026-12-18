@@ -363,6 +363,9 @@ pub enum StandError {
     NotInStand {
         name: String,
     },
+    Extends {
+        service: String,
+    },
 }
 
 impl fmt::Display for StandError {
@@ -431,6 +434,10 @@ impl fmt::Display for StandError {
                 write!(f, "{file}: line {line} is not `NAME=value`")
             }
             StandError::NotInStand { name } => write!(f, "`{name}` is not a stand entry"),
+            StandError::Extends { service } => write!(
+                f,
+                "{service}: `extends` is not read by the stand reader, so the service's own keys would miss what it inherits"
+            ),
         }
     }
 }
@@ -836,6 +843,11 @@ fn read_service(
     lookup: Lookup,
 ) -> Result<ComposeService, StandError> {
     let name = key.as_str().unwrap_or("?");
+    if svc.get("extends").is_some() {
+        return Err(StandError::Extends {
+            service: name.to_string(),
+        });
+    }
     let publishes = match svc.get("ports").and_then(Value::as_sequence) {
         Some(ports) => ports
             .iter()

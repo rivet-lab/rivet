@@ -271,7 +271,7 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-/// Every primary source and every always-on row-holding engine entry is a source, and every source holds rows.
+/// Every primary source and every always-on row-holding engine entry is a source, every engine and role of a compose file that holds rows has a source, and every source holds rows.
 #[test]
 fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let entries = compose_defaults().entries();
@@ -294,6 +294,20 @@ fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     assert!(
         missing.is_empty(),
         "primary or always-on row-holding engine entries not marked `source: true`: {missing:?}"
+    );
+    let sourceless: std::collections::BTreeSet<String> = entries
+        .iter()
+        .filter(|g| g.role.holds_rows() && matches!(g.subject, stand::Subject::Engine(_)))
+        .filter(|g| {
+            !entries
+                .iter()
+                .any(|o| o.source && o.file == g.file && o.role == g.role && o.subject == g.subject)
+        })
+        .map(|g| format!("{}:{} ({} role)", g.file, g.service, g.role.label()))
+        .collect();
+    assert!(
+        sourceless.is_empty(),
+        "an engine and role of a compose file that hold rows but name no `source: true` entry: {sourceless:?}"
     );
     let rowless: Vec<_> = entries
         .iter()

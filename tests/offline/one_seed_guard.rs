@@ -698,6 +698,26 @@ fn named_hosts(entrypoint: &str, environment: &[String]) -> BTreeSet<String> {
     hosts
 }
 
+/// The form of a launch text or environment that names a primary `named_hosts` does not read: a `-d` or `--dbname` conninfo or URI, a URI word, a conninfo `host=`/`hostaddr=`/`service=` word, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`.
+fn host_redirect(entrypoint: &str, environment: &[String]) -> Option<String> {
+    let word = entrypoint.split_whitespace().find(|w| {
+        let bare = w.trim_matches(['"', '\'']);
+        bare.starts_with("--dbname")
+            || (bare.starts_with("-d") && !bare.starts_with("--"))
+            || bare.contains("://")
+            || ["host=", "hostaddr=", "service="]
+                .iter()
+                .any(|k| bare.starts_with(k))
+    });
+    let var = environment
+        .iter()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+        .find(|name| matches!(*name, "PGHOSTADDR" | "PGSERVICE" | "PGSERVICEFILE"));
+    word.or(var).map(|found| {
+        format!("it names its primary through `{found}`, a form the host check does not read")
+    })
+}
+
 /// Why a standby's rows are not the ones a seeded primary holds, `None` when it is no self-seeding service, keeps no command and the primary host its entrypoint or environment names is the one service it waits healthy on that the container's own first boot seeds, of the same engine and file list.
 fn replication_gap(stand: &Stand, entry: &Entry, svc: &ComposeService) -> Option<String> {
     let Seed::Files { files, .. } = &entry.seed else {
@@ -710,6 +730,12 @@ fn replication_gap(stand: &Stand, entry: &Entry, svc: &ComposeService) -> Option
         return Some(
             "it overrides its command, so the entrypoint is not what loads it".to_string(),
         );
+    }
+    if let Some(why) = host_redirect(
+        svc.entrypoint.as_deref().unwrap_or_default(),
+        &svc.environment,
+    ) {
+        return Some(why);
     }
     let hosts = named_hosts(
         svc.entrypoint.as_deref().unwrap_or_default(),
@@ -1659,6 +1685,39 @@ fn a_replica_waits_healthy_on_a_seeded_primary() {
         ..svc.clone()
     };
     assert_eq!(replication_gap(s, standby, &env), None);
+    for entrypoint in [
+        "pg_basebackup -h pg-cdc-primary -d host=pg-cdc-elsewhere",
+        "pg_basebackup -h pg-cdc-primary --dbname=postgres://pg-cdc-elsewhere/db",
+        "pg_basebackup -h pg-cdc-primary --dbname postgres://pg-cdc-elsewhere/db",
+        "pg_basebackup -h pg-cdc-primary -dhost=pg-cdc-elsewhere",
+        "pg_basebackup -h pg-cdc-primary --dbname=other",
+        "pg_basebackup -h pg-cdc-primary -d other",
+        "pg_basebackup -h pg-cdc-primary postgres://pg-cdc-elsewhere/db",
+        "pg_basebackup -h pg-cdc-primary host=pg-cdc-elsewhere",
+        "pg_basebackup -h pg-cdc-primary service=other",
+    ] {
+        let redirected = ComposeService {
+            entrypoint: Some(entrypoint.to_string()),
+            ..svc.clone()
+        };
+        assert!(
+            replication_gap(s, standby, &redirected)
+                .is_some_and(|w| w.contains("a form the host check does not read")),
+            "{entrypoint}"
+        );
+    }
+    for var in ["PGHOSTADDR=10.0.0.9", "PGSERVICE=other", "PGSERVICEFILE=/x"] {
+        let redirected = ComposeService {
+            entrypoint: None,
+            environment: vec!["PRIMARY_HOST=pg-cdc-primary".to_string(), var.to_string()],
+            ..svc.clone()
+        };
+        assert!(
+            replication_gap(s, standby, &redirected)
+                .is_some_and(|w| w.contains("a form the host check does not read")),
+            "{var}"
+        );
+    }
     let init = ComposeService {
         mounts: vec![Mount {
             source: "./seeds/postgres.sql".to_string(),

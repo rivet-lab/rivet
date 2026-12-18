@@ -445,19 +445,22 @@ def restart(p: Prepared) -> None:
     run([*base, "start", *p.cell.services])
 
 
+def fail_reach(setup_script: bool, code: int | None, out: str, logs: str) -> str | None:
+    """The reach proof of a `fail` cell, or None when the poison error is absent from the output: a non-zero exit alone is not reach."""
+    if setup_script:
+        return f"setup exit {code} with the poison error" if code not in (None, 0) and POISON_TOKEN in out else None
+    return "poison in log" if POISON_TOKEN in logs else None
+
+
 def reached_poison(p: Prepared, code: int | None, out: str, opts: argparse.Namespace) -> str:
-    """The proof a `fail` or `kill` cell reached its poison, else a CellFault: the poison error in the log or a non-zero exit, and for `kill` the object written just before the stall."""
+    """The proof a `fail` or `kill` cell reached its poison, else a CellFault: the poison error in the output, and for `kill` the object written just before the stall."""
     loader = p.cell.loader or p.cell.services[0]
     if p.scenario == "fail":
-        if p.cell.loaded_by == "setup_script":
-            if code not in (None, 0) and POISON_TOKEN in out:
-                return f"setup exit {code} with the poison error"
-        else:
-            logs = run([*compose_argv(p.project, p.cell, p.extra), "logs", "--no-color", loader]).stdout
-            exit_code = inspect_state(container_id(p, loader)).get("ExitCode", 0)
-            if POISON_TOKEN in logs or exit_code != 0:
-                return "poison in log" if POISON_TOKEN in logs else f"poison exit {exit_code}"
-        raise CellFault("vacuous: no sign the seed reached its failing statement (no poison error in the log, no non-zero exit)")
+        setup = p.cell.loaded_by == "setup_script"
+        logs = "" if setup else run([*compose_argv(p.project, p.cell, p.extra), "logs", "--no-color", loader]).stdout
+        if (proof := fail_reach(setup, code, out, logs)) is None:
+            raise CellFault("vacuous: no sign the seed reached its failing statement (the poison error is not in the output)")
+        return proof
     if await_count(lambda: reached_count(p, loader), opts.window, 1) != 1:
         raise CellFault("vacuous: the object written just before the stall does not exist, so the seed was killed before it reached the poison")
     return "stall reached"
@@ -607,6 +610,10 @@ def self_test() -> int:
     }
     assert len(refusals(bad, project, ("a",))) == 5, refusals(bad, project, ("a",))
     assert refusals(safe, "rivet", ("a",))
+    assert fail_reach(False, 1, "", "no token here") is None, "a non-zero exit with no poison token was graded as reach"
+    assert fail_reach(False, 0, "", f"ERROR {POISON_TOKEN}") == "poison in log"
+    assert fail_reach(True, 1, "no token", "") is None and fail_reach(True, 0, POISON_TOKEN, "") is None
+    assert fail_reach(True, 3, POISON_TOKEN, "") is not None
     assert not uncovered_rows(), f"seeded_health rows no cell grades: {uncovered_rows()}"
     every = cells()
     assert {c.loaded_by for c in every} == {"init", "replication", "setup_script"}, {c.loaded_by for c in every}

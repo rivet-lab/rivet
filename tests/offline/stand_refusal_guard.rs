@@ -163,6 +163,29 @@ fn text_keys_and_flags_refuse_what_is_not_theirs() {
 }
 
 #[test]
+fn a_service_that_extends_another_is_refused_not_read_half() {
+    let extends: fn(&E) -> bool = |e| matches!(e, E::Extends { service } if service == "pg");
+    refused(vec![
+        (
+            "extends a service",
+            with(
+                "    image: x\n",
+                "    image: x\n    extends: {service: base}\n",
+            ),
+            is(extends),
+        ),
+        (
+            "extends a file",
+            with(
+                "    image: x\n",
+                "    extends:\n      file: other.yaml\n      service: base\n",
+            ),
+            is(extends),
+        ),
+    ]);
+}
+
+#[test]
 fn an_unknown_uppercase_or_non_string_key_is_refused_not_ignored() {
     let unknown: fn(&E) -> bool = |e| matches!(e, E::UnknownKey { service, .. } if service == "pg");
     refused(vec![

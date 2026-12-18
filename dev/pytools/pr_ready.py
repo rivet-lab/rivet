@@ -79,8 +79,8 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
-SHELL_SUFFIXES = (".sh", ".bash", ".zsh")
-SHELL_NAMES = frozenset({"sh", "bash", "zsh"})
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh")
+SHELL_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 NEW_SHELL = "a new shell script (write it in Python under dev/pytools, or list it under shell_scripts in dev/stand/registry.yaml)"
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
@@ -240,12 +240,24 @@ def header_path(line: str) -> str | None:
     return raw[2:] if raw.startswith("b/") else None
 
 
-def shell_shebang(line: str) -> bool:
-    """Whether a first line is a `#!` line that runs sh, bash or zsh, directly or through `env`."""
+def shebang_interpreter(line: str) -> str:
+    """The program a `#!` line runs: `env` is resolved past its flags, `-S` strings and VAR=val words, `busybox` to its applet."""
     words = line[2:].split() if line.startswith("#!") else []
-    if words and words[0].rsplit("/", 1)[-1] == "env":
+    while words and words[0].rsplit("/", 1)[-1] in ("env", "busybox"):
+        applet = words[0].rsplit("/", 1)[-1] == "busybox"
         words = words[1:]
-    return bool(words) and words[0].rsplit("/", 1)[-1] in SHELL_NAMES
+        while not applet and words and (words[0].startswith("-") or "=" in words[0]):
+            head = words.pop(0)
+            if head == "-u" and words:
+                words.pop(0)
+            elif head.startswith("-S") and len(head) > 2:
+                words = head[2:].split() + words
+    return words[0].rsplit("/", 1)[-1] if words else ""
+
+
+def shell_shebang(line: str) -> bool:
+    """Whether a first line is a `#!` line that runs a shell, directly or through `env` or `busybox`."""
+    return shebang_interpreter(line) in SHELL_NAMES
 
 
 def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
@@ -1247,7 +1259,17 @@ def self_test() -> int:
         ("dev/tool4", ["#!/usr/bin/env python3", "echo hi"]),
         ("dev/tool5", ["echo hi", "#!/bin/bash"]),
         ("dev/oldtool", ["#!/bin/bash"]),
-        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5"),
+        ("dev/t6", ["#!/usr/bin/env -S bash -e", "echo hi"]),
+        ("dev/t7", ["#!/usr/bin/env -S VAR=1 sh", "echo hi"]),
+        ("dev/t8", ["#!/usr/bin/env FOO=bar dash", "echo hi"]),
+        ("dev/t9", ["#!/bin/dash", "echo hi"]),
+        ("dev/t10", ["#!/bin/ksh -x", "echo hi"]),
+        ("dev/t11", ["#!/usr/bin/busybox sh", "echo hi"]),
+        ("dev/t12", ["#!/usr/bin/env busybox ash", "echo hi"]),
+        ("dev/t13", ["#!/usr/bin/env -u FOO python3", "echo hi"]),
+        ("dev/t14", ["#!/usr/bin/env -Sbash -e", "echo hi"]),
+        ("dev/new.ksh", ["echo hi"]),
+        new=("dev/new.sh", "dev/new.bash", "dev/mssql/seed-entrypoint.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
     shell = NEW_SHELL
@@ -1259,6 +1281,15 @@ def self_test() -> int:
         f"dev/tool: {shell}",
         f"dev/tool2: {shell}",
         f"dev/tool3: {shell}",
+        f"dev/t6: {shell}",
+        f"dev/t7: {shell}",
+        f"dev/t8: {shell}",
+        f"dev/t9: {shell}",
+        f"dev/t10: {shell}",
+        f"dev/t11: {shell}",
+        f"dev/t12: {shell}",
+        f"dev/t14: {shell}",
+        f"dev/new.ksh: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
