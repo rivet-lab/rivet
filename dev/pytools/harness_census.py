@@ -7,7 +7,7 @@ Ten numbers, each measured over the tracked and untracked, not ignored, files of
   engine_lists     innermost bracketed lists (`[..]`, `(..)`, and `{..}` in Python) and `A | B | C` chains naming three or more engines,
                    and each ledger row declared `varies: none` whose cited test body names two or more engines.
   sibling_families file stems that differ only by an engine word (`live_cdc_mysql`, `live_cdc_mssql`, ..), two or more engines each.
-  copied_lines     lines beyond one copy of per-engine test fns in Rust under tests/ outside a `// @generated` region: fns of any name whose bodies agree at multiset
+  copied_lines     lines beyond one copy of per-engine test fns in Rust under tests/: fns of any name whose bodies agree at multiset
                    token similarity >= 0.8 once engine words are normalised, of two or more engines, each taken from the fn name,
                    else the file stem, else the one engine its body names; `copied_crash_lines` is the crash, resume and recover subset.
   axis_generic_fns fns under tests/ generic over an engine axis trait (a type parameter bound by `*Engine` or `*Source`).
@@ -369,7 +369,7 @@ def copied_lines(files: dict[str, str], table: dict[str, str]) -> tuple[int, int
     fns: list[tuple[str, str, int, collections.Counter, str | None]] = []
     for path, text in sorted(files.items()):
         stem = Path(path).stem
-        for name, line, count, body in split_fns(generated_regions.strip(text)):
+        for name, line, count, body in split_fns(text):
             if count >= MIN_BODY_LINES:
                 eng = engine_of(name, table) or engine_of(stem, table) or body_engine(body, table)
                 fns.append((path, name, count, normalised(body, table), eng))
@@ -669,9 +669,7 @@ def self_test() -> None:
     total, crash, _ = copied_lines(files, table)
     assert (total, crash) == (22, 11), (total, crash)
     emitted = {path: f"{BEGIN}\n{text}// @generated end\n" for path, text in files.items()}
-    assert copied_lines(emitted, table)[0] == 0, "a copy the generator emits is not a hand copy"
-    foreign = {path: f"// @generated begin: x\n{text}// @generated end\n" for path, text in files.items()}
-    assert copied_lines(foreign, table)[:2] == (22, 11), "a region no generator owns hides no copy"
+    assert copied_lines(emitted, table)[:2] == (22, 11), "a copy the generator emits is still counted"
     lone = {"tests/live/a_pg.rs": files["tests/live/a_pg.rs"], "tests/live/a_x.rs": "fn crash() " + body(seed, "pg")}
     assert copied_lines(lone, table)[0] == 0, "one engine is not a per-engine copy"
     assert sibling_families(["tests/live/live_cdc_mysql.rs", "tests/live/live_cdc_mssql.rs", "tests/live/live_init_mysql.rs"], table) == ["tests/live/live_cdc"]

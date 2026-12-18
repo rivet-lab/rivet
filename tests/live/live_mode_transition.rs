@@ -1336,6 +1336,16 @@ fn crashed_run_then_checkpoint_removed(engine: SqlEngine, shape: Checkpointed, r
     );
 }
 
+/// The checkpoint-removed run, finished through the checkpoint the refusal names.
+fn crashed_checkpoint_removed_finish(engine: SqlEngine, shape: Checkpointed) {
+    crashed_run_then_checkpoint_removed(engine, shape, Remedy::FinishTheRun)
+}
+
+/// The checkpoint-removed run, abandoned through the reset the refusal names.
+fn crashed_checkpoint_removed_reset(engine: SqlEngine, shape: Checkpointed) {
+    crashed_run_then_checkpoint_removed(engine, shape, Remedy::Reset)
+}
+
 /// MT10 on MongoDB: a `resume: true` run crashes after its first page, then `resume` is removed.
 fn crashed_resume_then_resume_removed_mongo(kind: SourceType, remedy: Remedy) {
     require_alive(LiveService::Mongo);
@@ -2390,33 +2400,21 @@ fn crashed_range_chunk_then_incremental_reset_oracle() {
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Postgres),
-        RANGE_CHUNK_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Postgres), RANGE_CHUNK_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mysql),
-        RANGE_CHUNK_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mysql), RANGE_CHUNK_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mssql),
-        RANGE_CHUNK_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mssql), RANGE_CHUNK_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2424,32 +2422,28 @@ fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_range_chunk_then_checkpoint_removed_finish_the_run_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Oracle),
-        RANGE_CHUNK_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Oracle), RANGE_CHUNK_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_range_chunk_then_checkpoint_removed_reset_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Postgres), RANGE_CHUNK_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Postgres), RANGE_CHUNK_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_range_chunk_then_checkpoint_removed_reset_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mysql), RANGE_CHUNK_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mysql), RANGE_CHUNK_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_range_chunk_then_checkpoint_removed_reset_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mssql), RANGE_CHUNK_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mssql), RANGE_CHUNK_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2457,7 +2451,7 @@ fn crashed_range_chunk_then_checkpoint_removed_reset_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_range_chunk_then_checkpoint_removed_reset_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Oracle), RANGE_CHUNK_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Oracle), RANGE_CHUNK_RUN)
 }
 
 #[test]
@@ -2465,33 +2459,21 @@ fn crashed_range_chunk_then_checkpoint_removed_reset_oracle() {
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_postgres()
 {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Postgres),
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Postgres), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mysql),
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mysql), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mssql),
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mssql), ONE_CHUNK_RANGE_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2499,36 +2481,28 @@ fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finis
 #[ignore = "live: requires docker compose oracle"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Oracle),
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Oracle), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Postgres),
-        ONE_CHUNK_RANGE_RUN,
-        Remedy::Reset,
-    )
+    crashed_checkpoint_removed_reset(sql(SourceType::Postgres), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mysql), ONE_CHUNK_RANGE_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mysql), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mssql), ONE_CHUNK_RANGE_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mssql), ONE_CHUNK_RANGE_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2536,28 +2510,28 @@ fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
 #[ignore = "live: requires docker compose oracle"]
 fn a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Oracle), ONE_CHUNK_RANGE_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Oracle), ONE_CHUNK_RANGE_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_keyset_then_checkpoint_removed_finish_the_run_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Postgres), KEYSET_RUN, Remedy::FinishTheRun)
+    crashed_checkpoint_removed_finish(sql(SourceType::Postgres), KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_keyset_then_checkpoint_removed_finish_the_run_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mysql), KEYSET_RUN, Remedy::FinishTheRun)
+    crashed_checkpoint_removed_finish(sql(SourceType::Mysql), KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_keyset_then_checkpoint_removed_finish_the_run_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mssql), KEYSET_RUN, Remedy::FinishTheRun)
+    crashed_checkpoint_removed_finish(sql(SourceType::Mssql), KEYSET_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2565,7 +2539,7 @@ fn crashed_keyset_then_checkpoint_removed_finish_the_run_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_keyset_then_checkpoint_removed_finish_the_run_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Oracle), KEYSET_RUN, Remedy::FinishTheRun)
+    crashed_checkpoint_removed_finish(sql(SourceType::Oracle), KEYSET_RUN)
 }
 
 #[test]
@@ -2579,21 +2553,21 @@ fn crashed_resume_then_resume_removed_finish_the_run_mongo() {
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_keyset_then_checkpoint_removed_reset_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Postgres), KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Postgres), KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_keyset_then_checkpoint_removed_reset_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mysql), KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mysql), KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_keyset_then_checkpoint_removed_reset_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mssql), KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mssql), KEYSET_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2601,7 +2575,7 @@ fn crashed_keyset_then_checkpoint_removed_reset_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_keyset_then_checkpoint_removed_reset_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Oracle), KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Oracle), KEYSET_RUN)
 }
 
 #[test]
@@ -2615,33 +2589,21 @@ fn crashed_resume_then_resume_removed_reset_mongo() {
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Postgres),
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Postgres), PARALLEL_KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mysql),
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mysql), PARALLEL_KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Mssql),
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Mssql), PARALLEL_KEYSET_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2649,36 +2611,28 @@ fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Oracle),
-        PARALLEL_KEYSET_RUN,
-        Remedy::FinishTheRun,
-    )
+    crashed_checkpoint_removed_finish(sql(SourceType::Oracle), PARALLEL_KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn crashed_parallel_keyset_then_checkpoint_removed_reset_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
-    crashed_run_then_checkpoint_removed(
-        sql(SourceType::Postgres),
-        PARALLEL_KEYSET_RUN,
-        Remedy::Reset,
-    )
+    crashed_checkpoint_removed_reset(sql(SourceType::Postgres), PARALLEL_KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn crashed_parallel_keyset_then_checkpoint_removed_reset_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mysql), PARALLEL_KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mysql), PARALLEL_KEYSET_RUN)
 }
 
 #[test]
 #[ignore = "live: requires docker compose mssql"]
 fn crashed_parallel_keyset_then_checkpoint_removed_reset_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Mssql), PARALLEL_KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Mssql), PARALLEL_KEYSET_RUN)
 }
 
 #[cfg(feature = "oracle")]
@@ -2686,7 +2640,7 @@ fn crashed_parallel_keyset_then_checkpoint_removed_reset_mssql() {
 #[ignore = "live: requires docker compose oracle"]
 fn crashed_parallel_keyset_then_checkpoint_removed_reset_oracle() {
     let _driven = Driven::stack(SourceType::Oracle);
-    crashed_run_then_checkpoint_removed(sql(SourceType::Oracle), PARALLEL_KEYSET_RUN, Remedy::Reset)
+    crashed_checkpoint_removed_reset(sql(SourceType::Oracle), PARALLEL_KEYSET_RUN)
 }
 
 #[test]

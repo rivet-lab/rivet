@@ -318,8 +318,8 @@ scenarios:
 
   - id: crashed_range_chunk_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [RANGE_CHUNK_RUN, Remedy::FinishTheRun]
+    body: crashed_checkpoint_removed_finish
+    args: [RANGE_CHUNK_RUN]
     needs: [mode_chunked]
     postgres: { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql }
@@ -328,8 +328,8 @@ scenarios:
 
   - id: crashed_range_chunk_then_checkpoint_removed_reset
     what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset-chunks` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [RANGE_CHUNK_RUN, Remedy::Reset]
+    body: crashed_checkpoint_removed_reset
+    args: [RANGE_CHUNK_RUN]
     needs: [mode_chunked]
     postgres: { test: crashed_range_chunk_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_reset_mysql }
@@ -343,8 +343,8 @@ scenarios:
 
   - id: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run
     what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [ONE_CHUNK_RANGE_RUN, Remedy::FinishTheRun]
+    body: crashed_checkpoint_removed_finish
+    args: [ONE_CHUNK_RANGE_RUN]
     needs: [mode_chunked]
     postgres: { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_postgres }
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql }
@@ -353,8 +353,8 @@ scenarios:
 
   - id: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
     what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; `rivet state reset-chunks` abandons the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [ONE_CHUNK_RANGE_RUN, Remedy::Reset]
+    body: crashed_checkpoint_removed_reset
+    args: [ONE_CHUNK_RANGE_RUN]
     needs: [mode_chunked]
     postgres: { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_postgres }
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql }
@@ -379,8 +379,8 @@ scenarios:
 
   - id: crashed_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [KEYSET_RUN, Remedy::FinishTheRun]
+    body: crashed_checkpoint_removed_finish
+    args: [KEYSET_RUN]
     postgres: { test: crashed_keyset_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mssql }
@@ -389,8 +389,8 @@ scenarios:
 
   - id: crashed_keyset_then_checkpoint_removed_reset
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [KEYSET_RUN, Remedy::Reset]
+    body: crashed_checkpoint_removed_reset
+    args: [KEYSET_RUN]
     postgres: { test: crashed_keyset_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_keyset_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_reset_mssql }
@@ -399,8 +399,8 @@ scenarios:
 
   - id: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [PARALLEL_KEYSET_RUN, Remedy::FinishTheRun]
+    body: crashed_checkpoint_removed_finish
+    args: [PARALLEL_KEYSET_RUN]
     postgres: { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql }
@@ -409,8 +409,8 @@ scenarios:
 
   - id: crashed_parallel_keyset_then_checkpoint_removed_reset
     what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
-    body: crashed_run_then_checkpoint_removed
-    args: [PARALLEL_KEYSET_RUN, Remedy::Reset]
+    body: crashed_checkpoint_removed_reset
+    args: [PARALLEL_KEYSET_RUN]
     postgres: { test: crashed_parallel_keyset_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_parallel_keyset_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_parallel_keyset_then_checkpoint_removed_reset_mssql }
