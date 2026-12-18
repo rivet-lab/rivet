@@ -2601,13 +2601,19 @@ fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream()
         .export_line("columns: { n: text }")
         .dest_path(out.clone());
 
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["n"])
-        .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["n"],
+    )
+    .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (4, 2.50), (5, 0), (6, 10)"
     ))
     .unwrap();
-    let stream = run_cells(&rig.run(), &out, "id", &["n"])
+    let stream = run_cells(&rig.run(), Side::Stream, &out, "id", &["n"])
         .unwrap_or_else(|e| panic!("the stream leg was refused: {e}"));
 
     let server: std::collections::BTreeMap<i64, String> = c
@@ -9082,9 +9088,9 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
             .unwrap();
     }
     let declared = "columns: {dt0: text, dt3: text, dt6: text, ts0: text, ts6: text, dtn: text}";
-    let leg = |rig: Rig, out: &std::path::Path| {
+    let leg = |rig: Rig, side: Side, out: &std::path::Path| {
         let run = rig.export_line(declared).run();
-        run_cells(&run, out, "id", &MYSQL_STAMP_COLS)
+        run_cells(&run, side, out, "id", &MYSQL_STAMP_COLS)
     };
     let batch_leg = |name: &str| {
         let out = d.path().join(name);
@@ -9093,6 +9099,7 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
             Rig::mysql_batch(&t)
                 .source_url(mysql_cdc_url())
                 .dest_path(out.clone()),
+            Side::Batch,
             &out,
         )
     };
@@ -9104,13 +9111,14 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
     }
     let snapshot = leg(
         cdc_rig(&t, &ckpt, &snap).cdc("initial: snapshot"),
+        Side::Stream,
         &snap.join("snapshot"),
     )
     .unwrap_or_else(|e| panic!("snapshot was refused: {e}"));
     for change in MYSQL_STAMP_CHANGES {
         c.query_drop(change.replace("{t}", &t)).unwrap();
     }
-    let stream = leg(cdc_rig(&t, &ckpt, &stream), &stream)
+    let stream = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let after = batch_leg("after").unwrap_or_else(|e| panic!("batch after was refused: {e}"));
     let cell = |m: &std::collections::BTreeMap<String, String>, k: String| {
@@ -9157,9 +9165,9 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     ))
     .unwrap();
     let declared = "columns: {dt: text}";
-    let leg = |rig: Rig, out: &std::path::Path| {
+    let leg = |rig: Rig, side: Side, out: &std::path::Path| {
         let run = rig.export_line(declared).run();
-        run_cells(&run, out, "id", &["dt"])
+        run_cells(&run, side, out, "id", &["dt"])
     };
     let ckpt = d.path().join("cdc.ckpt");
     let (snap, stream, batch) = (
@@ -9172,13 +9180,14 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     }
     leg(
         cdc_rig(&t, &ckpt, &snap).cdc("initial: snapshot"),
+        Side::Stream,
         &snap.join("snapshot"),
     )
     .unwrap_or_else(|e| panic!("snapshot was refused: {e}"));
     c.query_drop("SET SESSION sql_mode=''").unwrap();
     c.query_drop(format!("INSERT INTO {t} VALUES (2, '0000-00-00 00:00:00')"))
         .unwrap();
-    let streamed = leg(cdc_rig(&t, &ckpt, &stream), &stream)
+    let streamed = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
         Rig::mysql_batch(&t)
@@ -9187,6 +9196,7 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
             .no_oracle(
                 "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",
             ),
+        Side::Batch,
         &batch,
     )
     .unwrap_or_else(|e| panic!("batch was refused: {e}"));
@@ -9221,13 +9231,19 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
     let stream = Rig::pg_cdc("public.tst", &slot)
         .source_url(cdc_db.url())
         .export_line(declared);
-    let streamed = run_cells(&stream.run(), &stream.out_dir(), "id", &["t", "z"]);
+    let streamed = run_cells(
+        &stream.run(),
+        Side::Stream,
+        &stream.out_dir(),
+        "id",
+        &["t", "z"],
+    );
     let out = tempfile::tempdir().unwrap();
     let batch = Rig::pg_batch("public.tst")
         .source_url(cdc_db.url())
         .dest_path(out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), out.path(), "id", &["t", "z"]);
+    let batched = run_cells(&batch.run(), Side::Batch, out.path(), "id", &["t", "z"]);
     let word = |v: &Result<_, String>| match v {
         Ok(_) => "delivered".to_string(),
         Err(e) => e.clone(),

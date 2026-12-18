@@ -251,5 +251,9 @@
     "success-record",
     "unfinished-record",
     "unknown-status"
-  ]
+  ],
+  "sides": {
+    "batch": "side=batch refused[RIVET_CODE exit 1]",
+    "stream": "side=stream refused[RIVET_CODE exit 1]"
+  }
 }

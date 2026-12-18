@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+pub use rivet_scenarios::side::Side;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
@@ -1360,9 +1361,10 @@ print(json.dumps({"checked": len(doc["rows"]), "bad": bad}))
     true
 }
 
-/// One run's verdict: its refusal as `refused[CODE exit N]`, or every delivered row as `op:id` -> its `cols` cells read off the Parquet under `dir`, text as written and a timestamp as `unit:value`.
+/// One run's verdict: its refusal as `Side::refused` prints it for the leg `side`, or every delivered row as `op:id` -> its `cols` cells read off the Parquet under `dir`, text as written and a timestamp as `unit:value`.
 pub fn run_cells(
     run: &std::process::Output,
+    side: Side,
     dir: &Path,
     id_col: &str,
     cols: &[&str],
@@ -1375,10 +1377,7 @@ pub fn run_cells(
             .split(['[', ']'])
             .find(|w| w.starts_with("RIVET_"))
             .unwrap_or("uncoded");
-        return Err(format!(
-            "refused[{code} exit {}]",
-            run.status.code().unwrap_or(-1)
-        ));
+        return Err(side.refused(code, run.status.code().unwrap_or(-1)));
     }
     let mut rows = std::collections::BTreeMap::new();
     for b in super::read_all_parts(dir) {

@@ -214,11 +214,13 @@ fn the_entry_parser_reads_every_shape() {
     assert_eq!(nightly, ["m_x"]);
 }
 
-/// The typed axes a ledger key is read against, from the product's own declarations: `codes::ALL` and `Leftover::ALL`.
+/// The typed axes a ledger key is read against, from the product's and the harness's own declarations: `codes::ALL`, `Leftover::ALL`, and `Side::ALL` with the refusal each side prints.
 fn axes_view() -> String {
+    use rivet_scenarios::side::Side;
     let view = serde_json::json!({
         "codes": rivet::error::codes::ALL.iter().map(|c| c.id).collect::<Vec<_>>(),
         "leftovers": rivet_scenarios::leftover::Leftover::ALL.iter().map(|l| l.slug()).collect::<Vec<_>>(),
+        "sides": Side::ALL.iter().map(|s| (s.slug(), s.refused("RIVET_CODE", 1))).collect::<std::collections::BTreeMap<_, _>>(),
     });
     let mut out = serde_json::to_string_pretty(&view).expect("view serialises");
     out.push('\n');
@@ -235,6 +237,6 @@ fn the_ledger_axes_view_is_the_committed_red_axes_json() {
     let have = std::fs::read_to_string(&path).unwrap_or_default();
     assert_eq!(
         have, want,
-        "{AXES} drifted from codes::ALL or Leftover::ALL; regenerate with RIVET_BLESS_RED_AXES=1"
+        "{AXES} drifted from codes::ALL, Leftover::ALL or Side::ALL; regenerate with RIVET_BLESS_RED_AXES=1"
     );
 }

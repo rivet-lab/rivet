@@ -1,4 +1,4 @@
-"""The typed axes a ledger key is read against: the product's codes (`codes::ALL`) and the leftover kinds of a failed run (`Leftover::ALL`) from the view `tests/offline/known_red_guard.rs` emits and holds equal (dev/release_oracle/red_axes.json), and the source engines from `SourceType::key_name` through `dev/pytools/engine_keys.py`."""
+"""The typed axes a ledger key is read against: the product's codes (`codes::ALL`), the leftover kinds of a failed run (`Leftover::ALL`) and the harness's refusal sides with the token each prints (`Side::ALL`) from the view `tests/offline/known_red_guard.rs` emits and holds equal (dev/release_oracle/red_axes.json), and the source engines from `SourceType::key_name` through `dev/pytools/engine_keys.py`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ SourceEngine = Enum("SourceEngine", {e.upper(): e for e in source_keys()})
 SourceEngine.__doc__ = "A source engine: every `SourceType::ALL` member, by its key name."
 Leftover = Enum("Leftover", {s.replace("-", "_").upper(): s for s in _AXES["leftovers"]})
 Leftover.__doc__ = "What a failed run may leave: every `Leftover::ALL` member, by its slug."
+Side = Enum("Side", {**{s.upper(): s for s in _AXES["sides"]}, "NONE": "none", "AMBIGUOUS": "ambiguous"})
+Side.__doc__ = "The leg a refusal names by the harness's `side=<leg>` token: every `Side::ALL` member by its slug, `NONE` for a line with no token, `AMBIGUOUS` for one with several or a malformed one, which no entry may record."
+SIDE_FORMS: dict[str, str] = _AXES["sides"]
 
 
 def codes_in(text: str) -> frozenset[Code | str]:
@@ -29,7 +32,7 @@ def codes_in(text: str) -> frozenset[Code | str]:
 
 def self_test() -> int:
     """The view reads back: a declared code is a `Code`, an env name is kept as text, and every axis is non-empty."""
-    assert len(Code) > 100 and len(SourceEngine) >= 5 and len(Leftover) > 10, (len(Code), len(SourceEngine), len(Leftover))
+    assert len(Code) > 100 and len(SourceEngine) >= 5 and len(Leftover) > 10 and len(SIDE_FORMS) >= 2, (len(Code), len(SourceEngine), len(Leftover), SIDE_FORMS)
     some = next(iter(Code))
     assert codes_in(f"refused[{some.value} exit 1] (RIVET_LOSS_RATIO=4)") == {some, "RIVET_LOSS_RATIO"}
     assert codes_in(f"X{some.value} {some.value}_MORE") == frozenset({f"{some.value}_MORE"}), "a code inside a longer word is not that code"
