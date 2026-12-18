@@ -482,17 +482,6 @@ exclude_re = [
     #   run_capture                -> (vec![], Ok(()))  ⇒  99 of 108 live tests FAIL
     #   CdcSchemaResolver::resolve -> Ok(vec![])        ⇒  65 fail
     #
-    # NOT excluded, deliberately: `delete match arm .. in CdcSchemaResolver::connect`.
-    # It is plausibly covered by the same 65 that `resolve` is, and plausible is not
-    # measured — an exclusion whose oracle was reasoned rather than run is the thing
-    # this block exists to avoid. It stays MISSED until someone runs it.
-    #
-    # And one precision the same session paid for: `cargo mutants --list` shows
-    # CANDIDATES, not results. `replace CdcSchemaResolver::connect -> Result<Self>
-    # with Ok(Default::default())` appears there and is UNVIABLE — the type has no
-    # `Default` — so it was never a survivor at all. Verify an exclusion MATCHED
-    # against `--list`; never read a `--list` entry as a finding.
-    #
     # The DECISIONS these bodies used to hold have been lifted out and are graded
     # offline — `pins_log_for_reader`, `tx_cap_from_env`,
     # `image_name_memo`, `pass_must_roll`, `drain_is_complete`,

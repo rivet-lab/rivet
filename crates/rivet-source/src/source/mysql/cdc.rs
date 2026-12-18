@@ -5875,15 +5875,15 @@ mod engine_interface_tests {
                 code: 1143,
             }))
         };
-        assert!(grants_moved_mid_resolve(&MysqlEngine, true, &denied()));
-        assert!(!grants_moved_mid_resolve(&MysqlEngine, false, &denied()));
+        assert!(grants_moved_mid_resolve(&[&MysqlEngine], true, &denied()));
+        assert!(!grants_moved_mid_resolve(&[&MysqlEngine], false, &denied()));
         assert!(!grants_moved_mid_resolve(
-            &MysqlEngine,
+            &[&MysqlEngine],
             true,
             &anyhow::anyhow!("other")
         ));
 
-        let moved = schema_read_error(&MysqlEngine, true, "d.t", denied());
+        let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
         assert_eq!(
             crate::error::code_of(&moved),
             Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED)
@@ -5891,7 +5891,7 @@ mod engine_interface_tests {
         assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
         for (projecting, err) in [(false, denied()), (true, anyhow::anyhow!("other"))] {
             let said = format!("{err:#}");
-            let kept = schema_read_error(&MysqlEngine, projecting, "d.t", err);
+            let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);
             assert_eq!(crate::error::code_of(&kept), None);
             assert_eq!(format!("{kept:#}"), said);
         }
@@ -5983,6 +5983,7 @@ mod engine_interface_tests {
         for bad in ["orders; DROP TABLE x", "orders WHERE 1=1", "a b", "o'r", ""] {
             let err = resolve_cdc_columns(
                 &MysqlEngine,
+                &[],
                 "mysql://u:p@127.0.0.1:3306/db",
                 bad,
                 None,

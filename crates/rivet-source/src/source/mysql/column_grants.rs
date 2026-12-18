@@ -229,7 +229,7 @@ mod tests {
         let coded = crate::source::column_grants::code_a_revoked_column(
             server_said(1143),
             "orders",
-            Some(&crate::source::mysql::MysqlEngine),
+            Some(&[&crate::source::mysql::MysqlEngine]),
             true,
         );
         assert_eq!(crate::error::code_of(&coded), Some(code));
@@ -241,7 +241,7 @@ mod tests {
         let other = crate::source::column_grants::code_a_revoked_column(
             server_said(1054),
             "orders",
-            Some(&crate::source::mysql::MysqlEngine),
+            Some(&[&crate::source::mysql::MysqlEngine]),
             true,
         );
         assert!(crate::error::code_of(&other).is_none());
@@ -260,7 +260,7 @@ mod tests {
         let coded = crate::source::column_grants::code_a_revoked_column(
             server_said(1143),
             "orders",
-            Some(&crate::source::mysql::MysqlEngine),
+            Some(&[&crate::source::mysql::MysqlEngine]),
             false,
         );
         assert_eq!(crate::error::code_of(&coded), Some(code));
@@ -286,7 +286,7 @@ mod tests {
         let other = crate::source::column_grants::code_a_revoked_column(
             server_said(1054),
             "orders",
-            Some(&crate::source::mysql::MysqlEngine),
+            Some(&[&crate::source::mysql::MysqlEngine]),
             false,
         );
         assert!(crate::error::code_of(&other).is_none());
@@ -294,7 +294,7 @@ mod tests {
         let kept = crate::source::column_grants::code_a_revoked_column(
             already,
             "orders",
-            Some(&crate::source::mysql::MysqlEngine),
+            Some(&[&crate::source::mysql::MysqlEngine]),
             false,
         );
         assert_eq!(

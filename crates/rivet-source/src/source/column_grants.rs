@@ -163,11 +163,19 @@ pub(crate) fn first_grants_change(
     })
 }
 
+/// The text of the first of `engines` that reads `err` as its server's typed "not yours to read" verdict.
+pub(crate) fn denied_by_any(
+    engines: &[&'static dyn crate::source::engine_interface::EngineInterface],
+    err: &anyhow::Error,
+) -> Option<String> {
+    engines.iter().find_map(|e| e.column_denied_by_server(err))
+}
+
 /// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg.
 pub fn code_a_revoked_column(
     err: anyhow::Error,
     export: &str,
-    grants: Option<&dyn crate::source::engine_interface::EngineInterface>,
+    grants: Option<&[&'static dyn crate::source::engine_interface::EngineInterface]>,
     cdc_leg: bool,
 ) -> anyhow::Error {
     if seeded!(
@@ -177,7 +185,7 @@ pub fn code_a_revoked_column(
     ) {
         return err;
     }
-    let Some(said) = grants.and_then(|engine| engine.column_denied_by_server(&err)) else {
+    let Some(said) = grants.and_then(|engines| denied_by_any(engines, &err)) else {
         return err;
     };
     if cdc_leg {

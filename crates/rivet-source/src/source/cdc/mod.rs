@@ -954,6 +954,7 @@ pub(crate) fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static
 /// Resolve CDC tables' column type mappings from the source.
 pub struct CdcSchemaResolver<'s> {
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
+    denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     src: ResolverSource<'s>,
 }
 
@@ -967,12 +968,14 @@ impl CdcSchemaResolver<'static> {
     /// Open the resolver's own connection to `engine` (Mongo resolves its fixed `_id` + `document` schema, like batch).
     pub fn connect_as(
         engine: &'static dyn crate::source::engine_interface::EngineInterface,
+        denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
         url: &str,
         tls: Option<&crate::config::TlsConfig>,
     ) -> Result<Self> {
         let src = engine.connect(url, tls, None)?;
         Ok(Self {
             engine,
+            denials,
             src: ResolverSource::Own(src),
         })
     }
@@ -982,10 +985,12 @@ impl<'s> CdcSchemaResolver<'s> {
     /// Resolve on a connection the run already holds.
     pub fn lent(
         engine: &'static dyn crate::source::engine_interface::EngineInterface,
+        denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
         src: &'s mut (dyn crate::source::Source + 'static),
     ) -> Self {
         Self {
             engine,
+            denials,
             src: ResolverSource::Lent(src),
         }
     }
@@ -1014,7 +1019,7 @@ impl<'s> CdcSchemaResolver<'s> {
         {
             Ok(m) => m,
             Err(e) => {
-                let e = schema_read_error(self.engine, readable.is_some(), table, e);
+                let e = schema_read_error(self.denials, readable.is_some(), table, e);
                 return Err(match readable {
                     Some(before) => {
                         grants_moved_under_a_failed_read(self.source(), table, before, e)
@@ -1203,13 +1208,14 @@ pub(crate) fn enrich_schema_and_table(table: &str, default_db: Option<&str>) -> 
 /// Single-table convenience over [`CdcSchemaResolver`] (CLI path + tests).
 pub(crate) fn resolve_cdc_columns(
     engine: &'static dyn crate::source::engine_interface::EngineInterface,
+    denials: &'static [&'static dyn crate::source::engine_interface::EngineInterface],
     url: &str,
     table: &str,
     tls: Option<&crate::config::TlsConfig>,
     overrides: &crate::types::ColumnOverrides,
 ) -> Result<Vec<crate::types::TypeMapping>> {
     validate_table_ident(table)?;
-    CdcSchemaResolver::connect_as(engine, url, tls)?.resolve(table, overrides, None)
+    CdcSchemaResolver::connect_as(engine, denials, url, tls)?.resolve(table, overrides, None)
 }
 
 /// The table name is interpolated into `SELECT * FROM {table}` for the schema probe.
@@ -1230,12 +1236,12 @@ pub fn validate_table_ident(table: &str) -> Result<()> {
 
 /// The error of a schema read: a column refused while the run projects is a grant change, any other stays as it came.
 pub(crate) fn schema_read_error(
-    engine: &dyn crate::source::engine_interface::EngineInterface,
+    denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     table: &str,
     err: anyhow::Error,
 ) -> anyhow::Error {
-    if !grants_moved_mid_resolve(engine, projecting, &err) {
+    if !grants_moved_mid_resolve(denials, projecting, &err) {
         return err;
     }
     crate::error::coded(
@@ -1289,7 +1295,7 @@ fn grants_moved_under_a_failed_read(
 
 /// A schema read refused by the server's privilege check while the run projects.
 pub(crate) fn grants_moved_mid_resolve(
-    engine: &dyn crate::source::engine_interface::EngineInterface,
+    denials: &[&'static dyn crate::source::engine_interface::EngineInterface],
     projecting: bool,
     err: &anyhow::Error,
 ) -> bool {
@@ -1297,7 +1303,7 @@ pub(crate) fn grants_moved_mid_resolve(
         "column-grants-revoke-between-two-reads-uncoded",
         false,
         projecting
-    ) && engine.column_denied_by_server(err).is_some()
+    ) && crate::source::column_grants::denied_by_any(denials, err).is_some()
 }
 
 /// The CDC probe could not read a captured table for a reason the server named; nothing was read or written.
@@ -1563,6 +1569,7 @@ mod mod_decisions {
             let mut src = fine(source, finer);
             CdcSchemaResolver::lent(
                 &crate::source::engine_interface::ReadsNothing(SourceType::Mssql),
+                &[],
                 &mut src,
             )
             .resolve("dbo.t", &overrides, None)

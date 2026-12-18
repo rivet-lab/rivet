@@ -103,10 +103,11 @@ pub(crate) fn run_capture(
     for why in retention {
         log::warn!("{} cdc: {why}.", engine.label());
     }
+    let all = crate::engines::all();
     let mut resolver = match cap.meta {
-        CaptureMeta::Lent(src) => CdcSchemaResolver::lent(open, src),
+        CaptureMeta::Lent(src) => CdcSchemaResolver::lent(open, all, src),
         CaptureMeta::Open(interface) => {
-            match CdcSchemaResolver::connect_as(interface, url.expose(), tls.as_ref()) {
+            match CdcSchemaResolver::connect_as(interface, all, url.expose(), tls.as_ref()) {
                 Ok(r) => r,
                 Err(e) => return (Vec::new(), Err(e)),
             }

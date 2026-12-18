@@ -19,9 +19,16 @@ pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     }
 }
 
-/// The engine that judges a column denial for `config`, when its `columns_from: grants` policy is on.
-pub fn grants_of(config: &SourceConfig) -> Option<&'static dyn EngineInterface> {
-    config.columns_from_grants().then(|| of(config.source_type))
+/// Every engine, in `SourceType::ALL` order.
+pub fn all() -> &'static [&'static dyn EngineInterface] {
+    static ALL: std::sync::LazyLock<Vec<&'static dyn EngineInterface>> =
+        std::sync::LazyLock::new(|| SourceType::ALL.into_iter().map(of).collect());
+    &ALL
+}
+
+/// The engines that judge a column denial for `config`, when its `columns_from: grants` policy is on: every engine, as the denial may come from any server the run talks to.
+pub fn grants_of(config: &SourceConfig) -> Option<&'static [&'static dyn EngineInterface]> {
+    config.columns_from_grants().then(all)
 }
 
 /// A reader of the source `config` names, its URL resolved.
@@ -172,5 +179,45 @@ mod grants_boundary_tests {
             "{mongo}\n{mysql}"
         );
         assert!(!mysql.is_empty() && mongo != mysql && !mongo.contains("xyzzy"));
+    }
+}
+
+#[cfg(test)]
+mod denial_breadth_tests {
+    use crate::config::SourceType;
+
+    /// A real `postgres::Error` with SQLSTATE 42501, from a server that refuses every statement.
+    fn pg_denied() -> anyhow::Error {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, queries) = answering_server(Answer::Error("42501"));
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let err = client.query("SELECT 1", &[]).expect_err("refused");
+        drop(client);
+        drop(queries);
+        anyhow::Error::new(err)
+    }
+
+    /// Under `columns_from: grants` the typed denial of every server is coded, whatever the source engine: a state backend on PostgreSQL can raise one beside a MySQL source.
+    #[test]
+    fn the_denial_judges_are_every_engine_so_a_denial_from_any_server_is_coded() {
+        let mysql = anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+            state: "42000".into(),
+            message: "SELECT command denied".into(),
+            code: 1143,
+        }));
+        for (server, err) in [("postgres", pg_denied()), ("mysql", mysql)] {
+            let coded = crate::source::column_grants::code_a_revoked_column(
+                err,
+                "e",
+                Some(super::all()),
+                false,
+            );
+            assert_eq!(
+                crate::error::error_code(&coded),
+                Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
+                "{server}"
+            );
+        }
+        assert_eq!(super::all().len(), SourceType::ALL.len());
     }
 }
