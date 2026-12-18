@@ -86,15 +86,9 @@ serde_json = "1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 tikv-jemallocator = { version = "0.7", optional = true }
-tokio = { version = "1.50.0", features = ["rt-multi-thread", "net", "time"] }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
 # builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# `TryStreamExt` to consume tiberius' `QueryStream` row-by-row in the MSSQL
-# export, so a chunk streams in `batch_size`-row batches instead of
-# materialising whole — bounds RSS independent of `chunk_size`. Same 0.3.x
-# tiberius already pulls in.
-futures-util = "0.3"
 # RS256 signing for the Google service-account (`jwt-bearer`) token grant —
 # `src/gcp_auth.rs`. Chosen because it is ALREADY in the tree and
 # already compiled: `reqsign` (a dependency of `rivet-load`) pulls
