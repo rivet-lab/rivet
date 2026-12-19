@@ -34,7 +34,7 @@ fn ora_tx(stmts: &[String]) {
 }
 
 /// Three `(id, v)` capture tables and their config spellings (`RIVET.<name>`).
-fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
+pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
     let tables: Vec<OracleTable> = ["a", "b", "c"]
         .iter()
         .map(|x| {
@@ -46,18 +46,6 @@ fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
         .collect();
     let names = [0, 1, 2].map(|i| format!("RIVET.{}", tables[i].name()));
     (tables, names)
-}
-
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let (tables, t) = ora_trio("ora_rejoin");
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::oracle_cdc(tables[0].name()),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| ora_exec(&op.sql(t)),
-    );
 }
 
 #[test]

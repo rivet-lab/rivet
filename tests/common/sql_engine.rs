@@ -67,7 +67,7 @@ pub fn mongo_url(kind: SourceType, db: &str) -> String {
 }
 
 /// The arm of a body for an engine its matrix row grades `na` or `gap`: no generated cell calls it.
-pub fn no_cell(kind: SourceType) {
+pub fn no_cell(kind: SourceType) -> ! {
     stop(format!(
         "{kind:?} has no generated cell in this row: the matrix grades it na or gap"
     ))
