@@ -150,6 +150,10 @@ jobs:
           toolchain: "1.94"
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: ast-grep rules (make lint-ast)
+        run: |
+          cargo install ast-grep --locked --version 0.40.5
+          make lint-ast
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings

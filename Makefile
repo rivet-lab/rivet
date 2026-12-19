@@ -18,6 +18,11 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
+.PHONY: lint-ast
+lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's valid/invalid tests, then a scan where any match fails.
+	ast-grep test --skip-snapshot-tests
+	ast-grep scan --error
+
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
 .PHONY: hunt hunt-dry

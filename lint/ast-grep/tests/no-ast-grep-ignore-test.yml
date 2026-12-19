@@ -1,0 +1,10 @@
+id: no-ast-grep-ignore
+valid:
+  - '// ast grep is a linter'
+  - 'fn f() { let s = "ast-grep-ignore"; }'
+invalid:
+  - '// ast-grep-ignore'
+  - '// ast-grep-ignore: no-path-attribute'
+  - 'fn f() {} /* ast-grep-ignore */'
+  - '/// ast-grep-ignore-file'
+  - "mod m {\n    //ast-grep-ignore\n    struct S;\n}"
