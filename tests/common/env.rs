@@ -72,9 +72,7 @@ pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
 pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
-/// SQL Server (`service: mssql`, port :1433). The `sa` login + dev password
-/// match `docker-compose.yaml`; the `rivet` database is seeded by
-/// `dev/mssql/init.sql` (piped through sqlcmd by the live-test setup).
+/// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
 
 /// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.

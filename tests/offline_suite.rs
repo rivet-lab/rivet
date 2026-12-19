@@ -46,6 +46,8 @@ mod init_snowflake_flags;
 mod memory_throttle_wiring;
 #[path = "offline/one_sanitizer_guard.rs"]
 mod one_sanitizer_guard;
+#[path = "offline/one_seed_guard.rs"]
+mod one_seed_guard;
 #[path = "offline/property_no_debris_after_stop.rs"]
 mod property_no_debris_after_stop;
 #[path = "offline/property_no_silent_null_cloud_legs.rs"]
@@ -124,6 +126,8 @@ mod jemalloc_decay_guard;
 mod keyword_value_credentials;
 #[path = "offline/live_clickhouse_endpoint_guard.rs"]
 mod live_clickhouse_endpoint_guard;
+#[path = "offline/mssql_ag_setup_guard.rs"]
+mod mssql_ag_setup_guard;
 #[path = "offline/mssql_column_data_fixture_guard.rs"]
 mod mssql_column_data_fixture_guard;
 #[path = "offline/mutation_gate_config.rs"]

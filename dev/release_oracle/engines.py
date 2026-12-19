@@ -12,8 +12,8 @@ from .core import Proc
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
-    """Run `statement` on the SQL engine behind `url`."""
-    from .cdc import _mysql, _psql, _sqlcmd
+    """Run `statement` on the engine behind `url`: SQL, or a mongosh script on Mongo."""
+    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
     if engine == "oracle":
         return _oracle(url, statement)
@@ -21,6 +21,8 @@ def sql(engine: str, url: str, statement: str) -> Proc:
         return _psql(url, sql=statement)
     if engine == "mysql":
         return _mysql(url, statement)
+    if engine == "mongo":
+        return _mongosh(url, statement)
     return _sqlcmd(url, q=statement)
 
 

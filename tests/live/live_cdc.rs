@@ -9359,14 +9359,14 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
 // @generated begin: python3 -m dev.pytools.contract_cells --write
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose pg18-cdc"]
 fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose mysql80-cdc"]
 fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
@@ -9381,7 +9381,7 @@ fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaseline
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose mongo80-cdc"]
 fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)

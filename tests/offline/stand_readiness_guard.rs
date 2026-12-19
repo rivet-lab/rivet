@@ -187,7 +187,7 @@ fn entry_stand(engine: &str, image: &str, dsn: Option<&str>, port: u16) -> Stand
         .map(|d| format!("      dsn: \"{d}\"\n"))
         .unwrap_or_default();
     let text = format!(
-        "x-stand:\n  project: fixture\n  services:\n    {engine}:\n      role: batch\n      seed: cells\n      engine: {engine}\n{dsn}services:\n  {engine}:\n    image: {image}\n    ports:\n      - \"127.0.0.1:{port}:1\"\n"
+        "x-stand:\n  project: fixture\n  services:\n    {engine}:\n      role: batch\n      seed: {{files: [seeds/{engine}.sql], read_back: rows}}\n      engine: {engine}\n{dsn}services:\n  {engine}:\n    image: {image}\n    ports:\n      - \"127.0.0.1:{port}:1\"\n"
     );
     match Stand::parse(&[("fixture/docker-compose.yaml", &text)]) {
         Ok(stand) => stand,
@@ -607,20 +607,21 @@ fn every_stand_entry_is_checked_as_the_server_its_image_runs() {
         Vec::<String>::new(),
         "stand entries not checked as the server their image runs"
     );
-    let unchecked_members: Vec<&str> = grades
+    let unchecked: Vec<&str> = grades
         .iter()
         .filter(|(entry, grade)| {
             entry.role.answers_as_itself()
                 && entry.wire().is_some()
                 && entry.version().is_some()
                 && *grade != Ok(Checked::AsItself)
+                && *grade != Ok(Checked::ByHealth)
         })
         .map(|(entry, _)| entry.service.as_str())
         .collect();
     assert_eq!(
-        unchecked_members,
+        unchecked,
         Vec::<&str>::new(),
-        "an entry with a wire and a version that answers as itself was not identity-checked"
+        "an entry with a wire and a version that answers as itself and publishes a port was not identity-checked"
     );
 }
 

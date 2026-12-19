@@ -3,16 +3,40 @@ x-stand:
   services:
     postgres:
       role: batch
-      seed: {files: [dev/postgres/init.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
+      seed: {files: [seeds/postgres.sql, seeds/generated/postgres.sql, seeds/wide_rows/postgres.sql], read_back: rows}
       source: true
       primary: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       stacks: [core, lean, full, compat]
       live: {Postgres: 5432}
+    postgres-12:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-13:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-14:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    postgres-15:
+      role: batch
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql:
       role: batch
-      seed: {files: [dev/mysql/init.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
+      seed: {files: [seeds/mysql.sql, seeds/generated/mysql.sql, seeds/wide_rows/mysql.sql], read_back: rows}
       source: true
       primary: true
       engine: mysql
@@ -21,7 +45,7 @@ x-stand:
       live: {Mysql: 3306}
     mssql:
       role: batch
-      seed: {files: [dev/mssql/init.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
+      seed: {files: [seeds/mssql.sql, seeds/generated/mssql.sql, seeds/wide_rows/mssql.sql], read_back: rows}
       source: true
       primary: true
       engine: mssql
@@ -30,7 +54,7 @@ x-stand:
       live: {Mssql: 1433}
     oracle:
       role: batch
-      seed: {files: [seeds/common/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
+      seed: {files: [seeds/oracle.sql, seeds/generated/oracle.sql], read_back: rows}
       source: true
       primary: true
       engine: oracle
@@ -39,21 +63,35 @@ x-stand:
       live: {Oracle: 1521}
     postgres-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/postgres.sql], read_back: rows}
       source: true
+      stream: true
       engine: postgres
       dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
       stacks: [lean, full, cdc-scout]
+    pg-cdc-primary:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
+    pg-cdc-standby:
+      role: cdc
+      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: replication}
+      source: true
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet"
     mysql-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       source: true
+      stream: true
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       stacks: [lean, full, cdc-scout, cdc-soak]
     mysql-reset:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
       dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
       gate: mysql-reset
@@ -61,19 +99,36 @@ x-stand:
       live: {MysqlReset: 3306}
     mssql-cdc:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mssql.sql], read_back: rows}
       source: true
+      stream: true
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       stacks: [lean, full]
+    mssql-ag-primary:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
+    mssql-ag-secondary:
+      role: cdc
+      seed: {files: [seeds/mssql.sql], read_back: rows, loaded_by: setup_script, script: dev/mssql-ag/setup.sh}
+      source: true
+      engine: mssql
+      dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
     mssql-governor:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mssql.sql], read_back: rows}
       engine: mssql
       dsn: "sqlserver://sa:${RIVET_MSSQL_PASSWORD:-Rivet_Passw0rd!}@{addr}/rivet"
       gate: governor
       stacks: [lean, full]
       live: {MssqlGovernor: 1433}
+    oracle-latin1:
+      role: scratch
+      engine: oracle
+      dsn: "oracle://${RIVET_ORACLE_USER:-rivet}:${RIVET_ORACLE_PASSWORD:-rivet}@{addr}/LATIN1PDB"
     minio:
       role: store
       destination: s3
@@ -114,7 +169,7 @@ x-stand:
       live: {ProxySql: 6033}
     mysql-tz:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
       dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-tz
@@ -153,7 +208,7 @@ x-stand:
       live: {ClickHouseTz: 8123}
     mongo:
       role: batch
-      seed: {files: [seeds/mongo_seed.py], read_back: rows}
+      seed: {files: [seeds/mongo.js, seeds/wide_rows/mongo.js], read_back: rows}
       source: true
       primary: true
       engine: mongo
@@ -162,8 +217,9 @@ x-stand:
       live: {Mongo: 27017}
     mongo-rs:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       source: true
+      stream: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
       port_env: RIVET_TEST_MONGO_RS_PORT
@@ -172,7 +228,7 @@ x-stand:
       live: {MongoRs: 27017}
     mongo-auth:
       role: batch
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin"
       gate: mongo-auth
@@ -180,7 +236,7 @@ x-stand:
       live: {MongoAuth: 27017}
     mongo-auth-rs:
       role: cdc
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       engine: mongo
       dsn: "mongodb://${RIVET_MONGO_USER:-root}:${RIVET_MONGO_PASSWORD:-rootpass}@{addr}/?authSource=admin&directConnection=true"
       gate: mongo-auth-rs
@@ -188,7 +244,7 @@ x-stand:
       live: {MongoAuthRs: 27017}
     mongos:
       role: shard-router
-      seed: cells
+      seed: {files: [seeds/mongo.js], read_back: rows}
       source: true
       engine: mongo
       dsn: "mongodb://{addr}/?directConnection=true"
@@ -196,6 +252,72 @@ x-stand:
       gate: shard
       stacks: [lean, full, mongo]
       live: {MongoShard: 27017}
+    mongo-rs2-a:
+      role: scratch
+      engine: mongo
+      dsn: "mongodb://{addr}"
+      stacks: [mongo]
+    mongo-rs2-b:
+      role: scratch
+      engine: mongo
+      dsn: "mongodb://{addr}"
+      stacks: [mongo]
+    mongo-shard-cfg:
+      role: scratch
+      engine: mongo
+    mongo-shard-a:
+      role: scratch
+      engine: mongo
+    mongo-shard-b:
+      role: scratch
+      engine: mongo
+    postgres-state:
+      role: state
+      engine: postgres
+      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
+      port_env: RIVET_POSTGRES_STATE_PORT
+      stacks: [core, lean, full]
+    mysql-57:
+      role: batch
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+    mysql-primary:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
+    mysql-replica:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
+    mysql-replica-nolog:
+      role: cdc
+      seed: {files: [seeds/mysql.sql], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://${RIVET_MYSQL_USER:-rivet}:${RIVET_MYSQL_PASSWORD:-rivet}@{addr}/rivet"
+      stacks: [full]
+    mysql-stmt-80:
+      role: batch
+      seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://root@{addr}"
+      stacks: [mysql-stmt]
+    mysql-stmt-84:
+      role: batch
+      seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
+      source: true
+      engine: mysql
+      dsn: "mysql://root@{addr}"
+      stacks: [mysql-stmt]
     mysql-stmt-84-lctn1:
       role: batch
       seed: {files: [dev/stmt_truth/mysql/seed/], read_back: rows}
@@ -203,54 +325,10 @@ x-stand:
       dsn: "mysql://root@{addr}"
       gate: mysql-stmt
       stacks: [lean, full, mysql-stmt]
-    mysql-stmt-80:
-      role: member
-      wire: mysql
-      port: 3306
-      stacks: [mysql-stmt]
-    mysql-stmt-84:
-      role: member
-      wire: mysql
-      port: 3306
-      stacks: [mysql-stmt]
-    postgres-state:
-      role: member
-      wire: postgres
-      dsn: "postgresql://${RIVET_POSTGRES_USER:-rivet}:${RIVET_POSTGRES_PASSWORD:-rivet}@{addr}/rivet_state"
-      port: 5432
-      stacks: [core, lean, full]
     pgbouncer-state:
       role: infra-pooler
       port: 6433
       stacks: [lean, full]
-    mysql-primary:
-      role: member
-      wire: mysql
-      port: 3306
-      stacks: [full]
-    mysql-replica:
-      role: member
-      wire: mysql
-      port: 3306
-      stacks: [full]
-    mysql-replica-nolog:
-      role: member
-      wire: mysql
-      port: 3306
-      stacks: [full]
-    mongo-rs2-a:
-      role: member
-      wire: mongo
-      dsn: "mongodb://{addr}"
-      port: 27017
-      stacks: [mongo]
-    mongo-rs2-b:
-      role: member
-      wire: mongo
-      dsn: "mongodb://{addr}"
-      port: 27017
-      stacks: [mongo]
-
 x-images:
   postgres12: &img-postgres12 postgres:12.22@sha256:2f2a8c2a7d10862e7fba2602e304523554f9df8244c632dafe2628ccb398fb5c
   postgres13: &img-postgres13 postgres:13.23@sha256:4689940c683801b4ab839ab3b0a0a3555a5fe425371422310944e89eca7d8068
@@ -289,38 +367,94 @@ x-mssql-limits: &mssql-limits
 
 x-mssql-initdb: &mssql-initdb
   volumes:
-    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/stand-init.sql:ro
-  entrypoint:
-    - bash
-    - -c
-    - |
-      /opt/mssql/bin/sqlservr & server=$$!
-      trap 'kill -TERM $$server; wait $$server; exit 143' TERM INT
-      sql() { /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -C -b "$$@"; }
-      until sql -Q 'SELECT 1' >/dev/null 2>&1; do
-        kill -0 $$server 2>/dev/null || exit 1
-        sleep 2
-      done
-      for seed in /docker-entrypoint-initdb.d/*.sql; do
-        sql -i "$$seed" || { kill -TERM $$server; wait $$server; exit 1; }
-      done
-      wait $$server
-  healthcheck:
-    test:
-      [
-        "CMD-SHELL",
-        "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" || exit 1",
-      ]
-    interval: 10s
-    timeout: 5s
-    retries: 20
+    - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+    - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
+  entrypoint: [python3, /rivet-seed-entrypoint.py]
+
+x-mssql-seeded-health: &mssql-seeded-health
+  test: ["CMD-SHELL", "sqlcmd=$$(ls /opt/mssql-tools18/bin/sqlcmd 2>/dev/null || ls /opt/mssql-tools/bin/sqlcmd) && $$sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -b -Q \"SET NOCOUNT ON; IF DB_ID('rivet') IS NULL RAISERROR('the rivet database is missing', 16, 1)\" && test -f /var/opt/mssql/.rivet-seeded"]
+  interval: 10s
+  timeout: 5s
+  retries: 30
+  start_period: 900s
 
 x-oracle-healthcheck: &oracle-healthcheck
   test: ["CMD", "healthcheck.sh"]
   interval: 10s
   timeout: 5s
   retries: 30
-  start_period: 300s
+  start_period: 900s
+
+x-postgres-seeded-health: &postgres-seeded-health
+  test: ["CMD-SHELL", "PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc \"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded'\" | grep -qx 1"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 600s
+
+x-postgres-standby-seeded-health: &postgres-standby-seeded-health
+  test: ["CMD-SHELL", "PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet} psql -h 127.0.0.1 -U ${RIVET_POSTGRES_USER:-rivet} -d rivet -tAc \"SELECT count(*) FROM pg_description WHERE description = 'rivet_seeded' AND pg_is_in_recovery()\" | grep -qx 1"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 600s
+
+x-mysql-seeded-health: &mysql-seeded-health
+  test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -p${RIVET_MYSQL_ROOT_PASSWORD:-rivet} -N -e \"SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'\" 2>/dev/null | grep -qx 1"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 600s
+
+x-oracle-seeded-health: &oracle-seeded-health
+  test: ["CMD-SHELL", "healthcheck.sh && printf '%s\\n' 'WHENEVER SQLERROR EXIT FAILURE' \"SELECT 1 / COUNT(*) FROM user_tab_comments WHERE comments = 'rivet_seeded';\" | sqlplus -s -L \"${RIVET_ORACLE_USER:-rivet}/${RIVET_ORACLE_PASSWORD:-rivet}@//localhost/FREEPDB1\""]
+  interval: 10s
+  timeout: 10s
+  retries: 30
+  start_period: 900s
+
+x-mongo-seeded-health: &mongo-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
+  interval: 5s
+  timeout: 5s
+  retries: 60
+  start_period: 60s
+
+x-mongo-rs-seeded-health: &mongo-rs-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
+  interval: 5s
+  timeout: 5s
+  retries: 60
+  start_period: 60s
+
+x-mongo-auth-seeded-health: &mongo-auth-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
+  interval: 5s
+  timeout: 5s
+  retries: 60
+  start_period: 60s
+
+x-mongo-auth-rs-seeded-health: &mongo-auth-rs-seeded-health
+  test: ["CMD-SHELL", "grep -qx mongod /proc/1/comm && cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
+  interval: 5s
+  timeout: 10s
+  retries: 60
+  start_period: 60s
+
+x-mongo-shard-seeded-health: &mongo-shard-seeded-health
+  test: ["CMD-SHELL", "cli=$$(command -v mongosh || command -v mongo) && $$cli --quiet --eval 'db.adminCommand({listShards:1}).shards.length==2&&db.getSiblingDB(\"rivet_seeded\").done.findOne()?quit(0):quit(1)'"]
+  interval: 5s
+  timeout: 10s
+  retries: 30
+  start_period: 120s
+
+x-mysql-stmt-seeded-health: &mysql-stmt-seeded-health
+  test: ["CMD-SHELL", "mysql -h 127.0.0.1 -uroot -N -e \"SELECT COUNT(*) FROM information_schema.tables WHERE table_comment = 'rivet_seeded'\" 2>/dev/null | grep -qx 1"]
+  interval: 3s
+  timeout: 3s
+  retries: 60
+  start_period: 600s
 
 x-proxysql-healthcheck: &proxysql-healthcheck
   test: ["CMD-SHELL", "bash -c '(echo > /dev/tcp/127.0.0.1/6033)' || exit 1"]
@@ -338,13 +472,10 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_PORT:-5432}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-      - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+      - ./seeds/generated/postgres.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
+      - ./seeds/wide_rows/postgres.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+    healthcheck: *postgres-seeded-health
 
   # ---- Rivet state backend (RIVET_STATE_URL) -----------------------------------
   # Separate from the source `postgres` service so state is never mixed with
@@ -371,8 +502,6 @@ services:
   # ---- Legacy Postgres versions (compatibility testing) ---------------------
   # Opt in via `docker compose --profile legacy up -d`. Each listens on a
   # non-default port so they coexist with the primary `postgres` service.
-  # The same `init.sql` is used — it intentionally avoids features newer than
-  # Postgres 11 so every supported version can run it.
 
   postgres-12:
     image: *img-postgres12
@@ -384,12 +513,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_12_PORT:-5412}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
 
   postgres-13:
     image: *img-postgres13
@@ -401,12 +526,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_13_PORT:-5413}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
 
   postgres-14:
     image: *img-postgres14
@@ -418,12 +539,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_14_PORT:-5414}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
 
   postgres-15:
     image: *img-postgres15
@@ -435,12 +552,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_15_PORT:-5415}:5432"
     volumes:
-      - ./dev/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
 
   mysql:
     image: *img-mysql80
@@ -461,44 +574,27 @@ services:
     ports:
       - "127.0.0.1:${RIVET_MYSQL_PORT:-3306}:3306"
     volumes:
-      - ./dev/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
-      - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/typed_seed.sql:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+      - ./seeds/generated/mysql.sql:/docker-entrypoint-initdb.d/01-typed_seed.sql:ro
+      - ./seeds/wide_rows/mysql.sql:/docker-entrypoint-initdb.d/02-wide_rows.sql:ro
+    healthcheck: *mysql-seeded-health
 
   # ---- SQL Server -----------------------------------------------------------
-  # MSSQL source engine (tiberius driver). This image has no
-  # /docker-entrypoint-initdb.d hook, so the `rivet` database + fixture are
-  # seeded after the container is healthy via `dev/mssql/init.sql`
-  # (`make seed-mssql` / the live-test harness pipes it through sqlcmd).
   mssql:
     image: *img-mssql2022
-    <<: *mssql-limits
+    <<: [*mssql-limits, *mssql-initdb]
+    healthcheck: *mssql-seeded-health
     environment:
       <<: *mssql-env
     ports:
       - "127.0.0.1:${RIVET_MSSQL_PORT:-1433}:1433"
-    healthcheck:
-      # sqlcmd lives at tools18 on the 2022 image; `-C` trusts the self-signed
-      # server cert the container generates on first boot.
-      test:
-        [
-          "CMD-SHELL",
-          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    volumes:
+      - ./dev/mssql/stand-init.sql:/docker-entrypoint-initdb.d/01-stand-init.sql:ro
+      - ./seeds/mssql.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./seeds/generated/mssql.sql:/docker-entrypoint-initdb.d/03-typed_seed.sql:ro
+      - ./seeds/wide_rows/mssql.sql:/docker-entrypoint-initdb.d/04-wide_rows.sql:ro
+      - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
 
-  # Oracle Database 23ai Free (batch source). `gvenzl/oracle-free` is the
-  # Free edition packaged with a pre-built database, so it is ready in seconds
-  # (the official container-registry image builds its database on first boot).
-  # APP_USER creates `rivet/rivet` in the FREEPDB1 PDB; the init script grants
-  # the catalog role rivet's row estimates and harm counters read. Seeded by
-  # `make seed-oracle` (seeds/common/oracle.sql).
   oracle:
     image: *img-oracle-free
     environment:
@@ -508,8 +604,12 @@ services:
     ports:
       - "127.0.0.1:${RIVET_ORACLE_PORT:-1521}:1521"
     volumes:
-      - ./dev/oracle/init:/container-entrypoint-initdb.d:ro
-    healthcheck: *oracle-healthcheck
+      - ./dev/oracle/init/01-grants.sql:/container-entrypoint-initdb.d/01-grants.sql:ro
+      - ./dev/oracle/init/02-logminer.sh:/container-entrypoint-initdb.d/02-logminer.sh:ro
+      - ./dev/oracle/seed-load.sql:/container-entrypoint-initdb.d/10-seed-load.sql:ro
+      - ./seeds/oracle.sql:/container-entrypoint-initdb.d/seeds/00-seed.sql:ro
+      - ./seeds/generated/oracle.sql:/container-entrypoint-initdb.d/seeds/01-typed_seed.sql:ro
+    healthcheck: *oracle-seeded-health
 
   # A second Oracle Free whose LATIN1PDB has the WE8ISO8859P1 character set, for the
   # non-Unicode character-type tests. Its own container: a PDB of another character set in
@@ -542,11 +642,9 @@ services:
       POSTGRES_DB: rivet
     ports:
       - "127.0.0.1:${RIVET_POSTGRES_CDC_PORT:-5434}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+    volumes:
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
 
   # Opt-in standby pair (profile `cdc-standby`, separate from the `cdc` stack so
   # it never touches it): a primary + its streaming replica, for the one scenario
@@ -569,11 +667,8 @@ services:
     # this init hook adds the replication line so pg_basebackup can connect.
     volumes:
       - ./dev/cdc/primary-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *postgres-seeded-health
   pg-cdc-standby:
     image: *img-postgres-cdc
     profiles: ["cdc-standby"]
@@ -595,17 +690,8 @@ services:
             echo "waiting for primary to accept replication..."; sleep 2
           done
         fi
-        # wal_level=logical matches a real standby of a logical primary — the
-        # primary sets it via a runtime flag (not postgresql.conf), so
-        # pg_basebackup doesn't copy it. Without this the standby boots `replica`
-        # and the fail-loud test hits a wal_level error instead of the true
-        # pg_current_wal_lsn()-in-recovery path the adapter guards.
         exec docker-entrypoint.sh postgres -c wal_level=logical
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${RIVET_POSTGRES_USER:-rivet} && psql -U ${RIVET_POSTGRES_USER:-rivet} -tAc 'SELECT pg_is_in_recovery()' | grep -qx t"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
+    healthcheck: *postgres-standby-seeded-health
 
   mysql-cdc:
     image: *img-mysql-cdc
@@ -633,11 +719,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_CDC_PORT:-3307}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql-reset:
     image: *img-mysql80
@@ -657,16 +740,14 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_RESET_PORT:-3317}:3306"
     volumes:
       - ./dev/cdc/mysql-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mssql-cdc:
     image: *img-mssql2022
     profiles: ["cdc"]
     <<: [*mssql-limits, *mssql-initdb]
+    healthcheck: *mssql-seeded-health
     environment:
       <<: *mssql-env
       MSSQL_AGENT_ENABLED: "true"
@@ -686,11 +767,7 @@ services:
       MSSQL_ENABLE_HADR: "1"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_AG_PRIMARY_PORT:-1440}:1433"
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    healthcheck: *mssql-seeded-health
 
   mssql-ag-secondary:
     image: *img-mssql2022
@@ -703,11 +780,7 @@ services:
       MSSQL_ENABLE_HADR: "1"
     ports:
       - "127.0.0.1:${RIVET_MSSQL_AG_SECONDARY_PORT:-1441}:1433"
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
+    healthcheck: *mssql-seeded-health
 
   # ---- SQL Server for the CONCURRENCY GOVERNOR canaries ----------------------
   # A dedicated instance, not a convenience. The governor samples SQL Server's
@@ -732,6 +805,7 @@ services:
     image: *img-mssql2022
     profiles: ["governor"]
     <<: [*mssql-limits, *mssql-initdb]
+    healthcheck: *mssql-seeded-health
     environment:
       <<: *mssql-env
     ports:
@@ -763,11 +837,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_PRIMARY_PORT:-3308}:3306"
     volumes:
       - ./dev/cdc/replica-primary-init.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   mysql-replica:
     image: *img-mysql80
@@ -790,11 +861,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_REPLICA_PORT:-3309}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   # A replica that applies but does NOT re-log (the MySQL default): its binlog holds none
   # of the primary's changes, which rivet must refuse rather than read as "no changes".
@@ -819,11 +887,8 @@ services:
       - "127.0.0.1:${RIVET_MYSQL_REPLICA_NOLOG_PORT:-3310}:3306"
     volumes:
       - ./dev/cdc/replica-grant.sql:/docker-entrypoint-initdb.d/grant.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   # ---- Legacy MySQL ---------------------------------------------------------
   # MySQL 5.7 is EOL (Oct 2023) but still widely deployed. Use mysql_native_password
@@ -847,14 +912,8 @@ services:
     ports:
       - "127.0.0.1:${RIVET_MYSQL_57_PORT:-3357}:3306"
     volumes:
-      # Dedicated 5.7 init that skips MySQL 8-only features (window functions
-      # in `orders_sparse_for_export`). See dev/mysql/init_57.sql.
-      - ./dev/mysql/init_57.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   minio:
     image: *img-minio
@@ -1063,11 +1122,9 @@ services:
       MYSQL_DATABASE: rivet
     ports:
       - "127.0.0.1:${RIVET_MYSQL_TZ_PORT:-3397}:3306"
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${RIVET_MYSQL_ROOT_PASSWORD:-rivet}"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
+    volumes:
+      - ./seeds/mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck: *mysql-seeded-health
 
   proxysql-tz:
     image: *img-proxysql
@@ -1212,41 +1269,24 @@ services:
       retries: 30
       start_period: 15s
 
-  # MongoDB source engine (batch JSON-blob export). Standalone is enough for the
-  # batch read path; change-stream CDC needs the replica set below.
   mongo:
     image: *img-mongo
     ports:
       - "127.0.0.1:${RIVET_MONGO_PORT:-27017}:27017"
-    healthcheck:
-      # `mongosh` on 5.0+, `mongo` on 4.x — try mongosh, fall back to mongo.
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
+    volumes:
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
+      - ./seeds/wide_rows/mongo.js:/docker-entrypoint-initdb.d/02-wide_rows.js:ro
+    healthcheck: *mongo-seeded-health
 
-  # Single-node replica set for change-stream CDC (a change stream cannot run on
-  # a standalone mongod). The healthcheck initiates the set idempotently. Clients
-  # connect with `?directConnection=true` — the set advertises the in-container
-  # host, which a port-mapped host client can't re-resolve.
   mongo-rs:
     image: *img-mongo
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "127.0.0.1:${MONGO_RS_HOST_PORT:-27018}:27017"
-    healthcheck:
-      # Healthy ONLY when this node is an elected PRIMARY, so `--wait` blocks until
-      # `db.watch()` can actually run (else error 13436 NotPrimaryOrSecondary).
-      # Initiate on `!rs.status().ok`, NOT on a thrown error: on 4.4's legacy `mongo`
-      # shell rs.status() RETURNS `{ok:0}` on an uninitiated RS without throwing, so a
-      # `catch`-based initiate never fires and the RS is never initiated (verified on
-      # a real mongo:4.4). `hello` is 5.0+, so gate on `isMaster().ismaster`
-      # (cross-version 4.4→8.0). `mongo` is the 4.4 fallback (no mongosh there).
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-      start_period: 10s
+    volumes:
+      - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
+    healthcheck: *mongo-rs-seeded-health
 
   # A two-member replica set whose SECONDARY rivet reads (the "only a replica" topology).
   # Separate from mongo-rs, whose single member is addressed as localhost and cannot take
@@ -1278,10 +1318,6 @@ services:
       retries: 30
       start_period: 10s
 
-  # Auth-enabled Mongo (root + a least-privilege read-only `reader` created by
-  # dev/mongo/init-auth.js) for the harm-permission test: a login without
-  # clusterMonitor cannot run serverStatus, so the source-harm probe must degrade
-  # to absent rather than fail the export.
   mongo-auth:
     image: *img-mongo
     ports:
@@ -1290,14 +1326,10 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${RIVET_MONGO_USER:-root}
       MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     volumes:
-      - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/init-auth.js:ro
-    healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.runCommand({ping:1})' || mongo --quiet --eval 'db.runCommand({ping:1})'"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
+      - ./dev/mongo/init-auth.js:/docker-entrypoint-initdb.d/01-init-auth.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
+    healthcheck: *mongo-auth-seeded-health
 
-  # Auth-enabled single-node replica set (keyFile) for `columns_from: grants` change streams.
   mongo-auth-rs:
     image: *img-mongo
     entrypoint: ["bash", "-c", "openssl rand -base64 756 > /tmp/kf && chmod 400 /tmp/kf && chown mongodb:mongodb /tmp/kf && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/kf --bind_ip_all"]
@@ -1306,12 +1338,10 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: ${RIVET_MONGO_PASSWORD:-rootpass}
     ports:
       - "127.0.0.1:${MONGO_AUTH_RS_HOST_PORT:-27021}:27017"
-    healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)' || mongo --quiet -u ${RIVET_MONGO_USER:-root} -p ${RIVET_MONGO_PASSWORD:-rootpass} --authenticationDatabase admin --eval 'var st; try{st=rs.status()}catch(e){st={ok:0}}; if(!st.ok){try{rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"127.0.0.1:27017\"}]})}catch(e){}}; db.isMaster().ismaster?quit(0):quit(1)'"]
-      interval: 5s
-      timeout: 10s
-      retries: 30
-      start_period: 10s
+    volumes:
+      - ./dev/mongo/rs-init.js:/docker-entrypoint-initdb.d/00-rs-init.js:ro
+      - ./seeds/mongo.js:/docker-entrypoint-initdb.d/99-seed.js:ro
+    healthcheck: *mongo-auth-rs-seeded-health
 
   # Two-shard cluster behind mongos :27991 (profile `shard`).
   mongo-shard-cfg:
@@ -1353,20 +1383,29 @@ services:
   mongos:
     image: *img-mongo
     profiles: ["shard"]
-    command: ["mongos", "--configdb", "shardcfg/mongo-shard-cfg:27017", "--bind_ip_all"]
+    entrypoint:
+      - bash
+      - -c
+      - |
+        mongos --configdb shardcfg/mongo-shard-cfg:27017 --bind_ip_all & pid=$$!
+        trap 'kill $$pid' TERM INT
+        run() { mongosh --quiet "$$@" || mongo --quiet "$$@"; }
+        until run --eval 'db.runCommand({ping:1})' >/dev/null 2>&1; do sleep 1; done
+        run --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf("sharda")<0){sh.addShard("sharda/mongo-shard-a:27017")}; if(n.indexOf("shardb")<0){sh.addShard("shardb/mongo-shard-b:27017")}'
+        run --eval 'db.getSiblingDB("rivet_seeded").dropDatabase()'
+        run /seed/mongo.js
+        wait $$pid
     ports:
       - "127.0.0.1:${RIVET_MONGOS_PORT_27017:-27991}:27017"
+    volumes:
+      - ./seeds/mongo.js:/seed/mongo.js:ro
     tmpfs: ["/data/db", "/data/configdb"]
     depends_on:
       mongo-shard-cfg: {condition: service_healthy}
       mongo-shard-a: {condition: service_healthy}
       mongo-shard-b: {condition: service_healthy}
-    healthcheck:
-      test: ["CMD-SHELL", "mongosh --quiet --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf(\"sharda\")<0){sh.addShard(\"sharda/mongo-shard-a:27017\")}; if(n.indexOf(\"shardb\")<0){sh.addShard(\"shardb/mongo-shard-b:27017\")}; db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)' || mongo --quiet --eval 'var n=db.adminCommand({listShards:1}).shards.map(function(x){return x._id}); if(n.indexOf(\"sharda\")<0){sh.addShard(\"sharda/mongo-shard-a:27017\")}; if(n.indexOf(\"shardb\")<0){sh.addShard(\"shardb/mongo-shard-b:27017\")}; db.adminCommand({listShards:1}).shards.length==2?quit(0):quit(1)'"]
-      interval: 5s
-      timeout: 10s
-      retries: 30
-      start_period: 5s
+    healthcheck: *mongo-shard-seeded-health
+
   # ---- MySQL statement-truth stand: dev/pytools/statement_truth.py (docs/statement-truth.md) ----
   mysql-stmt-80: &mysql-stmt
     image: *img-mysql80
@@ -1381,11 +1420,7 @@ services:
     volumes:
       - ./dev/stmt_truth/mysql/seed:/docker-entrypoint-initdb.d:ro
       - ./dev/stmt_truth/mysql/stmt.cnf:/etc/mysql/conf.d/stmt.cnf:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot"]
-      interval: 3s
-      timeout: 3s
-      retries: 60
+    healthcheck: *mysql-stmt-seeded-health
 
   mysql-stmt-84:
     <<: *mysql-stmt

@@ -167,7 +167,8 @@ impl Role {
             | Role::Store
             | Role::Warehouse
             | Role::Validator
-            | Role::Member => true,
+            | Role::State
+            | Role::Scratch => true,
             Role::Proxy | Role::Pooler | Role::InfraPooler => false,
         }
     }
@@ -185,7 +186,7 @@ impl Entry {
     /// The kind of server this entry is, as a refusal names it.
     fn server(&self) -> &str {
         match self.subject {
-            Subject::Engine(engine) | Subject::Member(engine) => engine.label(),
+            Subject::Engine(engine) => engine.label(),
             Subject::Destination(destination) => destination.label(),
             Subject::Warehouse(warehouse) => warehouse.label(),
             Subject::Infra => self.service.as_str(),
@@ -201,10 +202,10 @@ impl Entry {
         }
     }
 
-    /// The wire this entry's server speaks: its engine, or a member's `wire`; `None` for a server read by its port alone.
+    /// The wire this entry's server speaks: its engine; `None` for a server read by its port alone.
     pub fn wire(&self) -> Option<SourceType> {
         match self.subject {
-            Subject::Engine(engine) | Subject::Member(engine) => Some(engine),
+            Subject::Engine(engine) => Some(engine),
             Subject::Destination(_) | Subject::Warehouse(_) | Subject::Infra => None,
         }
     }
