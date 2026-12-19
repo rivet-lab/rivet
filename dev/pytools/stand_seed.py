@@ -817,6 +817,21 @@ def self_test_loaders() -> None:
     refused = load_absent(loader, lambda e, u, t: 0, entries, None, lambda script: False)[0]
     assert sum("was refused by the server" in m and ".sh" in m for m in refused) == len(ran), f"a refused setup script is not a problem: {refused}"
 
+    from dev.release_oracle import cdc
+
+    counted: list[str] = []
+    real_sqlcmd, cdc._sqlcmd = cdc._sqlcmd, lambda url, q=None, sql=None: counted.append(q) or Proc(("sqlcmd",), 0, "1", "")
+    try:
+        for service, entry in sorted(entries.items()):
+            if entry["subject"]["engine"] == "mssql":
+                counted.clear()
+                names = [n for n, _ in expected_rows(entry["seed"]["files"], "mssql").values()]
+                for name in names:
+                    engines.rows("mssql", registry.url_of(entry), name)
+                parts = [len(re.search(r"FROM (\S+)", q).group(1).split(".")) for q in counted]
+                assert len(parts) == len(names) and max(parts) <= 2, f"RED: the count of a schema-qualified table of {service} is asked as a three-part name: {[q for q in counted if q.count('.') > 1][:2]}"
+    finally:
+        cdc._sqlcmd = real_sqlcmd
     hooked: set[str] = set()
     hook_text = (ROOT / engines.INIT_HOOKS["mssql"][1]).read_text(encoding="utf-8")
 

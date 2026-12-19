@@ -53,7 +53,7 @@ def rows(engine: str, url: str, table: str) -> int | None:
     elif engine == "mysql":
         p = _mysql(url, f"SELECT COUNT(*) FROM {table};")
     elif engine == "mssql":
-        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.{table}")
+        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if "." in table else f"dbo.{table}"}")
     else:
         p = _mongosh(url, f"db.{table}.countDocuments({{}})")
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
