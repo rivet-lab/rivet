@@ -14,8 +14,8 @@
 //! `cast_sql = None` plus an upstream (load-schema) `note` — never a SELECT-time
 //! cast that silently runs on already-degraded data.
 
-use rivet::types::target::{ExportTarget, TargetInput, TargetStatus};
-use rivet::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
+use rivet_core::facade::types::target::{ExportTarget, TargetInput, TargetStatus};
+use rivet_core::facade::types::{RivetType, SourceColumn, TimeUnit, TypeMapping};
 
 const TARGETS: [ExportTarget; 4] = [
     ExportTarget::DuckDb,
@@ -99,7 +99,7 @@ fn resolve(
     name: &str,
     native: &str,
     rivet: RivetType,
-) -> rivet::types::target::TargetColumnSpec {
+) -> rivet_core::facade::types::target::TargetColumnSpec {
     let m = TypeMapping::from_source(&SourceColumn::simple(name, native, true), rivet);
     tgt.resolve_column(TargetInput::from(&m))
 }

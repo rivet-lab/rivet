@@ -1,4 +1,4 @@
-//! Cross-crate `pub` items of each extracted crate under `crates/`: rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
+//! Cross-crate `pub` items of each extracted crate under `crates/` that has no facade yet (no `unreachable_pub = "deny"`): rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -54,66 +54,6 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-16: a field the compiler keeps `pub` because `tests/live` (`TuningConfig`) builds the struct by a literal with `..`, which names only the fields it sets",
     ),
     (
-        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_CASE",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::CONFIG_CURSOR_COLUMN_CASE",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::SOURCE_STATEMENT_TIMEOUT",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/gcp_auth.rs::ServiceAccountKey",
-        "2026-12-14: the payload of the pub `AdcCredentials::ServiceAccount`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/gcp_auth.rs::UserCredentials",
-        "2026-12-14: the payload of the pub `AdcCredentials::User`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/sql/dialect.rs::CapFloors",
-        "2026-12-14: the return type of `cap_floors`, whose fields the batch controller reads without naming the type",
-    ),
-    (
-        "crates/rivet-core/src/types/delivery.rs::bit_string",
-        "2026-12-14: the canonical renderer of `TextForm::BitString` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
-    ),
-    (
-        "crates/rivet-core/src/types/delivery.rs::time_of_day_offset",
-        "2026-12-14: the canonical renderer of `TextForm::TimeOfDayOffset` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::TargetDelivery",
-        "2026-12-14: the `types` re-export of the return type of `TargetOutcome::deliver_to`",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::bit_string",
-        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::bit_string`",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::time_of_day_offset",
-        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::time_of_day_offset`",
-    ),
-    (
-        "crates/rivet-core/src/types/outcome.rs::TargetDelivery",
-        "2026-12-14: the return type of `TargetOutcome::deliver_to`, which rivet calls without naming the type",
-    ),
-    (
-        "crates/rivet-core/src/types/target.rs::DuckType",
-        "2026-12-14: the payload of the pub `TargetType::DuckDb`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/url_text.rs::Authority",
-        "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
-    ),
-    (
         "crates/rivet-state/src/state/copy.rs::CopyReport",
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
     ),
@@ -130,6 +70,19 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`)",
     ),
 ]; // ratchet-pin: end
+
+/// Whether the crate at the repo-relative `src` root holds `unreachable_pub = "deny"` in its manifest: its facade is then held by the compiler.
+fn facaded(repo: &Path, src: &str) -> bool {
+    let manifest = Path::new(src)
+        .parent()
+        .map(|dir| repo.join(dir).join("Cargo.toml"));
+    manifest
+        .and_then(|m| std::fs::read_to_string(m).ok())
+        .is_some_and(|text| {
+            text.lines()
+                .any(|l| l.split_whitespace().collect::<String>() == "unreachable_pub=\"deny\"")
+        })
+}
 
 /// Whether `attrs` hold `#[cfg(test)]`: such an item is compiled only for rivet-core's own unit tests.
 fn test_only(attrs: &[syn::Attribute]) -> bool {
@@ -359,7 +312,9 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         "src_roots no longer lists crates/",
     );
     let mut found = Vec::new();
-    for src in &crates {
+    let mut checked = 0;
+    for src in crates.iter().filter(|c| !facaded(&repo, c)) {
+        checked += 1;
         let inside = files_under(&repo, src);
         let mut outside = BTreeSet::new();
         let mut read = 0;
@@ -395,6 +350,12 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         );
         found.extend(unnamed(&inside, &outside));
     }
+    super::nonvacuity::require_enumerated(
+        checked,
+        1,
+        "extracted crates without a facade",
+        "every crate under crates/ holds unreachable_pub = \"deny\": delete this guard",
+    );
     found.sort();
     for item in &found {
         println!("crate-pub-unnamed | {item}");
@@ -442,4 +403,23 @@ fn an_unnamed_pub_item_is_reported_and_test_items_crate_items_and_named_ones_are
              longer `pub`, delete its row",
         ]
     );
+}
+
+#[test]
+fn a_crate_is_facaded_only_when_its_manifest_denies_unreachable_pub() {
+    let repo = tempfile::tempdir().unwrap();
+    for (name, lints) in [
+        ("held", "[lints.rust]\nunreachable_pub = \"deny\"\n"),
+        ("warned", "[lints.rust]\nunreachable_pub = \"warn\"\n"),
+        ("bare", "[package]\nname = \"bare\"\n"),
+    ] {
+        let dir = repo.path().join("crates").join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), lints).unwrap();
+    }
+    let facaded_of = |name: &str| facaded(repo.path(), &format!("crates/{name}/src"));
+    assert!(facaded_of("held"));
+    assert!(!facaded_of("warned"));
+    assert!(!facaded_of("bare"));
+    assert!(!facaded_of("missing"));
 }

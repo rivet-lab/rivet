@@ -21,7 +21,7 @@ impl Delivery {
     }
 }
 
-crate::engine::enum_with_all! {
+crate::enum_with_all! {
     /// The closed set of canonical text renderings (ADR-0038 CP5).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]

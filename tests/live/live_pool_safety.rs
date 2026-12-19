@@ -42,13 +42,13 @@ use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
 use crate::common::*;
-use rivet::error::Result;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::ColumnOverrides;
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::ColumnOverrides;
 
 // ─── Sinks ─────────────────────────────────────────────────────────────────
 

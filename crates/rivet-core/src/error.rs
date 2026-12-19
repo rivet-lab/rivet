@@ -5,7 +5,7 @@
 //! *class* instead of grepping stderr. Before this, `main` exited `1` for every
 //! error, forcing operators to regex the error text to decide retry-vs-stop.
 
-pub mod retry;
+pub(crate) mod retry;
 mod source_verdict;
 
 pub use source_verdict::{categorize_source_error, source_error_hint};
@@ -741,13 +741,13 @@ pub fn worst_typed_failure_idx(failures: &[anyhow::Error]) -> Option<usize> {
 /// of the human wording, which is free to change. Every code shares the
 /// `RIVET_CONFIG_` or `RIVET_SOURCE_` prefix; the `codes_*` guard tests assert
 /// distinctness + the prefix, mirroring the verify-layer `RIVET_VERIFY_*` guard.
-pub mod codes {
+pub(crate) mod codes {
     use super::{Code, ErrorKind, Retry};
 
     /// Declares each code constant and `ALL`, the one list every consumer reads, from one list of entries.
     macro_rules! codes {
-        ($($(#[doc = $doc:literal])* pub const $name:ident: Code = $code:expr;)+) => {
-            $($(#[doc = $doc])* pub const $name: Code = $code;)+
+        ($($(#[doc = $doc:literal])* $vis:vis const $name:ident: Code = $code:expr;)+) => {
+            $($(#[doc = $doc])* $vis const $name: Code = $code;)+
 
             /// Every registered code: the docs page and the guard tests read this one list.
             pub const ALL: &[Code] = &[$($name),+];
@@ -868,12 +868,12 @@ pub mod codes {
             "key the keyset on another unique column, or use `mode: full` for this table",
         );
         /// `cursor_column` matches a result-set column only when case is ignored, so the cursor never advances.
-        pub const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
+        pub(crate) const CONFIG_CURSOR_COLUMN_CASE: Code = usage(
             "RIVET_CONFIG_CURSOR_COLUMN_CASE",
             "spell `cursor_column` exactly as the result set names the column",
         );
         /// A `columns:` override key matches a result-set column only when case is ignored, so it would not apply.
-        pub const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
+        pub(crate) const CONFIG_COLUMN_OVERRIDE_CASE: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_CASE",
             "spell the `columns:` key exactly as the result set names the column",
         );
@@ -977,7 +977,7 @@ pub mod codes {
         );
         /// A statement that ran past the configured duration cap, carried by the existing
         /// `source::StatementDurationTimeout` marker (recognised in [`super::error_code`]).
-        pub const SOURCE_STATEMENT_TIMEOUT: Code = environment(
+        pub(crate) const SOURCE_STATEMENT_TIMEOUT: Code = environment(
             "RIVET_SOURCE_STATEMENT_TIMEOUT",
             Retry::Never,
             "raise `tuning.statement_timeout_s`, or narrow the chunk",
@@ -1839,7 +1839,7 @@ pub mod codes {
             "name columns the export projects under `quality:`, or add them to the query",
         );
         /// A `columns:` override type rivet does not parse, or a decimal precision or scale out of range.
-        pub const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
+        pub(crate) const CONFIG_COLUMN_OVERRIDE_TYPE_INVALID: Code = usage(
             "RIVET_CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
             "give the `columns:` override one of the type names the message lists, with `decimal(precision,scale)` in range",
         );
@@ -1992,7 +1992,7 @@ pub mod codes {
 macro_rules! rivet_bail {
     ($code:expr, $($arg:tt)*) => {
         return ::core::result::Result::Err(::anyhow::Error::new(
-            $crate::error::CodedError::new($code, format!($($arg)*))))
+            $crate::facade::error::CodedError::new($code, format!($($arg)*))))
     };
 }
 
@@ -2001,7 +2001,7 @@ macro_rules! rivet_bail {
 macro_rules! config_bail {
     ($code:expr, $($arg:tt)*) => {
         return ::core::result::Result::Err(::anyhow::Error::new(
-            $crate::error::CodedError::new($code, format!($($arg)*))))
+            $crate::facade::error::CodedError::new($code, format!($($arg)*))))
     };
 }
 

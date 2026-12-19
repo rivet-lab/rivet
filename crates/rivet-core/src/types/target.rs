@@ -33,7 +33,7 @@ use serde::Serialize;
 
 use super::{RivetType, TimeUnit, TypeFidelity, TypeMapping};
 
-crate::engine::enum_with_all! {
+crate::enum_with_all! {
     /// A supported downstream warehouse target. Closed, in-tree, contract-tested
     /// set; chosen at runtime from `--target X`, one per run.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

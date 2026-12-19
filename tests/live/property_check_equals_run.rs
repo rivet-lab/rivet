@@ -2,7 +2,7 @@
 
 use crate::common::*;
 use rivet::config::{ExportMode, SourceType};
-use rivet::types::target::ExportTarget;
+use rivet_core::facade::types::target::ExportTarget;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -1172,7 +1172,8 @@ fn the_axes_come_from_the_code() {
     let spellings = override_spellings();
     assert!(spellings.len() >= 17, "{spellings:?}");
     for sp in &spellings {
-        rivet::types::parse_type_str(sp).unwrap_or_else(|e| panic!("override {sp}: {e}"));
+        rivet_core::facade::types::parse_type_str(sp)
+            .unwrap_or_else(|e| panic!("override {sp}: {e}"));
     }
     let fields = path_fields();
     assert!(

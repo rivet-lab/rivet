@@ -18,7 +18,7 @@ mod mongo_hold;
 mod mssql;
 mod mysql;
 pub mod need;
-use rivet_core::test_num as num;
+use rivet_core::facade::test_num as num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -419,7 +419,7 @@ pub fn a_table_switched_over_a_baseline_is_refused_and_switched_back_continues(
 
 /// The sentence a PostgreSQL value refusal names as its remedy for `column`, as the product writes it.
 pub fn text_remedy(column: &str) -> String {
-    rivet::types::text_remedy(column)
+    rivet_core::facade::types::text_remedy(column)
 }
 
 /// Whether `said` holds the text remedy for `column`, whitespace-flattened.
@@ -428,7 +428,7 @@ pub fn says_text_remedy(said: &str, column: &str) -> bool {
     flat(said).contains(&flat(&text_remedy(column)))
 }
 
-pub use rivet_core::object_name::unique_name;
+pub use rivet_core::facade::object_name::unique_name;
 
 /// Whether the stand registry's object-name grammar reads `name` as minted by this process, the owner a stand sweep can judge.
 pub fn minted_here(name: &str) -> bool {

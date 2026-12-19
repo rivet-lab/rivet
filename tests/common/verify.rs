@@ -1466,7 +1466,7 @@ fn columns_of(cfg: &Value, e: &Value) -> Result<Vec<(String, Option<String>)>, S
         mine.columns.clear();
         let recipes = rivet::config::effective_columns(&mine, &exports);
         out.extend(
-            rivet::types::overrides_for_unit(&recipes, Some(table))
+            rivet_core::facade::types::overrides_for_unit(&recipes, Some(table))
                 .into_iter()
                 .map(|(k, v)| (k, Some(v))),
         );

@@ -1232,8 +1232,25 @@ fn chained(a: &[String], b: &[String]) -> Vec<String> {
     a.iter().chain(b).cloned().collect()
 }
 
-/// The path from the library root that `p` names, when it resolves inside the library.
+/// The file name of a crate's facade: its re-export window, no module of its own.
+const FACADE_FILE: &str = "facade.rs";
+
+/// The path from the library root that `p` names, a leading `facade` window looked through.
 fn resolve_path(
+    p: &PathRef,
+    root: &str,
+    aliases: &BTreeMap<String, Vec<String>>,
+    modules: &BTreeSet<Vec<String>>,
+) -> Option<Vec<String>> {
+    let mut path = resolve_through(p, root, aliases, modules)?;
+    if path.len() > 1 && path[0] == FACADE_FILE.trim_end_matches(".rs") {
+        path.remove(0);
+    }
+    Some(path)
+}
+
+/// The path from the library root that `p` names, when it resolves inside the library.
+fn resolve_through(
     p: &PathRef,
     root: &str,
     aliases: &BTreeMap<String, Vec<String>>,
@@ -2013,7 +2030,7 @@ pub(crate) fn src_roots() -> Vec<String> {
     roots
 }
 
-/// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
+/// The files of every product crate's `src/` but its facades, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
     let repo = super::nonvacuity::repo_root();
     let mut files = Vec::new();
@@ -2021,8 +2038,16 @@ pub(crate) fn src_files() -> Vec<(String, String)> {
     for root in src_roots().iter().skip(1) {
         read_rust_files(&repo, &repo.join(root), &mut files);
     }
+    files.retain(|(rel, _)| !is_facade(rel));
     files.sort();
     files
+}
+
+/// Whether the repo-relative `rel` is the facade file of an extracted crate.
+fn is_facade(rel: &str) -> bool {
+    rel.strip_prefix("crates/")
+        .and_then(|r| r.split_once("/src/"))
+        .is_some_and(|(_, inner)| inner == FACADE_FILE)
 }
 
 /// The path of a repo-relative source file inside its crate's `src/`: one module tree, since the `rivet` root re-exports each `rivet-core` module under its own name.
@@ -2882,6 +2907,22 @@ use std::collections::{BTreeMap, BTreeSet};
             "low -> high::format_bytes",
         ]
     );
+}
+
+#[test]
+fn a_path_through_a_facade_names_the_module_behind_it_and_the_facade_is_no_module() {
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "fn f() { crate::facade::high::made(); }\nuse crate::facade::high::Kind;\n",
+        ),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(found, vec!["low -> high::Kind", "low -> high::made"]);
+    assert!(is_facade("crates/rivet-core/src/facade.rs"));
+    assert!(!is_facade("crates/rivet-core/src/types/facade.rs"));
+    assert!(!is_facade("src/facade.rs"));
 }
 
 #[test]

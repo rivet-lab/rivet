@@ -299,7 +299,7 @@ fn hook_fns() -> Vec<String> {
         .collect()
 }
 
-/// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`.
+/// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`; a crate's `facade.rs` only re-exports and reads nothing.
 fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(
@@ -314,6 +314,9 @@ fn product_env_surface() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for f in product_rust_files() {
         let rel = f.strip_prefix(root()).unwrap().display().to_string();
+        if rel.starts_with("crates/") && rel.ends_with("/src/facade.rs") {
+            continue;
+        }
         let text = std::fs::read_to_string(&f).unwrap();
         let line = |at: usize| text[..at].matches('\n').count() + 1;
         let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");

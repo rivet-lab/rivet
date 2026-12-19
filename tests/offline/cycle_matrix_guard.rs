@@ -3,7 +3,7 @@
 use rivet::capability_for_tests::capability_cells;
 use rivet::config::load::LoadTargetKind;
 use rivet::config::{ExportMode, SourceType};
-use rivet::types::target::ExportTarget;
+use rivet_core::facade::types::target::ExportTarget;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 
