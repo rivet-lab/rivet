@@ -36,7 +36,7 @@ from unittest import mock
 import yaml
 
 from ..pytools import registry, statement_truth_mysql
-from . import ci_shell, ci_steps, live_run, stand_profiles
+from . import ci_shell, ci_steps, live_run, readiness
 from .ci_steps import ci_files, step_gaps
 from .core import ROOT
 
@@ -160,8 +160,8 @@ def up(stack: str, running: Callable[[str], list[Placed]] = running_placed) -> i
     if started:
         print(f"stack {stack}: `{' '.join(args)}` exited {started}", flush=True)
         return 1
-    down = stand_profiles.bring_up(profiles)
-    text = stand_profiles.refusal(down, profiles)
+    down = readiness.bring_up(profiles)
+    text = readiness.refusal(down, profiles)
     print(text or f"stack {stack}: {len(stack_services(stack))} services up, gate profiles up: {', '.join(profiles) or 'none'}", flush=True)
     return 1 if text else 0
 
@@ -240,7 +240,7 @@ def up_cases() -> None:
 
     for code, down, want in ((0, {}, 0), (3, {}, 1), (0, {"mysql-stmt": "down"}, 1)):
         ran.clear()
-        with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", return_value=down), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(subprocess, "run", fake), mock.patch.object(readiness, "bring_up", return_value=down), contextlib.redirect_stdout(io.StringIO()):
             assert up("mysql-stmt", lambda project: []) == want, f"`up` exited wrongly for compose_up {code}, profiles down {down}"
         assert ran == [[sys.executable, "-m", "dev.pytools.compose_up", *compose_args("mysql-stmt")]], f"`up` did not start the stack through compose_up: {ran}"
 
@@ -269,7 +269,7 @@ def foreign_cases() -> None:
             ran.append(cmd)
             return mock.Mock(returncode=0)
 
-        with mock.patch.object(subprocess, "run", fake), mock.patch.object(stand_profiles, "bring_up", lambda profiles: brought.append(profiles) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
+        with mock.patch.object(subprocess, "run", fake), mock.patch.object(readiness, "bring_up", lambda profiles: brought.append(profiles) or {}), contextlib.redirect_stdout(io.StringIO()) as out:
             assert up("mysql-stmt", lambda project: running) == want, f"`up` exited wrongly with {running} running"
         assert bool(ran) == started and bool(brought) == started, f"`up` recreated or started something past a foreign checkout: {ran}"
         assert (FOREIGN in out.getvalue()) == (not started), out.getvalue()
