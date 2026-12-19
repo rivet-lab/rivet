@@ -7,8 +7,19 @@ parse credentials from the URL and route to the container that serves it.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
-from .core import Proc
+from .core import ROOT, Proc
+
+INIT_HOOKS = {"mssql": ("master", "dev/mssql/stand-init.sql")}
+
+
+def init_hook(engine: str, url: str) -> Proc | None:
+    """Run the file the engine's first boot loads before its seed, in the server's maintenance database; None when the engine has none."""
+    if engine not in INIT_HOOKS:
+        return None
+    database, hook = INIT_HOOKS[engine]
+    return sql(engine, urlsplit(url)._replace(path=f"/{database}").geturl(), (ROOT / hook).read_text(encoding="utf-8"))
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
