@@ -8,9 +8,9 @@ use syn::visit::{self, Visit};
 use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprBinary, ExprLet, ExprMatch, ExprPath, ExprStruct,
-    GenericArgument, ImplItem, Item, ItemEnum, ItemImpl, ItemMacro, ItemTrait, Local,
-    Macro, Meta, Pat, PatIdent, PatStruct, PatTuple, PatTupleStruct, PathArguments, Stmt, Token,
-    TraitItem, Type, TypeParamBound, UnOp, UseTree,
+    GenericArgument, ImplItem, Item, ItemEnum, ItemImpl, ItemMacro, ItemTrait, Local, Macro, Meta,
+    Pat, PatIdent, PatStruct, PatTuple, PatTupleStruct, PathArguments, Stmt, Token, TraitItem,
+    Type, TypeParamBound, UnOp, UseTree,
 };
 
 use crate::error_code_ratchet::product_texts;
@@ -1161,11 +1161,7 @@ impl<'ast> Visit<'ast> for Evasions<'_> {
 }
 
 /// The refusals of one parsed file.
-fn read_evasions(
-    file: &str,
-    ast: &syn::File,
-    enums: &[EngineEnum],
-) -> Vec<String> {
+fn read_evasions(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<String> {
     let mut e = Evasions {
         file,
         enums,
