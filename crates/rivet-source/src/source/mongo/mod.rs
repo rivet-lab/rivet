@@ -652,6 +652,39 @@ impl Catalog for MongoSource {
 }
 
 impl Source for MongoSource {
+    fn query_scalar_within(
+        &mut self,
+        sql: &str,
+        _statement_timeout_s: u64,
+    ) -> Result<Option<String>> {
+        self.query_scalar(sql)
+    }
+
+    fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            "replication slots are not supported for this source"
+        )
+    }
+
+    fn introspect_for_chunking(
+        &mut self,
+        _qualified_table: &str,
+    ) -> Result<crate::source::TableIntrospection> {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            "chunked mode is not supported for this source"
+        )
+    }
+
+    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+        Ok(())
+    }
+
+    fn sample_governor_pressure(&mut self) -> Option<u64> {
+        None
+    }
+
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Mongo)
     }
@@ -1396,6 +1429,10 @@ mod collection_identity_tests {
     }
 
     impl BatchSink for Rows {
+        fn set_source_cursor(&mut self, _token: String) {}
+
+        fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
         fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
             Ok(())
         }

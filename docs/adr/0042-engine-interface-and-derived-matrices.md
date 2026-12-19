@@ -78,7 +78,7 @@ Amendment 2026-12-12 (step 7, first slice): the seam is `src/config/capability.r
 
 Left for the next slices, each a per-engine decision still taken outside the seam (file:line at this commit):
 
-- Source-trait methods an engine refuses by default body: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable` (`tests/offline/ledgers/source-trait-defaults.txt`).
+- Source-trait methods an engine refuses: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable`; the trait carries no default body, so each engine impl answers them and a missing one is E0046.
 - Mongo-only config rules, each a refusal with `CONFIG_SOURCE_MODE_UNSUPPORTED` taken behind `is_sql()`: `partition_by` (`src/config/mod.rs:678`), `resume` with `parallel` (`src/config/mod.rs:688`), `resume` without `page_size` (`src/config/mod.rs:708`), the `page_size` knob (`src/config/mod.rs:704`).
 - `is_sql()` as a stand-in for a capability: `src/config/mod.rs:675` and `:700`, `src/config/cdc.rs:813` (backfill pairing of a collection name) and `:830`.
 - Engine tests outside `validate_source_modes`: `src/config/cdc.rs:673` (overlapping `tables:` names, a Mongo name is literal), `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).

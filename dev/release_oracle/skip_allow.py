@@ -14,7 +14,7 @@ from enum import Enum
 
 from . import perf_matrix
 from .core import SkipCause
-from .known_red import RENEWED
+from .known_red import EXPIRES, RENEWED
 from .red_axes import SourceEngine
 
 
@@ -56,7 +56,6 @@ def engine_of(text: str) -> SourceEngine | Scope | None:
     return None
 
 
-_EXPIRES = "2027-01-31"
 _REVIEWED = "2026-11-22"
 _MAIN = "14cd46ab"
 
@@ -101,16 +100,16 @@ STAND_SKIPS = (
 EXCUSES: tuple[Excuse, ...] = (
     *(Excuse("fix_cells", Scope.ALL, cell,
              _reviewed("the stand's lower_case_table_names is 0, so the cell self-skips on v0.32.2 and is not proven to fail there; "
-                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window"), _EXPIRES)
+                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window"), EXPIRES)
       for cell in FOLD_CELLS),
-    *(Excuse(f"no_secret_in_output/{name}", Scope.NONE, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
+    *(Excuse(f"no_secret_in_output/{name}", Scope.NONE, "-", _reviewed(f"{why}; closes when {closes}"), EXPIRES)
       for name, why, closes in BY_DESIGN_SKIPS),
-    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
+    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
-    *(Excuse(scen, SourceEngine(engine), store, text, _EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
+    *(Excuse(scen, SourceEngine(engine), store, text, EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
     *(Excuse("no_silent_null_load_cloud", e, "-",
              _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
-                       "closes when the gate host is given both"), _EXPIRES)
+                       "closes when the gate host is given both"), EXPIRES)
       for e in (SourceEngine.POSTGRES, SourceEngine.MYSQL, SourceEngine.MSSQL, SourceEngine.ORACLE)),
 )
 
