@@ -93,7 +93,7 @@ x-stand:
       role: cdc
       seed: {files: [seeds/mysql.sql], read_back: rows}
       engine: mysql
-      dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}"
+      dsn: "mysql://root:${RIVET_MYSQL_ROOT_PASSWORD:-rivet}@{addr}/rivet"
       gate: mysql-reset
       stacks: [lean, full]
       live: {MysqlReset: 3306}
