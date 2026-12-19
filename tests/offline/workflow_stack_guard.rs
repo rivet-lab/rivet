@@ -156,6 +156,25 @@ fn plain_stack_sites() -> BTreeSet<Site> {
     sites
 }
 
+/// Refuses a read set that differs from the plain scan, and a plain scan that finds nothing (an equality of two empty sets compares nothing).
+fn same_nonempty(read: &BTreeSet<Site>, plain: &BTreeSet<Site>) -> Result<(), String> {
+    if plain.is_empty() {
+        return Err(format!(
+            "the plain YAML parse finds no stack call site, so this equality is a vacuous guard (reader: {})",
+            read.len()
+        ));
+    }
+    if read != plain {
+        return Err(format!(
+            "the reader derived {} stack call sites, a plain YAML parse finds {}: {:?}",
+            read.len(),
+            plain.len(),
+            read.symmetric_difference(plain).collect::<Vec<_>>()
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn every_derived_caller_starts_a_named_stack() {
     let rows = callers();
@@ -163,14 +182,9 @@ fn every_derived_caller_starts_a_named_stack() {
         .iter()
         .map(|r| (r.file.clone(), r.job.clone(), r.index))
         .collect();
-    let plain = plain_stack_sites();
-    assert_eq!(
-        read,
-        plain,
-        "the reader derived {} stack call sites, a plain YAML parse finds {}",
-        read.len(),
-        plain.len()
-    );
+    if let Err(e) = same_nonempty(&read, &plain_stack_sites()) {
+        panic!("{e}");
+    }
     let hand: Vec<String> = rows
         .iter()
         .filter(|r| r.stack.is_none())
@@ -180,6 +194,16 @@ fn every_derived_caller_starts_a_named_stack() {
         hand.is_empty(),
         "steps that start compose services with no stack: {hand:?}"
     );
+}
+
+#[test]
+fn an_equality_of_two_empty_site_sets_is_refused_as_vacuous() {
+    let one = BTreeSet::from([("w.yml".to_string(), "j".to_string(), 0)]);
+    let none = BTreeSet::new();
+    assert!(same_nonempty(&one, &one).is_ok());
+    assert!(same_nonempty(&none, &none).is_err_and(|e| e.contains("vacuous")));
+    assert!(same_nonempty(&one, &none).is_err_and(|e| e.contains("vacuous")));
+    assert!(same_nonempty(&none, &one).is_err_and(|e| e.contains("derived 0")));
 }
 
 const STACK_FILES: [&str; 2] = [".github/actions/live-stack/action.yml", NIGHTLY];

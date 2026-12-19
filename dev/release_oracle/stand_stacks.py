@@ -316,23 +316,69 @@ def plain_sites(docs: dict[str, dict]) -> dict[str, set[tuple[str, str, int]]]:
     return out
 
 
+def same_nonempty(read: Collection, plain: Collection, what: str) -> None:
+    """The reader's set equals the plain scan's and the plain scan finds something; two empty sets are a vacuous guard."""
+    read, plain = set(read), set(plain)
+    if not plain:
+        raise ValueError(f"{what}: the plain scan finds nothing, so this equality is a vacuous guard (reader: {len(read)})")
+    if read != plain:
+        raise ValueError(f"{what}: the reader judged {len(read)}, a plain scan finds {len(plain)}: {sorted(read ^ plain)}")
+
+
+def live_case(live: dict[str, str], x_stand: dict, compose: set[str]) -> None:
+    """The live services the registry reads equal the compose services whose `x-stand` entry has `live`, and are not empty."""
+    plain_live = {n for n, e in x_stand["services"].items() if e.get("live") and n in compose}
+    same_nonempty(required_services(live, compose), plain_live, "the live services of the registry and the `live` entries of docker-compose.yaml")
+
+
+def site_cases(derived: list[ci_steps.Step], docs: dict[str, dict], files: Collection[str]) -> None:
+    """The reader's CI files, `stack` steps and `use` steps equal what a plain walk, YAML parse and regex find, each non-empty."""
+    same_nonempty(files, docs, "the CI files of the reader and a plain walk of the workflows and actions")
+    plain = plain_sites(docs)
+    for kind in ("stack", "use"):
+        same_nonempty({(s.file, s.job, s.index) for s in derived if s.kind == kind}, plain[kind], f"the `{kind}` steps")
+
+
+def refusal(call: Callable[[], None]) -> str:
+    """The message of the ValueError `call` raises; a call that returns is a failure."""
+    try:
+        call()
+    except ValueError as e:
+        return str(e)
+    raise AssertionError("an equality that compares nothing must be refused")
+
+
+def vacuous_cases() -> None:
+    """Each equality refuses an empty plain side, and an empty tree refuses the file, stack, use and live-service cases."""
+    same_nonempty({"a"}, {"a"}, "x")
+    assert "vacuous" in refusal(lambda: same_nonempty(set(), set(), "x"))
+    assert "vacuous" in refusal(lambda: same_nonempty({"a"}, set(), "x"))
+    assert "judged 0" in refusal(lambda: same_nonempty(set(), {"a"}, "x"))
+    with tempfile.TemporaryDirectory() as tmp:
+        assert plain_docs(Path(tmp)) == {} and ci_files(Path(tmp)) == []
+        assert "vacuous" in refusal(lambda: site_cases([], plain_docs(Path(tmp)), ci_files(Path(tmp))))
+    up = "python3 -m dev.release_oracle.stand_stacks up core"
+    calls = {"w.yml": {"jobs": {"j": {"steps": [{"run": up}]}}}}
+    stack = ci_steps.Step("run", "w.yml", "j", "j", 0, "stack", "core", (), up)
+    assert "`stack` steps" in refusal(lambda: site_cases([], {"w.yml": {"jobs": {}}}, ["w.yml"]))
+    assert "`stack` steps" in refusal(lambda: site_cases([], calls, ["w.yml"]))
+    assert "`use` steps" in refusal(lambda: site_cases([stack], calls, ["w.yml"]))
+    unlisted = {"services": {"a": {}, "b": {}}}
+    assert "vacuous" in refusal(lambda: live_case({}, unlisted, {"a", "b"}))
+    assert "vacuous" in refusal(lambda: live_case({"a": ""}, unlisted, {"a", "b"}))
+    live_case({"a": ""}, {"services": {"a": {"live": "x"}, "b": {}}}, {"a", "b"})
+
+
 def tree_cases() -> None:
     """The stand registry, its stacks and the CI files of this checkout agree."""
     compose = set(yaml.safe_load(COMPOSE.read_text())["services"])
-    plain_live = {n for n, e in yaml.safe_load(COMPOSE.read_text())["x-stand"]["services"].items() if e.get("live") and n in compose}
-    assert required_services(registry.live_services(), compose) == plain_live, "the live services the registry reads differ from the `live` entries of docker-compose.yaml read by a plain YAML parse"
+    live_case(registry.live_services(), yaml.safe_load(COMPOSE.read_text())["x-stand"], compose)
     assert set(stacks_spec()) >= {"core", *LIVE_STACKS, "mongo", "mysql-stmt"}
     assert {s for e in registry.stand_entries().values() for s in e["stacks"]} <= set(stacks_spec()), "an entry names a stack the registry does not list"
     assert all(stack_services(s) for s in stacks_spec()), "a registry stack no entry names starts nothing"
     assert set(stack_services("core")) <= set(stack_services("lean")) <= set(stack_services("full")), "a larger stack must hold every service of a smaller one"
     assert {sv.service for sv in statement_truth_mysql.SERVERS.values()} == set(stack_services("mysql-stmt")), "the statement-truth servers drift from the `mysql-stmt` stack"
-    derived = derived_steps()
-    docs = plain_docs()
-    assert set(ci_files()) == set(docs), "the reader's CI files differ from the YAML files a plain walk of the workflows and actions finds"
-    plain = plain_sites(docs)
-    for kind in ("stack", "use"):
-        read = {(s.file, s.job, s.index) for s in derived if s.kind == kind}
-        assert read == plain[kind], f"the reader judged {len(read)} `{kind}` steps, a plain YAML and regex scan finds {len(plain[kind])}: {sorted(read ^ plain[kind])}"
+    site_cases(derived_steps(), plain_docs(), ci_files())
     found = live_gaps()
     assert not found, f"a stack is not derived from the stand entries: {found}"
 
@@ -342,6 +388,7 @@ def self_test() -> None:
     unit_cases()
     up_cases()
     foreign_cases()
+    vacuous_cases()
     ci_shell.self_test()
     live_run.self_test()
     ci_steps.self_test(set(yaml.safe_load(COMPOSE.read_text())["services"]), stack_sets(), LIVE_STACKS[-1])
@@ -358,7 +405,7 @@ if __name__ == "__main__":
             for s in derived_steps()
             if s.kind in ("stack", "start")
         )
-        print("\n".join(rows))
+        sys.stdout.writelines(f"{row}\n" for row in rows)
     elif len(sys.argv) == 3 and sys.argv[1] == "up":
         sys.exit(up(sys.argv[2]))
     else:
