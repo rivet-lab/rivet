@@ -5860,3 +5860,140 @@ mod commit_fingerprint {
         );
     }
 }
+
+#[cfg(test)]
+mod engine_interface_tests {
+    use crate::source::cdc::*;
+    use crate::source::mysql::MysqlEngine;
+
+    #[test]
+    fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
+        let denied = || {
+            anyhow::Error::from(mysql::Error::MySqlError(mysql::MySqlError {
+                state: "42000".into(),
+                message: "SELECT command denied".into(),
+                code: 1143,
+            }))
+        };
+        assert!(grants_moved_mid_resolve(&[&MysqlEngine], true, &denied()));
+        assert!(!grants_moved_mid_resolve(&[&MysqlEngine], false, &denied()));
+        assert!(!grants_moved_mid_resolve(
+            &[&MysqlEngine],
+            true,
+            &anyhow::anyhow!("other")
+        ));
+
+        let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
+        assert_eq!(
+            crate::error::code_of(&moved),
+            Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED)
+        );
+        assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
+        for (projecting, err) in [(false, denied()), (true, anyhow::anyhow!("other"))] {
+            let said = format!("{err:#}");
+            let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);
+            assert_eq!(crate::error::code_of(&kept), None);
+            assert_eq!(format!("{kept:#}"), said);
+        }
+    }
+
+    #[test]
+    fn mysql_cdc_open_names_the_refused_port() {
+        let open = super::MysqlChangeStream::open_or_resume(
+            "mysql://u:p@127.0.0.1:1/db",
+            1,
+            None,
+            DrainMode::Continuous,
+            None,
+            vec![],
+            None,
+            None,
+        );
+        assert_names_refused_port(open.map(drop), MYSQL_CDC_HINT);
+    }
+
+    #[test]
+    fn mysql_corrupt_checkpoint_error_is_not_masked_by_the_grants_hint() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("ck.json");
+        std::fs::write(&ckpt, b"{not valid json").unwrap();
+        let cfg = CdcConfig {
+            config_dir: std::path::PathBuf::from("."),
+            url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
+            checkpoint: Some(ckpt),
+            drain: DrainMode::BoundedAtOpen,
+            tls: None,
+            engine: CdcEngineOpts::Mysql {
+                server_id: 4321,
+                configured_tables: Vec::new(),
+                resolved_grants: None,
+            },
+        };
+        let err = match create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) {
+            Ok(_) => panic!("a corrupt checkpoint must error, not open a stream"),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("corrupt or truncated"),
+            "the error must be the clean corrupt-checkpoint message: {msg}"
+        );
+        assert!(
+            !msg.contains("REPLICATION SLAVE") && !msg.contains("binlog_format"),
+            "a checkpoint-file error must NOT carry the binlog-grants hint: {msg}"
+        );
+    }
+
+    #[test]
+    fn mysql_hollow_checkpoint_refusal_is_not_masked_by_the_grants_hint() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("ck.json");
+        for hollow in [&b"{\"pos\":4}"[..], &b"{\"file\":\"binlog.000001\"}"[..]] {
+            std::fs::write(&ckpt, hollow).unwrap();
+            let cfg = CdcConfig {
+                config_dir: std::path::PathBuf::from("."),
+                url: "mysql://rivet:rivet@127.0.0.1:1/rivet".into(),
+                checkpoint: Some(ckpt.clone()),
+                drain: DrainMode::BoundedAtOpen,
+                tls: None,
+                engine: CdcEngineOpts::Mysql {
+                    server_id: 4321,
+                    configured_tables: Vec::new(),
+                    resolved_grants: None,
+                },
+            };
+            let Err(err) = create_change_stream(&MysqlEngine, &cfg, PeekBound::Unbounded) else {
+                panic!("a hollow checkpoint must be refused, not open a stream");
+            };
+            let msg = format!("{err:#}");
+            assert!(
+                msg.starts_with("checkpoint '") && !msg.contains("permissions/setup"),
+                "the checkpoint refusal must come first, with no grants hint: {msg}"
+            );
+            assert_eq!(crate::error::classify_exit(&err), 5, "{msg}");
+            assert_eq!(
+                crate::error::error_code(&err),
+                Some("RIVET_SOURCE_CDC_CHECKPOINT_INVALID")
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_cdc_columns_rejects_a_non_identifier_table() {
+        for bad in ["orders; DROP TABLE x", "orders WHERE 1=1", "a b", "o'r", ""] {
+            let err = resolve_cdc_columns(
+                &MysqlEngine,
+                &[],
+                "mysql://u:p@127.0.0.1:3306/db",
+                bad,
+                None,
+                &crate::types::ColumnOverrides::new(),
+            )
+            .expect_err(&format!("{bad:?} must be rejected"));
+            assert!(
+                err.to_string().contains("plain [schema.]table identifier"),
+                "{bad:?} → {err}"
+            );
+        }
+    }
+}

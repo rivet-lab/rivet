@@ -1,6 +1,7 @@
 //! A MySQL spatial value is delivered as the hex of its standard WKB, or refused by code.
 
-use super::{BATCH_SRID_REMEDY, is_spatial_native, wkb_hex_of_internal};
+use super::BATCH_SRID_REMEDY;
+use crate::source::mysql_wire::{is_spatial_native, wkb_hex_of_internal};
 
 const POINT_1_2: &str = "0101000000000000000000f03f0000000000000040";
 

@@ -1712,3 +1712,43 @@ mod unfound_and_tier_log_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod engine_interface_tests {
+    use crate::source::cdc::*;
+    use crate::source::engine_interface::EngineInterface as _;
+    use crate::source::mongo::MongoEngine;
+
+    /// A MongoDB capture with the policy reads its grants before the anchor and refuses at an unreachable server; without it nothing is read.
+    #[test]
+    fn a_mongo_capture_reads_the_grants_only_with_the_policy() {
+        let url = "mongodb://u:p@127.0.0.1:1/app?serverSelectionTimeoutMS=300";
+        let tables = vec!["orders".to_string()];
+        let said = MongoEngine
+            .refuse_unmet_cdc_prerequisites(
+                url,
+                None,
+                &tables,
+                DrainMode::BoundedAtOpen,
+                None,
+                true,
+            )
+            .unwrap_err();
+        assert!(
+            format!("{said:#}")
+                .to_lowercase()
+                .contains("server selection"),
+            "{said:#}"
+        );
+        MongoEngine
+            .refuse_unmet_cdc_prerequisites(
+                url,
+                None,
+                &tables,
+                DrainMode::BoundedAtOpen,
+                None,
+                false,
+            )
+            .unwrap();
+    }
+}

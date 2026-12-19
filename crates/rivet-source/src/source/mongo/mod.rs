@@ -21,6 +21,8 @@ use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
 pub mod cdc;
 pub mod column_grants;
+mod interface;
+pub use interface::MongoEngine;
 pub mod id_types;
 
 /// The byte budget at which a document batch flushes.

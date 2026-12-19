@@ -3,12 +3,15 @@ pub mod catalog;
 pub mod cdc;
 pub mod column_grants;
 pub mod cursor_plan;
+pub mod engine_interface;
+pub(crate) mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;
+pub(crate) mod mysql_wire;
 #[cfg(feature = "oracle")]
 pub mod oracle;
 pub mod partition_bucket;
@@ -449,60 +452,6 @@ pub fn code_a_missing_relation(
     missing_relation_refusal(err, export, table, query)
 }
 
-/// What `columns_from: grants` guarantees on `engine`, said to the operator at `rivet check` and at the start of a change-stream run.
-pub fn columns_from_grants_boundary(engine: crate::config::SourceType) -> &'static str {
-    match engine {
-        crate::config::SourceType::Mongo => mongo::column_grants::BOUNDARY,
-        crate::config::SourceType::Postgres => postgres::column_grants::BOUNDARY,
-        crate::config::SourceType::Mssql => mssql::column_grants::BOUNDARY,
-        #[cfg(feature = "oracle")]
-        crate::config::SourceType::Oracle => oracle::column_grants::BOUNDARY,
-        _ => mysql::column_grants::BOUNDARY,
-    }
-}
-
-/// The account's readable columns of each table, read once from the engine that enforces `columns_from: grants`.
-pub fn resolve_column_grants(
-    engine: crate::config::SourceType,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    tables: &[String],
-    declared: &std::collections::HashMap<String, Vec<String>>,
-    capture_instance: Option<&str>,
-) -> crate::error::Result<std::sync::Arc<std::collections::HashMap<String, cdc::ReadableColumns>>> {
-    match engine {
-        crate::config::SourceType::Oracle => oracle_column_grants(url, tls, tables, declared),
-        crate::config::SourceType::Mssql => {
-            mssql::column_grants::resolve_grants(url, tls, tables, capture_instance, declared)
-        }
-        crate::config::SourceType::Postgres => {
-            postgres::column_grants::resolve_grants(url, tls, tables, declared)
-        }
-        crate::config::SourceType::Mongo => {
-            mongo::column_grants::resolve_for_tables(url, tls, tables).map(std::sync::Arc::new)
-        }
-        _ => mysql::cdc::MysqlChangeStream::resolve_grants(url, tls, tables, declared),
-    }
-}
-
-/// Oracle's grants read, or the refusal of a build without the `oracle` feature.
-fn oracle_column_grants(
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    tables: &[String],
-    declared: &std::collections::HashMap<String, Vec<String>>,
-) -> crate::error::Result<std::sync::Arc<std::collections::HashMap<String, cdc::ReadableColumns>>> {
-    #[cfg(feature = "oracle")]
-    {
-        oracle::column_grants::resolve_grants(url, tls, tables, declared)
-    }
-    #[cfg(not(feature = "oracle"))]
-    {
-        let _ = (url, tls, tables, declared);
-        Err(oracle_feature_missing())
-    }
-}
-
 pub use crate::connect::driver_runtime;
 
 /// A key column list, or `None` when the table has no key.
@@ -517,35 +466,14 @@ impl crate::tuning::PressureSource for Box<dyn Source> {
     }
 }
 
-pub fn create_source(config: &SourceConfig) -> Result<Box<dyn Source>> {
+/// A reader of the source `config` names, its URL resolved, connected through `engine`.
+pub fn create_source(
+    engine: &dyn engine_interface::EngineInterface,
+    config: &SourceConfig,
+) -> Result<Box<dyn Source>> {
     let url = config.resolve_url()?;
     warn_if_tls_disabled(config);
-    connect(
-        config.source_type,
-        url.expose(),
-        config.tls.as_ref(),
-        config.mongo.as_ref(),
-    )
-}
-
-/// Connect to a `source_type` source at a resolved `url` — the one engine switch every connection goes through.
-pub fn connect(
-    source_type: crate::config::SourceType,
-    url: &str,
-    tls: Option<&crate::config::TlsConfig>,
-    mongo: Option<&crate::config::MongoConfig>,
-) -> Result<Box<dyn Source>> {
-    use crate::config::SourceType;
-    Ok(match source_type {
-        SourceType::Postgres => Box::new(postgres::PostgresSource::connect_with_tls(url, tls)?),
-        SourceType::Mysql => Box::new(mysql::MysqlSource::connect_with_tls(url, tls)?),
-        SourceType::Mssql => Box::new(mssql::MssqlSource::connect_with_tls(url, tls)?),
-        #[cfg(feature = "oracle")]
-        SourceType::Oracle => Box::new(oracle::OracleSource::connect_with_tls(url, tls)?),
-        #[cfg(not(feature = "oracle"))]
-        SourceType::Oracle => return Err(crate::source::oracle_feature_missing()),
-        SourceType::Mongo => Box::new(mongo::MongoSource::connect(url, tls, mongo)?),
-    })
+    engine.connect(url.expose(), config.tls.as_ref(), config.mongo.as_ref())
 }
 
 /// The marker a [`FirstBatchProbe`] ends the export with once a batch has been built.
@@ -972,47 +900,6 @@ mod introspection_tests {
 }
 
 #[cfg(test)]
-mod column_grants_dispatch_tests {
-    use super::resolve_column_grants;
-    use crate::config::SourceType;
-    use std::collections::HashMap;
-
-    fn refusal(engine: SourceType, url: &str) -> String {
-        let tables = vec!["orders".to_string()];
-        let err = resolve_column_grants(engine, url, None, &tables, &HashMap::new(), None)
-            .expect_err("an unreachable source refuses");
-        format!("{err:#}").to_lowercase()
-    }
-
-    /// The grants of each engine are read by that engine's reader, so an unreachable server is named by its own driver.
-    #[test]
-    fn the_grants_are_read_by_the_engine_that_enforces_them() {
-        let mysql = refusal(SourceType::Mysql, "mysql://u:p@127.0.0.1:1/app");
-        assert!(!mysql.contains("driver: oracle"), "{mysql}");
-        let oracle = refusal(SourceType::Oracle, "oracle://u:p@127.0.0.1:1/app");
-        assert!(oracle.contains("driver: oracle"), "{oracle}");
-        let postgres = refusal(SourceType::Postgres, "postgresql://u:p@127.0.0.1:1/app");
-        assert!(
-            postgres.contains("error connecting to server"),
-            "{postgres}"
-        );
-        let mssql = refusal(SourceType::Mssql, "sqlserver://u:p@127.0.0.1:1/app");
-        assert!(mssql.contains("driver: mssql"), "{mssql}");
-    }
-
-    /// Each engine says its own boundary, and PostgreSQL's names the change stream as a client-side projection.
-    #[test]
-    fn each_engine_says_its_own_boundary() {
-        let say = |e| super::columns_from_grants_boundary(e);
-        assert!(say(SourceType::Postgres).contains("PostgreSQL change stream"));
-        assert_ne!(say(SourceType::Postgres), say(SourceType::Mysql));
-        assert_ne!(say(SourceType::Postgres), say(SourceType::Mongo));
-        assert!(say(SourceType::Mssql).contains("SQL Server change stream"));
-        assert_ne!(say(SourceType::Mssql), say(SourceType::Mysql));
-    }
-}
-
-#[cfg(test)]
 mod error_code_tests {
     use super::*;
 
@@ -1412,23 +1299,6 @@ mod composite_key_read_tests {
         assert_eq!(format!("{:#}", res.expect_err("stops")), "connection reset");
         assert!(intro.primary_key.is_empty() && intro.tuple_cursor_columns.is_empty());
         assert!(asked.is_empty(), "{asked:?}");
-    }
-}
-
-#[cfg(test)]
-mod grants_boundary_tests {
-    use crate::config::SourceType;
-
-    /// The boundary a MongoDB source states is its own, and each engine states one.
-    #[test]
-    fn each_engine_that_enforces_grants_states_its_own_boundary() {
-        let mongo = super::columns_from_grants_boundary(SourceType::Mongo);
-        let mysql = super::columns_from_grants_boundary(SourceType::Mysql);
-        assert!(
-            mongo.contains("view") && !mysql.contains("view"),
-            "{mongo}\n{mysql}"
-        );
-        assert!(!mysql.is_empty() && mongo != mysql && !mongo.contains("xyzzy"));
     }
 }
 

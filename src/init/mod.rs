@@ -1152,7 +1152,7 @@ fn init_yaml(
         )?;
         let mut infos = vec![info];
         read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-            crate::source::connect(kind, source_url, tls, None)
+            crate::engines::connect(kind, source_url, tls, None)
         });
         let info = &infos[0];
         let snaps = vec![snapshot_of(info, mode_override, st)];
@@ -1173,7 +1173,7 @@ fn init_yaml(
         return Err(no_tables_error(filter));
     }
     read_source_keys(&mut infos, st, dest, mode_override, |kind| {
-        crate::source::connect(kind, source_url, tls, None)
+        crate::engines::connect(kind, source_url, tls, None)
     });
     let label = schema_scope_label(st, source_url, schema, infos.len())?;
     let scaffold =
@@ -1513,7 +1513,7 @@ fn record_primary_keys(
             return;
         }
     };
-    let mut src = match crate::source::connect(kind, source_url, tls, None) {
+    let mut src = match crate::engines::connect(kind, source_url, tls, None) {
         Ok(s) => s,
         Err(e) => {
             log::warn!("init: source primary keys not recorded (source unreachable): {e:#}");
@@ -1813,7 +1813,7 @@ mod tests {
              from the URL (`source_type_of`), as everywhere else in init."
         );
         assert!(
-            body.contains("source::connect("),
+            body.contains("crate::engines::connect("),
             "it should take the source by TYPE, not by a config it had to load"
         );
         assert!(

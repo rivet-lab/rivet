@@ -28,6 +28,7 @@ pub use rivet_config::config;
 pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
 pub(crate) use rivet_source::connect;
+pub mod engines;
 pub mod format;
 pub(crate) use rivet_core::gcp_auth;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.

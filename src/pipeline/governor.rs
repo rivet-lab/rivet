@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::resource::Semaphore;
-use crate::source::{self, Source};
+use crate::source::Source;
 use crate::tuning::{BlindSignal, DecisionCause, Governor};
 
 use super::summary::RunSummary;
@@ -121,7 +121,7 @@ impl GovernorHarness {
             .unwrap_or(1)
             .clamp(1, parallel.max(1));
         let monitor: Option<Box<dyn Source>> = if should_arm(plan.tuning.adaptive, parallel) {
-            match source::create_source(&plan.source) {
+            match crate::engines::create_source(&plan.source) {
                 Ok(s) => {
                     log::info!(
                         "export '{}': adaptive concurrency governor active (parallel {floor}..{parallel})",
