@@ -1383,6 +1383,20 @@ def self_test() -> int:
     for name, text in refused_src.items():
         assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
     for name, text in {
+        "macros on a fn": "#[expect(clippy::disallowed_macros)]\nfn f() { anyhow::bail!(\"x\") }\n",
+        "types inner": "#![expect(clippy::disallowed_types)]\n",
+        "methods at the crate root under test": "#![cfg_attr(test, expect(clippy::disallowed_methods))]\n",
+        "types on a mod": "#[expect(clippy::disallowed_types)]\nmod m {}\n",
+        "methods on an impl": "#[expect(clippy::disallowed_methods)]\nimpl S {}\n",
+    }.items():
+        assert graded("src/a.rs", text), f"src/ must refuse a disallowed-* expect beyond one item: {name}"
+    for name, text in {
+        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
+        "methods on a fn in an impl": "impl S {\n    #[expect(clippy::disallowed_methods)]\n    fn f() {}\n}\n",
+        "types on a let": "fn f() {\n    #[expect(clippy::disallowed_types)]\n    let x = 1;\n}\n",
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method or type: {name}"
+    for name, text in {
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
         "string": "const S: &str = \"#[allow(clippy::x)]\";\nconst R: &str = r#\"#![allow(clippy::y)]\"#;\n",
