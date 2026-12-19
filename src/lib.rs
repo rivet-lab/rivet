@@ -27,16 +27,16 @@ pub use rivet_core::{config_bail, rivet_bail};
 pub use rivet_config::config;
 pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
-pub(crate) use rivet_source::connect;
 pub mod engines;
-pub mod format;
 pub(crate) use rivet_core::gcp_auth;
+pub use rivet_delivery::format;
+pub(crate) use rivet_source::connect;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::journal;
 pub mod load;
-pub mod manifest;
+pub use rivet_delivery::manifest;
 pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::resource;
@@ -49,7 +49,7 @@ pub use rivet_state::state;
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) mod destination;
+pub(crate) use rivet_delivery::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///

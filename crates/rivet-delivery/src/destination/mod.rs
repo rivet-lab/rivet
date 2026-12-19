@@ -2,8 +2,6 @@
 
 pub mod azure;
 mod cloud;
-#[cfg(test)]
-pub(crate) use cloud::retry_layer;
 pub use cloud::{add_transient_retries, transient_retries_summary, transient_retries_total};
 pub mod gcs;
 pub mod local;
@@ -136,7 +134,7 @@ pub fn log_capabilities(
     max_retries: u32,
 ) {
     let caps = dest.capabilities();
-    log::debug!(
+    log::debug!(target: "rivet::destination",
         "export '{}': destination commit_protocol={:?} idempotent={} retry_safe={} partial_risk={}",
         export_name,
         caps.commit_protocol,
@@ -145,7 +143,7 @@ pub fn log_capabilities(
         caps.partial_write_risk,
     );
     if !caps.retry_safe && max_retries > 0 {
-        log::warn!(
+        log::warn!(target: "rivet::destination",
             "export '{}': {} destination is not retry-safe (max_retries={}); \
              partial artifacts may exist at destination on failure — manual cleanup may be needed",
             export_name,
@@ -188,7 +186,7 @@ pub fn create_destination_for_probe(config: &DestinationConfig) -> Result<Box<dy
 }
 
 /// A multi-table stream lands each table under its own sub-prefix of the export's destination (`<base>/<table>/`), so every table's prefix is self-describing (its own parts + `manifest.json` + `_SUCCESS`), exactly like N single-table exports.
-pub(crate) fn dest_for_table(
+pub fn dest_for_table(
     base: &crate::config::DestinationConfig,
     table: &str,
 ) -> crate::config::DestinationConfig {

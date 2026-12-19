@@ -62,7 +62,7 @@ pub(crate) fn refuse_column(name: &str, dt: &arrow::datatypes::DataType) -> Resu
     )
 }
 
-pub struct ParquetFormatWriter {
+pub(crate) struct ParquetFormatWriter {
     inner: ArrowWriter<Box<dyn Write + Send>>,
 }
 

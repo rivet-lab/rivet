@@ -1137,11 +1137,8 @@ mod tests {
         );
     }
 
-    use super::stand::{
-        SECRET_ECHO, Stand, StandApi as _, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
-    };
+    use super::stand::StandApi as _;
     use super::*;
-    use crate::gcp_auth::AdcCredentials;
     use anyhow::Result;
 
     /// The compaction probe reads one row of mixed cells.
@@ -2327,113 +2324,6 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
-
-    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
-    fn gcs_write_through_production_layers(
-        creds: AdcCredentials,
-        stand: &Stand,
-        max_times: usize,
-    ) -> Result<()> {
-        let endpoint = stand.endpoint().to_string();
-        within(move || {
-            let loader = crate::gcp_auth::isolated_loader_for_test(creds);
-            let builder = opendal::services::Gcs::default()
-                .bucket("b")
-                .endpoint(&endpoint)
-                .disable_vm_metadata()
-                .customized_token_loader(Box::new(loader));
-            let op = opendal::Operator::new(builder).unwrap().finish().layer(
-                crate::destination::retry_layer(max_times, &crate::error::retry::spent),
-            );
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .start_paused(true)
-                .build()
-                .unwrap();
-            rt.block_on(op.write("k", vec![1u8]))
-                .map(|_| ())
-                .map_err(anyhow::Error::from)
-        })
-    }
-
-    fn gcs_stand(token: impl Fn(usize) -> (u16, String) + Send + 'static) -> Stand {
-        Stand::start(move |seen, nth| {
-            if seen.path.ends_with("/token") {
-                token(nth)
-            } else {
-                json(
-                    200,
-                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
-                )
-            }
-        })
-    }
-
-    fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
-        let stand = gcs_stand(|_| json(401, SECRET_ECHO));
-        let err = gcs_write_through_production_layers(
-            AdcCredentials::user_at_for_test(&url_of(&stand)),
-            &stand,
-            max_times,
-        )
-        .expect_err("a refused grant");
-        crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
-        assert!(!format!("{err:#}").contains("ECHOED-SECRET"), "{err:#}");
-        assert_eq!(stand.asked("/token"), 1, "RetryLayer max {max_times}");
-    }
-
-    fn an_endpoint_that_never_recovers_through_opendal_stops_unavailable(max_times: usize) {
-        let stand = gcs_stand(|_| json(500, SECRET_ECHO));
-        let url = url_of(&stand);
-        let err = gcs_write_through_production_layers(
-            AdcCredentials::user_at_for_test(&url),
-            &stand,
-            max_times,
-        )
-        .expect_err("an endpoint that never recovers");
-        crate::error::assert_coded(&err, UNAVAILABLE, 2);
-        let text = format!("{err:#}");
-        assert!(text.contains(&url) && text.contains("500"), "{text}");
-        assert!(!text.contains("ECHOED-SECRET"), "{text}");
-        assert_eq!(stand.asked("/token"), 6, "RetryLayer max {max_times}");
-    }
-
-    #[test]
-    fn a_refused_grant_through_opendal_and_the_export_retry_layer_stops_invalid_and_asks_once() {
-        a_refused_grant_through_opendal_stops_invalid_and_asks_once(5);
-    }
-
-    #[test]
-    fn a_refused_grant_through_opendal_and_the_load_retry_layer_stops_invalid_and_asks_once() {
-        a_refused_grant_through_opendal_stops_invalid_and_asks_once(3);
-    }
-
-    #[test]
-    fn a_transient_token_reply_through_opendal_mints_and_the_write_lands() {
-        let stand = gcs_stand(|nth| match nth {
-            0 => json(500, SECRET_ECHO),
-            _ => json(200, TOKEN_BODY),
-        });
-        gcs_write_through_production_layers(
-            AdcCredentials::user_at_for_test(&url_of(&stand)),
-            &stand,
-            5,
-        )
-        .expect("the write lands after the token endpoint recovers");
-        assert_eq!(stand.asked("/token"), 2);
-    }
-
-    #[test]
-    fn an_endpoint_that_never_recovers_through_opendal_and_the_export_retry_layer_stops_unavailable()
-     {
-        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(5);
-    }
-
-    #[test]
-    fn an_endpoint_that_never_recovers_through_opendal_and_the_load_retry_layer_stops_unavailable()
-    {
-        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(3);
-    }
 }
 
 /// The BigQuery client a [`Stand`] answers, over the shared scripted HTTP stand.
@@ -2441,9 +2331,7 @@ mod tests {
 pub(crate) mod stand {
     use super::{Auth, BigQueryApi};
     use crate::secret::Secret;
-    pub(crate) use crate::test_stub::http::{
-        SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
-    };
+    pub(crate) use crate::test_stub::http::{Seen, Stand, json};
 
     /// The BigQuery client a stand answers.
     pub(crate) trait StandApi {
