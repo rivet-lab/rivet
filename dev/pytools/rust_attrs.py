@@ -325,12 +325,6 @@ def forwards_meta(attr: Attr) -> bool:
     return any(t.kind == "p" and t.text == "$" for t in body) and head != ("cfg",) and not name_value and not capture
 
 
-def gives_reason(attr: Attr) -> bool:
-    """True when the attribute's arguments hold `reason = ...`."""
-    texts = [tok.text for tok in attr.body]
-    return any(a == "reason" and b == "=" for a, b in zip(texts, texts[1:]))
-
-
 def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str = "") -> str | None:
     """Why this edit may not appear in an added attribute at `path` (`kind` is the item it decorates), or None."""
     spelled = f"{edit.level}({'::'.join(edit.lint)})"
@@ -342,9 +336,7 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str
     if is_group(edit.lint):
         return f"{spelled} switches a whole clippy group, which holds denied lints"
     if product(path):
-        if edit.level == "expect" and edit.direct and not attr.inner and kind not in WHOLE_SCOPE and gives_reason(attr):
-            return None
-        return f"{spelled} in product code (fix the site, or put an #[expect] with a reason on the one item)"
+        return f"{spelled} in product code (fix the site)"
     if name not in denied:
         return None
     if edit.level == "expect" and not attr.inner:

@@ -1382,8 +1382,6 @@ def self_test() -> int:
         "group": "#![allow(clippy::restriction)]\n",
         "warn group": "#[warn(clippy::pedantic)]\nfn f() {}\n",
         "trailing reason": "#[allow(clippy::x, reason = \"y\")]\nfn f() {}\n",
-        "expect with a reason on an impl": "#[expect(clippy::x, reason = \"y\")]\nimpl A {}\n",
-        "inner expect with a reason": "#![expect(clippy::x, reason = \"y\")]\n",
     }
     for name, text in refused_src.items():
         assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
@@ -1392,7 +1390,6 @@ def self_test() -> int:
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
         "string": "const S: &str = \"#[allow(clippy::x)]\";\nconst R: &str = r#\"#![allow(clippy::y)]\"#;\n",
         "deny": "#![deny(clippy::restriction)]\n#![forbid(clippy::unwrap_used)]\n",
-        "site expect with a reason": "#[expect(clippy::unwrap_used, reason = \"y\")]\nfn f() {}\n",
     }.items():
         assert not graded("src/a.rs", text) and not graded("tests/t.rs", text), f"must pass: {name}"
     for name, text in {
