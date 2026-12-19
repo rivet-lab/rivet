@@ -11,7 +11,6 @@
 //!
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
-#![cfg_attr(test, expect(clippy::disallowed_macros, clippy::disallowed_methods))]
 
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
@@ -21,6 +20,10 @@ pub use arrow;
 
 #[macro_use]
 extern crate rivet_core;
+
+#[cfg(test)]
+#[macro_use]
+mod test_error;
 
 pub use rivet_core::{config_bail, rivet_bail};
 

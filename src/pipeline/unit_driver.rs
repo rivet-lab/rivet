@@ -1619,7 +1619,7 @@ mod tests {
             checksums,
         };
         let mut debris = Vec::new();
-        let failed = sealed(Err(anyhow::anyhow!("disk full"))).settle(&mut debris);
+        let failed = sealed(Err(test_anyhow!("disk full"))).settle(&mut debris);
         assert_eq!(
             failed.err().map(|e| e.to_string()).as_deref(),
             Some("disk full")
@@ -1649,7 +1649,7 @@ mod tests {
             None,
             4,
             vec![part("a.parquet")],
-            anyhow::anyhow!("boom"),
+            test_anyhow!("boom"),
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "boom");
@@ -1673,7 +1673,7 @@ mod tests {
             None,
             4,
             vec![part("a.parquet")],
-            anyhow::anyhow!("boom"),
+            test_anyhow!("boom"),
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "boom");
@@ -1729,7 +1729,7 @@ mod tests {
                 None,
                 None,
                 |_, unit| chunk_part_kind(unit),
-                |errs| anyhow::anyhow!("{errs:?}"),
+                |errs| test_anyhow!("{errs:?}"),
             )
             .unwrap();
             assert_eq!(
@@ -1782,7 +1782,7 @@ mod tests {
             e.downcast_ref::<crate::error::CodedError>()
                 .map(|c| c.code())
         };
-        let conversion = || anyhow::anyhow!("ORA-01722: invalid number");
+        let conversion = || test_anyhow!("ORA-01722: invalid number");
         let refused = refuse_an_incomparable_cursor(conversion(), Some(&cursor), &plan);
         assert_eq!(code(&refused), Some("RIVET_STATE_CURSOR_INCOMPARABLE"));
         assert!(
@@ -1790,7 +1790,7 @@ mod tests {
             "{refused}"
         );
         let other = refuse_an_incomparable_cursor(
-            anyhow::anyhow!("ORA-00942: table or view does not exist"),
+            test_anyhow!("ORA-00942: table or view does not exist"),
             Some(&cursor),
             &plan,
         );

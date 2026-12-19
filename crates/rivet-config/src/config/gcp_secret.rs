@@ -1,13 +1,13 @@
 //! Google Secret Manager: a source credential read by its secret name, once per process.
-#![expect(
-    clippy::disallowed_types,
-    reason = "the Secret modules hold the zeroizing buffer"
-)]
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use base64::Engine as _;
+#[expect(
+    clippy::disallowed_types,
+    reason = "the Secret modules hold the zeroizing buffer"
+)]
 use zeroize::Zeroizing;
 
 use crate::secret::Secret;
@@ -149,6 +149,10 @@ fn fetch(
         .json()
         .with_context(|| format!("Secret Manager reply for '{name}' is not JSON"))?;
     let data = body["payload"]["data"].as_str().unwrap_or_default();
+    #[expect(
+        clippy::disallowed_types,
+        reason = "the Secret modules hold the zeroizing buffer"
+    )]
     let bytes = Zeroizing::new(
         base64::engine::general_purpose::STANDARD
             .decode(data)

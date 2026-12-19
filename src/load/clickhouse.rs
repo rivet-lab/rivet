@@ -2049,7 +2049,7 @@ mod tests {
         );
         assert_eq!(
             checked_part_rows(
-                || Err(anyhow::anyhow!("no store is opened for a load of no parts")),
+                || Err(test_anyhow!("no store is opened for a load of no parts")),
                 &[],
                 PartRole::Batch
             )

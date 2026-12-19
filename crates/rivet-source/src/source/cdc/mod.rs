@@ -1596,7 +1596,7 @@ mod mod_decisions {
     #[test]
     fn a_failed_schema_read_is_a_grant_change_only_when_the_server_now_reads_another_set() {
         let before = readable(&["id", "name", "pass"]);
-        let failed = || anyhow::anyhow!("type probe failed");
+        let failed = || test_anyhow!("type probe failed");
         let run = |now: anyhow::Result<Option<Vec<&'static str>>>, err| {
             super::grants_moved_under_a_failed_read(&mut rereads(now), "d.t", &before, err)
         };
@@ -1611,7 +1611,7 @@ mod mod_decisions {
         for (now, err) in [
             (Ok(Some(vec!["id", "name", "pass"])), failed()),
             (Ok(None), failed()),
-            (Err(anyhow::anyhow!("connection lost")), failed()),
+            (Err(test_anyhow!("connection lost")), failed()),
         ] {
             let kept = run(now, err);
             assert_eq!(crate::error::code_of(&kept), None);
@@ -1957,7 +1957,7 @@ mod setup_hint {
     fn a_setup_hint_is_added_to_driver_errors_and_withheld_from_rivets_own_verdicts() {
         let hint = super::PG_CDC_HINT;
 
-        let driver = anyhow::anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
+        let driver = test_anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
         let wrapped = format!("{:#}", super::with_setup_hint(driver, hint));
         assert!(
             wrapped.starts_with("if this is a permissions/setup error"),
@@ -1966,7 +1966,7 @@ mod setup_hint {
              for. Got: {wrapped}"
         );
 
-        let ours = anyhow::anyhow!(
+        let ours = test_anyhow!(
             "pg cdc: slot 'x' is missing but a resume checkpoint exists — the changes \
              since then are no longer in the log. Re-snapshot the table (mode: full)"
         );
@@ -1979,7 +1979,7 @@ mod setup_hint {
         );
 
         let sink =
-            anyhow::anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
+            test_anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
         assert!(
             format!("{:#}", super::with_setup_hint(sink, hint)).starts_with("cdc: rivet.t"),
             "an engine-agnostic sink refusal is rivet's verdict as much as an \
@@ -2003,7 +2003,7 @@ mod setup_hint {
             "a coded refusal is rivet's verdict whatever its words"
         );
         assert!(
-            hinted(anyhow::anyhow!(
+            hinted(test_anyhow!(
                 "db error: relation \"dns_cdc: zones\" does not exist"
             )),
             "a driver message that echoes `cdc:` mid-word is still an opaque driver error"
@@ -2013,7 +2013,7 @@ mod setup_hint {
             "db error:  cdc: stray",
         ] {
             assert!(
-                hinted(anyhow::anyhow!(opaque)),
+                hinted(test_anyhow!("{opaque}")),
                 "a segment ending ` cdc` after a spaced or empty engine is not rivet's prefix: {opaque}"
             );
         }
@@ -2023,7 +2023,7 @@ mod setup_hint {
             "cdc: rivet.t: a row image carries 1 value(s)",
             "opening the stream: pg cdc: slot 'x' is missing",
         ] {
-            assert!(!hinted(anyhow::anyhow!(rivet_own)), "{rivet_own}");
+            assert!(!hinted(test_anyhow!("{rivet_own}")), "{rivet_own}");
         }
         let wrapper = crate::error::coded(
             crate::error::codes::SOURCE_QUERY_FAILED,
@@ -2034,7 +2034,7 @@ mod setup_hint {
 
     #[test]
     fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
-        let tls = anyhow::anyhow!("error performing TLS handshake: server does not support TLS");
+        let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
         let e = super::with_setup_hint(tls, super::PG_CDC_HINT);
         assert_eq!(
             format!("{e:#}"),
@@ -2284,7 +2284,7 @@ mod tests {
                     checkpoint: false,
                     snapshot: true,
                 },
-                |_| Err(anyhow::anyhow!("re-pinned")),
+                |_| Err(test_anyhow!("re-pinned")),
             )
             .expect_err("missing checkpoint + evidence must bail, not re-pin");
             let msg = err.to_string();

@@ -1511,8 +1511,8 @@ mod incomplete_run_tests {
         s.complete_chunk_task("run_1", 0, 10, Some("f.parquet"))
             .unwrap();
         let failures = vec![
-            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
-            ("chunk 1".to_string(), anyhow::anyhow!("never reached")),
+            ("chunk 0".to_string(), test_anyhow!("connection closed")),
+            ("chunk 1".to_string(), test_anyhow!("never reached")),
         ];
         let (pending, tasks, kept) =
             super::settle_after_reclaims(&s, "run_1", 2, failures).unwrap();
@@ -1525,13 +1525,10 @@ mod incomplete_run_tests {
     #[test]
     fn only_the_failure_of_a_chunk_completed_later_is_dropped() {
         let failures = vec![
-            ("chunk 0".to_string(), anyhow::anyhow!("connection closed")),
-            ("chunk 0 state".to_string(), anyhow::anyhow!("state down")),
-            ("chunk 1".to_string(), anyhow::anyhow!("still failed")),
-            (
-                "chunk 10".to_string(),
-                anyhow::anyhow!("never claimed again"),
-            ),
+            ("chunk 0".to_string(), test_anyhow!("connection closed")),
+            ("chunk 0 state".to_string(), test_anyhow!("state down")),
+            ("chunk 1".to_string(), test_anyhow!("still failed")),
+            ("chunk 10".to_string(), test_anyhow!("never claimed again")),
         ];
         let tasks = [
             task(0, "completed", None),
@@ -1566,7 +1563,7 @@ mod incomplete_run_tests {
             &[],
             "--config c.yaml",
             met(vec![
-                ("chunk 1", anyhow::anyhow!("connection refused")),
+                ("chunk 1", test_anyhow!("connection refused")),
                 (
                     "chunk 3",
                     coded(
@@ -1598,8 +1595,8 @@ mod incomplete_run_tests {
             &[],
             "--config c.yaml",
             met(vec![
-                ("chunk 1", anyhow::anyhow!("boom")),
-                ("chunk 3", anyhow::anyhow!("bang")),
+                ("chunk 1", test_anyhow!("boom")),
+                ("chunk 3", test_anyhow!("bang")),
             ]),
         )
         .unwrap_err();
@@ -1647,7 +1644,7 @@ mod incomplete_run_tests {
             0,
             &[],
             "-c c.yaml",
-            Err(anyhow::anyhow!("state open: database is locked")),
+            Err(test_anyhow!("state open: database is locked")),
         )
         .unwrap_err();
         assert_eq!(format!("{err:#}"), "state open: database is locked");

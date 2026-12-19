@@ -1693,7 +1693,7 @@ mod tests {
 
     #[test]
     fn redact_error_strips_password_from_anyhow_chain() {
-        let e = anyhow::anyhow!("connect failed to postgresql://alice:s3cret@db.prod/orders");
+        let e = test_anyhow!("connect failed to postgresql://alice:s3cret@db.prod/orders");
         let out = redact_error(&e);
         assert!(!out.contains("s3cret"));
         assert!(out.contains("REDACTED@db.prod"));

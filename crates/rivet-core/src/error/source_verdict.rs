@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn audit_pg_db_error_is_auth_with_hint() {
-        let err = anyhow::anyhow!("db error");
+        let err = test_anyhow!("db error");
         let cat = categorize_source_error(&err);
         assert_eq!(
             cat, "auth error",
@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn the_oracle_tls_hint_names_the_compiled_in_bundle_and_skips_the_policy_refusal() {
-        let handshake = anyhow::anyhow!("oracle: TLS handshake failed: invalid peer certificate");
+        let handshake = test_anyhow!("oracle: TLS handshake failed: invalid peer certificate");
         let hint = source_error_hint("error", &handshake, &SourceType::Oracle).unwrap();
         assert!(
             hint.contains(
@@ -150,7 +150,7 @@ mod tests {
             ),
             "{hint}"
         );
-        let policy = anyhow::anyhow!(
+        let policy = test_anyhow!(
             "source: TLS required — refusing to connect to a remote (non-loopback) host"
         );
         assert_ne!(
@@ -167,12 +167,16 @@ mod tests {
             "source: Secret Manager refused 'projects/p/secrets/s/versions/latest' (HTTP 403)",
         );
         assert_eq!(categorize_source_error(&err), "error");
-        let uncoded = anyhow::anyhow!("connection refused");
+        let uncoded = test_anyhow!("connection refused");
         assert_eq!(categorize_source_error(&uncoded), "connectivity error");
     }
 
     /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test builds an uncoded error around a typed payload"
+    )]
     fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
         use crate::error::{UnreachableKind, UnreachableTarget, codes};
         let marked = anyhow::Error::msg(UnreachableTarget::new(
@@ -189,7 +193,7 @@ mod tests {
         assert_eq!(categorize_source_error(&no_answer), "error");
         for words in ["could not connect", "refused by peer", "read timed out"] {
             assert_eq!(
-                categorize_source_error(&anyhow::anyhow!(words)),
+                categorize_source_error(&test_anyhow!("{words}")),
                 "connectivity error",
                 "{words}"
             );
@@ -209,7 +213,7 @@ mod tests {
             "db error",
         ] {
             assert_eq!(
-                categorize_source_error(&anyhow::anyhow!(words)),
+                categorize_source_error(&test_anyhow!("{words}")),
                 "auth error",
                 "{words}"
             );
@@ -218,11 +222,10 @@ mod tests {
 
     #[test]
     fn oracle_bad_credentials_and_unknown_service_get_their_own_categories() {
-        let auth = anyhow::anyhow!(
-            "oracle: ORA-01017: invalid credential or not authorized; logon denied"
-        );
+        let auth =
+            test_anyhow!("oracle: ORA-01017: invalid credential or not authorized; logon denied");
         assert_eq!(categorize_source_error(&auth), "auth error");
-        let service = anyhow::anyhow!(
+        let service = test_anyhow!(
             "oracle: ORA-12514: Cannot connect to database. Service FREE_NOPE is not registered \
              with the listener at host 127.0.0.1 port 1521. (CONNECTION_ID=abc)"
         );
@@ -232,7 +235,7 @@ mod tests {
 
     #[test]
     fn audit_mssql_login_failed_is_auth_with_hint() {
-        let err = anyhow::anyhow!("login failed for user 'sa'");
+        let err = test_anyhow!("login failed for user 'sa'");
         let cat = categorize_source_error(&err);
         assert_eq!(
             cat, "auth error",
@@ -249,7 +252,7 @@ mod tests {
 
     #[test]
     fn audit_mysql_access_denied_is_auth_with_hint() {
-        let err = anyhow::anyhow!("access denied for user");
+        let err = test_anyhow!("access denied for user");
         let cat = categorize_source_error(&err);
         assert_eq!(
             cat, "auth error",
@@ -273,13 +276,13 @@ mod tests {
             "Cannot open database \"nope\" requested by the login",
         ] {
             assert_eq!(
-                categorize_source_error(&anyhow::anyhow!("{msg}")),
+                categorize_source_error(&test_anyhow!("{msg}")),
                 "unknown database",
                 "{msg}"
             );
         }
         assert_ne!(
-            categorize_source_error(&anyhow::anyhow!("FATAL: role \"rivet\" does not exist")),
+            categorize_source_error(&test_anyhow!("FATAL: role \"rivet\" does not exist")),
             "unknown database"
         );
         for msg in [
@@ -288,13 +291,13 @@ mod tests {
             "the database system is starting up",
         ] {
             assert_eq!(
-                categorize_source_error(&anyhow::anyhow!("{msg}")),
+                categorize_source_error(&test_anyhow!("{msg}")),
                 "transient",
                 "{msg}"
             );
         }
         for cat in ["unknown database", "transient"] {
-            let err = anyhow::anyhow!("probe");
+            let err = test_anyhow!("probe");
             let hint = source_error_hint(cat, &err, &SourceType::Postgres)
                 .unwrap_or_else(|| panic!("category {cat} must carry a hint"));
             assert!(hint.len() > 40, "{cat}: a one-word hint helps nobody");
@@ -306,7 +309,7 @@ mod tests {
     fn each_service_and_tls_needle_alone_decides() {
         for msg in ["ORA-12514", "service is not registered with the listener"] {
             assert_eq!(
-                categorize_source_error(&anyhow::anyhow!(msg)),
+                categorize_source_error(&test_anyhow!("{msg}")),
                 "unknown service",
                 "{msg}"
             );
@@ -318,7 +321,7 @@ mod tests {
             "handshake eof",
         ] {
             assert_eq!(
-                source_error_hint("error", &anyhow::anyhow!(msg), &SourceType::Postgres),
+                source_error_hint("error", &test_anyhow!("{msg}"), &SourceType::Postgres),
                 Some(super::SQL_TLS_HINT),
                 "{msg}"
             );
@@ -328,7 +331,7 @@ mod tests {
     /// MSSQL 4060 routes to "unknown database", NOT auth.
     #[test]
     fn mssql_wrong_database_is_not_an_auth_error() {
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "Cannot open database \"prod_reporting\" requested by the login. \
              The login failed. Login failed for user 'rivet'."
         );
@@ -337,18 +340,18 @@ mod tests {
 
     #[test]
     fn source_pg_nested_password_cause_via_alternate_is_auth() {
-        let root = anyhow::anyhow!("password authentication failed for user \"rivet\"");
+        let root = test_anyhow!("password authentication failed for user \"rivet\"");
         let wrapped = root.context("db error");
         assert_eq!(categorize_source_error(&wrapped), "auth error");
         assert_eq!(
-            categorize_source_error(&anyhow::anyhow!("db error")),
+            categorize_source_error(&test_anyhow!("db error")),
             "auth error"
         );
     }
 
     #[test]
     fn source_connection_refused_stays_connectivity_not_auth() {
-        let err = anyhow::anyhow!("error connecting to server: Connection refused (os error 61)");
+        let err = test_anyhow!("error connecting to server: Connection refused (os error 61)");
         assert_eq!(categorize_source_error(&err), "connectivity error");
     }
 }

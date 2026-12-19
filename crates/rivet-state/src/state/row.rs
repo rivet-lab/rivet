@@ -339,6 +339,10 @@ mod tests {
 
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the payload of a caught panic"
+    )]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
@@ -405,7 +409,7 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let r = s.transaction(|| -> Result<()> {
             s.execute(INSERT, &["a".into()])?;
-            Err(anyhow::anyhow!("the second statement failed"))
+            Err(test_anyhow!("the second statement failed"))
         });
         assert!(r.is_err());
         assert_eq!(count(&s), 0, "the first statement must not survive");
@@ -419,7 +423,7 @@ mod tests {
         let s = StateStore::open_in_memory().unwrap();
         let r = s.transaction(|| -> Result<()> {
             s.transaction(|| s.execute(INSERT, &["inner".into()]).map(drop))?;
-            Err(anyhow::anyhow!(
+            Err(test_anyhow!(
                 "the outer unit fails after the inner one returned"
             ))
         });
@@ -432,6 +436,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the payload of a caught panic"
+    )]
     fn a_panicking_unit_of_work_rolls_back_and_the_store_stays_usable() {
         let s = StateStore::open_in_memory().unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

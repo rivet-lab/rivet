@@ -287,7 +287,7 @@ mod tests {
     }
 
     fn bail(errs: &[String]) -> anyhow::Error {
-        anyhow::anyhow!("failed: {}", errs.join("; "))
+        test_anyhow!("failed: {}", errs.join("; "))
     }
 
     #[test]
@@ -299,7 +299,7 @@ mod tests {
         std::thread::scope(|s| {
             fan.spawn(s, "chunk 0".into(), || {
                 fan.part(UnitId::Chunk(0), part);
-                anyhow::bail!("boom")
+                test_bail!("boom")
             });
         });
         let err = fan
@@ -317,7 +317,7 @@ mod tests {
     fn a_failed_state_write_fails_the_run_and_a_successful_one_does_not() {
         let fan = FanIn::default();
         fan.fail_on_err("chunk 2 state", Ok(()));
-        fan.fail_on_err::<()>("chunk 3 state", Err(anyhow::anyhow!("database is locked")));
+        fan.fail_on_err::<()>("chunk 3 state", Err(test_anyhow!("database is locked")));
         let errors: Vec<String> = inner(fan.errors)
             .iter()
             .map(|(label, e)| format!("{label}: {e:#}"))
@@ -341,7 +341,7 @@ mod tests {
                     "pg: timestamp infinity has no reading",
                 ))
             });
-            fan.spawn(s, "range 0".into(), || anyhow::bail!("connection refused"));
+            fan.spawn(s, "range 0".into(), || test_bail!("connection refused"));
         });
         let err = fan
             .finish(&plan, &mut summary, None, None, chunk_kind, |errs| {
@@ -406,8 +406,8 @@ mod tests {
         let plan = test_plan();
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
-        fan.fail("chunk 1", anyhow::anyhow!("bang"));
-        fan.fail("chunk 0", anyhow::anyhow!("boom"));
+        fan.fail("chunk 1", test_anyhow!("bang"));
+        fan.fail("chunk 0", test_anyhow!("boom"));
         let err = fan
             .finish(&plan, &mut summary, None, None, chunk_kind, |errs| {
                 crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, errs.join("; "))
@@ -457,7 +457,7 @@ mod tests {
         let mut o = Observations::default();
         o.column_max_bytes.insert("name".into(), 42);
         fan.observe(o);
-        fan.fail("chunk 3", anyhow::anyhow!("boom"));
+        fan.fail("chunk 3", test_anyhow!("boom"));
         assert!(
             fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
                 .is_err()
@@ -495,7 +495,7 @@ mod tests {
         let mut summary = test_summary(&plan);
         let fan = FanIn::default();
         fan.part(UnitId::Chunk(0), synthetic_parts(1).remove(0));
-        fan.fail("chunk 1", anyhow::anyhow!("part validation failed"));
+        fan.fail("chunk 1", test_anyhow!("part validation failed"));
         assert!(
             fan.finish(&plan, &mut summary, None, None, chunk_kind, bail)
                 .is_err()
@@ -590,7 +590,7 @@ mod tests {
             synthetic_parts(1),
             |_| PartKind::Chunk { chunk_index: 3 },
             o,
-            Err(anyhow::anyhow!("part 1 failed")),
+            Err(test_anyhow!("part 1 failed")),
             |_| panic!("a failed unit must not checkpoint"),
         )
         .unwrap_err();

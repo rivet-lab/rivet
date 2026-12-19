@@ -1130,7 +1130,7 @@ impl crate::format::FormatWriter for FailingWriter {
     fn write_batch(&mut self, _batch: &RecordBatch) -> crate::error::Result<()> {
         self.calls += 1;
         if self.calls > self.fail_after {
-            anyhow::bail!("gremlin: injected write failure at call {}", self.calls);
+            test_bail!("gremlin: injected write failure at call {}", self.calls);
         }
         Ok(())
     }

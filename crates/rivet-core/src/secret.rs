@@ -1,21 +1,23 @@
 //! A credential that prints as a fixed marker; its value leaves only through [`Secret::expose`].
-#![expect(
-    clippy::disallowed_types,
-    reason = "the Secret modules hold the zeroizing buffer"
-)]
 
 use std::fmt;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer};
-use zeroize::Zeroizing;
 
 /// What every formatting of a [`Secret`] prints.
 pub const REDACTED: &str = "REDACTED";
 
+/// The wiped buffer a [`Secret`] holds.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the Secret modules hold the zeroizing buffer"
+)]
+type Buffer = zeroize::Zeroizing<String>;
+
 /// A credential value: Display and Debug print [`REDACTED`], the text is wiped on drop, nothing serializes it.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(Zeroizing<String>);
+pub struct Secret(Buffer);
 
 impl Secret {
     /// Register this value so the shared redactor masks it wherever it appears in output text.
@@ -25,11 +27,11 @@ impl Secret {
 
     /// A secret holding `value`, registered with the shared redactor so it is masked wherever it reaches output (ADR-0040 I1: by construction, not per call site).
     pub fn new(value: impl Into<String>) -> Self {
-        Self::registered(Zeroizing::new(value.into()))
+        Self::registered(Buffer::new(value.into()))
     }
 
     /// `value` as a secret, registered for masking unless it holds `://` or `=` with a space or `;`: the URL and keyword scanners mask the password inside a connection string, and a service-account JSON read as one value is not masked as a whole; the password of a URL's userinfo is registered as the text a client sends, written and percent-decoded.
-    fn registered(value: Zeroizing<String>) -> Self {
+    fn registered(value: Buffer) -> Self {
         let secret = Self(value);
         if seeded!(
             "secret-value-not-registered",
@@ -102,8 +104,8 @@ impl std::str::FromStr for Secret {
     }
 }
 
-impl From<Zeroizing<String>> for Secret {
-    fn from(value: Zeroizing<String>) -> Self {
+impl From<Buffer> for Secret {
+    fn from(value: Buffer) -> Self {
         Self::registered(value)
     }
 }
@@ -168,12 +170,11 @@ mod tests {
     fn a_secret_is_masked_in_output_by_construction() {
         let token = concat!("ya29.", "secret-is-masked-by-construction-0123456789");
         let _held = Secret::new(token);
-        let echoed = anyhow::anyhow!("HTTP 401: Invalid credentials: Bearer {token}");
+        let echoed = test_anyhow!("HTTP 401: Invalid credentials: Bearer {token}");
         let shown = crate::redact::redact_error(&echoed);
         assert!(!shown.contains(token), "{shown}");
         assert!(shown.contains("Invalid credentials: Bearer ***"), "{shown}");
-        let _from_zeroizing: Secret =
-            Zeroizing::new("zeroized-token-0123456789".to_string()).into();
+        let _from_zeroizing: Secret = Buffer::new("zeroized-token-0123456789".to_string()).into();
         assert!(
             !crate::redact::redact_secrets("got zeroized-token-0123456789")
                 .contains("zeroized-token-0123456789")

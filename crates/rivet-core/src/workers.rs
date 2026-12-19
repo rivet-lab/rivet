@@ -524,6 +524,10 @@ mod tests {
 
     /// The panic's own message reaches the log line, whatever the payload's string type.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the payload of a caught panic"
+    )]
     fn panic_text_reads_str_and_string_payloads() {
         let from_str = std::panic::catch_unwind(|| panic!("static boom")).unwrap_err();
         assert_eq!(panic_text(&*from_str), "static boom");
@@ -543,7 +547,7 @@ mod tests {
                 rx.lock()
                     .unwrap()
                     .recv_timeout(std::time::Duration::from_secs(10))
-                    .map_err(|_| anyhow::anyhow!("item 1 never ran while item 0 was in flight"))
+                    .map_err(|_| test_anyhow!("item 1 never ran while item 0 was in flight"))
             } else {
                 tx.lock().unwrap().send(()).map_err(Into::into)
             }
@@ -554,7 +558,7 @@ mod tests {
         );
 
         let out = run_each(&[1, 2, 3], |&i| {
-            anyhow::ensure!(i != 2, "item {i} refused");
+            test_ensure!(i != 2, "item {i} refused");
             Ok(i)
         });
         assert_eq!(
