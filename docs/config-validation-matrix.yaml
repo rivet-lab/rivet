@@ -1,172 +1,151 @@
-# Config-validation matrix — the ACCEPT-BUT-BREAK class: a config that PASSED
-# validation but then broke, silently degraded, or misbehaved at runtime. Round-2
-# found a cluster (#14/#15/#16/#17/#5/#6): chunk knobs silently ignored outside
-# `mode: chunked` (degrading to an unbounded snapshot — the exact source-pressure
-# footgun chunked mode prevents), partition_by combos that passed `rivet check`
-# then died after a live probe, a documented mutual-exclusion left unenforced.
+# Config-validation matrix: every refusal rule of config load, one row per `ConfigRule` variant.
+# GENERATED, do not edit: `RIVET_RULE_MATRIX_WRITE=1 cargo test --test offline_suite rule_matrix`
+# (dev/pytools/rule_matrix.py over `ConfigRule::ALL`).
 #
-# The invariant: every gated knob/combo is REJECTED at CONFIG-LOAD (so `rivet check`
-# and `rivet run` agree and nothing silently degrades) — AND a legit config is NOT
-# false-rejected. This ledger drift-guards both halves (tests/offline/
-# chunking_matrix_guard.rs).
-#
-# Two columns:
-#   rejected_wrong_mode — a test asserts the accept-but-break combo is rejected at
-#                         config-load (Config::from_yaml -> Err), not silently run.
-#   valid_form_accepted — a test asserts the legit form still LOADS (the false-reject
-#                         guard; round-3 specifically probed for false-positives here).
-#
-# A cell is EXACTLY one of test:/na:/gap: as in the sibling ledgers. (The related
-# invariant "the DERIVED CdcExportConfig::default() is bounded, not a daemon" is a
-# Rust-Default correctness property, not a config-load rejection, so it lives in its
-# own test cdc_export_config_rust_default_is_bounded_not_a_daemon rather than here.)
+# Row = one `ConfigRule` variant (crates/rivet-config/src/config/rule.rs), with the code its refusal
+# carries. `refused_by_its_rule`: every wrong form of `ConfigRule::forms` is refused at config load
+# with that variant and that code. `legit_form_loads`: every legit form loads. Each cell calls one
+# body in crates/rivet-config/src/config/tests/rules.rs; a cell asserts the variant, never the text.
 
-engines: [rejected_wrong_mode, valid_form_accepted]
+engines: [refused_by_its_rule, legit_form_loads]
 
 scenarios:
   - id: chunk_column_outside_chunked
-    what: "chunk_column set without `mode: chunked` — silently dropped to a single unbounded snapshot before the guard (#14)."
-    rejected_wrong_mode: { test: chunk_column_without_chunked_mode_rejected }
-    valid_form_accepted: { test: chunk_knobs_accepted_under_chunked_mode }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: chunk_column_outside_chunked_is_refused_by_its_rule }
+    legit_form_loads: { test: chunk_column_outside_chunked_legit_form_loads }
 
   - id: nondefault_chunk_size_outside_chunked
-    what: "a non-default chunk_size without `mode: chunked` — silently ignored (#14)."
-    rejected_wrong_mode: { test: nondefault_chunk_size_without_chunked_mode_rejected }
-    valid_form_accepted: { test: chunk_knobs_accepted_under_chunked_mode }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: nondefault_chunk_size_outside_chunked_is_refused_by_its_rule }
+    legit_form_loads: { test: nondefault_chunk_size_outside_chunked_legit_form_loads }
 
   - id: chunk_size_vs_memory_mb_conflict
-    what: "chunk_size + chunk_size_memory_mb both set — documented mutually exclusive; chunk_size was silently dropped for the memory budget (#17)."
-    rejected_wrong_mode: { test: chunk_size_and_memory_mb_both_set_rejected }
-    valid_form_accepted: { test: chunk_knobs_accepted_under_chunked_mode }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: chunk_size_vs_memory_mb_conflict_is_refused_by_its_rule }
+    legit_form_loads: { test: chunk_size_vs_memory_mb_conflict_legit_form_loads }
 
   - id: partition_by_incompatible_mode
-    what: "partition_by + mode: cdc — passed `rivet check`, then died at run after a live probe with a misleading 'requires table:' (#15)."
-    rejected_wrong_mode: { test: partition_by_with_cdc_mode_rejected_at_load }
-    valid_form_accepted: { test: valid_partition_by_and_tables_configs_are_accepted }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: partition_by_incompatible_mode_is_refused_by_its_rule }
+    legit_form_loads: { test: partition_by_incompatible_mode_legit_form_loads }
 
   - id: partition_by_missing_token
-    what: "partition_by without a {partition} destination token — enforced only in the run pipeline, so `rivet check` gave a false green (#16)."
-    rejected_wrong_mode: { test: partition_by_without_token_rejected_at_check_time }
-    valid_form_accepted: { test: valid_partition_by_and_tables_configs_are_accepted }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: partition_by_missing_token_is_refused_by_its_rule }
+    legit_form_loads: { test: partition_by_missing_token_legit_form_loads }
 
   - id: partition_by_unsafe_column
-    what: "partition_by column name that becomes an unsafe Hive col=value path segment (a quoted '../x') — traversal (#6)."
-    rejected_wrong_mode: { test: partition_by_column_name_traversal_rejected_at_load }
-    valid_form_accepted: { na: "the 'valid' counterpart is a filename-safe column name, exercised by partition_by_incompatible_mode's accept cell (a normal partition_by config loads)" }
+    code: RIVET_CONFIG_PATH_UNSAFE
+    refused_by_its_rule: { test: partition_by_unsafe_column_is_refused_by_its_rule }
+    legit_form_loads: { test: partition_by_unsafe_column_legit_form_loads }
 
   - id: cdc_tables_unsafe_entry
-    what: "a CDC tables: entry that becomes a destination path segment — a '..' entry escapes the configured tree (#5)."
-    rejected_wrong_mode: { test: cdc_tables_entry_with_traversal_rejected_at_load }
-    valid_form_accepted: { test: valid_partition_by_and_tables_configs_are_accepted }
+    code: RIVET_CONFIG_PATH_UNSAFE
+    refused_by_its_rule: { test: cdc_tables_unsafe_entry_is_refused_by_its_rule }
+    legit_form_loads: { test: cdc_tables_unsafe_entry_legit_form_loads }
 
-  # ── 0.21.2 dogfood additions ────────────────────────────────────────────────
   - id: partition_by_top_level_load
-    what: "partition_by + a TOP-LEVEL load: block — the partition guard fired only for a PER-EXPORT load:, so `rivet check` passed and the warehouse loader would load ONE partition while cleanup_source wiped the rest (dogfood HIGH #101). Rejected at config-load like the per-export form."
-    rejected_wrong_mode: { test: top_level_load_with_partition_by_is_rejected }
-    valid_form_accepted: { test: valid_partition_by_and_tables_configs_are_accepted }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: partition_by_top_level_load_is_refused_by_its_rule }
+    legit_form_loads: { test: partition_by_top_level_load_legit_form_loads }
 
-  - id: max_file_size_nonpositive
-    what: "max_file_size 0 / negative (\"0\", \"0B\", \"-5MB\") — the float→u64 cast SATURATED it to a 0-byte rotation threshold (a new part after every row), silently (dogfood LOW). Rejected at parse like a non-numeric value; a positive size (\"1B\") still accepted (the false-reject guard is the accept assert in the same test)."
-    rejected_wrong_mode: { test: parse_zero_and_negative_rejected_not_coerced_to_zero }
-    valid_form_accepted: { test: parse_zero_and_negative_rejected_not_coerced_to_zero }
+  - id: max_file_size_invalid
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: max_file_size_invalid_is_refused_by_its_rule }
+    legit_form_loads: { test: max_file_size_invalid_legit_form_loads }
 
   - id: cross_warehouse_load_field
-    what: "a load: block carrying a field for a DIFFERENT warehouse (target: snowflake + BigQuery's project:/dataset:) — silently accepted and IGNORED because #[serde(flatten)] on the target enum disables deny_unknown_fields (dogfood LOW; the 'invalid combos fail to deserialize' comment was false). Now a loud reject naming the foreign field + its warehouse; a target-matching block still loads (accept assert in the same test)."
-    rejected_wrong_mode: { test: a_load_block_needs_its_own_targets_fields_and_none_of_the_others }
-    valid_form_accepted: { test: a_load_block_needs_its_own_targets_fields_and_none_of_the_others }
+    code: RIVET_CONFIG_YAML_INVALID
+    refused_by_its_rule: { test: cross_warehouse_load_field_is_refused_by_its_rule }
+    legit_form_loads: { test: cross_warehouse_load_field_legit_form_loads }
 
   - id: chunked_needs_a_strategy
-    what: "chunked mode with NO strategy at all (no chunk_column / chunk_by_key / chunk_count / chunk_by_days and no table:) is rejected at config-load — but chunk_by_key IS a strategy, so chunk_by_key + query: LOADS (the table: requirement is a plan-time concern, with an accurate 'needs table:' message). Fixes the dead-end that recommended chunk_by_key when it was already set (dogfood MED)."
-    rejected_wrong_mode: { test: chunk_by_key_with_query_is_not_the_generic_pick_a_strategy_error }
-    valid_form_accepted: { test: chunk_by_key_with_query_is_not_the_generic_pick_a_strategy_error }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: chunked_needs_a_strategy_is_refused_by_its_rule }
+    legit_form_loads: { test: chunked_needs_a_strategy_legit_form_loads }
 
-  # ── roast 2026-08-09 (full-project) ─────────────────────────────────────────
   - id: keyset_incremental_outside_chunked
-    what: "keyset_incremental: true was ABSENT from the `mode != chunked` reject-list, so on `mode: full`/incremental/time_window it was silently ignored (accept-but-break, sibling of the chunk knobs). Now rejected naming the knob + `mode: chunked`; the legit chunked+chunk_by_key form still LOADS."
-    rejected_wrong_mode: { test: keyset_incremental_without_chunked_mode_rejected }
-    valid_form_accepted: { test: keyset_incremental_accepted_under_chunked_with_key }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: keyset_incremental_outside_chunked_is_refused_by_its_rule }
+    legit_form_loads: { test: keyset_incremental_outside_chunked_legit_form_loads }
 
   - id: keyset_incremental_needs_key
-    what: "keyset_incremental under `mode: chunked` but with a RANGE chunk_column (no chunk_by_key) — nothing to resume from, silently ignored. Rejected naming chunk_by_key."
-    rejected_wrong_mode: { test: keyset_incremental_requires_chunk_by_key }
-    valid_form_accepted: { na: "the with-key accept form is covered by keyset_incremental_accepted_under_chunked_with_key" }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: keyset_incremental_needs_key_is_refused_by_its_rule }
+    legit_form_loads: { test: keyset_incremental_needs_key_legit_form_loads }
 
   - id: settle_outside_incremental
-    what: "`settle` bounds the incremental cursor query; in any other mode it would be silently ignored. Rejected naming `mode: incremental`; the incremental form LOADS."
-    rejected_wrong_mode: { test: settle_outside_incremental_mode_rejected }
-    valid_form_accepted: { test: settle_accepted_under_incremental }
+    code: RIVET_CONFIG_MODE_SETTING_INVALID
+    refused_by_its_rule: { test: settle_outside_incremental_is_refused_by_its_rule }
+    legit_form_loads: { test: settle_outside_incremental_legit_form_loads }
 
   - id: settle_after_malformed
-    what: "`settle.after` with no unit, zero, negative, fractional, or beyond i32::MAX seconds (SQL Server DATEADD) — rejected at load naming settle.after."
-    rejected_wrong_mode: { test: settle_after_must_be_a_positive_duration_with_a_unit }
-    valid_form_accepted: { na: "covered by settle_accepted_under_incremental" }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: settle_after_malformed_is_refused_by_its_rule }
+    legit_form_loads: { test: settle_after_malformed_legit_form_loads }
 
   - id: mongo_resume_without_page_size
-    what: "source.mongo.resume: true with NO page_size — resume is keyset-only; the full-scan path (no page_size) reads no checkpoint, so resume was silently ignored (whole collection re-read every run). Now rejected naming page_size; resume + page_size still LOADS."
-    rejected_wrong_mode: { test: mongo_resume_without_page_size_rejected }
-    valid_form_accepted: { test: mongo_resume_accepted_with_page_size }
+    code: RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED
+    refused_by_its_rule: { test: mongo_resume_without_page_size_is_refused_by_its_rule }
+    legit_form_loads: { test: mongo_resume_without_page_size_legit_form_loads }
 
   - id: gzip_level_above_9
-    what: "gzip compression_level 10 was accepted (guard was `> 10`) but parquet's GzipLevel maxes at 9 — it errored at write time. Now rejected at load naming the 0..9 ceiling; level 9 still LOADS."
-    rejected_wrong_mode: { test: gzip_compression_level_above_9_rejected }
-    valid_form_accepted: { test: gzip_compression_level_9_accepted }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: gzip_level_above_9_is_refused_by_its_rule }
+    legit_form_loads: { test: gzip_level_above_9_legit_form_loads }
 
-  - id: cdc_typoed_key
-    what: "a mistyped CDC knob (e.g. `checkpont`) was silently accepted and defaulted (checkpoint=None) — CdcExportConfig lacked deny_unknown_fields. Now rejected at load."
-    rejected_wrong_mode: { test: cdc_typoed_key_rejected_not_silently_defaulted }
-    valid_form_accepted: { na: "the accept side is every existing passing cdc config in this file + the cdc goldens" }
+  - id: cdc_block_malformed
+    code: RIVET_CONFIG_YAML_INVALID
+    refused_by_its_rule: { test: cdc_block_malformed_is_refused_by_its_rule }
+    legit_form_loads: { test: cdc_block_malformed_legit_form_loads }
 
   - id: cdc_backfill_mongo_recipe_literal_name
-    what: "`cdc.backfill: auto` paired a Mongo collection with a recipe by the BARE fold (`events` ~ `audit.events`), but a dot is a legal character in a collection name, not a qualifier — the leg would have read another collection as the baseline. On MongoDB the recipe must name the collection exactly."
-    rejected_wrong_mode: { test: a_mongo_backfill_recipe_must_name_the_collection_exactly }
-    valid_form_accepted: { test: resolve_backfill_pairs_tables_with_their_recipe_exports }
+    code: RIVET_CONFIG_CDC_SHAPE_INVALID
+    refused_by_its_rule: { test: cdc_backfill_mongo_recipe_literal_name_is_refused_by_its_rule }
+    legit_form_loads: { test: cdc_backfill_mongo_recipe_literal_name_legit_form_loads }
 
   - id: cdc_backfill_same_leaf_typed_recipes
-    what: "two captured tables sharing a leaf name (`sales.orders`, `archive.orders`) each paired with a recipe declaring `columns:`: the recipe's bare keys are qualified by the LEAF, so one table's types reached the other's stream and load spec. Refused at config load when either recipe types a column; two `mode: cdc` exports or an untyped recipe still load."
-    rejected_wrong_mode: { test: two_captured_tables_with_one_leaf_cannot_carry_recipe_column_types }
-    valid_form_accepted: { test: effective_columns_qualifies_each_recipe_to_its_table_and_lets_the_stream_win }
+    code: RIVET_CONFIG_CDC_SHAPE_INVALID
+    refused_by_its_rule: { test: cdc_backfill_same_leaf_typed_recipes_is_refused_by_its_rule }
+    legit_form_loads: { test: cdc_backfill_same_leaf_typed_recipes_legit_form_loads }
 
   - id: load_tables_names_captured_tables
-    what: "`load.tables: { <table>: {…} }` on an export that is not a multiplex `tables:` stream, a name the stream does not capture, or a nested `tables:` inside a table's block, was a silently ignored override — refused at config load naming the export and the table."
-    rejected_wrong_mode: { test: per_table_load_overrides_name_captured_tables_of_a_multiplex_stream }
-    valid_form_accepted: { test: a_multiplex_export_takes_per_table_load_overrides }
+    code: RIVET_CONFIG_LOAD_BLOCK_INVALID
+    refused_by_its_rule: { test: load_tables_names_captured_tables_is_refused_by_its_rule }
+    legit_form_loads: { test: load_tables_names_captured_tables_legit_form_loads }
 
   - id: layout_base_buffer_needs_a_compacting_warehouse
-    what: "`layout: base_buffer` promises a `rivet compact`, which BigQuery and Snowflake run and ClickHouse does not: on ClickHouse the base would freeze at the backfill while the buffer grew for ever, with no view and every load prescribing a command that could only fail. Refused at config load wherever the key is written (section, export, `load.tables.<t>`) for ClickHouse, naming the remedy (drop the key); BigQuery and Snowflake take it. On Snowflake the base is the default, so the key is only ever written as `log_view` to keep the changelog and its view."
-    rejected_wrong_mode: { test: a_base_and_buffer_layout_needs_a_compacting_warehouse }
-    valid_form_accepted: { test: a_base_and_buffer_layout_needs_a_compacting_warehouse }
+    code: RIVET_CONFIG_LOAD_BLOCK_INVALID
+    refused_by_its_rule: { test: layout_base_buffer_needs_a_compacting_warehouse_is_refused_by_its_rule }
+    legit_form_loads: { test: layout_base_buffer_needs_a_compacting_warehouse_legit_form_loads }
 
   - id: snowflake_cdc_base_needs_a_baseline
-    what: "on `target: snowflake` a `mode: cdc` export keeps a base and a buffer by default, so one that names neither `cdc.backfill:` nor `cdc.initial: snapshot` (and does not write `load.layout: log_view`, section, export or per table) would start an empty base: refused at config load with `RIVET_CONFIG_LOAD_BLOCK_INVALID` (exit 1), printing both remedies. A stream with a baseline, a written `log_view`, an incremental export, and the same stream on BigQuery or ClickHouse load as before"
-    rejected_wrong_mode: { test: a_snowflake_cdc_stream_without_a_baseline_is_refused_at_config_load }
-    valid_form_accepted: { test: a_snowflake_cdc_stream_without_a_baseline_is_refused_at_config_load }
+    code: RIVET_CONFIG_LOAD_BLOCK_INVALID
+    refused_by_its_rule: { test: snowflake_cdc_base_needs_a_baseline_is_refused_by_its_rule }
+    legit_form_loads: { test: snowflake_cdc_base_needs_a_baseline_legit_form_loads }
 
   - id: snowflake_connection_names_a_cli_login
-    what: "a Snowflake `load:` that still names a `snow` CLI connection (`connection: my_conn`): rivet no longer drives the CLI and signs in with a key pair, so the line would be read by nothing. Refused at config load with `RIVET_CONFIG_LOAD_BLOCK_INVALID`, printing the `account` / `user` / `private_key_path` / `role` fragment that replaces it; a Snowflake block with the new fields loads, a non-Snowflake target never meets the refusal."
-    rejected_wrong_mode: { test: a_snowflake_load_that_names_a_snow_cli_connection_is_refused_with_the_fields_that_replace_it }
-    valid_form_accepted: { test: a_snowflake_block_carries_a_key_pair_login_and_an_optional_role }
+    code: RIVET_CONFIG_LOAD_BLOCK_INVALID
+    refused_by_its_rule: { test: snowflake_connection_names_a_cli_login_is_refused_by_its_rule }
+    legit_form_loads: { test: snowflake_connection_names_a_cli_login_legit_form_loads }
 
   - id: chunk_size_past_i64
-    what: "a `chunk_size` of 2^63 or more (HCF-1): the window size is an i64; a larger value wrapped to 0 or less, planned no window and ended exit 0 with 0 rows. Validate, plan and run on `query:` and `table:` + `chunk_checkpoint` refuse it with RIVET_CONFIG_VALUE_OUT_OF_RANGE on every SQL engine; a size inside i64 delivers every row."
-    rejected_wrong_mode: { test: chunk_size_past_i64_is_refused_postgres }
-    valid_form_accepted: { test: chunk_size_within_i64_delivers_the_source_ids_postgres }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: chunk_size_past_i64_is_refused_by_its_rule }
+    legit_form_loads: { test: chunk_size_past_i64_legit_form_loads }
 
-  - id: wide_key_windows
-    what: "windows over a key range as wide as i64, sized by `chunk_count` or a `chunk_size` near i64::MAX (HCF-8): the span overflowed i64 and plan and run panicked in debug. They plan the windows in 128-bit width and deliver every row. `chunk_count: 0` keeps its refusal."
-    rejected_wrong_mode: { na: "a wide key range is a valid input and nothing in it is refused; chunk_count 0 keeps RIVET_CONFIG_CHUNK_COUNT_INVALID, held by chunk_count_over_a_narrow_range_is_unchanged_postgres" }
-    valid_form_accepted: { test: wide_key_windows_plan_and_deliver_postgres }
-
-  - id: cdc_rollover_flag
-    what: "`rivet cdc --rollover 0` (HCF-4): was accepted and run while `cdc.rollover: 0` is refused. The flag is refused RIVET_CONFIG_CDC_ROLLOVER_INVALID alike on every CDC engine before the stream is read."
-    rejected_wrong_mode: { test: cdc_rollover_zero_is_refused_on_the_flag_postgres }
-    valid_form_accepted: { test: pg_cdc_cli_rollover_1_delivers_the_pending_changes }
+  - id: cdc_rollover_zero
+    code: RIVET_CONFIG_CDC_ROLLOVER_INVALID
+    refused_by_its_rule: { test: cdc_rollover_zero_is_refused_by_its_rule }
+    legit_form_loads: { test: cdc_rollover_zero_legit_form_loads }
 
   - id: mongo_page_size_zero
-    what: "Mongo `source.mongo.page_size: 0` (HCF-4): was clamped to 1 and the run succeeded, where every other count knob refuses 0. Validate, plan and run refuse it with RIVET_CONFIG_VALUE_OUT_OF_RANGE."
-    rejected_wrong_mode: { test: mongo_page_size_zero_is_refused }
-    valid_form_accepted: { test: mongo_page_size_above_zero_delivers_every_document }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: mongo_page_size_zero_is_refused_by_its_rule }
+    legit_form_loads: { test: mongo_page_size_zero_legit_form_loads }
 
   - id: quality_null_ratio_outside_unit_interval
-    what: "`quality.null_ratio_max` of NaN, infinity, above 1 or below 0 (HCF-3): was accepted although no column can reach it. Validate and run refuse it with RIVET_CONFIG_VALUE_OUT_OF_RANGE on every engine; 0, 0.5 and 1 run."
-    rejected_wrong_mode: { test: null_ratio_max_outside_the_unit_interval_is_refused_postgres }
-    valid_form_accepted: { test: null_ratio_max_inside_the_unit_interval_is_accepted_postgres }
+    code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
+    refused_by_its_rule: { test: quality_null_ratio_outside_unit_interval_is_refused_by_its_rule }
+    legit_form_loads: { test: quality_null_ratio_outside_unit_interval_legit_form_loads }

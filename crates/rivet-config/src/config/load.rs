@@ -217,6 +217,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             ),
         ];
         if r.allow_plaintext.is_some() && r.target != LoadTargetKind::Clickhouse {
+            crate::config::ConfigRule::CrossWarehouseLoadField.note();
             return Err(format!(
                 "`load:` targets `{}` but carries `allow_plaintext`, a `clickhouse` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)",
@@ -229,6 +230,7 @@ impl TryFrom<RawLoadSection> for LoadSection {
             .find(|(_, set, of)| *set && !of.contains(&r.target));
         if let Some((field, _, of)) = foreign {
             let other = of.iter().map(|k| k.label()).collect::<Vec<_>>().join("`/`");
+            crate::config::ConfigRule::CrossWarehouseLoadField.note();
             return Err(format!(
                 "`load:` targets `{name}` but carries `{field}`, a `{other}` field — remove it \
                  (it would be silently ignored, masking a mis-configured load)"
