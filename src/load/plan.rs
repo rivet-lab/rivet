@@ -423,6 +423,7 @@ fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
 }
 
 /// The config's top-level `load:` block, or `RIVET_LOAD_BLOCK_MISSING` (exit 1) when it has none.
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded missing load block")]
 fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSection> {
     match cfg.load.clone() {
         Some(load) => Ok(load),

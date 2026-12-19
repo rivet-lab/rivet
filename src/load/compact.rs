@@ -329,6 +329,7 @@ fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> 
 }
 
 /// Several tables' compaction failed: one line naming each, carrying the code of the most stop-worthy one.
+#[expect(clippy::disallowed_methods, reason = "a multi-failure summary with no representative Code")]
 fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
     let message = format!(
         "{n} of {attempted} compacted table(s) failed: {}",

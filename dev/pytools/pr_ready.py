@@ -203,8 +203,6 @@ C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 1
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
-     "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
     (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
     (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
@@ -1208,8 +1206,8 @@ def run_text(args: argparse.Namespace) -> int:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
         print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
-              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
-              " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
+              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate byte slice"
+              " carries `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
 
 
@@ -1255,11 +1253,11 @@ def self_test() -> int:
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
     rules = mk(
         ("src/a.rs", [
-            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
-            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let b = &buf[at..at + 4]; // allow-byte-slice",
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
-        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
+        ("tests/t.rs", ["f(|| s[..p.len()]);"]),
         ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
@@ -1342,7 +1340,6 @@ def self_test() -> int:
         f"dev/new.fish: {shell}",
         f"dev/new.csh: {shell}",
         f"dev/new.tcsh: {shell}",
-        "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",

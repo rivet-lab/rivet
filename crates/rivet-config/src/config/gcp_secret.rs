@@ -1,4 +1,5 @@
 //! Google Secret Manager: a source credential read by its secret name, once per process.
+#![expect(clippy::disallowed_types, reason = "the Secret modules hold the zeroizing buffer")]
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

@@ -624,6 +624,7 @@ fn send_failed(e: reqwest::Error) -> GrantFailure {
 }
 
 /// `Ok` for a success status; a transient status or a refused grant otherwise. The body is never surfaced: Google's OAuth errors can echo the submitted `client_secret`.
+#[expect(clippy::disallowed_methods, reason = "a transient token-endpoint status has no Code")]
 fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
     if status.is_success() {
         return Ok(());

@@ -1,6 +1,6 @@
 //! ADR 0040 D5: the call-site shapes an owner seam replaces may only shrink, each counted by a structural read of `src/`.
 
-use crate::error_code_ratchet::product_sources;
+use crate::source_tree::product_sources;
 use crate::site_ledger::{enclosing_fn, hold, hold_none, number, squash};
 
 /// The words a config field name ends in when it holds a credential or a URL that can carry one.

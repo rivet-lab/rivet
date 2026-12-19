@@ -319,6 +319,7 @@ pub(crate) struct LogFile {
 }
 
 /// The files that cover `[start, end]` — archived copies preferred, one per (thread, sequence).
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
 pub(crate) fn plan_logs(
     archived: &[LogFile],
     online: &[LogFile],

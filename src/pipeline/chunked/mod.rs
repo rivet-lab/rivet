@@ -344,6 +344,7 @@ pub(crate) fn claim_export_progress_saying<'s>(
 }
 
 /// Hold the export's run lease for the whole run, whatever its mode.
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded run refusal")]
 pub(crate) fn claim_run<'s>(
     state: &'s StateStore,
     plan: &ResolvedRunPlan,

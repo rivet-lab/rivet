@@ -13,7 +13,7 @@ use syn::{
     TraitItem, Type, TypeParamBound, UnOp, UseTree, WherePredicate,
 };
 
-use crate::error_code_ratchet::product_texts;
+use crate::source_tree::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
 

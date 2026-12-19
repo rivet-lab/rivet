@@ -54,6 +54,7 @@ fn take_next<'a, T>(next: &AtomicUsize, items: &'a [T]) -> Option<(usize, &'a T)
 /// Fault isolation is the contract this exists to keep: a failing item is
 /// recorded and the worker takes the next one, so one poisoned table can never
 /// abandon the tables behind it in the queue.
+#[expect(clippy::disallowed_methods, reason = "a worker panic becomes a coded failure at this boundary")]
 pub fn run_workers<T, W, R, E, I, F, P>(
     items: &[T],
     workers: usize,

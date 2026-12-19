@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_macros, reason = "the scripted test catalog builds its errors from text")]
 use super::*;
 use crate::config::SourceType;
 use crate::source::{BatchSink, ExportRequest, Source, TableIntrospection};
