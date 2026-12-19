@@ -7,6 +7,7 @@
 //! one named remedy must deliver the source, and one WRONG remedy ([`Remedy::wrong`]) must be walked.
 
 use super::*;
+use rivet_scenarios::side::refusal;
 
 /// A refusal expected by its registry code and the exit class that code's kind decides.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,11 +43,11 @@ impl<'a> Refused<'a> {
         }
     }
 
-    /// `[CODE] (exit N)` for a verdict line.
+    /// The `refusal` token of this refusal for a verdict line.
     fn named(self) -> String {
         match self.code {
-            Some(c) => format!("[{c}] (exit {})", self.exit),
-            None => format!("an uncoded refusal, a known defect (exit {})", self.exit),
+            Some(_) => refusal(self.code, Some(self.exit)),
+            None => format!("{}, a known defect", refusal(None, Some(self.exit))),
         }
     }
 }
@@ -178,13 +179,9 @@ fn error_code(line: &str) -> Option<String> {
 
 /// How an invocation ended, for a verdict line.
 pub(crate) fn ended(s: &Said) -> String {
-    let exit = s
-        .exit
-        .map_or("a signal".to_string(), |c| format!("exit {c}"));
-    match &s.code {
-        Some(c) => format!("[{c}] ({exit})"),
-        None if s.exit == Some(0) => "success (exit 0)".to_string(),
-        None => format!("no RIVET_* code ({exit})"),
+    match (s.code.as_deref(), s.exit) {
+        (None, Some(0)) => "success (exit 0)".to_string(),
+        (code, exit) => refusal(code, exit),
     }
 }
 
@@ -193,8 +190,9 @@ pub(crate) fn not_the_refusal(cycles: &[&Said], want: Refused) -> Option<String>
     for (n, s) in cycles.iter().enumerate() {
         if let (None, Some(code), true) = (want.code, &s.code, s.exit != Some(0)) {
             return Some(format!(
-                "known defect now passes: cycle {} carries [{code}]; expect the refusal by code",
-                n + 1
+                "known defect now passes: cycle {} ended with {}; expect the refusal by code",
+                n + 1,
+                refusal(Some(code), s.exit)
             ));
         }
         if s.code.as_deref() != want.code || s.exit != Some(want.exit) {
@@ -606,7 +604,7 @@ mod tests {
         let why = not_the_refusal(&[&a, &b], WANT).expect("the second cycle passed");
         assert_eq!(
             why,
-            "cycle 2 ended with success (exit 0), expected [RIVET_STATE_RUN_IN_PROGRESS] (exit 5)"
+            "cycle 2 ended with success (exit 0), expected refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]"
         );
     }
 
@@ -617,7 +615,7 @@ mod tests {
         let why = not_the_refusal(&[&a, &b], WANT).expect("no code");
         assert_eq!(
             why,
-            "cycle 1 ended with no RIVET_* code (exit 5), expected [RIVET_STATE_RUN_IN_PROGRESS] (exit 5)"
+            "cycle 1 ended with refused[uncoded exit 5], expected refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]"
         );
     }
 
@@ -632,21 +630,21 @@ mod tests {
         assert_eq!(
             not_the_refusal(&[&fixed, &fixed], known).as_deref(),
             Some(
-                "known defect now passes: cycle 1 carries [RIVET_STATE_RUN_IN_PROGRESS]; expect the refusal by code"
+                "known defect now passes: cycle 1 ended with refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]; expect the refusal by code"
             )
         );
         let passed = refusal(0, "");
         assert_eq!(
             not_the_refusal(&[&a, &passed], known).as_deref(),
             Some(
-                "cycle 2 ended with success (exit 0), expected an uncoded refusal, a known defect (exit 1)"
+                "cycle 2 ended with success (exit 0), expected refused[uncoded exit 1], a known defect"
             )
         );
     }
 
     #[test]
     #[should_panic(
-        expected = "refusal contract: the invocation ended with no RIVET_* code (exit 1), expected [RIVET_STATE_RUN_IN_PROGRESS] (exit 5)"
+        expected = "refusal contract: the invocation ended with refused[uncoded exit 1], expected refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]"
     )]
     fn one_refusal_is_held_to_its_code_too() {
         use std::os::unix::process::ExitStatusExt as _;
@@ -727,13 +725,13 @@ mod tests {
         assert_eq!(
             not_the_outcome(&before, &blocked, Then::DeliversTheSource, true).as_deref(),
             Some(
-                "ended with [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH] (exit 5), expected exit 0 and the source delivered"
+                "ended with refused[RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH exit 5], expected exit 0 and the source delivered"
             )
         );
         assert_eq!(
             not_the_outcome(&before, &refusal(0, ""), Then::Refuses(other), true).as_deref(),
             Some(
-                "ended with success (exit 0), expected [RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH] (exit 5)"
+                "ended with success (exit 0), expected refused[RIVET_STATE_INTERRUPTED_RUN_OWNER_MISMATCH exit 5]"
             )
         );
     }
@@ -751,12 +749,14 @@ mod tests {
         );
         assert_eq!(
             not_the_outcome(&before, &refusal(0, ""), Then::Refuses(WANT), false).as_deref(),
-            Some("ended with success (exit 0), expected [RIVET_STATE_RUN_IN_PROGRESS] (exit 5)")
+            Some(
+                "ended with success (exit 0), expected refused[RIVET_STATE_RUN_IN_PROGRESS exit 5]"
+            )
         );
         assert_eq!(
             not_the_outcome(&before, &refusal(5, CODED), Then::DeliversTheSource, false).as_deref(),
             Some(
-                "ended with [RIVET_STATE_RUN_IN_PROGRESS] (exit 5), expected exit 0 and the source delivered"
+                "ended with refused[RIVET_STATE_RUN_IN_PROGRESS exit 5], expected exit 0 and the source delivered"
             )
         );
     }

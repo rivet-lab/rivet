@@ -2799,7 +2799,13 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         .cdc("until_current: true")
         .export_line(declared);
     let out = rig.out_dir();
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["t7"]);
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["t7"],
+    );
     assert!(
         snapshot.as_ref().is_ok_and(|m| m.len() == 1),
         "the in-range row is delivered: {snapshot:?}"
@@ -2808,16 +2814,20 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
     ));
     wait_for_capture(&ci, 2);
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(
+        run_cells(&rig.run(), Side::Stream, &out, "id", &["t7"]),
+        want(Side::Stream),
+        "stream"
+    );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
         .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     assert_eq!(
-        run_cells(&batch.run(), batch_out.path(), "id", &["t7"]),
-        want,
+        run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]),
+        want(Side::Batch),
         "batch"
     );
 }
@@ -2847,18 +2857,24 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), &rig.out_dir(), "id", &["t7"]);
+    let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
     assert_eq!(
         streamed,
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a pending baseline is refused by code"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
     assert_eq!(
-        run_cells(&stream_only.run(), &stream_only.out_dir(), "id", &["t7"]),
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        run_cells(
+            &stream_only.run(),
+            Side::Stream,
+            &stream_only.out_dir(),
+            "id",
+            &["t7"]
+        ),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a stream-only export is refused by code"
     );
     let batch_out = tempfile::tempdir().unwrap();
@@ -2866,7 +2882,7 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);
+    let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
     assert_eq!(
         batched,
         Ok(std::collections::BTreeMap::from([(
