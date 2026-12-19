@@ -78,6 +78,90 @@ fn stop(why: String) -> ! {
     std::panic::panic_any(why)
 }
 
+/// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
+fn create_sql(name: &str, shape: &str) -> String {
+    format!("CREATE TABLE {name} {shape}")
+}
+
+/// The statement that adds `rows`, a VALUES list or a query, to `table`.
+fn add_rows_sql(table: &str, rows: &str) -> String {
+    format!("INSERT INTO {table} {rows}")
+}
+
+/// A seeded template copied with its rows under a name `unique_name` minted, the one object a mutating cell writes; dropped with the guard.
+pub struct SeedClone {
+    name: String,
+    _drop: Box<dyn std::any::Any>,
+}
+
+impl SeedClone {
+    /// The clone's table (MongoDB: collection) name on the batch stand.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
+struct MongoCollection {
+    db: super::MongoTest,
+    name: String,
+}
+
+impl Drop for MongoCollection {
+    fn drop(&mut self) {
+        self.db.drop_collection(&self.name);
+    }
+}
+
+/// Copy the seeded `template` of `kind`'s batch stand, rows, keys and defaults as the engine's copy form keeps them, under a fresh S4 name.
+pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
+    super::drove(kind);
+    let minted = unique_name(&format!("{template}_clone"));
+    let fill = add_rows_sql(&minted, &format!("SELECT * FROM {template}"));
+    let (name, _drop): (String, Box<dyn std::any::Any>) = match kind {
+        SourceType::Postgres => {
+            let copy = create_sql(&minted, &format!("(LIKE {template} INCLUDING ALL)"));
+            SqlEngine::Pg.exec(&format!("{copy}; {fill}"));
+            (minted.clone(), Box::new(PgTable::adopt(minted)))
+        }
+        SourceType::Mysql => {
+            SqlEngine::Mysql.exec(&create_sql(&minted, &format!("LIKE {template}")));
+            SqlEngine::Mysql.exec(&fill);
+            (minted.clone(), Box::new(MysqlTable::adopt(minted)))
+        }
+        SourceType::Mssql => {
+            SqlEngine::Mssql.exec(&format!("SELECT * INTO {minted} FROM {template}"));
+            (minted.clone(), Box::new(MssqlTable::adopt(minted)))
+        }
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => {
+            let upper = minted.to_uppercase();
+            SqlEngine::Oracle.exec(&create_sql(&upper, &format!("AS SELECT * FROM {template}")));
+            (upper.clone(), Box::new(OracleTable::adopt(upper)))
+        }
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => stop(format!("{kind:?}: this build has no Oracle source")),
+        SourceType::Mongo => {
+            let db = super::MongoTest::connect_url(&mongo_url(kind, "rivet"), "rivet");
+            db.run_command_on(
+                "rivet",
+                mongodb::bson::doc! {
+                    "aggregate": template,
+                    "pipeline": [{ "$out": minted.as_str() }],
+                    "cursor": {},
+                },
+            )
+            .unwrap_or_else(|e| panic!("mongo: clone {template} into {minted}: {e}"));
+            let guard = MongoCollection {
+                db,
+                name: minted.clone(),
+            };
+            (minted, Box::new(guard))
+        }
+    };
+    SeedClone { name, _drop }
+}
+
 impl SqlEngine {
     /// The source engine this driver opens.
     fn source_type(self) -> SourceType {
@@ -315,9 +399,9 @@ impl SqlEngine {
 
     /// Create `table` again as [`SqlEngine::range_table`] made it, after a cell dropped it (the first guard still drops it).
     pub fn range_table_again(self, table: &str) {
-        self.exec(&format!(
-            "CREATE TABLE {table} ({})",
-            self.standard_columns(self.range_int())
+        self.exec(&create_sql(
+            table,
+            &format!("({})", self.standard_columns(self.range_int())),
         ));
     }
 
@@ -370,7 +454,7 @@ impl SqlEngine {
             return (t.name().to_string(), Box::new(t));
         }
         let name = unique_name(prefix);
-        self.exec(&format!("CREATE TABLE {name} ({columns})"));
+        self.exec(&create_sql(&name, &format!("({columns})")));
         let guard: Box<dyn std::any::Any> = match self {
             SqlEngine::Mysql => Box::new(MysqlTable::adopt(name.clone())),
             SqlEngine::Pg => Box::new(PgTable::adopt(name.clone())),
@@ -400,9 +484,12 @@ impl SqlEngine {
                 )
             })
             .collect();
-        format!(
-            "INSERT INTO {table} (id, ext_id, server_time, time_spent, label) VALUES {}",
-            rows.join(", ")
+        add_rows_sql(
+            table,
+            &format!(
+                "(id, ext_id, server_time, time_spent, label) VALUES {}",
+                rows.join(", ")
+            ),
         )
     }
 
@@ -728,9 +815,9 @@ impl SecondDatabase {
     /// Create `table` here with the columns of [`SqlEngine::table`] and insert `ids`.
     pub fn table_with(&self, table: &str, ids: std::ops::RangeInclusive<i64>) {
         let (e, t) = (self.engine, self.qualified(table));
-        self.exec(&format!(
-            "CREATE TABLE {t} ({})",
-            e.standard_columns(e.range_int())
+        self.exec(&create_sql(
+            &t,
+            &format!("({})", e.standard_columns(e.range_int())),
         ));
         self.tables.borrow_mut().push(t.clone());
         self.exec(&e.insert_sql(&t, ids, 180, Some(10)));
