@@ -115,9 +115,10 @@ from typing import Callable, Sequence
 from urllib.parse import urlsplit
 
 try:  # `python3 -m dev.pytools.legacy_stand`
-    from . import shell
+    from . import registry, shell
 except ImportError:  # `python3 dev/pytools/legacy_stand.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import registry  # type: ignore[no-redef]
     import shell  # type: ignore[no-redef]
 
 ROOT = shell.ROOT
@@ -640,22 +641,6 @@ STAND_PROFILES: dict[str, tuple[str, ...]] = {
     "all": ("batch", "cdc"),
 }
 
-# (mssql port, seed file) and (mongo container, orders, events, user_mod) —
-# pinned exactly as up.sh had them. The batch tier carries the heavy volume-parity
-# Mongo seed; the cdc tier ten documents per collection.
-STAND_MSSQL_BATCH: tuple[tuple[int, str], ...] = ((1519, "common/mssql.sql"), (1522, "common/mssql.sql"))
-STAND_MSSQL_CDC: tuple[tuple[int, str], ...] = ((1619, "cdc/mssql.sql"), (1622, "cdc/mssql.sql"))
-STAND_MONGO_BATCH: tuple[tuple[str, int, int, int], ...] = (
-    ("stand-mongo44-batch-1", 200000, 500000, 50000),
-    ("stand-mongo50-batch-1", 200000, 500000, 50000),
-    ("stand-mongo80-batch-1", 200000, 500000, 50000),
-)
-STAND_MONGO_CDC: tuple[tuple[str, int, int, int], ...] = (
-    ("stand-mongo44-cdc-1", 10, 10, 10),
-    ("stand-mongo50-cdc-1", 10, 10, 10),
-    ("stand-mongo80-cdc-1", 10, 10, 10),
-)
-
 HEALTH_TRIES = 180
 HEALTH_DELAY = 5.0
 
@@ -741,140 +726,8 @@ def _wait_for_health(profiles: Sequence[str]) -> list[str]:
     return last
 
 
-def _sqlcmd(port: int, *args: str, timeout: float | None = 900) -> Proc:
-    """Host sqlcmd. `-C` trusts the server's self-signed certificate; the flag
-    order matches the shell's so a transcript of the command line is comparable."""
-    return run(
-        ["sqlcmd", "-S", f"127.0.0.1,{port}", "-U", "sa", "-P", SA_PASS, "-C", *args],
-        timeout=timeout,
-    )
-
-
-def seed_mssql(port: int, seed_file: Path) -> None:
-    """Idempotent: probe for `dbo.users`, seed only when absent.
-
-    The image has no initdb hook, so this is the only way the MSSQL instances get
-    data. DEVIATION 8: the shell hid the probe's stderr AND the connection error,
-    so an unreachable server fell through to the seed attempt and aborted with no
-    message at all (`set -e` on a redirected command).
-    """
-    if not seed_file.is_file():
-        raise Fail(f"mssql seed file missing: {seed_file}")
-    probe = _sqlcmd(port, "-Q", "SELECT 1", timeout=60)
-    if not probe.ok:
-        raise Fail(f"mssql:{port} unreachable: {_tail(probe)}",
-                   hint="is the stand up? `docker compose ps` in dev/stand")
-
-    seeded = _sqlcmd(
-        port, "-d", "rivet", "-Q", "SET NOCOUNT ON; SELECT TOP 1 1 FROM dbo.users", "-h", "-1",
-        timeout=60,
-    )
-    if seeded.ok:
-        say(f"mssql:{port} already seeded")
-        return
-    # The message keeps the shell's stand-relative path (`seeds/common/mssql.sql`)
-    # even though sqlcmd is handed the absolute one.
-    rel = seed_file.relative_to(STAND_DIR) if seed_file.is_relative_to(STAND_DIR) else seed_file
-    say(f"seeding mssql:{port} from {rel}")
-    _sqlcmd(port, "-b", "-i", str(seed_file), timeout=None).check(f"seeding mssql:{port}")
-
-
-def mongo_eval(container: str, js: str) -> str:
-    """`mongosh` on 5.0+, the legacy `mongo` shell on 4.4 — the same two-shell
-    fallback the compose healthchecks use.
-
-    DEVIATION 8: the shell discarded mongosh's stderr and, if BOTH shells failed,
-    left an empty string that the caller compared against a count.
-    """
-    first = docker_exec(container, "mongosh", "--quiet", "--eval", js, timeout=600)
-    if first.ok:
-        return first.stdout
-    second = docker_exec(container, "mongo", "--quiet", "--eval", js, timeout=600)
-    if second.ok:
-        return second.stdout
-    raise Fail(
-        f"{container}: neither mongosh nor mongo could run the probe: {_tail(second)}",
-        hint=f"docker exec {container} mongosh --eval 'db.runCommand({{ping:1}})'",
-    )
-
-
-def _mongo_value(text: str) -> str:
-    """The shell squeezed the WHOLE output through `tr -d '[:space:]'`, so any
-    banner or warning line was concatenated onto the number and the idempotency
-    check could never match — re-seeding 700k documents on every run. Take the
-    last non-blank line instead, which is the shell's `print()` output."""
-    for line in reversed(text.splitlines()):
-        s = "".join(line.split())
-        if s:
-            return s
-    return ""
-
-
-def _mongoimport(container: str, collection: str, count: int, user_mod: int) -> None:
-    """`mongo_seed.py <coll> <count> <mod> | docker exec -i <c> mongoimport …`.
-
-    Streamed through a pipe rather than materialised: the batch tier's `events`
-    collection is 500k documents, ~45 MB of Extended JSON, and holding that in a
-    Python string to hand to `run(stdin=…)` would be gratuitous.
-
-    Both stages' exit codes are checked. Under bash only `pipefail` made the
-    generator's failure visible at all, and `$?` after a pipeline reads the LAST
-    stage — a generator that died half-way would otherwise import a truncated
-    collection and report success.
-    """
-    gen = [sys.executable, str(ROOT / "seeds" / "mongo_seed.py"),
-           collection, str(count), str(user_mod)]
-    imp = ["docker", "exec", "-i", container, "mongoimport", "--quiet",
-           "-d", "rivet", "-c", collection, "--drop"]
-    with subprocess.Popen(gen, stdout=subprocess.PIPE, cwd=str(STAND_DIR)) as g:
-        assert g.stdout is not None
-        with subprocess.Popen(imp, stdin=g.stdout, stderr=subprocess.PIPE, text=True) as i:
-            g.stdout.close()  # so the generator sees EPIPE if mongoimport dies
-            _, err = i.communicate()
-            import_rc = i.returncode
-        gen_rc = g.wait()
-    if gen_rc != 0:
-        raise Fail(f"mongo_seed.py {collection} {count} failed: exit {gen_rc}")
-    if import_rc != 0:
-        tail = [ln for ln in (err or "").splitlines() if ln.strip()]
-        raise Fail(
-            f"mongoimport {collection} into {container} failed: "
-            f"{tail[-1] if tail else f'exit {import_rc}'}"
-        )
-
-
-def seed_mongo(container: str, orders: int, events: int, user_mod: int) -> None:
-    """Idempotent: compare the (orders/events) doc counts, seed only on a miss.
-
-    The seed is generated on the HOST by `seeds/mongo_seed.py` (stdlib only) and
-    loaded by `mongoimport` INSIDE the container: no driver on the host, no JS
-    seed files, and the `$number*` wrappers pin identical BSON types on every
-    mongo version.
-    """
-    have = _mongo_value(
-        mongo_eval(
-            container,
-            'print(db.getSiblingDB("rivet").orders.countDocuments({}) + "/" '
-            '+ db.getSiblingDB("rivet").events.countDocuments({}))',
-        )
-    )
-    if have == f"{orders}/{events}":
-        say(f"{container} already seeded ({have})")
-        return
-    say(f"seeding {container} (orders {orders}, events {events})")
-    _mongoimport(container, "orders", orders, user_mod)
-    _mongoimport(container, "events", events, user_mod)
-    mongo_eval(
-        container,
-        'var d=db.getSiblingDB("rivet"); d.orders.createIndex({user_id:1}); '
-        'd.events.createIndex({user_id:1}); d.events.createIndex({occurred_at:1});',
-    )
-
-
 def stand_up(tier: str = "all") -> int:
-    """Compose up, wait for health, then finish the seeding
-    the initdb hooks cannot do (MSSQL has no hook; a CDC Mongo replica set has no
-    PRIMARY at initdb time). Idempotent — safe to re-run any time."""
+    """Compose up and wait for health; every container seeds itself at first boot; idempotent."""
     profiles = STAND_PROFILES.get(tier)
     if profiles is None:
         say("usage: stand-up [batch|cdc|all]")
@@ -883,7 +736,6 @@ def stand_up(tier: str = "all") -> int:
     shell.require("docker", hint="install Docker / OrbStack and start the daemon")
     if not (STAND_DIR / "docker-compose.yaml").is_file():
         raise Fail(f"stand compose file missing: {STAND_DIR / 'docker-compose.yaml'}")
-    shell.require("sqlcmd", hint="brew install sqlcmd  (the MSSQL images have no initdb hook)")
 
     compose(*_profile_args(profiles), "up", "-d", cwd=STAND_DIR, timeout=None, quiet=False).check(
         "docker compose up -d"
@@ -907,17 +759,6 @@ def stand_up(tier: str = "all") -> int:
             say(f"  {p}")
         return 1
 
-    if tier != "cdc":
-        for port, rel in STAND_MSSQL_BATCH:
-            seed_mssql(port, STAND_DIR / "seeds" / rel)
-        for container, orders, events, umod in STAND_MONGO_BATCH:
-            seed_mongo(container, orders, events, umod)
-    if tier != "batch":
-        for port, rel in STAND_MSSQL_CDC:
-            seed_mssql(port, STAND_DIR / "seeds" / rel)
-        for container, orders, events, umod in STAND_MONGO_CDC:
-            seed_mongo(container, orders, events, umod)
-
     say("== done; run python3 -m dev.pytools.legacy_stand stand-verify to cross-check the seeds")
     return 0
 
@@ -925,12 +766,6 @@ def stand_up(tier: str = "all") -> int:
 # ══════════════════════════════════════════════════════════════════════════════
 # stand-verify
 # ══════════════════════════════════════════════════════════════════════════════
-# The common seed is deterministic, so every BATCH SQL engine must report the
-# IDENTICAL tuple of
-#   users | orders | events | sum(balance_cents) | sum(amount_cents) | sum(events.user_id)
-# and every CDC SQL engine the identical light tuple. Sums are compared in
-# integer CENTS to dodge decimal formatting differences between clients. Mongo is
-# checked for doc counts only (its seed is volume-parity, not row-parity).
 
 SQL_TUPLE = re.compile(r"^-?\d+(?:\|-?\d+){5}$")
 MONGO_TUPLE = re.compile(r"^-?\d+\|-?\d+$")
@@ -939,21 +774,21 @@ PG_SQL = (
     "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM orders), "
     "(SELECT count(*) FROM events),\n"
     "            (SELECT sum((balance*100)::bigint) FROM users),\n"
-    "            (SELECT sum((amount*100)::bigint) FROM orders),\n"
+    "            (SELECT sum((price*100)::bigint) FROM orders),\n"
     "            (SELECT sum(user_id) FROM events)"
 )
 MYSQL_SQL = (
     "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM orders), "
     "(SELECT count(*) FROM events),\n"
     "            (SELECT sum(CAST(balance*100 AS SIGNED)) FROM users),\n"
-    "            (SELECT sum(CAST(amount*100 AS SIGNED)) FROM orders),\n"
+    "            (SELECT sum(CAST(price*100 AS SIGNED)) FROM orders),\n"
     "            (SELECT sum(user_id) FROM events)"
 )
 MSSQL_SQL = (
     "SET NOCOUNT ON; SELECT (SELECT count(*) FROM dbo.users), "
     "(SELECT count(*) FROM dbo.orders), (SELECT count(*) FROM dbo.events),\n"
     "            (SELECT sum(CAST(balance*100 AS BIGINT)) FROM dbo.users),\n"
-    "            (SELECT sum(CAST(amount*100 AS BIGINT)) FROM dbo.orders),\n"
+    "            (SELECT sum(CAST(price*100 AS BIGINT)) FROM dbo.orders),\n"
     "            (SELECT sum(CAST(user_id AS BIGINT)) FROM dbo.events)"
 )
 MONGO_JS = 'print(db.orders.countDocuments({}) + "|" + db.events.countDocuments({}))'
@@ -1031,46 +866,33 @@ def check_group(name: str, cells: Sequence[Cell], pattern: re.Pattern[str]) -> b
     return True
 
 
-# Pinned label:port pairs, in the shell's order.
-BATCH_SQL: tuple[tuple[str, int, str], ...] = (
-    ("pg14:5514", 5514, "pg"), ("pg18:5518", 5518, "pg"),
-    ("mysql57:3557", 3557, "mysql"), ("mysql80:3580", 3580, "mysql"),
-    ("mssql19:1519", 1519, "mssql"), ("mssql22:1522", 1522, "mssql"),
-)
-CDC_SQL: tuple[tuple[str, int, str], ...] = (
-    ("pg14:5614", 5614, "pg"), ("pg18:5618", 5618, "pg"),
-    ("mysql57:3657", 3657, "mysql"), ("mysql80:3680", 3680, "mysql"),
-    ("mssql19:1619", 1619, "mssql"), ("mssql22:1622", 1622, "mssql"),
-)
-BATCH_MONGO: tuple[tuple[str, int], ...] = (
-    ("mongo44:27104", 27104), ("mongo50:27105", 27105), ("mongo80:27108", 27108),
-)
-CDC_MONGO: tuple[tuple[str, int], ...] = (
-    ("mongo44:27204", 27204), ("mongo50:27205", 27205), ("mongo80:27208", 27208),
-)
-
-_SQL_CLIENTS: dict[str, Callable[[str, int], Cell]] = {
-    "pg": pg_tuple, "mysql": mysql_tuple, "mssql": mssql_tuple,
+_STAND_CLIENTS: dict[str, tuple[str, re.Pattern[str], Callable[[str, int], Cell]]] = {
+    "postgres": ("one seed SQL (postgres, mysql)", SQL_TUPLE, pg_tuple),
+    "mysql": ("one seed SQL (postgres, mysql)", SQL_TUPLE, mysql_tuple),
+    "mssql": ("mssql seed", SQL_TUPLE, mssql_tuple),
+    "mongo": ("{role} Mongo (orders|events doc counts)", MONGO_TUPLE, mongo_counts),
 }
+STAND_COMPOSE = "dev/stand/docker-compose.yaml"
+
+
+def _stand_groups() -> dict[str, tuple[re.Pattern[str], list[Cell]]]:
+    """The cells of every seeded service of the stand compose file, grouped by what their tuples must equal."""
+    groups: dict[str, tuple[re.Pattern[str], list[Cell]]] = {}
+    for service, e in registry.stand_entries().items():
+        if e["file"] != STAND_COMPOSE or not (e["seed"] or {}).get("files"):
+            continue
+        engine, port = e["subject"]["engine"], registry.port_of(e)
+        title, pattern, client = _STAND_CLIENTS[engine]
+        groups.setdefault(title.format(role=e["role"]), (pattern, []))[1].append(client(f"{service}:{port}", port))
+    return groups
 
 
 def stand_verify() -> int:
     """Cross-engine seed parity. Exit 0 when every group
     agrees, 1 on any mismatch or unusable cell."""
     fail = 0
-    for name, spec in (
-        ("batch SQL (heavy common seed)", BATCH_SQL),
-        ("cdc SQL (light seed)", CDC_SQL),
-    ):
-        cells = [_SQL_CLIENTS[kind](label, port) for label, port, kind in spec]
-        if not check_group(name, cells, SQL_TUPLE):
-            fail = 1
-    for name, mspec in (
-        ("batch Mongo (orders|events doc counts)", BATCH_MONGO),
-        ("cdc Mongo (orders|events doc counts)", CDC_MONGO),
-    ):
-        cells = [mongo_counts(label, port) for label, port in mspec]
-        if not check_group(name, cells, MONGO_TUPLE):
+    for name, (pattern, cells) in _stand_groups().items():
+        if not check_group(name, cells, pattern):
             fail = 1
     return fail
 

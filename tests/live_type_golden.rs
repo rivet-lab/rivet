@@ -701,7 +701,6 @@ exports:
 fn mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8() {
     require_alive(LiveService::Mysql);
 
-    // Matches `BINARY(4)` in `dev/mysql/init.sql`: protocol often reports STRING + charset 63.
     let expect: &[u8] = &[0x00, 0xff, 0x01, 0x23];
     let table_name = unique_name("golden_fixed4");
     let mut c = mysql_connect();

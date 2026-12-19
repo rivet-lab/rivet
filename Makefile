@@ -69,7 +69,7 @@ live:  ## Any live command inside a slot: make live CMD="cargo nextest run --run
 property-refusal-names-true-cause-live:  ## Property P4 with the stand: offline verdicts plus each refusal sabotage cell through live_slot (grades the stand NOT_GRADED rows).
 	$(LIVE) python3 dev/pytools/property_refusal_names_true_cause.py live
 
-.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
+.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 
 # PR-fast: offline type-mapping contracts (no docker).
 test-types:
@@ -101,11 +101,7 @@ test-types-bigquery:
 test-types-snowflake:
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo test --test type_roundtrip snowflake_validates -- --include-ignored --test-threads=1
 
-# Drop test-fixture tables left behind by INTERRUPTED live runs (a killed test
-# process skips the RAII Drop guard, so the slow cloud suites can leak
-# `<prefix>_<pid>_<counter>` tables into the shared `rivet` fixture DB). Safe
-# anytime — only touches those fixtures, never the init.sql / seeds/fixture tables.
-# Best-effort per engine: a down service is skipped. See dev/pytools/sweep.py.
+# Drop test-fixture tables left behind by interrupted live runs.
 sweep-test-db:
 	$(PY) -m dev.pytools.sweep test-cruft
 
@@ -146,61 +142,35 @@ seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
-	$(SEED) --source postgres --tier standard
-	$(PY) -m dev.release_oracle.typed_seed --load postgres
 	$(PY) -m dev.pytools.stand_seed --load-absent postgres
 	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
-# Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
-# (deviations are listed in the script header). Runs as the stand's `rivet` user.
 seed-oracle:
-	docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql
 	$(PY) -m dev.release_oracle.typed_seed --load oracle
+	$(PY) -m dev.pytools.stand_seed --load-absent oracle
 	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
-	$(SEED) --source mysql --tier standard
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
 	$(PY) -m dev.pytools.stand_seed --load-absent mysql
 	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
-	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /dev/stdin < dev/mssql/init.sql
-	$(SEED) --source mssql --tier standard --coalesce-rows 0
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
 	$(PY) -m dev.pytools.stand_seed --load-absent mssql
 	$(PY) -m dev.pytools.stand_seed --read-back mssql
+
+.PHONY: seed-never-healthy
+seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ARGS="--plan" resolves offline; --engines takes a service, row or engine, --scenarios).
+	$(PY) -m dev.pytools.seed_never_healthy $(ARGS)
 
 .PHONY: typed-seed-coverage
 typed-seed-coverage:
 	$(PY) -m dev.release_oracle.typed_seed_coverage
 
-# The one Mongo seed (seeds/mongo_seed.py) at demo sizes, loaded into the stand's `mongo` entry and read back.
-MONGO_SEED_SIZES := RIVET_SEED_USERS=1000 RIVET_SEED_ORDERS=5000 RIVET_SEED_CONTENT_ITEMS=500 RIVET_SEED_WIDE_ROWS=20
 seed-mongo:
-	$(MONGO_SEED_SIZES) RIVET_MONGO_URI="$$($(PY) -m dev.pytools.stand_seed --url mongo)" $(PY) seeds/mongo_seed.py
-	$(MONGO_SEED_SIZES) $(PY) -m dev.pytools.stand_seed --read-back mongo
-
-# ── Garbage-profile fixture ─────────────────────────────────────────────────
-# Materialize the obfuscated GARBAGE profile — the anonymized SHAPE of a real
-# 200+-table field DB (heterogeneous PK, dual timestamps, non-default schema,
-# sparse spans, scale-0 decimal key, BIGINT UNSIGNED past i64::MAX, a wide table)
-# — as persistent tables in a NON-default schema/database `ext`, for manual runs
-# + exploration. ZERO source identity, ZERO real data. The automated verification
-# of these shapes lives in the offline oracle (src/init/catalog_replay.rs) + the
-# live stand (tests/live/chunking_stand.rs), which self-seed; this target is for
-# poking at rivet by hand against the profile. Idempotent. The sweep never touches
-# `ext.*`, so it persists. See docs/cli-flag-matrix.yaml + dev/garbage/*.sql.
-seed-garbage: seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
-
-seed-garbage-postgres:
-	docker compose exec -T postgres psql -U rivet -d rivet -v ON_ERROR_STOP=1 -f - < dev/garbage/postgres.sql
-
-seed-garbage-mysql:
-	docker compose exec -T mysql mysql -urivet -privet --default-character-set=utf8mb4 rivet < dev/garbage/mysql.sql
-
-seed-garbage-mssql:
-	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -d rivet -b -i /dev/stdin < dev/garbage/mssql.sql
+	$(PY) -m dev.pytools.stand_seed --load-absent mongo
+	$(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # The BARE target ADDS no baseline of its own, so it must GIVE UP the
 # prev-release comparison BY NAME. Since a missing `RIVET_PREV_RELEASE_BIN`

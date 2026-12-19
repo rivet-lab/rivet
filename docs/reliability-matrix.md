@@ -125,7 +125,7 @@ Per-backend commit contracts: [ADR-0004](adr/0004-destination-write-contracts.md
 | PostgreSQL | 16 | ✅ | ✅ | Primary target |
 | PostgreSQL | 12, 13, 14, 15 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix`, opt-in compose profile |
 | MySQL | 8.0 | ✅ | ✅ | Primary target |
-| MySQL | 5.7 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix` — known view-syntax gap in `init.sql`, see [reference/compatibility.md](reference/compatibility.md#mysql-57--window-functions) |
+| MySQL | 5.7 | — | ✅ | `python3 -m dev.pytools.legacy_stand full-matrix` — one seed, see [reference/compatibility.md](reference/compatibility.md#mysql-57--one-seed) |
 | SQL Server | 2022 | ✅ | ✅ | Primary target; `e2e` job: the type round-trip step (type matrix) + the live sweep (live_mssql_* recovery/resume/reconcile) |
 | MongoDB | 7.0 | — | ✅ | Primary target; nightly `mongo-versions` matrix (dispatchable) |
 | MongoDB | 4.4, 5.0, 6.0, 8.0 | — | ✅ | Nightly `mongo-versions` matrix (batch + CDC); CDC capability tiers — 4.4/5.0 current-state, 6.0+ full pre-images |

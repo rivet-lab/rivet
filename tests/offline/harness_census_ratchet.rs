@@ -11,8 +11,9 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 2026-12-14: #1525 removes the typed-seed ENGINES tuple (198 -> 197).
 // 2026-12-16: #1565 keys known-red entries by cell, dropping one engine list (197 -> 196).
 // 2026-12-17: ADR-0043 H14 step 1 puts the default schema per engine in one map, stand_seed.default_schema(), which table_name() and qualifiers() read (196 -> 197); H14 step 2 reads it from the one seed per engine.
-// 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (197 -> 196).
-const ENGINE_LIST_CEILING: u64 = 196; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-17: ADR-0043 H14 step 2 joins the stand-verify batch and cdc SQL lists into one list for the one seed (197 -> 195).
+// 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (195 -> 194).
+const ENGINE_LIST_CEILING: u64 = 194; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
@@ -50,8 +51,11 @@ const HAND_CELL_CEILING: u64 = 386; // ratchet-pin: harness-hand-cells (review 2
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
+// 2111 -> 2110 (2026-12-17): ADR-0043 H14 step 2, the deleted seed_mssql fn of dev/pytools/legacy_stand.py.
+// 2110 -> 2109 (2026-12-18): ADR-0043 H14 step 2, the deleted seed_mongo fn of dev/pytools/legacy_stand.py.
 // 1888 -> 1349 (2026-12-18): the generated cells of docs/sabotage-matrix.yaml are `@generated` regions.
-const ENGINE_NAMED_FN_CEILING: u64 = 1349; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
+const ENGINE_NAMED_FN_CEILING: u64 = 1347; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {

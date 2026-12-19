@@ -10,6 +10,7 @@
         "engine": "postgres"
       },
       "primary_source": true,
+      "stream_source": false,
       "source": true,
       "host_port": 5432,
       "host_port_var": "RIVET_POSTGRES_PORT",
@@ -26,15 +27,137 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/postgres/init.sql",
+          "seeds/postgres.sql",
           "seeds/generated/postgres.sql",
           "seeds/wide_rows/postgres.sql"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Postgres"
       ]
+    },
+    "postgres-12": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-12-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5412,
+      "host_port_var": "RIVET_POSTGRES_12_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5412/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "postgres-13": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-13-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5413,
+      "host_port_var": "RIVET_POSTGRES_13_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5413/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "postgres-14": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-14-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5414,
+      "host_port_var": "RIVET_POSTGRES_14_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5414/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "postgres-15": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-15-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5415,
+      "host_port_var": "RIVET_POSTGRES_15_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5415/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
     },
     "mysql": {
       "project": "rivet",
@@ -46,6 +169,7 @@
         "engine": "mysql"
       },
       "primary_source": true,
+      "stream_source": false,
       "source": true,
       "host_port": 3306,
       "host_port_var": "RIVET_MYSQL_PORT",
@@ -61,11 +185,13 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/mysql/init.sql",
+          "seeds/mysql.sql",
           "seeds/generated/mysql.sql",
           "seeds/wide_rows/mysql.sql"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mysql"
@@ -81,6 +207,7 @@
         "engine": "mssql"
       },
       "primary_source": true,
+      "stream_source": false,
       "source": true,
       "host_port": 1433,
       "host_port_var": "RIVET_MSSQL_PORT",
@@ -96,11 +223,13 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/mssql/init.sql",
+          "seeds/mssql.sql",
           "seeds/generated/mssql.sql",
           "seeds/wide_rows/mssql.sql"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mssql"
@@ -116,6 +245,7 @@
         "engine": "oracle"
       },
       "primary_source": true,
+      "stream_source": false,
       "source": true,
       "host_port": 1521,
       "host_port_var": "RIVET_ORACLE_PORT",
@@ -131,10 +261,12 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "seeds/common/oracle.sql",
+          "seeds/oracle.sql",
           "seeds/generated/oracle.sql"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Oracle"
@@ -150,6 +282,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 5434,
       "host_port_var": "RIVET_POSTGRES_CDC_PORT",
@@ -163,7 +296,74 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pg-cdc-primary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pg-cdc-primary-1",
+      "profile": "cdc-standby",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5437,
+      "host_port_var": "RIVET_PG_CDC_PRIMARY_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5437/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pg-cdc-standby": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pg-cdc-standby-1",
+      "profile": "cdc-standby",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5436,
+      "host_port_var": "RIVET_PG_CDC_STANDBY_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5436/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "replication",
+        "script": null
+      },
       "live": []
     },
     "mysql-cdc": {
@@ -176,6 +376,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 3307,
       "host_port_var": "RIVET_MYSQL_CDC_PORT",
@@ -190,7 +391,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": []
     },
     "mysql-reset": {
@@ -203,6 +411,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 3317,
       "host_port_var": "RIVET_MYSQL_RESET_PORT",
@@ -215,7 +424,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MysqlReset"
       ]
@@ -230,6 +446,7 @@
         "engine": "mssql"
       },
       "primary_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 1434,
       "host_port_var": "RIVET_MSSQL_CDC_PORT",
@@ -242,7 +459,74 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mssql-ag-primary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-ag-primary-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1440,
+      "host_port_var": "RIVET_MSSQL_AG_PRIMARY_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1440/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "setup_script",
+        "script": "dev/mssql-ag/setup.sh"
+      },
+      "live": []
+    },
+    "mssql-ag-secondary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mssql-ag-secondary-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1441,
+      "host_port_var": "RIVET_MSSQL_AG_SECONDARY_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1441/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "setup_script",
+        "script": "dev/mssql-ag/setup.sh"
+      },
       "live": []
     },
     "mssql-governor": {
@@ -255,6 +539,7 @@
         "engine": "mssql"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 1435,
       "host_port_var": "RIVET_MSSQL_GOVERNOR_PORT",
@@ -267,10 +552,40 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MssqlGovernor"
       ]
+    },
+    "oracle-latin1": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-oracle-latin1-1",
+      "profile": "",
+      "role": "scratch",
+      "subject": {
+        "engine": "oracle"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 1531,
+      "host_port_var": "RIVET_ORACLE_LATIN1_PORT",
+      "port_env": null,
+      "url": "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
     },
     "minio": {
       "project": "rivet",
@@ -282,6 +597,7 @@
         "destination": "s3"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 9000,
       "host_port_var": "RIVET_MINIO_PORT_9000",
@@ -311,6 +627,7 @@
         "destination": "gcs"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 4443,
       "host_port_var": "RIVET_FAKE_GCS_PORT",
@@ -340,6 +657,7 @@
         "destination": "azure"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 10000,
       "host_port_var": "RIVET_AZURITE_PORT",
@@ -368,6 +686,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 6432,
       "host_port_var": "RIVET_PGBOUNCER_PORT",
@@ -395,6 +714,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 6033,
       "host_port_var": "RIVET_PROXYSQL_PORT_6033",
@@ -422,6 +742,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 3397,
       "host_port_var": "RIVET_MYSQL_TZ_PORT",
@@ -434,7 +755,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MysqlTz"
       ]
@@ -449,6 +777,7 @@
         "engine": "mysql"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 6097,
       "host_port_var": "RIVET_PROXYSQL_TZ_PORT",
@@ -476,6 +805,7 @@
         "infra": ""
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 8474,
       "host_port_var": "RIVET_TOXIPROXY_PORT_8474",
@@ -507,6 +837,7 @@
         "infra": ""
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": null,
       "host_port_var": null,
@@ -537,6 +868,7 @@
         "warehouse": "clickhouse"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 8123,
       "host_port_var": "RIVET_CLICKHOUSE_PORT_8123",
@@ -566,6 +898,7 @@
         "warehouse": "clickhouse"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 8125,
       "host_port_var": "RIVET_CLICKHOUSE_TZ_PORT",
@@ -593,6 +926,7 @@
         "engine": "mongo"
       },
       "primary_source": true,
+      "stream_source": false,
       "source": true,
       "host_port": 27017,
       "host_port_var": "RIVET_MONGO_PORT",
@@ -609,9 +943,12 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "seeds/mongo_seed.py"
+          "seeds/mongo.js",
+          "seeds/wide_rows/mongo.js"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": [
         "Mongo"
@@ -627,6 +964,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": true,
       "source": true,
       "host_port": 27018,
       "host_port_var": "MONGO_RS_HOST_PORT",
@@ -640,7 +978,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MongoRs"
       ]
@@ -655,6 +1000,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 27020,
       "host_port_var": "RIVET_MONGO_AUTH_PORT",
@@ -668,7 +1014,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MongoAuth"
       ]
@@ -683,6 +1036,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 27021,
       "host_port_var": "MONGO_AUTH_RS_HOST_PORT",
@@ -696,7 +1050,14 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MongoAuthRs"
       ]
@@ -711,6 +1072,7 @@
         "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": true,
       "host_port": 27991,
       "host_port_var": "RIVET_MONGOS_PORT_27017",
@@ -724,223 +1086,29 @@
       ],
       "half": null,
       "seed_sql": null,
-      "seed": "cells",
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
       "live": [
         "MongoShard"
       ]
-    },
-    "mysql-stmt-84-lctn1": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-stmt-84-lctn1-1",
-      "profile": "mysql-stmt",
-      "role": "batch",
-      "subject": {
-        "engine": "mysql"
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3333,
-      "host_port_var": "RIVET_MYSQL_STMT_84_LCTN1_PORT",
-      "port_env": null,
-      "url": "mysql://root@127.0.0.1:3333",
-      "gate": "mysql-stmt",
-      "stacks": [
-        "lean",
-        "full",
-        "mysql-stmt"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": {
-        "files": [
-          "dev/stmt_truth/mysql/seed/"
-        ],
-        "read_back": "rows"
-      },
-      "live": []
-    },
-    "mysql-stmt-80": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-stmt-80-1",
-      "profile": "mysql-stmt",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3331,
-      "host_port_var": "RIVET_MYSQL_STMT_80_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "mysql-stmt"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "mysql-stmt-84": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-stmt-84-1",
-      "profile": "mysql-stmt",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3332,
-      "host_port_var": "RIVET_MYSQL_STMT_84_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "mysql-stmt"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "postgres-state": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-postgres-state-1",
-      "profile": "",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 5433,
-      "host_port_var": "RIVET_POSTGRES_STATE_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "core",
-        "lean",
-        "full"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "pgbouncer-state": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-pgbouncer-state-1",
-      "profile": "pool",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 6433,
-      "host_port_var": "RIVET_PGBOUNCER_STATE_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "lean",
-        "full"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "mysql-primary": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-primary-1",
-      "profile": "replica",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3308,
-      "host_port_var": "RIVET_MYSQL_PRIMARY_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "full"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "mysql-replica": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-replica-1",
-      "profile": "replica",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3309,
-      "host_port_var": "RIVET_MYSQL_REPLICA_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "full"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
-    },
-    "mysql-replica-nolog": {
-      "project": "rivet",
-      "file": "docker-compose.yaml",
-      "container": "rivet-mysql-replica-nolog-1",
-      "profile": "replica",
-      "role": "member",
-      "subject": {
-        "infra": ""
-      },
-      "primary_source": false,
-      "source": false,
-      "host_port": 3310,
-      "host_port_var": "RIVET_MYSQL_REPLICA_NOLOG_PORT",
-      "port_env": null,
-      "url": null,
-      "gate": null,
-      "stacks": [
-        "full"
-      ],
-      "half": null,
-      "seed_sql": null,
-      "seed": null,
-      "live": []
     },
     "mongo-rs2-a": {
       "project": "rivet",
       "file": "docker-compose.yaml",
       "container": "rivet-mongo-rs2-a-1",
       "profile": "replica",
-      "role": "member",
+      "role": "scratch",
       "subject": {
-        "infra": ""
+        "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 27022,
       "host_port_var": "RIVET_MONGO_RS2_A_PORT",
@@ -960,11 +1128,12 @@
       "file": "docker-compose.yaml",
       "container": "rivet-mongo-rs2-b-1",
       "profile": "replica",
-      "role": "member",
+      "role": "scratch",
       "subject": {
-        "infra": ""
+        "engine": "mongo"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 27023,
       "host_port_var": "RIVET_MONGO_RS2_B_PORT",
@@ -973,6 +1142,352 @@
       "gate": null,
       "stacks": [
         "mongo"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-cfg": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-cfg-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-a": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-a-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mongo-shard-b": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mongo-shard-b-1",
+      "profile": "shard",
+      "role": "scratch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": null,
+      "host_port_var": null,
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "postgres-state": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-postgres-state-1",
+      "profile": "",
+      "role": "state",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 5433,
+      "host_port_var": "RIVET_POSTGRES_STATE_PORT",
+      "port_env": "RIVET_POSTGRES_STATE_PORT",
+      "url": "postgresql://rivet:rivet@127.0.0.1:5433/rivet_state",
+      "gate": null,
+      "stacks": [
+        "core",
+        "lean",
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": null,
+      "live": []
+    },
+    "mysql-57": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-57-1",
+      "profile": "legacy",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3357,
+      "host_port_var": "RIVET_MYSQL_57_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3357/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-primary": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-primary-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3308,
+      "host_port_var": "RIVET_MYSQL_PRIMARY_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3308/rivet",
+      "gate": null,
+      "stacks": [
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-replica": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-replica-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3309,
+      "host_port_var": "RIVET_MYSQL_REPLICA_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3309/rivet",
+      "gate": null,
+      "stacks": [
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-replica-nolog": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-replica-nolog-1",
+      "profile": "replica",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3310,
+      "host_port_var": "RIVET_MYSQL_REPLICA_NOLOG_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3310/rivet",
+      "gate": null,
+      "stacks": [
+        "full"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-stmt-80": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-80-1",
+      "profile": "mysql-stmt",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3331,
+      "host_port_var": "RIVET_MYSQL_STMT_80_PORT",
+      "port_env": null,
+      "url": "mysql://root@127.0.0.1:3331",
+      "gate": null,
+      "stacks": [
+        "mysql-stmt"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/stmt_truth/mysql/seed/"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-stmt-84": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-84-1",
+      "profile": "mysql-stmt",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3332,
+      "host_port_var": "RIVET_MYSQL_STMT_84_PORT",
+      "port_env": null,
+      "url": "mysql://root@127.0.0.1:3332",
+      "gate": null,
+      "stacks": [
+        "mysql-stmt"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/stmt_truth/mysql/seed/"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql-stmt-84-lctn1": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-mysql-stmt-84-lctn1-1",
+      "profile": "mysql-stmt",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 3333,
+      "host_port_var": "RIVET_MYSQL_STMT_84_LCTN1_PORT",
+      "port_env": null,
+      "url": "mysql://root@127.0.0.1:3333",
+      "gate": "mysql-stmt",
+      "stacks": [
+        "lean",
+        "full",
+        "mysql-stmt"
+      ],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "dev/stmt_truth/mysql/seed/"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pgbouncer-state": {
+      "project": "rivet",
+      "file": "docker-compose.yaml",
+      "container": "rivet-pgbouncer-state-1",
+      "profile": "pool",
+      "role": "member",
+      "subject": {
+        "infra": ""
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": false,
+      "host_port": 6433,
+      "host_port_var": "RIVET_PGBOUNCER_STATE_PORT",
+      "port_env": null,
+      "url": null,
+      "gate": null,
+      "stacks": [
+        "lean",
+        "full"
       ],
       "half": null,
       "seed_sql": null,
@@ -989,6 +1504,7 @@
         "engine": "postgres"
       },
       "primary_source": false,
+      "stream_source": false,
       "source": false,
       "host_port": 5518,
       "host_port_var": "RIVET_PG18_BATCH_PORT",
@@ -1000,9 +1516,521 @@
       "seed_sql": null,
       "seed": {
         "files": [
-          "dev/stand/seeds/common/postgres.sql"
+          "seeds/postgres.sql"
         ],
-        "read_back": "rows"
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pg14-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-pg14-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5514,
+      "host_port_var": "RIVET_PG14_BATCH_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5514/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pg14-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-pg14-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5614,
+      "host_port_var": "RIVET_PG14_CDC_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5614/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "pg18-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-pg18-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "postgres"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 5618,
+      "host_port_var": "RIVET_PG18_CDC_PORT",
+      "port_env": null,
+      "url": "postgresql://rivet:rivet@127.0.0.1:5618/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/postgres.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql57-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mysql57-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3557,
+      "host_port_var": "RIVET_MYSQL57_BATCH_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3557/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql80-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mysql80-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3580,
+      "host_port_var": "RIVET_MYSQL80_BATCH_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3580/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql57-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mysql57-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3657,
+      "host_port_var": "RIVET_MYSQL57_CDC_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3657/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mysql80-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mysql80-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mysql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 3680,
+      "host_port_var": "RIVET_MYSQL80_CDC_PORT",
+      "port_env": null,
+      "url": "mysql://rivet:rivet@127.0.0.1:3680/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mysql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo44-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo44-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27104,
+      "host_port_var": "RIVET_MONGO44_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27104/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo50-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo50-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27105,
+      "host_port_var": "RIVET_MONGO50_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27105/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo80-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo80-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27108,
+      "host_port_var": "RIVET_MONGO80_BATCH_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27108/",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo44-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo44-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27204,
+      "host_port_var": "RIVET_MONGO44_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27204/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo50-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo50-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27205,
+      "host_port_var": "RIVET_MONGO50_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27205/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mongo80-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mongo80-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mongo"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 27208,
+      "host_port_var": "RIVET_MONGO80_CDC_PORT",
+      "port_env": null,
+      "url": "mongodb://127.0.0.1:27208/?directConnection=true",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mongo.js"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mssql2019-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2019-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1519,
+      "host_port_var": "RIVET_MSSQL2019_BATCH_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1519/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mssql2022-batch": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2022-batch-1",
+      "profile": "batch",
+      "role": "batch",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1522,
+      "host_port_var": "RIVET_MSSQL2022_BATCH_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1522/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mssql2019-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2019-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1619,
+      "host_port_var": "RIVET_MSSQL2019_CDC_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1619/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
+      },
+      "live": []
+    },
+    "mssql2022-cdc": {
+      "project": "stand",
+      "file": "dev/stand/docker-compose.yaml",
+      "container": "stand-mssql2022-cdc-1",
+      "profile": "cdc",
+      "role": "cdc",
+      "subject": {
+        "engine": "mssql"
+      },
+      "primary_source": false,
+      "stream_source": false,
+      "source": true,
+      "host_port": 1622,
+      "host_port_var": "RIVET_MSSQL2022_CDC_PORT",
+      "port_env": null,
+      "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1622/rivet",
+      "gate": null,
+      "stacks": [],
+      "half": null,
+      "seed_sql": null,
+      "seed": {
+        "files": [
+          "seeds/mssql.sql"
+        ],
+        "read_back": "rows",
+        "loaded_by": "init",
+        "script": null
       },
       "live": []
     }
