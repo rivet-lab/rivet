@@ -11,12 +11,11 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NamedTuple
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dev.pytools import registry
-from dev.release_oracle import seed_charset
 
 ROOT = registry.ROOT
 READ_BACKS = ("rows",)
@@ -42,6 +41,10 @@ _JS_WRITE = re.compile(r"\b(?:insert(?:One|Many)?|bulkWrite|create(?:Collection|
 _JS_SIZES = re.compile(r"\bvar\s+SIZES\s*=\s*\{([^}]*)\}")
 _JS_HELPER = re.compile(r"\bfunction\s+fill\s*\(")
 SIZES_ENV = "RIVET_SEED_SIZES"
+_COLUMN_TAIL = re.compile(r"\s(not\s+null|null|default|primary|unique|check|references|constraint|collate|generated|identity|auto_increment|character\s+set|charset|comment|on\s+update|as)\b", re.I)
+_TEXT_LITERAL = re.compile(r"N?'((?:[^'\\]|'')*)'")
+_INTEGER = re.compile(r"-?\d+")
+TEXT_CELL_CHARS = 40
 _TOP_WORDS = ("where", "join", "group", "having", "union", "limit", "fetch", "offset", "distinct", "intersect", "except", "minus")
 
 
@@ -263,6 +266,41 @@ def select_rows(src: str, cte: dict[str, int] | None = None) -> int:
     return rows
 
 
+class TextCell(NamedTuple):
+    """One non-ASCII text value a seed file writes: its file, its table's query name, the key of its row (its first column and value as written), its column as spelled, the column's declared type and the text."""
+
+    file: str
+    table: str
+    key_column: str
+    key_value: str
+    column: str
+    declared: str
+    text: str
+
+
+def declared_type(masked: str, original: str) -> str:
+    """The type a column definition declares after its name, up to its first constraint or option."""
+    at = len(masked.split(None, 1)[0])
+    flat = top_level(masked[at:])
+    m = _COLUMN_TAIL.search(flat)
+    return original[at : at + (m.start(1) if m else len(flat))].strip()
+
+
+def text_cells_of(row: tuple[str, ...], spelled: list[str], kinds: dict[str, tuple[str, str]], file: str, table: str) -> list[TextCell]:
+    """The non-ASCII text literals of one VALUES row whose column has a declared type, keyed by the row's first value when it is an integer or an ASCII text literal."""
+    first = _TEXT_LITERAL.fullmatch(row[0]) if row else None
+    if not spelled or len(spelled) != len(row) or not (_INTEGER.fullmatch(row[0]) or first and first.group(1).isascii()):
+        return []
+    out = []
+    for name, value in zip(spelled[1:], row[1:]):
+        m = _TEXT_LITERAL.fullmatch(value)
+        text = m.group(1).replace("''", "'") if m else ""
+        kind = kinds.get(unquote(name).lower())
+        if kind and kind[1] and text and not text.isascii() and len(text) <= TEXT_CELL_CHARS:
+            out.append(TextCell(file, table, spelled[0], row[0], name, kind[1], text))
+    return out
+
+
 @dataclasses.dataclass
 class Seeded:
     """The state a run of the seed files leaves, table by table."""
@@ -271,6 +309,12 @@ class Seeded:
     columns: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     created: set[str] = dataclasses.field(default_factory=set)
     default: str = ""
+    kinds: dict[str, dict[str, tuple[str, str]]] = dataclasses.field(default_factory=dict)
+    cells: list[tuple[str, Table, tuple[str, ...], TextCell]] = dataclasses.field(default_factory=list)
+
+    def text_cells(self) -> list[TextCell]:
+        """The text cells of rows the seed still holds at its end: the table not dropped, truncated or recreated, the row not deleted."""
+        return [c for key, t, row, c in self.cells if self.tables.get(key) is t and (t.literal is None or row in t.literal)]
 
     def insert(self, masked: str, original: str, file: str, times: int = 1) -> None:
         """One INSERT run `times` times: a VALUES list adds its tuples, a SELECT the rows its source derives; a trailing `RETURNING ... INTO` is read past."""
@@ -278,8 +322,10 @@ class Seeded:
         rest_m, rest_o = masked[at:], original[at:]
         lead = len(rest_m) - len(rest_m.lstrip())
         rest_m, rest_o = rest_m[lead:], rest_o[lead:]
+        spelled = [k for k, _ in self.kinds.get(key, {}).values()]
         if rest_m.startswith("(") and not re.match(r"\(\s*(?:select|with)\b", rest_m, re.I):
             j = close_of(rest_m, 0)
+            spelled = [o.strip() for _, o in split_top(rest_m[1:j], rest_o[1:j])]
             rest_m, rest_o = rest_m[j + 1 :].lstrip(), rest_o[j + 1 :].lstrip()
         if ret := re.search(r"\breturning\b", top_level(rest_m), re.I):
             rest_m, rest_o = rest_m[: ret.start()], rest_o[: ret.start()]
@@ -288,6 +334,7 @@ class Seeded:
             if re.match(r"values\b", rest_m, re.I):
                 rows = values_rows(rest_m[6:], rest_o[6:])
                 table.rows += len(rows) * times
+                self.cells += [(key, table, r, c) for r in rows for c in text_cells_of(r, spelled, self.kinds.get(key, {}), file, query)]
                 table.literal = table.literal + rows if table.literal is not None and times == 1 else None
             else:
                 known = {k: v.rows for k, v in self.tables.items()}
@@ -324,8 +371,10 @@ class Seeded:
             return
         start = masked.index("(", at)
         end = close_of(masked, start)
-        names = [o.split()[0] for _, o in split_top(masked[start + 1 : end], original[start + 1 : end]) if o.split()]
-        self.columns[key] = [unquote(n).lower() for n in names if n.lower() not in ("primary", "key", "unique", "constraint", "index", "check", "foreign")]
+        defs = [trim(m, o) for m, o in split_top(masked[start + 1 : end], original[start + 1 : end]) if m.strip()]
+        defs = [(m, o) for m, o in defs if o.split()[0].lower() not in ("primary", "key", "unique", "constraint", "index", "check", "foreign")]
+        self.columns[key] = [unquote(o.split()[0]).lower() for _, o in defs]
+        self.kinds[key] = {unquote(o.split()[0]).lower(): (o.split()[0], declared_type(m, o)) for m, o in defs}
 
     def drop(self, masked: str, original: str) -> None:
         """A DROP TABLE of one or more tables, or a DROP DATABASE of every table in it."""
@@ -539,14 +588,30 @@ def files_to_load(plan: list[Role], absent: Callable[[list[str]], bool]) -> list
     return [r.file for r in plan if whole or r.file in gone or r.creates & wanted]
 
 
-def partly_held(plan: list[Role], engine: str, count: Callable[[str], "int | None"]) -> dict[str, tuple[list[str], list[str]]]:
-    """File -> (tables holding rows, tables holding none) for each fill file whose tables the server holds only in part; a table the seed leaves empty is not counted."""
+@dataclasses.dataclass(frozen=True)
+class Partial:
+    """A fill file whose tables hold rows only in part: the tables holding rows, those that read 0, and those whose count could not be read."""
+
+    held: list[str]
+    empty: list[str]
+    unread: list[str]
+
+    def problem(self, service: str, file: str) -> str:
+        """The refusal: an unreadable count is named as such and no table is dropped; only a file whose every count read gets the drop remedy."""
+        if self.unread:
+            return f"{service}: {file} holds rows in {', '.join(self.held)} and the count of {', '.join(self.unread)} could not be read; it is not reloaded, and no remedy is named until every count reads"
+        return f"{service}: {file} is partly held ({', '.join(self.held)} hold rows, {', '.join(self.empty)} hold none) and is not reloaded; drop its tables {', '.join(self.held + self.empty)} on the server, then run `python3 -m dev.pytools.stand_seed --load-absent {service}`"
+
+
+def partly_held(plan: list[Role], engine: str, count: Callable[[str], "int | None"]) -> dict[str, Partial]:
+    """File -> `Partial` for each fill file whose tables the server holds only in part; a table the seed leaves empty is not counted."""
     out = {}
     for r in plan:
         names = [n for n, want in expected_rows([r.file], engine).values() if want] if r.fills else []
-        held = [n for n in names if count(n)]
+        got = {n: count(n) for n in names}
+        held = [n for n in names if got[n]]
         if held and len(held) < len(names):
-            out[r.file] = (held, [n for n in names if n not in held])
+            out[r.file] = Partial(held, [n for n in names if got[n] == 0], [n for n in names if got[n] is None])
     return out
 
 
@@ -585,27 +650,57 @@ def read_back(service: str, rows: Rows, entries: dict[str, dict] | None = None, 
     return problems
 
 
-Probe = Callable[[str, str, list[str]], Any]
+Sql = Callable[[str, str, str], Any]
 
 
-def byte_problems(service: str, engine: str, url: str, files: list[str], probe: Probe) -> list[str]:
-    """The gate's seed_charset probe over the seed's non-ASCII literals: the bytes the server holds against the seed text, empty on an engine with no SQL read-back."""
-    if engine not in seed_charset.SQL_ENGINES:
+def text_cells(files: list[str], engine: str) -> list[TextCell]:
+    """The first non-ASCII text cell each seed file writes and still holds at the end of the seed, in load order."""
+    seeded = Seeded(default=default_schema(engine))
+    for path in seed_paths(files):
+        read_file(path, engine, seeded)
+    first: dict[str, TextCell] = {}
+    for c in seeded.text_cells():
+        first.setdefault(c.file, c)
+    return list(first.values())
+
+
+def cell_verdicts(cells: list[TextCell], out: str) -> list[str]:
+    """Each cell whose held bytes the transcript does not show equal to the seed text's: a row not read back, or the hex held against the hex the seed text renders to."""
+    from dev.release_oracle.engines import TEXT_MARK
+
+    flat = re.sub(r"\s+", "", out)
+    bad = []
+    for i, c in enumerate(cells):
+        held, seed = ({h.lower() for h in re.findall(rf"{TEXT_MARK}:{i}:{side}:([0-9A-Fa-f]*):END", flat)} for side in ("held", "seed"))
+        where = f"{c.table}.{c.column} where {c.key_column} = {c.key_value} ({c.file})"
+        if not held or not seed:
+            bad.append(f"{where}: the seeded row was not read back")
+        elif not held & seed:
+            bad.append(f"{where}: held as {', '.join(sorted(held))}, the seed text {c.text!r} is {', '.join(sorted(seed))}")
+    return bad
+
+
+def cell_problems(service: str, engine: str, url: str, files: list[str], sql: Sql) -> list[str]:
+    """Read the stored bytes of the seed's non-ASCII text cells from the seed tables through the loader's client and compare them with the seed text; the differences, one problem each."""
+    from dev.release_oracle import engines
+
+    cells = text_cells(files, engine)
+    statement = engines.stored_text_read(engine, cells) if cells else None
+    if statement is None:
+        print(f"{service}: {'no SQL text read on ' + engine if cells else 'the seed writes no non-ASCII text cell'}, bytes not read")
         return []
-    text = "\n".join(p.read_text(encoding="utf-8") for p in seed_paths(files) if p.suffix == ".sql")
-    lits = seed_charset.literals(text)
-    p = probe(engine, url, lits)
-    why = seed_charset.verify(engine, lits, p.out) if p.ok else f"the byte probe was refused: exit {p.returncode}: {p.out.strip()[:200]}"
-    print(f"{service}: {len(lits)} seed literals read back as bytes{': ' + why if why else ''}")
-    return [f"{service}: {why}"] if why else []
+    p = sql(engine, url, statement)
+    bad = cell_verdicts(cells, p.out) if p.ok else [f"the read of the seeded text cells was refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:300]}"]
+    print(f"{service}: {len(cells)} seeded text cells read back as bytes{': ' + '; '.join(bad) if bad else ''}")
+    return [f"{service}: {b}" for b in bad]
 
 
-def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, probe: Probe | None = None) -> tuple[list[str], list[str]]:
-    """The one read-back of every seeded entry that runs here: (problems, entries read back); the counts and the bytes the server holds against the seed, a fault being that entry's problem, an entry whose service is not running skipped by name, and a running one whose server holds none of its tables a problem."""
+def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, sql: Sql | None = None) -> tuple[list[str], list[str]]:
+    """The one read-back of every seeded entry that runs here: (problems, entries read back); the counts and the stored bytes of the seeded text cells against the seed, a fault being that entry's problem, an entry whose service is not running skipped by name, and a running one whose server holds none of its tables a problem."""
     from dev.release_oracle import engines
 
     entries = registry.stand_entries() if entries is None else entries
-    probe = probe or engines.probe
+    sql = sql or engines.sql
     problems, held = [], []
     for service in sorted(entries):
         seed = entries[service].get("seed")
@@ -621,7 +716,7 @@ def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running
                 problems.append(f"{service}: the server holds none of the seeded tables {', '.join(sorted(names))}")
                 continue
             held.append(service)
-            problems += read_back(service, rows, entries) + byte_problems(service, engine, url, seed["files"], probe)
+            problems += read_back(service, rows, entries) + cell_problems(service, engine, url, seed["files"], sql)
         except SeedFault as e:
             print(f"{service}: FAULT: {e}")
             problems.append(f"{service}: {e}")
@@ -700,9 +795,9 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
                     problems.append(f"{service}: {e}")
             continue
         todo = files_to_load(plan, lambda names, e=engine, u=url: holds_none(rows, e, u, names))
-        for file, (held, none) in partly_held(plan, engine, lambda n, e=engine, u=url: rows(e, u, n)).items():
-            print(f"{service}: {file} partly held: {', '.join(held)} hold rows, {', '.join(none)} hold none")
-            problems.append(f"{service}: {file} is partly held ({', '.join(held)} hold rows, {', '.join(none)} hold none) and is not reloaded; drop its tables {', '.join(held + none)} on the server, then run `python3 -m dev.pytools.stand_seed --load-absent {service}`")
+        for file, part in partly_held(plan, engine, lambda n, e=engine, u=url: rows(e, u, n)).items():
+            print(f"{service}: {file} partly held: {part}")
+            problems.append(part.problem(service, file))
         hooks = registry.init_hooks(service, entries[service]) if todo and engine in engines.MAINTENANCE_DATABASE else []
         refused = [h for h in hooks if not hook(engine, url, h)]
         for h in refused:
@@ -715,10 +810,10 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
     return problems, loaded
 
 
-def load_and_grade(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script | None = None, hook: Loader | None = None, probe: Probe | None = None) -> tuple[list[str], list[str]]:
+def load_and_grade(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script | None = None, hook: Loader | None = None, sql: Sql | None = None) -> tuple[list[str], list[str]]:
     """`load_absent`, then `read_back_seeded`: (each problem once, what was loaded)."""
     problems, loaded = load_absent(load, rows, entries, running, script, hook)
-    return list(dict.fromkeys([*problems, *read_back_seeded(rows, entries, running, probe)[0]])), loaded
+    return list(dict.fromkeys([*problems, *read_back_seeded(rows, entries, running, sql)[0]])), loaded
 
 
 def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script, problems: list[str], loaded: list[str]) -> None:
@@ -976,11 +1071,29 @@ def self_test_hooks(entries: dict[str, dict]) -> None:
         engines.sql, registry.init_hooks = real_sql, real_hooks
 
 
-def _stub_probe(drift: bool = False) -> Callable[[str, str, list[str]], Any]:
-    """A byte probe of a server whose seed literals read back byte-identical, or re-encoded as a latin-1 client would store them."""
+def _text_server(store: Callable[[str], str] = lambda t: t, rows_held: bool = True) -> Sql:
+    """A model of a server answering `stored_text_read`: each cell holds `store(seed text)`, rendered in the engine's codec, and no row at all when `rows_held` is false."""
+    from dev.release_oracle import engines
     from dev.release_oracle.core import Proc
+    from dev.release_oracle.red_axes import SourceEngine
 
-    return lambda engine, url, lits: Proc(("probe",), 0, "".join(f"{seed_charset.MARK}:{i}:{seed_charset.expected_hex(engine, l.encode().decode('latin-1') if drift else l)}\n" for i, l in enumerate(lits)), "", gated=False)
+    def answer(engine: str, url: str, statement: str) -> Proc:
+        """The transcript of `statement` on the model."""
+        codec = engines.TEXT_READS[SourceEngine(engine)].codec
+        out = []
+        for line in statement.splitlines():
+            m = re.search(rf"'({engines.TEXT_MARK}:\d+):seed:'.*?(?:0x|')([0-9a-f]+)\b", line)
+            if m and rows_held:
+                text = bytes.fromhex(m.group(2)).decode(codec)
+                out += [f"{m.group(1)}:held:{store(text).encode(codec).hex().upper()}:END", f"{m.group(1)}:seed:{text.encode(codec).hex()}:END"]
+        return Proc(("model",), 0, "\n".join(out), "", gated=False)
+
+    return answer
+
+
+def _latin1_client(text: str) -> str:
+    """The text a server holds after a latin1 client sent the UTF-8 bytes of `text`: each byte read as one character."""
+    return text.encode("utf-8").decode("latin-1")
 
 
 def self_test_grade() -> None:
@@ -989,6 +1102,8 @@ def self_test_grade() -> None:
     import io
 
     from dev.release_oracle import engines
+    from dev.release_oracle.red_axes import SourceEngine
+
     entries = registry.stand_entries()
     seeded = {s for s, e in entries.items() if isinstance(e.get("seed"), dict)}
     wants = {(registry.url_of(entries[s]), n): w for s in seeded for n, w in expected_rows(entries[s]["seed"]["files"], entries[s]["subject"]["engine"]).values()}
@@ -996,15 +1111,20 @@ def self_test_grade() -> None:
     postgres = {n: w for n, w in expected_rows(entries["postgres"]["seed"]["files"], "postgres").values()}
     incident = {t: postgres[t] for t in ("array_matrix", "rivet_type_matrix", "wide_rows")}
 
-    def grade(rows, entries_=entries, running_=None, drift: bool = False) -> list[str]:
+    def grade(rows, entries_=entries, running_=None, server: Sql | None = None) -> list[str]:
         """The problems of the one read-back over `rows`."""
-        return read_back_seeded(rows, entries_, running_, _stub_probe(drift))[0]
+        return read_back_seeded(rows, entries_, running_, server or _text_server())[0]
 
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         assert services(grade(lambda e, u, t: 0)) == seeded, "RED: the grade skips a seeded entry"
         assert grade(lambda e, u, t: wants[(u, t)]) == [], "GREEN: a server holding every count and every byte of every seeded entry is graded good"
-        assert services(grade(lambda e, u, t: wants[(u, t)], drift=True)) == {s for s in seeded if entries[s]["subject"]["engine"] in seed_charset.SQL_ENGINES}, "RED: a re-encoded seed with the right counts passes the grade"
+        texted = {s for s in seeded if text_cells(entries[s]["seed"]["files"], entries[s]["subject"]["engine"]) and engines.TEXT_READS[SourceEngine(entries[s]["subject"]["engine"])]}
+        assert services(grade(lambda e, u, t: wants[(u, t)], server=_text_server(_latin1_client))) == texted, "RED: a seed a latin1 client stored double-encoded, with the right counts, passes the grade"
+        rowless = grade(lambda e, u, t: wants[(u, t)], server=_text_server(rows_held=False))
+        assert services(rowless) == texted and all("the seeded row was not read back" in m for m in rowless), f"RED: a server that holds no seeded text row passes the byte grade: {rowless}"
+        nonascii = {s for s in seeded if [t for p in seed_paths(entries[s]["seed"]["files"]) if p.suffix == ".sql" for t in re.findall(r"'([^']*)'", p.read_text(encoding="utf-8")) if not t.isascii()]}
+        assert texted and nonascii <= texted, f"RED: a seeded entry whose SQL seed writes non-ASCII text has no text cell to read back: {sorted(nonascii - texted)}"
         assert all("no readable count" in m for m in read_back("postgres", lambda e, u, t: None, entries)), "RED: an unreadable count is graded as a count"
         short = grade(lambda e, u, t: wants[(u, t)] - 1 if t == "wide_rows" and "postgres" in e else wants[(u, t)], running_={"postgres"})
         assert short == [f"postgres: wide_rows holds {postgres['wide_rows'] - 1} rows, the seed writes {postgres['wide_rows']}"], f"RED: a count other than the seed's passes the grade: {short}"
@@ -1020,14 +1140,17 @@ def self_test_grade() -> None:
         remedy = [m for m in problems if "partly held" in m and file in m]
         assert remedy and f"--load-absent postgres" in remedy[0] and names[0] in remedy[0] and file not in sent, f"RED: a partly held file is neither reloaded nor refused with its remedy: {problems} {sent}"
         assert partly_held(plan, "postgres", lambda n: 0) == {} and partly_held(plan, "postgres", lambda n: 1) == {}, "GREEN: a file held whole or not at all is not partly held"
+        problems, _ = load_absent(lambda e, u, p: True, lambda e, u, t: 1 if t == names[0] else None, {"postgres": entries["postgres"]})
+        unread = [m for m in problems if file in m]
+        assert unread and not [m for m in unread if "drop" in m] and "could not be read" in unread[0], f"RED: an unreadable count is read as a table holding none and gets the drop remedy: {unread}"
     running = {"postgres"}
     patched = {"compose_running": lambda: running - {"ghost"}, "run_loader": lambda e, u, p: True, "run_hook": lambda e, u, p: True}
     saved = {k: globals()[k] for k in patched}
-    saved_rows, saved_entries, saved_probe = engines.rows, registry.stand_entries, engines.probe
+    saved_rows, saved_entries, saved_sql = engines.rows, registry.stand_entries, engines.sql
 
-    def run(rows, only: dict[str, dict] | None = None, drift: bool = False) -> tuple[int, list[str]]:
-        """`main --load-absent` against a stubbed stand running `running`: (exit status, printed lines)."""
-        engines.rows, engines.probe = rows, _stub_probe(drift)
+    def run(rows, only: dict[str, dict] | None = None, store: Callable[[str], str] = lambda t: t) -> tuple[int, list[str]]:
+        """`main --load-absent` against a stubbed stand running `running` whose text cells hold `store(seed text)`: (exit status, printed lines)."""
+        engines.rows, engines.sql = rows, _text_server(store)
         registry.stand_entries = (lambda: only) if only else saved_entries
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -1048,8 +1171,8 @@ def self_test_grade() -> None:
         assert rc == 1 and refused, f"RED: --load-absent exits {rc} over a server that holds {sorted(incident)} and none of the rest: {lines}"
         rc, lines = run(lambda e, u, t: wants[(u, t)])
         assert rc == 0 and not [m for m in lines if m.startswith("SEED NOT LOADED")], f"GREEN: --load-absent refuses a server holding the seed: {rc} {lines}"
-        rc, lines = run(lambda e, u, t: wants[(u, t)], drift=True)
-        assert rc == 1 and any(m.startswith("SEED NOT LOADED: postgres: seed literal") for m in lines), f"RED: --load-absent exits {rc} over a re-encoded seed with the right counts: {lines}"
+        rc, lines = run(lambda e, u, t: wants[(u, t)], store=_latin1_client)
+        assert rc == 1 and any(m.startswith("SEED NOT LOADED: postgres: rivet_type_matrix.") and " held as " in m for m in lines), f"RED: --load-absent exits {rc} over a seed a latin1 client stored double-encoded with the right counts: {lines}"
         running.add("ghost")
         rc, lines = run(lambda e, u, t: wants[(u, t)])
         assert rc == 1 and "SEED NOT LOADED: ghost: not running on this stand, nothing was loaded" in lines, f"RED: --load-absent exits {rc} over a named service that is not running: {lines}"
@@ -1059,7 +1182,7 @@ def self_test_grade() -> None:
         assert rc == 1 and sum(m.startswith("SEED NOT LOADED: bad: ") for m in lines) == 1 and any(m.startswith("SEED NOT LOADED: postgres: ") for m in lines), f"RED: a fault in one entry is not one line beside the grade of the others: {lines}"
     finally:
         globals().update(saved)
-        engines.rows, registry.stand_entries, engines.probe = saved_rows, saved_entries, saved_probe
+        engines.rows, registry.stand_entries, engines.sql = saved_rows, saved_entries, saved_sql
 
 
 def self_test() -> None:
@@ -1137,12 +1260,12 @@ def self_test() -> None:
         calls.append(url)
         return want
 
-    assert read_back_seeded(seen, two, None, _stub_probe()) == ([], ["a", "b"]) and "fixture://b" in calls, "an entry added with a seed is not read back"
+    assert read_back_seeded(seen, two, None, _text_server()) == ([], ["a", "b"]) and "fixture://b" in calls, "an entry added with a seed is not read back"
     short = lambda e, u, t: want - 1 if u == "fixture://b" else want
-    assert read_back_seeded(short, two, None, _stub_probe())[0], "a seeded entry missing one row passes read_back_seeded"
-    none_held, none_read = read_back_seeded(lambda e, u, t: 0, two, {"a", "b"}, _stub_probe())
+    assert read_back_seeded(short, two, None, _text_server())[0], "a seeded entry missing one row passes read_back_seeded"
+    none_held, none_read = read_back_seeded(lambda e, u, t: 0, two, {"a", "b"}, _text_server())
     assert none_read == [] and len(none_held) == 2 and all("holds none of the seeded tables" in m for m in none_held), f"RED: a running entry whose server holds none of its tables passes the read-back: {none_held}"
-    assert read_back_seeded(lambda e, u, t: 0, two, set(), _stub_probe()) == ([], []), "an entry whose service is not running is graded"
+    assert read_back_seeded(lambda e, u, t: 0, two, set(), _text_server()) == ([], []), "an entry whose service is not running is graded"
     wide = "seeds/wide_rows/postgres.sql"
     both = _fixture_entries(["seeds/generated/postgres.sql", wide])
     gone = lambda e, u, t: 0 if t == "wide_rows" else want
