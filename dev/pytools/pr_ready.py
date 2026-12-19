@@ -18,6 +18,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -73,6 +74,12 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ash", ".dash", ".mksh", ".bats", ".fish", ".csh", ".tcsh")
+NON_SHELL = re.compile(r"python[\d.]*|node|perl|ruby|uv|deno|lua|php|Rscript")
+NEW_SHELL = "a new shell script (write it in Python under dev/pytools)"
+CHANGED_SHELL = "an existing file changed to a shell script (write it in Python under dev/pytools)"
+ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"})
+ENV_SPLIT_OPTS = frozenset({"-S", "--split-string"})
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -185,6 +192,7 @@ LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.tom
 LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
 LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+OLD_START = re.compile(r"@@ -(\d+)")
 LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
 DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
@@ -231,10 +239,40 @@ def header_path(line: str) -> str | None:
     return raw[2:] if raw.startswith("b/") else None
 
 
+def shebang_interpreter(line: str) -> str:
+    """The program a `#!` line runs: `env` is resolved past its flags, their separate values, `-S` strings and VAR=val words, `busybox` to its applet."""
+    text = line[2:] if line.startswith("#!") else ""
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    while words and words[0].rsplit("/", 1)[-1] in ("env", "busybox"):
+        applet = words[0].rsplit("/", 1)[-1] == "busybox"
+        words = words[1:]
+        while not applet and words and (words[0].startswith("-") or "=" in words[0]):
+            head = words.pop(0)
+            if head in ENV_VALUE_OPTS and words:
+                words.pop(0)
+            elif head in ENV_SPLIT_OPTS and words:
+                words = words.pop(0).split() + words
+            elif head.startswith("-S") and len(head) > 2:
+                words = head[2:].split() + words
+            elif head.startswith("--split-string="):
+                words = head.split("=", 1)[1].split() + words
+    return words[0].rsplit("/", 1)[-1] if words else ""
+
+
+def shell_shebang(line: str) -> bool:
+    """Whether a first line is a `#!` line whose interpreter is not a known non-shell: anything unresolved counts as a shell; a Rust `#![` attribute is no shebang."""
+    return line.startswith("#!") and not line.startswith("#![") and not NON_SHELL.fullmatch(shebang_interpreter(line))
+
+
 def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
     """(path, new-file line number, text) for every line a unified diff adds, a note for each new shell script or unreadable diff, and the paths added or changed as symlinks; a file header is read only between hunks, whose line counts say where each ends."""
     out, notes, links = [], [], set()
     path, new_file, link, cur, old_left, new_left = None, False, False, None, 0, 0
+    old_cur, old_first = 0, None
+    flagged: set[str] = set()
     rows = diff.split("\n")
     if rows[-1] == "":
         rows.pop()
@@ -247,13 +285,21 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 new_left -= 1
                 if path:
                     out.append((path, cur, line[1:]))
+                was_shell = old_first is not None and shell_shebang(old_first)
+                if path and cur == 1 and not was_shell and path not in flagged and shell_shebang(line[1:]):
+                    notes.append(f"{path}: {NEW_SHELL if new_file else CHANGED_SHELL}")
+                    flagged.add(path)
                 cur = cur + 1 if cur is not None else None
                 continue
             if tag == "-" and old_left:
                 old_left -= 1
+                if old_cur == 1:
+                    old_first = line[1:]
+                old_cur += 1
                 continue
             if tag == " " and old_left and new_left:
                 old_left, new_left = old_left - 1, new_left - 1
+                old_cur += 1
                 cur = cur + 1 if cur is not None else None
                 continue
             notes.append(f"a hunk of {path} ends before its line count: {line[:100]}")
@@ -270,8 +316,9 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
-            elif path and new_file and path.endswith(".sh"):
-                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+            elif path and new_file and path.lower().endswith(SHELL_SUFFIXES):
+                notes.append(f"{path}: {NEW_SHELL}")
+                flagged.add(path)
             if path and link:
                 links.add(path)
             link = False
@@ -281,6 +328,7 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 notes.append(f"cannot read a hunk header: {line[:100]}")
                 continue
             cur = int(m.group(2))
+            old_cur, old_first = int(OLD_START.match(line).group(1)), None
             old_left = int(m.group(1)) if m.group(1) is not None else 1
             new_left = int(m.group(3)) if m.group(3) is not None else 1
         elif line[:1] in ("+", "-", " ") and line.strip():
@@ -1214,17 +1262,103 @@ def self_test() -> int:
         ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
         ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
+        ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
-        new=("dev/new.sh",),
+        ("dev/UPPER.SH", ["echo hi"]),
+        ("dev/new.zsh", ["echo hi"]),
+        ("dev/tool", ["#!/usr/bin/env bash", "echo hi"]),
+        ("dev/tool2", ["#!/bin/sh", "echo hi"]),
+        ("dev/tool3", ["#! /bin/zsh -e", "echo hi"]),
+        ("dev/tool4", ["#!/usr/bin/env python3", "echo hi"]),
+        ("dev/tool5", ["echo hi", "#!/bin/bash"]),
+        ("dev/oldtool", ["#!/bin/bash"]),
+        ("dev/t6", ["#!/usr/bin/env -S bash -e", "echo hi"]),
+        ("dev/t7", ["#!/usr/bin/env -S VAR=1 sh", "echo hi"]),
+        ("dev/t8", ["#!/usr/bin/env FOO=bar dash", "echo hi"]),
+        ("dev/t9", ["#!/bin/dash", "echo hi"]),
+        ("dev/t10", ["#!/bin/ksh -x", "echo hi"]),
+        ("dev/t11", ["#!/usr/bin/busybox sh", "echo hi"]),
+        ("dev/t12", ["#!/usr/bin/env busybox ash", "echo hi"]),
+        ("dev/t13", ["#!/usr/bin/env -u FOO python3", "echo hi"]),
+        ("dev/t14", ["#!/usr/bin/env -Sbash -e", "echo hi"]),
+        ("dev/new.ksh", ["echo hi"]),
+        ("dev/t15", ["#!/usr/bin/env -S 'bash' -e", "echo hi"]),
+        ("dev/t16", ["#!/usr/bin/env -P /bin bash", "echo hi"]),
+        ("dev/t17", ["#!/usr/bin/env -C /tmp bash", "echo hi"]),
+        ("dev/t18", ["#!/usr/bin/env --chdir /tmp bash", "echo hi"]),
+        ("dev/t19", ["#!/usr/bin/env --unset FOO bash", "echo hi"]),
+        ("dev/t20", ["#!/usr/bin/env nice bash", "echo hi"]),
+        ("dev/new.ash", ["echo hi"]),
+        ("dev/new.dash", ["echo hi"]),
+        ("dev/t21", ["#!/usr/bin/env -C perl sh", "echo hi"]),
+        ("dev/t22", ["#!/usr/bin/env -P /bin perl", "print 1"]),
+        ("dev/t23", ["#!/usr/bin/env -S perl -w", "print 1"]),
+        ("dev/t24", ["#!/usr/bin/env --chdir /tmp perl", "print 1"]),
+        ("dev/t25", ["#!/usr/bin/env --chdir=/tmp sh", "echo hi"]),
+        ("dev/t26", ["#!/usr/bin/env -S 'perl -w'", "print 1"]),
+        ("dev/t27", ["#!/usr/bin/env -S 'sh -e'", "echo hi"]),
+        ("dev/t28", ["#!/usr/bin/env --split-string=perl -w", "print 1"]),
+        ("dev/t29", ["#!/usr/bin/env -a name perl", "print 1"]),
+        ("dev/t30", ["#!/usr/bin/env -Sperl -w", "print 1"]),
+        ("dev/new.bats", ["echo hi"]),
+        ("dev/new.fish", ["echo hi"]),
+        ("dev/new.csh", ["echo hi"]),
+        ("dev/new.tcsh", ["echo hi"]),
+        ("dev/attr.rs", ["#![forbid(unsafe_code)]", "fn a() {}"]),
+        new=("dev/new.sh", "dev/new.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/t30", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
+    shell = NEW_SHELL
     assert got == [
-        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
+        f"dev/new.sh: {shell}",
+        f"dev/new.bash: {shell}",
+        f"dev/UPPER.SH: {shell}",
+        f"dev/new.zsh: {shell}",
+        f"dev/tool: {shell}",
+        f"dev/tool2: {shell}",
+        f"dev/tool3: {shell}",
+        f"dev/oldtool: {CHANGED_SHELL}",
+        f"dev/t6: {shell}",
+        f"dev/t7: {shell}",
+        f"dev/t8: {shell}",
+        f"dev/t9: {shell}",
+        f"dev/t10: {shell}",
+        f"dev/t11: {shell}",
+        f"dev/t12: {shell}",
+        f"dev/t14: {shell}",
+        f"dev/new.ksh: {shell}",
+        f"dev/t15: {shell}",
+        f"dev/t16: {shell}",
+        f"dev/t17: {shell}",
+        f"dev/t18: {shell}",
+        f"dev/t19: {shell}",
+        f"dev/t20: {shell}",
+        f"dev/new.ash: {shell}",
+        f"dev/new.dash: {shell}",
+        f"dev/t21: {shell}",
+        f"dev/t25: {shell}",
+        f"dev/t27: {shell}",
+        f"dev/new.bats: {shell}",
+        f"dev/new.fish: {shell}",
+        f"dev/new.csh: {shell}",
+        f"dev/new.tcsh: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
     ], got
+
+    def changed(old_first: str, new_first: str, path: str = "dev/old.py") -> list[str]:
+        """The notes for an existing file whose first line `old_first` a commit replaces with `new_first`."""
+        body = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n-{old_first}\n+{new_first}\n x\n"
+        return added_lines(body)[1]
+
+    assert changed("#!/usr/bin/env python3", "#!/usr/bin/env bash") == [f"dev/old.py: {CHANGED_SHELL}"], "an existing file turned into a shell script is refused"
+    assert changed("print(1)", "#!/bin/sh") == [f"dev/old.py: {CHANGED_SHELL}"], "an existing file given a shell shebang is refused"
+    assert not changed("#!/bin/bash", "#!/usr/bin/env bash"), "a shell script that stays a shell script is not a new one"
+    assert not changed("#!/bin/sh", "#!/usr/bin/env python3"), "a shell script turned into Python is fine"
+    assert not changed("fn a() {}", "#![forbid(unsafe_code)]", "src/a.rs"), "a Rust inner attribute is no shebang"
+    assert added_lines("diff --git a/dev/old.py b/dev/old.py\n--- a/dev/old.py\n+++ b/dev/old.py\n@@ -1,1 +1,2 @@\n+#!/bin/sh\n x\n")[1] == [f"dev/old.py: {CHANGED_SHELL}"], "a shebang inserted above the first line is refused"
 
     denied = frozenset({"unwrap_used", "expect_used", "as_conversions", "wildcard_enum_match_arm", "dbg_macro", "todo", "unimplemented", "undocumented_unsafe_blocks"})
 

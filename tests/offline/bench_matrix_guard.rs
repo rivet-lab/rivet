@@ -1,7 +1,7 @@
 //! Drift guard for `docs/bench/matrix.yaml`: every `databases[].engine` and `smoke.scenarios[].database` resolves to a `SourceType`, every `harm_metrics` key is one `dev/bench/smoke.py` reads, every key of the seed size blocks is a knob or collection the seed scripts take and every size a non-negative integer (at least 1 for `users`, which the fixture SQL divides `page_views` rows by), and every repository file it points to exists.
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 use rivet::config::SourceType;
@@ -10,8 +10,8 @@ use serde_yaml_ng::{Mapping, Value};
 /// The guarded file, repo-relative.
 const BENCH_MATRIX: &str = "docs/bench/matrix.yaml";
 
-/// The Mongo seed, repo-relative.
-const MONGO_SEED: &str = "seeds/mongo_seed.py";
+/// The Mongo seed files, repo-relative.
+const MONGO_SEEDS: [&str; 2] = ["seeds/mongo.js", "seeds/wide_rows/mongo.js"];
 
 /// The one size knob that must be at least 1: the fixture SQL divides `page_views` rows by it, and `page_views`, not `users`, sizes those rows.
 const NONZERO_KNOB: &str = "users";
@@ -30,17 +30,6 @@ const SHARED_HARM_KEY: &str = "universal";
 
 /// The keys of `seed:` that are not a flag of the seed tool: the command, its sizes and the Mongo sizes.
 const SEED_KEYS: [&str; 3] = ["tool", "sizes", "mongo"];
-
-/// With every `RIVET_SEED_*` unset, prints each collection of the Mongo seed's `plan()` with 1 when a sentinel in its `RIVET_SEED_<COLLECTION>` comes back from `plan()`, else 0.
-const MONGO_PROBE: &str = "import importlib.util as u,os,sys
-for k in [k for k in os.environ if k.startswith('RIVET_SEED_')]: del os.environ[k]
-s=u.spec_from_file_location('m',sys.argv[1])
-m=u.module_from_spec(s)
-s.loader.exec_module(m)
-names=list(m.plan())
-for i,c in enumerate(names): os.environ['RIVET_SEED_'+c.upper()]=str(7340033+i)
-got=m.plan()
-for i,c in enumerate(names): print(c, int(got.get(c)==7340033+i))";
 
 /// What the keys of a size block name.
 #[derive(Clone, Copy)]
@@ -191,16 +180,48 @@ fn tool_knobs(command: &str) -> BTreeSet<String> {
     .collect()
 }
 
-/// The collections `seeds/mongo_seed.py`'s `plan()` returns, and those whose `RIVET_SEED_<COLLECTION>` value `plan()` returns.
-fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
+/// The collections a mongosh seed text fills, and those whose count is `SIZES.<collection>` with that key in the text's `var SIZES`, the ones `RIVET_SEED_SIZES` overrides.
+fn mongo_text_surface(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    static SIZES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"var\s+SIZES\s*=\s*\{([^}]*)\}").expect("sizes regex"));
+    static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)\s*:").expect("key regex"));
+    static FILL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\bfill\(\s*["'](\w+)["']\s*,\s*(?:SIZES\.(\w+))?"#).expect("fill regex")
+    });
+    let sized: BTreeSet<String> = SIZES
+        .captures(text)
+        .into_iter()
+        .flat_map(|c| {
+            KEY.captures_iter(&c[1])
+                .map(|k| k[1].to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
     let mut collections = BTreeSet::new();
     let mut env_knobs = BTreeSet::new();
-    for line in python_lines(MONGO_PROBE, MONGO_SEED) {
-        let (name, reached) = line.split_once(' ').unwrap_or((line.as_str(), "0"));
-        collections.insert(name.to_string());
-        if reached == "1" {
-            env_knobs.insert(name.to_string());
+    for c in FILL.captures_iter(text) {
+        let name = c[1].to_string();
+        if c.get(2)
+            .is_some_and(|k| k.as_str() == name && sized.contains(&name))
+        {
+            env_knobs.insert(name.clone());
         }
+        collections.insert(name);
+    }
+    (collections, env_knobs)
+}
+
+/// The collections the Mongo seed files fill, and those whose size `RIVET_SEED_SIZES` overrides.
+fn mongo_seed_surface() -> (BTreeSet<String>, BTreeSet<String>) {
+    let root = super::nonvacuity::repo_root();
+    let mut collections = BTreeSet::new();
+    let mut env_knobs = BTreeSet::new();
+    for file in MONGO_SEEDS {
+        let text =
+            std::fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let (c, k) = mongo_text_surface(&text);
+        collections.extend(c);
+        env_knobs.extend(k);
     }
     (collections, env_knobs)
 }
@@ -238,7 +259,7 @@ fn fixture_sql() -> Vec<(String, String)> {
     files
 }
 
-/// The `--help` flags and `KNOBS` of the seed tool, where the fixture SQL takes a modulus by `NONZERO_KNOB`, the collections of the Mongo seed and those whose env knob reaches `plan()`.
+/// The `--help` flags and `KNOBS` of the seed tool, where the fixture SQL takes a modulus by `NONZERO_KNOB`, the collections of the Mongo seed and those whose size `RIVET_SEED_SIZES` overrides.
 struct SeedSurface {
     flags: BTreeSet<String>,
     knobs: BTreeSet<String>,
@@ -323,9 +344,8 @@ fn block_key_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) ->
                 block.at
             ),
             Keys::EveryCollection | Keys::SomeCollections => format!(
-                "{} key '{k}' is no collection of {MONGO_SEED} whose RIVET_SEED_{} reaches plan(): it never reaches the seed",
-                block.at,
-                k.to_uppercase()
+                "{} key '{k}' is no collection of {MONGO_SEEDS:?} whose size RIVET_SEED_SIZES overrides: it never reaches the seed",
+                block.at
             ),
         })
         .collect();
@@ -339,7 +359,7 @@ fn block_key_problems(block: &SizeBlock, sizes: &Mapping, take: &SeedSurface) ->
     };
     problems.extend(unsized_collections.into_iter().map(|c| {
         format!(
-            "{} declares no size for the collection '{c}' that {MONGO_SEED} writes",
+            "{} declares no size for the collection '{c}' that {MONGO_SEEDS:?} write",
             block.at
         )
     }));
@@ -564,7 +584,8 @@ fn doc(seed: &str, smoke: &str) -> Value {
 }
 
 /// A `seed.mongo` that sizes every collection of the Mongo seed.
-const FULL_MONGO: &str = "  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1 }\n";
+const FULL_MONGO: &str =
+    "  mongo: { users: 1, orders: 1, content_items: 1, events: 1, wide_rows: 1 }\n";
 
 /// A `smoke:` block the guard passes.
 const SMOKE_BLOCK: &str =
@@ -585,7 +606,7 @@ fn the_seed_surface_is_read_from_the_seed_scripts() {
     );
     assert_eq!(
         take.collections.iter().collect::<Vec<_>>(),
-        ["content_items", "orders", "users", "wide_rows"]
+        ["content_items", "events", "orders", "users", "wide_rows"]
     );
     assert_eq!(take.env_knobs, take.collections);
 }
@@ -611,7 +632,7 @@ fn the_users_knob_is_a_modulus_in_every_fixture_sql_file() {
 #[test]
 fn a_seed_key_or_size_key_the_seed_does_not_take_is_a_problem() {
     let v = doc(
-        "  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, wide_rows: 1, events: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
+        "  profile: fast\n  tier: release\n  mongo: { users: 1, orders: 1, content_items: 1, events: 1, wide_rows: 1, audit: 5 }\n  sizes:\n    users: 1\n    orders_per_user: 2\n    help: 1\n    repeat: 3\n",
         SMOKE_BLOCK,
     );
     assert_eq!(
@@ -620,18 +641,18 @@ fn a_seed_key_or_size_key_the_seed_does_not_take_is_a_problem() {
             "seed key 'profile' is no --profile flag of the seed tool: it never reaches the seed",
             "seed.sizes key 'help' is not in the KNOBS of the seed tool: it is no size the seed takes",
             "seed.sizes key 'repeat' is not in the KNOBS of the seed tool: it is no size the seed takes",
-            "seed.mongo key 'events' is no collection of seeds/mongo_seed.py whose RIVET_SEED_EVENTS reaches plan(): it never reaches the seed",
+            "seed.mongo key 'audit' is no collection of [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] whose size RIVET_SEED_SIZES overrides: it never reaches the seed",
         ]
     );
     let drift = doc(
         &format!("{FULL_MONGO}  sizes: {{ users: 1 }}\n"),
-        "smoke:\n  seed_sizes: { users: 2, help: 3 }\n  mongo_seed: { events: 5 }\n",
+        "smoke:\n  seed_sizes: { users: 2, help: 3 }\n  mongo_seed: { audit: 5 }\n",
     );
     assert_eq!(
         seed_problems(&drift, fixture_surface()),
         vec![
             "smoke.seed_sizes key 'help' is not in the KNOBS of the seed tool: it is no size the seed takes",
-            "smoke.mongo_seed key 'events' is no collection of seeds/mongo_seed.py whose RIVET_SEED_EVENTS reaches plan(): it never reaches the seed",
+            "smoke.mongo_seed key 'audit' is no collection of [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] whose size RIVET_SEED_SIZES overrides: it never reaches the seed",
         ]
     );
 }
@@ -645,9 +666,10 @@ fn a_collection_seed_mongo_leaves_without_a_size_is_a_problem() {
     assert_eq!(
         seed_problems(&dropped, fixture_surface()),
         vec![
-            "seed.mongo declares no size for the collection 'content_items' that seeds/mongo_seed.py writes",
-            "seed.mongo declares no size for the collection 'orders' that seeds/mongo_seed.py writes",
-            "seed.mongo declares no size for the collection 'wide_rows' that seeds/mongo_seed.py writes",
+            "seed.mongo declares no size for the collection 'content_items' that [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] write",
+            "seed.mongo declares no size for the collection 'events' that [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] write",
+            "seed.mongo declares no size for the collection 'orders' that [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] write",
+            "seed.mongo declares no size for the collection 'wide_rows' that [\"seeds/mongo.js\", \"seeds/wide_rows/mongo.js\"] write",
         ]
     );
     let sound = doc(
@@ -683,7 +705,7 @@ fn zero_passes_for_every_size_but_the_users_knob() {
         &format!(
             "{FULL_MONGO}  sizes: {{ users: 1, orders_per_user: 0, events_per_user: 0, page_views: 0, content_items: 0, coalesce_rows: 0, sparse_rows: 0, sparse_gap: 0 }}\n"
         ),
-        "smoke:\n  seed_sizes: { users: 1 }\n  mongo_seed: { users: 0, orders: 0, content_items: 0, wide_rows: 0 }\n",
+        "smoke:\n  seed_sizes: { users: 1 }\n  mongo_seed: { users: 0, orders: 0, content_items: 0, events: 0, wide_rows: 0 }\n",
     );
     assert_eq!(
         seed_problems(&zero, fixture_surface()),
@@ -696,8 +718,8 @@ fn zero_passes_for_every_size_but_the_users_knob() {
     assert_eq!(
         seed_problems(&users, fixture_surface()),
         vec![
-            "seed.sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
-            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:178, seeds/fixture/mysql.sql:184, seeds/fixture/postgres.sql:157): it must be at least 1",
+            "seed.sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:88, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
+            "smoke.seed_sizes 'users' is 0, but the fixture SQL divides page_views rows by it (seeds/fixture/mssql.sql:88, seeds/fixture/mysql.sql:80, seeds/fixture/postgres.sql:55): it must be at least 1",
         ]
     );
 }
@@ -801,4 +823,16 @@ fn a_path_and_a_dotted_module_are_references_and_a_gone_one_is_missing() {
         missing_references(&super::nonvacuity::repo_root(), text),
         vec!["dev/bench/gone.py"]
     );
+}
+
+/// A `fill` counted by its own `SIZES` key is overridable; a literal count, another key, a key not in `var SIZES` or a text with no `var SIZES` is a collection no override reaches.
+#[test]
+fn a_collection_is_overridable_only_by_its_own_sizes_key() {
+    let text = "var SIZES = {a: 1, b: 2};\nfill(\"a\", SIZES.a, f, 1);\nfill(\"b\", SIZES.a, f, 1);\nfill('c', 3, f, 1);\nfill(\"d\", SIZES.d, f, 1);";
+    let (collections, knobs) = mongo_text_surface(text);
+    assert_eq!(collections.iter().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
+    assert_eq!(knobs.iter().collect::<Vec<_>>(), ["a"]);
+    let (collections, knobs) = mongo_text_surface("fill(\"a\", SIZES.a, f, 1);");
+    assert_eq!(collections.len(), 1);
+    assert!(knobs.is_empty());
 }

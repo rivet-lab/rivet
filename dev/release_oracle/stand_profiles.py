@@ -510,7 +510,7 @@ def self_test() -> None:
         assert drifted_files(held, "/other/checkout", lambda path: old) == [f"{xml} read in the container differs from this checkout"], \
             "a container reading an older or unreadable config is stale"
     stand = ROOT / "dev/stand"
-    seed = "seeds/common/postgres.sql"
+    seed = "../../seeds/postgres.sql"
     replies = {"compose": "cid\n", "{{json .Mounts}}": json.dumps([{"Type": "bind", "Source": f"{stand}/{seed}", "Destination": "/s.sql"}]),
                "exec": (stand / seed).read_text()}
     docker = lambda args, **kw: Proc(args, 0, replies.get(args[1], replies.get(args[3], f"{stand}\n")), "")  # noqa: E731

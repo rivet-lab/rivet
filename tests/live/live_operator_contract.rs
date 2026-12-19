@@ -7232,21 +7232,21 @@ fn a_keyless_table_is_refused_whatever_the_row_estimate_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres-cdc"]
+#[ignore = "live: requires docker compose pg18-cdc"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_postgres() {
     let _driven = Driven::stack(SourceType::Postgres);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Postgres)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose mysql80-cdc"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc"]
+#[ignore = "live: requires docker compose mssql2022-cdc"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mssql)
@@ -7261,21 +7261,21 @@ fn a_checkpoint_another_config_reads_is_refused_and_walked_out_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose mongo-rs"]
+#[ignore = "live: requires docker compose mongo80-cdc"]
 fn a_checkpoint_another_config_reads_is_refused_and_walked_out_mongo() {
     let _driven = Driven::stack(SourceType::Mongo);
     a_checkpoint_another_config_reads_is_refused_and_walked_out(SourceType::Mongo)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql-cdc"]
+#[ignore = "live: requires docker compose mysql80-cdc"]
 fn a_checkpoint_of_another_server_is_refused_by_code_mysql() {
     let _driven = Driven::stack(SourceType::Mysql);
     a_checkpoint_of_another_server_is_refused_by_code(SourceType::Mysql)
 }
 
 #[test]
-#[ignore = "live: requires docker compose mssql-cdc"]
+#[ignore = "live: requires docker compose mssql2022-cdc"]
 fn a_checkpoint_of_another_database_is_refused_by_code_mssql() {
     let _driven = Driven::stack(SourceType::Mssql);
     a_checkpoint_of_another_server_is_refused_by_code(SourceType::Mssql)
