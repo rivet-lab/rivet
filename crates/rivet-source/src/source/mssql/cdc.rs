@@ -939,6 +939,14 @@ impl ChangeStream for MssqlChangeStream {
         }
         None
     }
+
+    fn retention_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn ack(&mut self, _position: &Position) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The open-time bound a drained bounded run may checkpoint at, when it is past a resumed cursor.

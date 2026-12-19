@@ -83,6 +83,8 @@ impl super::FormatWriter for CsvFormatWriter {
     fn bytes_written(&self) -> u64 {
         self.bytes_written
     }
+
+    fn note(&mut self, _key: &str, _value: &str) {}
 }
 
 /// The coded refusal for a column CSV cannot serialize.

@@ -408,6 +408,19 @@ impl TargetLoader for SnowflakeLoader {
         self.run_sql(&sql)?;
         Ok(())
     }
+
+    fn create_current_view(
+        &self,
+        table: &str,
+        pk: &[&str],
+        order: &crate::load::cdc::CompactOrder,
+    ) -> Result<()> {
+        crate::load::create_current_view(self, table, pk, order)
+    }
+
+    fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
+        None
+    }
 }
 
 impl SnowflakeLoader {

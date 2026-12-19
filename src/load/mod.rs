@@ -137,14 +137,7 @@ pub trait TargetLoader {
         _specs: &[TargetColumnSpec],
         _pk: &[String],
         _order: cdc::CompactOrder,
-    ) -> Result<CompactReport> {
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_LOAD_INVARIANT,
-            "`rivet compact` reached `{}`, which {:?} never compacts",
-            self.fqtn(table),
-            self.warehouse()
-        )
-    }
+    ) -> Result<CompactReport>;
 
     /// Buffer a tombstone into `<table>__changes` for every live row of the base `table` whose key the buffer does not hold, after a re-baseline joined the buffer.
     fn flag_absent_from_buffer(
@@ -152,14 +145,7 @@ pub trait TargetLoader {
         table: &str,
         _specs: &[TargetColumnSpec],
         _pk: &[String],
-    ) -> Result<u64> {
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_LOAD_INVARIANT,
-            "a base-and-buffer re-baseline reached `{}`, which {:?} never compacts",
-            self.fqtn(table),
-            self.warehouse()
-        )
-    }
+    ) -> Result<u64>;
 
     /// The warehouse this adapter targets — lets the shared driver build the current-state view SQL (dialect keyword + identifier quoting) in ONE place per mode instead of once per adapter.
     fn warehouse(&self) -> &'static dyn target::Warehouse;
@@ -173,19 +159,7 @@ pub trait TargetLoader {
         table: &str,
         pk: &[&str],
         order: &cdc::CompactOrder,
-    ) -> Result<()> {
-        let view = self.fqtn(table);
-        let changes = self.fqtn(&format!("{table}__changes"));
-        let sql = match order {
-            cdc::CompactOrder::Cdc(engine) => {
-                cdc::dedup_view_sql(self.warehouse(), &view, &changes, pk, *engine)
-            }
-            cdc::CompactOrder::Cursor(column) => {
-                cdc::inc_dedup_view_sql(self.warehouse(), &view, &changes, pk, column)
-            }
-        };
-        self.create_view(table, &sql)
-    }
+    ) -> Result<()>;
 
     /// Does `<table>__changes` already hold REAL change rows (`__pos IS NOT NULL`)?
     fn changes_has_prior_changes(&self, table: &str) -> Result<bool>;
@@ -203,9 +177,27 @@ pub trait TargetLoader {
     fn adopt_as_changelog(&self, table: &str) -> Result<()>;
 
     /// The warehouse's shape control, when it has one.
-    fn shape(&self) -> Option<&dyn ShapeControl> {
-        None
-    }
+    fn shape(&self) -> Option<&dyn ShapeControl>;
+}
+
+/// Build the current-state view `<table>` over `<table>__changes` on `loader`.
+pub(crate) fn create_current_view<L: TargetLoader + ?Sized>(
+    loader: &L,
+    table: &str,
+    pk: &[&str],
+    order: &cdc::CompactOrder,
+) -> Result<()> {
+    let view = loader.fqtn(table);
+    let changes = loader.fqtn(&format!("{table}__changes"));
+    let sql = match order {
+        cdc::CompactOrder::Cdc(engine) => {
+            cdc::dedup_view_sql(loader.warehouse(), &view, &changes, pk, *engine)
+        }
+        cdc::CompactOrder::Cursor(column) => {
+            cdc::inc_dedup_view_sql(loader.warehouse(), &view, &changes, pk, column)
+        }
+    };
+    loader.create_view(table, &sql)
 }
 
 /// Reading and changing the shape of the tables a load writes (ADR-0034 D5).
@@ -1498,6 +1490,30 @@ pub(crate) mod tests {
             self.views.borrow_mut().push(table.into());
             Ok(())
         }
+
+        fn compact(
+            &self,
+            table: &str,
+            _specs: &[TargetColumnSpec],
+            _pk: &[String],
+            _order: cdc::CompactOrder,
+        ) -> Result<CompactReport> {
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                "`rivet compact` reached `{}`, which {:?} never compacts",
+                self.fqtn(table),
+                self.warehouse()
+            )
+        }
+
+        fn create_current_view(
+            &self,
+            table: &str,
+            pk: &[&str],
+            order: &cdc::CompactOrder,
+        ) -> Result<()> {
+            crate::load::create_current_view(self, table, pk, order)
+        }
     }
 
     fn full_load_left(rows: u64) -> FakeLoader {
@@ -2057,6 +2073,48 @@ pub(crate) mod tests {
             fn create_view(&self, t: &str, sql: &str) -> Result<()> {
                 self.0.create_view(t, sql)
             }
+
+            fn compact(
+                &self,
+                table: &str,
+                _specs: &[TargetColumnSpec],
+                _pk: &[String],
+                _order: cdc::CompactOrder,
+            ) -> Result<CompactReport> {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "`rivet compact` reached `{}`, which {:?} never compacts",
+                    self.fqtn(table),
+                    self.warehouse()
+                )
+            }
+
+            fn flag_absent_from_buffer(
+                &self,
+                table: &str,
+                _specs: &[TargetColumnSpec],
+                _pk: &[String],
+            ) -> Result<u64> {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "a base-and-buffer re-baseline reached `{}`, which {:?} never compacts",
+                    self.fqtn(table),
+                    self.warehouse()
+                )
+            }
+
+            fn create_current_view(
+                &self,
+                table: &str,
+                pk: &[&str],
+                order: &cdc::CompactOrder,
+            ) -> Result<()> {
+                crate::load::create_current_view(self, table, pk, order)
+            }
+
+            fn shape(&self) -> Option<&dyn ShapeControl> {
+                None
+            }
         }
         let err = Plain(fake_loader(0))
             .flag_absent_from_buffer("t", &spec_ok(), &["id".to_string()])
@@ -2113,6 +2171,48 @@ pub(crate) mod tests {
             }
             fn create_view(&self, t: &str, v: &str) -> Result<()> {
                 self.0.create_view(t, v)
+            }
+
+            fn compact(
+                &self,
+                table: &str,
+                _specs: &[TargetColumnSpec],
+                _pk: &[String],
+                _order: cdc::CompactOrder,
+            ) -> Result<CompactReport> {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "`rivet compact` reached `{}`, which {:?} never compacts",
+                    self.fqtn(table),
+                    self.warehouse()
+                )
+            }
+
+            fn flag_absent_from_buffer(
+                &self,
+                table: &str,
+                _specs: &[TargetColumnSpec],
+                _pk: &[String],
+            ) -> Result<u64> {
+                crate::rivet_bail!(
+                    crate::error::codes::INTERNAL_LOAD_INVARIANT,
+                    "a base-and-buffer re-baseline reached `{}`, which {:?} never compacts",
+                    self.fqtn(table),
+                    self.warehouse()
+                )
+            }
+
+            fn create_current_view(
+                &self,
+                table: &str,
+                pk: &[&str],
+                order: &cdc::CompactOrder,
+            ) -> Result<()> {
+                crate::load::create_current_view(self, table, pk, order)
+            }
+
+            fn shape(&self) -> Option<&dyn ShapeControl> {
+                None
             }
         }
         let f = ShortCopy(full_load_left(5));

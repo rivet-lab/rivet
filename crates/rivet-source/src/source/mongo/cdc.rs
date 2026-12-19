@@ -980,6 +980,30 @@ impl ChangeStream for MongoChangeStream {
     fn checkpoint_of(&self, position: &Position) -> Position {
         Position::new(self.id_types.stamp_checkpoint(position.json().clone()))
     }
+
+    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+        crate::source::cdc::RowImage::Whole
+    }
+
+    fn retention_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn ack(&mut self, _position: &Position) -> Result<()> {
+        Ok(())
+    }
+
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+        None
+    }
+
+    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+        None
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
 }
 
 #[cfg(test)]

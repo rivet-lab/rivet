@@ -1689,6 +1689,22 @@ impl ChangeStream for OracleChangeStream {
     fn readable_columns(&self, configured: &str) -> Option<ReadableColumns> {
         self.grants.as_ref()?.get(configured).cloned()
     }
+
+    fn row_image(&mut self, _tables: &[String]) -> crate::source::cdc::RowImage {
+        crate::source::cdc::RowImage::Whole
+    }
+
+    fn retention_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+        None
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
 }
 
 /// Doctor's view of the prerequisites: `(check, Ok(detail) | Err(problem))` per item.

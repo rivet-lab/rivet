@@ -1427,6 +1427,14 @@ impl ChangeStream for PgChangeStream {
         self.owed_through = owed_after_ack(self.owed_through, parse_lsn(&lsn));
         Ok(())
     }
+
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+        None
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
 }
 
 /// The relations a `test_decoding` TRUNCATE line names; empty if the line is not a TRUNCATE.

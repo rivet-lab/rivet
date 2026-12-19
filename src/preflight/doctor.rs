@@ -1116,6 +1116,46 @@ exports:
                 partial_write_risk: false,
             }
         }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
+        }
     }
 
     #[test]

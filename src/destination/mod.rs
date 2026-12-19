@@ -83,49 +83,22 @@ pub trait Destination: Send + Sync {
     fn capabilities(&self) -> DestinationCapabilities;
 
     /// List every object at or below `prefix`, in **unspecified** order.
-    fn list_prefix(&self, prefix: &str) -> Result<Vec<ObjectMeta>> {
-        let _ = prefix;
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_DEST_INVARIANT,
-            "list_prefix is not supported by this destination backend"
-        )
-    }
+    fn list_prefix(
+        &self,
+        prefix: &str,
+    ) -> crate::error::Result<Vec<crate::destination::ObjectMeta>>;
 
     /// Read the full body of `key` into memory.
-    fn read(&self, key: &str) -> Result<Vec<u8>> {
-        let _ = key;
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_DEST_INVARIANT,
-            "read is not supported by this destination backend"
-        )
-    }
+    fn read(&self, key: &str) -> crate::error::Result<Vec<u8>>;
 
     /// Stat `key`, returning `None` if the object does not exist and the underlying backend can disambiguate "absent" from a hard error.
-    fn head(&self, key: &str) -> Result<Option<ObjectMeta>> {
-        let _ = key;
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_DEST_INVARIANT,
-            "head is not supported by this destination backend"
-        )
-    }
+    fn head(&self, key: &str) -> crate::error::Result<Option<crate::destination::ObjectMeta>>;
 
     /// Delete the object at `key` under the destination prefix; an absent key is Ok.
-    fn remove(&self, key: &str) -> Result<()> {
-        let _ = key;
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_DEST_INVARIANT,
-            "remove is not supported by this destination backend"
-        )
-    }
+    fn remove(&self, key: &str) -> crate::error::Result<()>;
 
     /// Move `from` to `to` at the destination prefix.
-    fn r#move(&self, from: &str, to: &str) -> Result<()> {
-        let _ = (from, to);
-        crate::rivet_bail!(
-            crate::error::codes::INTERNAL_DEST_INVARIANT,
-            "move is not supported by this destination backend"
-        )
-    }
+    fn r#move(&self, from: &str, to: &str) -> crate::error::Result<()>;
 }
 
 /// Log destination capabilities at DEBUG level and emit a WARN when the backend is not retry-safe but retries are configured.
@@ -391,6 +364,49 @@ mod error_code_tests {
                 retry_safe: true,
                 partial_write_risk: false,
             }
+        }
+
+        fn list_prefix(
+            &self,
+            prefix: &str,
+        ) -> crate::error::Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> crate::error::Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> crate::error::Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> crate::error::Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> crate::error::Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
