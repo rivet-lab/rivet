@@ -10,7 +10,7 @@ pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     match source_type {
         SourceType::Postgres => &crate::source::postgres::PostgresEngine,
         SourceType::Mysql => &crate::source::mysql::MysqlEngine,
-        SourceType::Mssql => &crate::source::mssql::MssqlEngine,
+        SourceType::Mssql => &rivet_source_mssql::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]
         SourceType::Oracle => &crate::source::oracle::OracleEngine,
         #[cfg(not(feature = "oracle"))]

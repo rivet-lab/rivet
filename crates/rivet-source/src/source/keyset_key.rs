@@ -4,7 +4,7 @@ use crate::config::SourceType;
 use crate::types::{Delivery, RivetType, TextForm, TimeUnit, TypeMapping};
 
 /// The fractional-second digits a microsecond timestamp keeps.
-pub(crate) const MICROSECOND_DIGITS: i32 = 6;
+pub const MICROSECOND_DIGITS: i32 = 6;
 
 /// What the catalog declares a column holds beyond the type the driver delivers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

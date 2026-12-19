@@ -8,10 +8,10 @@ use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
 /// How an engine compares two column names (MySQL folds ASCII case).
-pub(crate) type NamesMatch = fn(&str, &str) -> bool;
+pub type NamesMatch = fn(&str, &str) -> bool;
 
 /// `SELECT` of `columns` from `qualifier.table`, every name quoted for `engine`.
-pub(crate) fn projection_sql(
+pub fn projection_sql(
     engine: SqlEngine,
     qualifier: Option<&str>,
     table: &str,
@@ -75,7 +75,7 @@ pub(crate) fn project_row<T>(
 }
 
 /// The catalog reads the key-readability check asks of an engine, per configured table.
-pub(crate) trait KeyCatalog {
+pub trait KeyCatalog {
     /// The table as the refusal names it (`db.table`).
     fn relation(&self, configured: &str) -> Result<String>;
     /// The primary key of the table in key order; empty for a table without one.
@@ -85,7 +85,7 @@ pub(crate) trait KeyCatalog {
 }
 
 /// Refuse a table whose key (its `load.pk` or its primary key) has a column the account may not read.
-pub(crate) fn require_readable_keys(
+pub fn require_readable_keys(
     engine: &str,
     catalog: &mut impl KeyCatalog,
     configured: &[String],
@@ -145,7 +145,7 @@ pub(crate) fn grants_difference(table: &str, before: &[String], now: &[String]) 
 }
 
 /// The first configured table whose readable columns now differ from `resolved`, with what differs.
-pub(crate) fn first_grants_change(
+pub fn first_grants_change(
     configured: &[String],
     resolved: &HashMap<String, ReadableColumns>,
     now: &HashMap<String, ReadableColumns>,

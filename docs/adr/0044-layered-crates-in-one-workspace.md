@@ -198,6 +198,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `tuning/` | `rivet-config` | none | crate table | 2 |
 | `state/` | `rivet-state` | none | crate table; it depends on `rivet-config` (corrections below) | 2 |
 | `source/` | `rivet-source` | the engine modules go to their engine crates | crate table | 3 |
+| `mssql/` | `rivet-source-mssql` | extracted by the step-3 part-3 PR (2026-12-19): `crates/rivet-source/src/source/mssql/` moved to `crates/rivet-source-mssql/src/mssql/`, the `rivet` root re-exports it as `rivet::source::mssql` and `src/engines.rs` names the crate; `preflight/mssql.rs` stays in the bin (step 3, open for the preflight probes) | crate table (one crate per engine); its manifest names `rivet-source`, `rivet-config` and `rivet-core` only | 3 |
 | `connect/` | `rivet-source` | `connect/postgres.rs` goes to `rivet-source-pg` (corrections below) | crate table | 3 |
 | `format/` | `rivet-load` | none | crate table | 4 |
 | `destination/` | `rivet-load` | none | crate table | 4 |

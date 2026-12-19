@@ -66,6 +66,7 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
+    ("mssql", "the SQL Server source engine crate"),
     (
         "engines",
         "the engine assembly: the one place a SourceType becomes its engine",
@@ -2150,19 +2151,23 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
 /// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
-/// The engine module a library path sits in: `source::<engine>` and below.
+/// The engine module a library path sits in: `source::<engine>` and below, or an engine crate's top-level `<engine>` and below.
 fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
     match path {
         [top, engine, ..] if top == "source" && engines.contains(engine) => Some(engine.as_str()),
+        [engine, ..] if engines.contains(engine) => Some(engine.as_str()),
         _ => None,
     }
 }
 
-/// Every path a file of the source crate names, code or test, that reaches an engine module from shared source code or from another engine.
+/// The repo-relative `src/` prefix every engine crate's files share.
+const ENGINE_CRATE_SRC: &str = "crates/rivet-source-";
+
+/// Every path a file of the source crate or of an engine crate names, code or test, that reaches an engine module from shared source code or from another engine.
 fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
     edges
         .iter()
-        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC))
+        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC) || e.file.starts_with(ENGINE_CRATE_SRC))
         .filter_map(|e| {
             let to = engine_of(&e.target, engines)?;
             let from = engine_of(&e.from, engines);
@@ -2304,6 +2309,73 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
         15,
         "top-level modules of the extracted crates",
         "src_files no longer reads the crates",
+    );
+}
+
+/// The `rivet-*` crates an engine crate may depend on: the shared source crate and the layers below it.
+const ENGINE_CRATE_MAY_DEPEND_ON: &[&str] = &["rivet-config", "rivet-core", "rivet-source"];
+
+/// Every `rivet-*` dependency of an engine crate (`rivet-source-*`) outside `ENGINE_CRATE_MAY_DEPEND_ON`: another engine crate, the bin or a layer above.
+fn engine_crate_verdict(deps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    deps.iter()
+        .filter(|(krate, _)| krate.starts_with("rivet-source-"))
+        .flat_map(|(krate, on)| {
+            on.iter()
+                .filter(|d| !ENGINE_CRATE_MAY_DEPEND_ON.contains(&d.as_str()))
+                .map(move |d| {
+                    format!(
+                        "crates/{krate}/Cargo.toml depends on {d}: an engine crate depends on rivet-source and the layers below it only, never on another engine crate (ADR-0044 rule 3)"
+                    )
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn no_engine_crate_depends_on_another_engine_crate_or_a_crate_above_rivet_source() {
+    let deps = crate_dependencies();
+    super::nonvacuity::require_enumerated(
+        deps.keys()
+            .filter(|k| k.starts_with("rivet-source-"))
+            .count(),
+        1,
+        "engine crates under crates/",
+        "crate_dependencies no longer reads the engine crates",
+    );
+    assert_eq!(engine_crate_verdict(&deps), Vec::<String>::new());
+}
+
+#[test]
+fn an_engine_crate_that_depends_on_another_engine_or_the_bin_is_named() {
+    let manifest = |deps: &str| {
+        format!(
+            "[package]\nname = \"x\"\n\n[dependencies]\n{deps}\n[dev-dependencies]\nrivet-source-b = {{ path = \"../b\" }}\n"
+        )
+    };
+    let deps: BTreeMap<String, Vec<String>> = [
+        (
+            "rivet-source-a",
+            manifest("rivet-core = { path = \"../rivet-core\" }\nrivet-source = { path = \"../rivet-source\" }\nrivet-source-b = { path = \"../b\" }\n"),
+        ),
+        (
+            "rivet-source-b",
+            manifest("rivet-config = { path = \"../rivet-config\" }\nrivet-cli = { path = \"../..\" }\n"),
+        ),
+        ("rivet-source", manifest("rivet-state = { path = \"../rivet-state\" }\n")),
+    ]
+    .into_iter()
+    .map(|(k, m)| (k.to_string(), rivet_dependencies(&m)))
+    .collect();
+    let found: Vec<String> = engine_crate_verdict(&deps)
+        .iter()
+        .map(|l| l.split(':').next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            "crates/rivet-source-a/Cargo.toml depends on rivet-source-b".to_string(),
+            "crates/rivet-source-b/Cargo.toml depends on rivet-cli".to_string(),
+        ]
     );
 }
 
