@@ -367,14 +367,8 @@ def _run(cfg: Path, eng: str, extra: Sequence[str] = (), env: dict | None = None
 
 
 def engine_reachable(eng: str) -> bool:
-    import socket
-
     port = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}[eng]
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=3):
-            return True
-    except OSError:
-        return False
+    return shell.tcp_open("127.0.0.1", port)
 
 
 # A run failure whose text names a MISSING COLUMN/TABLE is a drifted stand, not
