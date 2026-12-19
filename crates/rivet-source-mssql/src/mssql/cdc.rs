@@ -170,7 +170,7 @@ pub(crate) fn refuse_partial_row_image(
     columns_from_grants: bool,
 ) -> Result<()> {
     require_tls_or_loopback(url, tls)?;
-    let p = crate::source::mssql::parse_mssql_url(url)?;
+    let p = crate::mssql::parse_mssql_url(url)?;
     let cfg = MssqlCdcConfig {
         host: p.host,
         port: p.port,
@@ -399,7 +399,7 @@ pub fn source_object_of_capture_instance(
     tls: Option<&TlsConfig>,
 ) -> Result<Option<(String, String)>> {
     require_tls_or_loopback(url, tls)?;
-    let p = crate::source::mssql::parse_mssql_url(url)?;
+    let p = crate::mssql::parse_mssql_url(url)?;
     let cfg = &MssqlCdcConfig {
         host: p.host,
         port: p.port,
@@ -664,7 +664,7 @@ impl MssqlChangeStream {
         >,
     ) -> Result<Self> {
         require_tls_or_loopback(url, tls)?;
-        let p = crate::source::mssql::parse_mssql_url(url)?;
+        let p = crate::mssql::parse_mssql_url(url)?;
         Self::open(
             &MssqlCdcConfig {
                 host: p.host,
@@ -699,7 +699,7 @@ impl MssqlChangeStream {
         let mut configured: Vec<String> = resolved.keys().cloned().collect();
         configured.sort();
         let Self { rt, client, .. } = self;
-        let now = crate::source::mssql::column_grants::readable_now(rt, client, &configured)?;
+        let now = crate::mssql::column_grants::readable_now(rt, client, &configured)?;
         match crate::source::column_grants::first_grants_change(&configured, &resolved, &now) {
             Some(why) => Err(crate::error::coded(
                 crate::error::codes::SOURCE_CDC_GRANTS_CHANGED,
@@ -1068,7 +1068,7 @@ async fn connect(
     cfg: &MssqlCdcConfig,
     tls: Option<&TlsConfig>,
 ) -> Result<Client<Compat<TcpStream>>> {
-    let config = crate::source::mssql::tiberius_config(
+    let config = crate::mssql::tiberius_config(
         &cfg.host,
         cfg.port,
         &cfg.database,
@@ -1076,7 +1076,7 @@ async fn connect(
         &cfg.password,
         tls,
     );
-    crate::source::mssql::dial(config, &format!("mssql://{}:{}", cfg.host, cfg.port)).await
+    crate::mssql::dial(config, &format!("mssql://{}:{}", cfg.host, cfg.port)).await
 }
 
 /// Persist the anchor for `cdc.initial: snapshot` to `ckpt`, BEFORE the snapshot read.
@@ -1086,7 +1086,7 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
     ckpt: &std::path::Path,
     tls: Option<&TlsConfig>,
 ) -> Result<()> {
-    let mut src = crate::source::mssql::MssqlSource::connect_with_tls(url, tls)?;
+    let mut src = crate::mssql::MssqlSource::connect_with_tls(url, tls)?;
     let probe = src.cdc_health(None)?;
     if probe_max_lsn(&probe).is_none() {
         crate::rivet_bail!(
@@ -1095,7 +1095,7 @@ pub(crate) fn pin_checkpoint_at_max_lsn(
              (EXEC sys.sp_cdc_enable_db) so the anchor exists before the snapshot"
         );
     }
-    let p = crate::source::mssql::parse_mssql_url(url)?;
+    let p = crate::mssql::parse_mssql_url(url)?;
     let cfg = MssqlCdcConfig {
         host: p.host,
         port: p.port,
@@ -1150,7 +1150,7 @@ fn bare_lsn(s: &str) -> String {
 }
 
 /// The probe's max LSN as the bare hex the checkpoint stores (strip `0x`).
-fn probe_max_lsn(probe: &crate::source::mssql::MssqlCdcProbe) -> Option<String> {
+fn probe_max_lsn(probe: &crate::mssql::MssqlCdcProbe) -> Option<String> {
     if !probe.cdc_enabled {
         return None;
     }
@@ -1173,10 +1173,10 @@ mod tests {
 
     #[test]
     fn the_pinned_anchor_uses_the_event_lsn_case_so_warehouse_views_rank_it_right() {
-        let probe = crate::source::mssql::MssqlCdcProbe {
+        let probe = crate::mssql::MssqlCdcProbe {
             cdc_enabled: true,
             max_lsn_hex: Some("0x0000002D000000D80194".into()),
-            instance: crate::source::mssql::InstanceState::Unscanned,
+            instance: crate::mssql::InstanceState::Unscanned,
             agent_running: None,
         };
         let anchor = super::probe_max_lsn(&probe).unwrap();
@@ -1882,8 +1882,8 @@ mod identity_tests {
 
 #[cfg(test)]
 mod engine_interface_tests {
+    use crate::mssql::MssqlEngine;
     use crate::source::cdc::*;
-    use crate::source::mssql::MssqlEngine;
 
     #[test]
     fn mssql_cdc_open_names_the_refused_port() {
@@ -1903,8 +1903,7 @@ mod engine_interface_tests {
 
     #[test]
     fn tiberius_config_dials_the_host_and_port_it_was_given() {
-        let c =
-            crate::source::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
+        let c = crate::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
         assert_eq!(c.get_addr(), "db.example:14330");
     }
 

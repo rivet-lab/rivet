@@ -949,13 +949,24 @@ fn read_engine_sites(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<S
     r.sites
 }
 
-/// The directories of the per-engine source modules, read from the variants of the dispatch enum.
+/// The directories of the per-engine source modules, read from the variants of the dispatch enum: each under the engine module parent that holds it, the shared crate's when none does.
 fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
+    let parents = super::nonvacuity::engine_module_parents();
+    let root = super::nonvacuity::repo_root();
     enums
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
+        .map(|v| {
+            let dirs: Vec<String> = parents
+                .iter()
+                .map(|p| format!("{p}/{}/", v.to_lowercase()))
+                .collect();
+            dirs.iter()
+                .find(|d| root.join(d).is_dir())
+                .unwrap_or(&dirs[0])
+                .clone()
+        })
         .collect()
 }
 

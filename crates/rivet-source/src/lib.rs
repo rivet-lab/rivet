@@ -15,11 +15,9 @@ pub(crate) use rivet_core::error;
 pub(crate) use rivet_core::host_env;
 #[cfg(test)]
 pub(crate) use rivet_core::object_name;
-#[cfg(test)]
+#[cfg(all(test, feature = "oracle"))]
 pub(crate) use rivet_core::redact;
 pub(crate) use rivet_core::secret;
-#[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
 #[cfg(test)]
 pub(crate) use rivet_core::skip_log;
 pub(crate) use rivet_core::sql;
@@ -34,4 +32,5 @@ pub(crate) use rivet_core::test_num;
 pub(crate) use rivet_core::test_stub;
 pub(crate) use rivet_core::types;
 pub(crate) use rivet_core::unreachable;
+#[cfg(feature = "oracle")]
 pub(crate) use rivet_core::url_text;

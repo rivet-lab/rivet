@@ -60,7 +60,7 @@ pub fn partial_image_refusal(schema: &str, table: &str, n: usize, names: usize) 
 }
 
 /// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
-pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
@@ -90,7 +90,7 @@ pub fn open_partial_image_refusal(engine: SourceType, why: &str) -> anyhow::Erro
 }
 
 /// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
-pub(crate) fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
+pub fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
     match image {
         RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
         RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
@@ -693,7 +693,7 @@ impl DrainMode {
         }
     }
 
-    pub(crate) fn is_bounded(self) -> bool {
+    pub fn is_bounded(self) -> bool {
         matches!(self, DrainMode::BoundedAtOpen)
     }
 }
@@ -748,7 +748,7 @@ pub enum PeekBound {
 
 impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
-    pub(crate) fn rows_capped(self) -> usize {
+    pub fn rows_capped(self) -> usize {
         match self {
             #[expect(clippy::as_conversions)]
             PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
@@ -837,7 +837,7 @@ pub fn ensure_checkpoint_anchor(
 }
 
 /// The refusal of an engine handed the CDC knobs of another engine: the engine assembly pairs them, so this is a bug.
-pub(crate) fn opts_of_another_engine(engine: SourceType, opts: &CdcEngineOpts) -> anyhow::Error {
+pub fn opts_of_another_engine(engine: SourceType, opts: &CdcEngineOpts) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::INTERNAL_SOURCE_INVARIANT,
         format!(
@@ -849,7 +849,7 @@ pub(crate) fn opts_of_another_engine(engine: SourceType, opts: &CdcEngineOpts) -
 }
 
 /// Add an engine's setup hint only to errors rivet did not raise itself.
-pub(crate) fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
+pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
     let rendered = format!("{e:#}");
     if let Some(coded) = e.downcast_ref::<crate::error::CodedError>()
         && !matches!(
@@ -887,12 +887,12 @@ pub(crate) fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::E
 /// Setup/permission hints appended to a CDC start-up error.
 pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
 pub(crate) const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
-pub(crate) const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
+pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
 pub(crate) const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub(crate) const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
-pub(crate) fn spill_dir_for(
+pub fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
@@ -941,9 +941,11 @@ pub fn create_change_stream(
 }
 
 /// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.
-#[cfg(test)]
-pub(crate) fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
-    let e = open.expect_err("nothing listens on 127.0.0.1:1");
+#[cfg(any(test, feature = "testkit"))]
+pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
+    let Err(e) = open else {
+        panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
+    };
     let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
     assert!(
         shown.starts_with("nothing is listening on 127.0.0.1:1"),
