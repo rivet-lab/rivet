@@ -221,10 +221,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// Every product file under the crate-relative `dir`, in path order, with its text as read; test-only modules are left out.
 pub(crate) fn product_texts(dir: &str) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
-    rust_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
-        &mut files,
-    );
+    rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut files);
     files.sort();
     let texts: Vec<(PathBuf, String)> = files
         .into_iter()

@@ -1,4 +1,7 @@
-#![expect(clippy::disallowed_types, reason = "the Secret modules hold the zeroizing buffer")]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the Secret modules hold the zeroizing buffer"
+)]
 use std::path::Path;
 use zeroize::Zeroizing;
 

@@ -66,7 +66,10 @@ impl FanIn {
     }
 
     /// Run `body` on a scoped thread: counted as finished on every exit, an `Err` or a panic recorded as a failure.
-    #[expect(clippy::disallowed_methods, reason = "a lane panic becomes a coded failure at this boundary")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a lane panic becomes a coded failure at this boundary"
+    )]
     pub(crate) fn spawn<'s, 'e>(
         &'s self,
         scope: &'s Scope<'s, 'e>,

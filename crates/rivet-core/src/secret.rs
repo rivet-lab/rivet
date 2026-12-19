@@ -1,5 +1,8 @@
 //! A credential that prints as a fixed marker; its value leaves only through [`Secret::expose`].
-#![expect(clippy::disallowed_types, reason = "the Secret modules hold the zeroizing buffer")]
+#![expect(
+    clippy::disallowed_types,
+    reason = "the Secret modules hold the zeroizing buffer"
+)]
 
 use std::fmt;
 
