@@ -11,15 +11,14 @@ from urllib.parse import urlsplit
 
 from .core import ROOT, Proc
 
-INIT_HOOKS = {"mssql": ("master", "dev/mssql/stand-init.sql")}
+MAINTENANCE_DATABASE = {"mssql": "master"}
 
 
-def init_hook(engine: str, url: str) -> Proc | None:
-    """Run the file the engine's first boot loads before its seed, in the server's maintenance database; None when the engine has none."""
-    if engine not in INIT_HOOKS:
+def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
+    """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
+    if engine not in MAINTENANCE_DATABASE:
         return None
-    database, hook = INIT_HOOKS[engine]
-    return sql(engine, urlsplit(url)._replace(path=f"/{database}").geturl(), (ROOT / hook).read_text(encoding="utf-8"))
+    return sql(engine, urlsplit(url)._replace(path=f"/{MAINTENANCE_DATABASE[engine]}").geturl(), statement)
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:

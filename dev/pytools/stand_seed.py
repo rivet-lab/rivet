@@ -594,7 +594,7 @@ def read_back_seeded(rows: Rows, entries: dict[str, dict] | None = None, running
 
 
 Loader = Callable[[str, str, Path], bool]
-Script = Callable[[str], bool]
+Script = Callable[[str, str], bool]
 REPLICATION, SETUP_SCRIPT = "replication", "setup_script"
 
 
@@ -605,31 +605,39 @@ def with_sizes(text: str, path: Path) -> str:
 
 
 def run_loader(engine: str, url: str, path: Path) -> bool:
-    """Load one seed file into the server behind `url` through the engine's own client, after the engine's init hook; a `.js` file after the sizes `RIVET_SEED_SIZES` overrides."""
+    """Load one seed file into the server behind `url` through the engine's own client; a `.js` file after the sizes `RIVET_SEED_SIZES` overrides."""
     from dev.release_oracle import engines
 
-    hook = engines.init_hook(engine, url)
-    if hook is not None and not hook.ok:
-        print(f"{path.name}: the init hook was refused: exit {hook.returncode}: {(hook.stderr or hook.stdout or '').strip()[:400]}")
-        return False
     p = engines.sql(engine, url, with_sizes(path.read_text(encoding="utf-8"), path))
     if not p.ok:
         print(f"{path.name}: refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
     return p.ok
 
 
-def run_script(script: str) -> bool:
-    """Run the setup script a `loaded_by: setup_script` entry names, from the repo root."""
-    p = subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, capture_output=True, text=True)
+def run_hook(engine: str, url: str, path: Path) -> bool:
+    """Run one init file of the entry's first boot in the engine's maintenance database."""
+    from dev.release_oracle import engines
+
+    p = engines.in_maintenance_database(engine, url, path.read_text(encoding="utf-8"))
+    if p is not None and not p.ok:
+        print(f"{path.name}: refused: exit {p.returncode}: {(p.stderr or p.stdout or '').strip()[:400]}")
+    return p is None or p.ok
+
+
+def run_script(script: str, project: str) -> bool:
+    """Run the setup script a `loaded_by: setup_script` entry names, from the repo root, against the compose project of the entry."""
+    p = subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "RIVET_AG_PROJECT": project})
     if p.returncode != 0:
         print(f"{script}: refused: exit {p.returncode}: {(p.stderr or p.stdout).strip()[-400:]}")
     return p.returncode == 0
 
 
-def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script = run_script) -> tuple[list[str], list[str]]:
-    """Each running seeded entry is brought to its seed by the loader its `loaded_by` names: `init` loads the files `files_to_load` picks, in order; `setup_script` runs its script when the server holds none of its tables; `replication` loads nothing, its primary does: (problems, what was loaded)."""
+def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script = run_script, hook: Loader = run_hook) -> tuple[list[str], list[str]]:
+    """Each running seeded entry is brought to its seed by the loader its `loaded_by` names: `init` runs the init files its first boot runs besides the seed (when its engine has a maintenance database), then loads the files `files_to_load` picks, in order; `setup_script` runs its script once, when no server the script names holds a table of the seed; `replication` loads nothing, its primary does: (problems, what was loaded)."""
+    from dev.release_oracle import engines
+
     entries = registry.stand_entries() if entries is None else entries
-    problems, loaded = [], []
+    problems, loaded, scripted = [], [], set()
     for service in sorted(entries):
         seed = entries[service].get("seed")
         if not isinstance(seed, dict) or (running is not None and service not in running):
@@ -637,7 +645,6 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
         engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
         try:
             plan = roles(seed["files"], engine)
-            names = [n for n, _ in expected_rows(seed["files"], engine).values()]
         except SeedFault as e:
             print(f"{service}: FAULT: {e}")
             problems.append(f"{service}: {e}")
@@ -646,16 +653,39 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
             print(f"{service}: loaded through its primary, skipped")
             continue
         if seed["loaded_by"] == SETUP_SCRIPT:
-            if holds_none(rows, engine, url, names):
-                ok = script(seed["script"])
-                print(f"{service}: {seed['script']} {'ran' if ok else 'REFUSED'}")
-                (loaded if ok else problems).append(f"{service}: {seed['script']}" if ok else f"{service}: {seed['script']} was refused by the server")
+            if seed["script"] not in scripted:
+                scripted.add(seed["script"])
+                try:
+                    run_setup(service, entries, rows, script, problems, loaded)
+                except SeedFault as e:
+                    print(f"{service}: FAULT: {e}")
+                    problems.append(f"{service}: {e}")
             continue
-        for file in files_to_load(plan, lambda names, e=engine, u=url: holds_none(rows, e, u, names)):
+        todo = files_to_load(plan, lambda names, e=engine, u=url: holds_none(rows, e, u, names))
+        hooks = registry.init_hooks(service, entries[service]) if todo and engine in engines.MAINTENANCE_DATABASE else []
+        refused = [h for h in hooks if not hook(engine, url, h)]
+        for h in refused:
+            print(f"{service}: init file {h.name} REFUSED")
+            problems.append(f"{service}: init file {h.relative_to(ROOT)} was refused by the server")
+        for file in [] if refused else todo:
             ok = all(load(engine, url, p) for p in seed_paths([file]))
             print(f"{service}: {file} {'loaded' if ok else 'REFUSED'}")
             (loaded if ok else problems).append(f"{service}: {file}" if ok else f"{service}: {file} was refused by the server")
     return problems, loaded
+
+
+def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script, problems: list[str], loaded: list[str]) -> None:
+    """Run the setup script of `service` once when none of the servers the registry says it seeds holds a table of the seed."""
+    name = entries[service]["seed"]["script"]
+    servers = sorted(s for s, e in entries.items() if isinstance(e.get("seed"), dict) and e["seed"]["loaded_by"] == SETUP_SCRIPT and e["seed"]["script"] == name)
+    for s in servers:
+        engine, files = entries[s]["subject"]["engine"], entries[s]["seed"]["files"]
+        if not holds_none(rows, engine, registry.url_of(entries[s]), [n for n, _ in expected_rows(files, engine).values()]):
+            print(f"{service}: {name} not run, {s} already holds the seed")
+            return
+    ok = script(name, entries[service]["project"])
+    print(f"{service}: {name} {'ran' if ok else 'REFUSED'}")
+    (loaded if ok else problems).append(f"{service}: {name}" if ok else f"{service}: {name} was refused by the server")
 
 
 def compose_running() -> set[str]:
@@ -785,23 +815,32 @@ def self_test_js() -> None:
 
 
 def self_test_loaders() -> None:
-    """Grade each loader the stand registry names: `loaded_by` decides who loads an entry, and a server that holds no database yet takes its seed through the engine's init hook."""
+    """Grade each loader the stand registry names: `loaded_by` decides who loads an entry, a setup script runs once and only when no server it seeds holds the seed, and a server that holds no database yet takes its seed through the init files its first boot runs."""
     from urllib.parse import urlsplit
 
-    from dev.release_oracle import engines
+    from dev.release_oracle import cdc, engines
     from dev.release_oracle.core import Proc
 
     entries = {s: e for s, e in registry.stand_entries().items() if isinstance(e.get("seed"), dict)}
     assert {e["seed"]["loaded_by"] for e in entries.values()} == {"init", REPLICATION, SETUP_SCRIPT}, "the stand registry names a loader this self-test does not grade"
     files: dict[str, list[str]] = {}
-    scripts: list[str] = []
+    scripts: list[tuple[str, str]] = []
 
     def loader(engine: str, url: str, path: Path) -> bool:
         """A loader that records the file it was given for the url and accepts it."""
         files.setdefault(url, []).append(str(path.relative_to(ROOT)))
         return True
 
-    problems, _ = load_absent(loader, lambda e, u, t: 0, entries, None, lambda script: scripts.append(script) or True)
+    def accept(engine: str, url: str, path: Path) -> bool:
+        """An init hook the server accepts."""
+        return True
+
+    def ran(script: str, project: str) -> bool:
+        """A setup script that records its run and succeeds."""
+        scripts.append((script, project))
+        return True
+
+    problems, _ = load_absent(loader, lambda e, u, t: 0, entries, None, ran, accept)
     assert problems == [], f"an empty stand is not loaded: {problems}"
     for service, entry in entries.items():
         seed, url = entry["seed"], registry.url_of(entry)
@@ -809,15 +848,22 @@ def self_test_loaders() -> None:
             assert files.get(url), f"RED: {service} is loaded by init and the loader loaded nothing into it"
         else:
             assert url not in files, f"RED: {service} is loaded by {seed['loaded_by']}, not by the loader, and the loader loaded {files[url]}"
-    ran = sorted(e["seed"]["script"] for e in entries.values() if e["seed"]["loaded_by"] == SETUP_SCRIPT)
-    assert sorted(scripts) == ran, f"RED: the setup scripts that ran {sorted(scripts)} are not the ones the entries name {ran}"
-    held: list[str] = []
-    load_absent(loader, lambda e, u, t: 1, entries, None, lambda script: held.append(script) or True)
-    assert held == [], f"a setup script runs while the server holds the entry's tables: {held}"
-    refused = load_absent(loader, lambda e, u, t: 0, entries, None, lambda script: False)[0]
-    assert sum("was refused by the server" in m and ".sh" in m for m in refused) == len(ran), f"a refused setup script is not a problem: {refused}"
-
-    from dev.release_oracle import cdc
+    named = {e["seed"]["script"]: e["project"] for e in entries.values() if e["seed"]["loaded_by"] == SETUP_SCRIPT}
+    assert sorted(scripts) == sorted(named.items()), f"RED: the setup scripts that ran {scripts} are not each one the entries name, once, in their project: {named}"
+    scripts.clear()
+    load_absent(loader, lambda e, u, t: 0, {s: {**e, "project": "probe"} for s, e in entries.items()}, None, ran, accept)
+    assert {p for _, p in scripts} == {"probe"}, f"RED: a setup script runs in a compose project other than its entry's: {scripts}"
+    pair = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == SETUP_SCRIPT}
+    assert len(pair) > 1, "the setup script graded here seeds a pair of servers"
+    for held in sorted(pair):
+        scripts.clear()
+        load_absent(loader, lambda e, u, t, h=registry.url_of(pair[held]): 1 if u == h else 0, entries, None, ran, accept)
+        assert scripts == [], f"RED: a setup script runs while {held}, a server it seeds, holds the seed: {scripts}"
+    scripts.clear()
+    load_absent(loader, lambda e, u, t: 1, entries, None, ran, accept)
+    assert scripts == [], f"a setup script runs while the servers hold the seed: {scripts}"
+    refused = load_absent(loader, lambda e, u, t: 0, entries, None, lambda script, project: False, accept)[0]
+    assert sum("was refused by the server" in m and ".sh" in m for m in refused) == len(named), f"a refused setup script is not a problem: {refused}"
 
     counted: list[str] = []
     real_sqlcmd, cdc._sqlcmd = cdc._sqlcmd, lambda url, q=None, sql=None: counted.append(q) or Proc(("sqlcmd",), 0, "1", "")
@@ -832,32 +878,55 @@ def self_test_loaders() -> None:
                 assert len(parts) == len(names) and max(parts) <= 2, f"RED: the count of a schema-qualified table of {service} is asked as a three-part name: {[q for q in counted if q.count('.') > 1][:2]}"
     finally:
         cdc._sqlcmd = real_sqlcmd
+    self_test_hooks(entries)
+
+
+def self_test_hooks(entries: dict[str, dict]) -> None:
+    """Grade the init files: derived from the compose service minus its seed files, run before the seed on a server that holds no database yet, and a refusal of one is the entry's refusal."""
+    from urllib.parse import urlsplit
+
+    from dev.release_oracle import engines
+    from dev.release_oracle.core import Proc
+
+    inits = {s: e for s, e in entries.items() if e["seed"]["loaded_by"] == "init" and e["subject"]["engine"] in engines.MAINTENANCE_DATABASE}
+    assert inits, "the stand registry holds no entry whose engine has a maintenance database"
+    for service, entry in sorted(inits.items()):
+        hooks = registry.init_hooks(service, entry)
+        assert hooks, f"RED: {service} mounts init files besides its seed and none is derived"
+        seeds = {(ROOT / f).resolve() for f in entry["seed"]["files"]}
+        assert not {h.resolve() for h in hooks} & seeds, f"RED: a seed file of {service} is run as an init file: {hooks}"
     hooked: set[str] = set()
-    hook_text = (ROOT / engines.INIT_HOOKS["mssql"][1]).read_text(encoding="utf-8")
+    ran_in: list[str] = []
+    MAINTENANCE = engines.MAINTENANCE_DATABASE["mssql"]
 
     def server(engine: str, url: str, statement: str) -> Proc:
-        """A server that holds no database but `master` until the init hook has run on it, and refuses a login to any other."""
+        """A server that holds no database but `master` until an init file has run on it, and refuses a login to any other."""
         where, database = urlsplit(url).netloc, urlsplit(url).path.lstrip("/")
-        if database != "master" and where not in hooked:
+        if database != MAINTENANCE and where not in hooked:
             return Proc(("sqlcmd",), 1, "", f'Cannot open database "{database}" requested by the login. The login failed.')
-        if statement == hook_text:
+        if database == MAINTENANCE:
+            ran_in.append(statement)
             hooked.add(where)
         return Proc(("sqlcmd",), 0, "", "")
 
-    real, engines.sql = engines.sql, server
+    real_sql, real_hooks = engines.sql, registry.init_hooks
+    engines.sql = server
     try:
-        for service, entry in sorted(entries.items()):
-            if entry["subject"]["engine"] in engines.INIT_HOOKS and entry["seed"]["loaded_by"] == "init":
-                hooked.clear()
-                assert run_loader(entry["subject"]["engine"], registry.url_of(entry), ROOT / entry["seed"]["files"][0]), f"RED: {service} cannot take its seed on a server that holds no `{urlsplit(registry.url_of(entry)).path}` database yet"
-        kept, engines.INIT_HOOKS = engines.INIT_HOOKS, {}
-        try:
-            hooked.clear()
-            assert not run_loader("mssql", registry.url_of(entries["mssql-governor"]), ROOT / "seeds/mssql.sql"), "RED: a server with no database takes a seed without the init hook"
-        finally:
-            engines.INIT_HOOKS = kept
+        problems, loaded = load_absent(run_loader, lambda e, u, t: 0, inits, None, lambda script, project: True, run_hook)
+        assert problems == [] and len(loaded) >= len(inits), f"RED: a server that holds no database yet does not take its seed through its init files: {problems}"
+        assert len(ran_in) == sum(len(real_hooks(s, e)) for s, e in inits.items()), "RED: each entry's init files run once, in the maintenance database"
+        hooked.clear()
+        registry.init_hooks = lambda service, entry: []
+        problems, _ = load_absent(run_loader, lambda e, u, t: 0, inits, None, lambda script, project: True, run_hook)
+        assert problems and all("was refused by the server" in p for p in problems), f"RED: a server with no database takes a seed without its init files: {problems}"
+        registry.init_hooks = real_hooks
+        hooked.clear()
+        seeded_after_refusal: list[str] = []
+        problems, loaded = load_absent(lambda e, u, p: seeded_after_refusal.append(u) or True, lambda e, u, t: 0, inits, None, lambda script, project: True, lambda e, u, p: False)
+        assert loaded == [] and seeded_after_refusal == [], f"RED: a seed is loaded after its init file was refused: {loaded}"
+        assert len(problems) == sum(len(real_hooks(s, e)) for s, e in inits.items()) and all("init file" in p and "was refused by the server" in p for p in problems), f"RED: a refusal of an init file is not reported as the refusal: {problems}"
     finally:
-        engines.sql = real
+        engines.sql, registry.init_hooks = real_sql, real_hooks
 
 
 def self_test() -> None:
