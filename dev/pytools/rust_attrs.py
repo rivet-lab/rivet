@@ -517,11 +517,11 @@ def violations(path: str, text: str, added: set[int], denied: frozenset[str], li
     for attr in attributes(tokens):
         if not added.intersection(range(attr.start, attr.end + 1)):
             continue
-        for target in path_values(attr.body) if not attr.inner else ():
+        for target in path_values(attr.body) if not attr.inner and not (product(path) and path.endswith(".rs")) else ():
             why = reach_refusal(path, target)
             if why:
                 out.append(f"{path}:{attr.start}: #[path] {why}")
-        if forwards_meta(attr):
+        if forwards_meta(attr) and not path.endswith(".rs"):
             out.append(f"{path}:{attr.start}: an attribute that holds a macro variable (a macro can forward allow/expect through it; write the attribute out)")
         kind = item_kind(tokens, attr.after) if not attr.inner else ""
         for edit in edits(attr.body):

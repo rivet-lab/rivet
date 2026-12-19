@@ -1,0 +1,51 @@
+id: no-path-attribute
+language: rust
+severity: error
+message: "#[path] in product code: declare the module where it lives under its own src/"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+utils:
+  tree:
+    any:
+      - kind: token_tree
+      - kind: token_tree_pattern
+  outer-attribute-tree:
+    matches: tree
+    regex: '^\['
+    follows:
+      regex: '^#$'
+rule:
+  kind: identifier
+  regex: '^path$'
+  precedes:
+    regex: '^=$'
+  any:
+    - inside:
+        kind: attribute
+        stopBy: neighbor
+        inside:
+          kind: attribute_item
+    - follows:
+        regex: '^\[$'
+      inside:
+        matches: outer-attribute-tree
+        stopBy: neighbor
+    - follows:
+        regex: '^,$'
+      inside:
+        matches: tree
+        stopBy: neighbor
+        follows:
+          kind: identifier
+          regex: '^cfg_attr$'
+        inside:
+          stopBy: end
+          any:
+            - kind: attribute_item
+            - matches: outer-attribute-tree

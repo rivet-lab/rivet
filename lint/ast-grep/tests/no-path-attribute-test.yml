@@ -1,0 +1,20 @@
+id: no-path-attribute
+valid:
+  - 'mod a;'
+  - '#[doc = "path"] mod a;'
+  - '#![path = "a.rs"]'
+  - '#[cfg_attr(all(unix, path = "a"), doc = "x")] mod a;'
+  - 'macro_rules! m { () => { #![path = "a.rs"] } }'
+  - 'fn f(path: &str) { let path = path; }'
+  - '#[serde(rename = "path")] struct S { path: String }'
+invalid:
+  - '#[path = "a.rs"] mod a;'
+  - '#[path = concat!("a", ".rs")] mod a;'
+  - '#[cfg_attr(unix, path = "a.rs")] mod a;'
+  - '#[cfg_attr(unix, cfg_attr(test, path = "a.rs"))] mod a;'
+  - 'macro_rules! m { () => { #[path = "a.rs"] mod a; } }'
+  - 'macro_rules! m { () => { #[cfg_attr(unix, path = "a.rs")] mod a; } }'
+  - "#[\n    path\n    =\n    \"a.rs\"\n]\nmod a;"
+  - 'macro_rules! m { (#[path = $p:literal] $i:item) => { $i } }'
+  - 'macro_rules! m { ($p:literal) => { #[path = $p] mod a; } }'
+  - "# [path = \"a.rs\"]\nmod a;"

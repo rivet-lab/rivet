@@ -1,0 +1,44 @@
+id: no-macro-variable-attribute
+language: rust
+severity: error
+message: "an attribute that holds a macro variable can forward allow/expect: write the attribute out"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+utils:
+  attribute-body:
+    regex: '^\['
+    all:
+      - any:
+          - kind: token_tree
+          - kind: token_tree_pattern
+      - any:
+          - follows:
+              regex: '^#$'
+          - follows:
+              regex: '^!$'
+              follows:
+                regex: '^#$'
+rule:
+  matches: attribute-body
+  has:
+    stopBy: end
+    any:
+      - kind: metavariable
+      - kind: token_repetition
+      - kind: token_repetition_pattern
+  not:
+    any:
+      - all:
+          - regex: '^\[\s*cfg\b'
+          - not:
+              regex: '^\[\s*cfg\s*:\s*:'
+      - regex: '^\[\s*\$[A-Za-z_][A-Za-z0-9_]*\s*:\s*[A-Za-z_][A-Za-z0-9_]*\s*\]$'
+      - all:
+          - regex: '^\[(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*|:\s*:))+\s*='
+          - not:
+              regex: '^\[(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*|:\s*:))*?\s*\b(?:allow|warn|expect|deny|forbid|cfg_attr)\s*='

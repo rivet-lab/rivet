@@ -1,0 +1,21 @@
+id: no-macro-variable-attribute
+valid:
+  - 'macro_rules! m { ($d:literal) => { #[doc = $d] fn f() {} } }'
+  - 'macro_rules! m { ($w:literal) => { #[ignore = $w] fn f() {} } }'
+  - 'macro_rules! m { ($($g:tt)*) => { #[cfg($($g)*)] fn f() {} } }'
+  - 'macro_rules! m { ($(#[$m:meta])* $i:item) => { $i } }'
+  - 'macro_rules! m { ($(#[doc = $d:literal])* $i:ident) => { $(#[doc = $d])* struct $i; } }'
+  - 'macro_rules! m { () => { #[error("costs $5")] fn f() {} } }'
+  - '#[allow(clippy::unwrap_used)] fn f() {}'
+  - 'fn f() { let x = [$a]; }'
+invalid:
+  - 'macro_rules! m { ($m:meta) => { #[$m] fn f() {} } }'
+  - 'macro_rules! m { ($l:path) => { #[allow($l)] fn f() {} } }'
+  - 'macro_rules! m { ($v:ident) => { #[$v(clippy::unwrap_used)] fn f() {} } }'
+  - 'macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} } }'
+  - 'macro_rules! m { ($m:meta) => { #![$m] } }'
+  - 'macro_rules! m { ($x:expr) => { #[allow = $x] fn f() {} } }'
+  - 'macro_rules! m { ($x:expr) => { #[cfg_attr = $x] fn f() {} } }'
+  - 'macro_rules! m { ($($m:meta),*) => { #[allow($($m),*)] fn f() {} } }'
+  - 'macro_rules! m { (#[allow($l:ident)] $i:item) => { $i } }'
+  - 'macro_rules! m { ($x:ident) => { #[expect(clippy::$x)] fn f() {} } }'

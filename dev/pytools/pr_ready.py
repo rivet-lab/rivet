@@ -1147,6 +1147,14 @@ def named_cells_verdict() -> tuple[str, str]:
     return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
 
 
+def lint_ast() -> tuple[str, str]:
+    """(verdict, line) of `make lint-ast`, read from its exit code only."""
+    if shutil.which("ast-grep") is None:
+        return "NOT RUN", "ast-grep is not on PATH (cargo install ast-grep --locked --version 0.40.5)"
+    rc = subprocess.run(["make", "-s", "lint-ast"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1157,6 +1165,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -1443,7 +1452,7 @@ def self_test() -> int:
         "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
         "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
     }.items():
-        assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
+        assert graded("src/a.in", text) and graded("tests/t.in", text) and not graded("src/a.in", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
         "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
@@ -1647,12 +1656,15 @@ def self_test() -> int:
     found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/crlf.rs": "fn a() {}\r\n" + allow_fn.replace("\n", "\r\n")})
     assert any(v.startswith("src/crlf.rs:2:") for v in found) and not notes, "CRLF source keeps its line numbers"
 
-    pointers = {
+    for name, text in {
         "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
         "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
         "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
         "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
         "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+    }.items():
+        assert graded("src/a.in", text) and not graded("src/a.in", text, on=False), f"a non-.rs src/ file must refuse a pointer: {name}"
+    pointers = {
         "include outside": 'include!("../gen/x.in");\n',
         "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
         "include escaped": 'include!("a\\x2fb.rs");\n',
@@ -1693,15 +1705,18 @@ def self_test() -> int:
         assert not graded("tests/t.rs", text) and not graded("src/a.rs", text), f"must pass: {name}"
     assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst _: () = unsafe { call() };\n"), "an unsafe const initializer that defines no item is one site"
     for name, text in {
-        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
-        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
-        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
-        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
         "include renamed": "use core::include as x;\nx!(\"a.rs\");\n",
         "include renamed in a group": "use core::{include as x};\n",
         "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",
     }.items():
         assert graded("src/a.rs", text) and graded("tests/t.rs", text), f"must be refused: {name}"
+    for name, text in {
+        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
+        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
+        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
+        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
+    }.items():
+        assert graded("src/a.in", text) and graded("tests/t.in", text), f"a non-.rs file must refuse: {name}"
     for name, text in {
         "const array holding an item": "#[expect(clippy::as_conversions)]\nconst _: [(); 1] = [{\n    impl S { fn a() {} }\n    ()\n}];\n",
         "unsafe const block": "#[expect(clippy::as_conversions)]\nconst _: () = unsafe {\n    impl S { fn a() {} }\n};\n",
