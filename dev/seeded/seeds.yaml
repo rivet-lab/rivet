@@ -234,9 +234,9 @@ seeds:
         switch: keyset-key-by-catalog-order
         cells: ["lib:the_primary_key_comes_first_and_a_column_is_listed_once"]
       mssql:
-        na: "its key query orders by is_pk DESC, name in SQL (src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source/src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
       oracle:
-        na: "its key query orders by is_pk DESC, column_name in SQL (src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
       mongo:
         na: "no SQL catalog and no keyset key introspection; `_id` is the only key"
   - name: committed-every-event
@@ -1504,21 +1504,21 @@ seeds:
     engines:
       postgres:
         cells:
-          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres
           - pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mysql:
         cells:
-          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql
           - mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mssql:
         cells: [mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues]
       mongo:
         cells:
-          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo
           - mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       oracle:
         cells:
-          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle
           - oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
 
   - name: failed-validation-exits-zero
@@ -2801,7 +2801,7 @@ seeds:
       postgres:
         cells: [every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (src/source/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
+        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (crates/rivet-source/src/source/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
       mssql:
         na: "the patched code is the PostgreSQL dial; SQL Server puts LOCK_TIMEOUT and the isolation level back when the source drops (impl Drop for MssqlSource), and the stand has no SQL Server pooler to read a shared session through"
       mongo:
@@ -2820,13 +2820,13 @@ seeds:
       postgres:
         cells: [a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
       mssql:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
       mongo:
         na: "MongoDB has no session-level setting and no external pooler: the driver pools its own connections"
       oracle:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
       lib:
         cells: ["lib:the_open_sends_no_statement_before_its_first_read"]
 
@@ -4134,13 +4134,13 @@ seeds:
           - roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction
           - roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span
       mysql:
-        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
+        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source/src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
-        na: '`exhausted` is set once (src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source/src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
-        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
+        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"
@@ -4560,7 +4560,7 @@ seeds:
         - mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table
         - mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table
       postgres:
-        na: "the bare-name rule is MySQL's (src/source/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
+        na: "the bare-name rule is MySQL's (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across databases"
       mongo:
@@ -4582,7 +4582,7 @@ seeds:
         - a_mysql_batch_run_opens_at_most_two_source_connections
         - a_mysql_cdc_run_opens_at_most_two_source_connections
       postgres:
-        na: "the proxy probe is MySQL's (src/source/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
+        na: "the proxy probe is MySQL's (crates/rivet-source/src/source/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
       mssql:
         na: "SQL Server's source connects through tiberius with no proxy probe"
       mongo:
@@ -4600,7 +4600,7 @@ seeds:
         cells:
         - roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row
       mysql:
-        na: "MySQL's bare-name rule is its own (src/source/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
+        na: "MySQL's bare-name rule is its own (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across schemas"
       mongo:
@@ -6200,7 +6200,7 @@ seeds:
 
   - name: keyset-key-type-unchecked
     class: "the planner accepts a keyset key by a type list kept apart from what the cursor reader can advance: a MySQL BINARY(16), TIME or TINYINT(1) unique key is auto-picked and stops the run with exit 5 after page 0 (exit 0 as a snapshot on one chunk), a PostgreSQL bytea or time and a SQL Server varbinary or time chunk_by_key are accepted, and an MSSQL datetime2(7) chunk_by_key reads microseconds from 100 ns ticks and delivers duplicates with exit 0"
-    history: "2026-11-03 - found by the seam packaging (ER-1, ER-3, ER-6, RHS-3): the MSSQL datetime2(7) key re-read the row at the end of every page; fixed by src/source/keyset_key.rs::keyset_key_refusal; owner decision Q11: a one-chunk table is refused too"
+    history: "2026-11-03 - found by the seam packaging (ER-1, ER-3, ER-6, RHS-3): the MSSQL datetime2(7) key re-read the row at the end of every page; fixed by crates/rivet-source/src/source/keyset_key.rs::keyset_key_refusal; owner decision Q11: a one-chunk table is refused too"
     scope: source
     switch: keyset-key-type-unchecked
     engines:
@@ -6297,10 +6297,10 @@ seeds:
     engines:
       mssql:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       oracle:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code]
+        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle]
       postgres:
         na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (live check_override_wire cells a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres), so no value reaches a nanosecond builder"
       mysql:
@@ -6346,7 +6346,7 @@ seeds:
     engines:
       mssql:
         switch: mssql-text-over-datetime-refused
-        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       postgres:
         na: "the PostgreSQL table (postgres_reads) is a separate read, changed by its own PR"
       mysql:
@@ -6614,13 +6614,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
@@ -6754,7 +6754,7 @@ seeds:
         patch: ca-file-second-trust-anchor/mssql.patch
         cells: [mssql_system_store_is_not_a_second_anchor]
       oracle:
-        na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built"
+        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built"
       mongo:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
@@ -7379,7 +7379,7 @@ seeds:
 
   - name: cdc-bool-cell-any-nonzero-true
     class: "a stream cell read as a boolean turns every integer but 0 into true: a column declared `bool` in `columns:` over an integer (PostgreSQL integer, SQL Server int, Oracle NUMBER, MySQL integer or TINYINT(1)) delivers 2, 5, -1 or 2147483647 as true with exit 0, where the batch export refuses a value outside 0 and 1"
-    history: "2026-11-21 - RED on main in every stream cell but MySQL (a PostgreSQL, SQL Server or Oracle `v` holding 5 under `columns: {v: bool}` delivered true, exit 0); the MySQL-only mysql_flag_fix (2026-11-18 issue #995 remainder, 2026-11-20 owner decision MYSQL_TINYINT_BOOL) is removed and the one rule, flag_value in src/source/cdc/value.rs::bool_value, is the cell builder's for every engine"
+    history: "2026-11-21 - RED on main in every stream cell but MySQL (a PostgreSQL, SQL Server or Oracle `v` holding 5 under `columns: {v: bool}` delivered true, exit 0); the MySQL-only mysql_flag_fix (2026-11-18 issue #995 remainder, 2026-11-20 owner decision MYSQL_TINYINT_BOOL) is removed and the one rule, flag_value in crates/rivet-source/src/source/cdc/value.rs::bool_value, is the cell builder's for every engine"
     scope: source
     engines:
       postgres:
@@ -9035,7 +9035,7 @@ seeds:
           - mssql_catalog_hints_are_read_once_however_many_chunks
           - mssql_catalog_hints_are_read_once_however_many_keyset_pages
       postgres:
-        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
+        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
@@ -9053,7 +9053,7 @@ seeds:
         cells:
           - mssql_a_failed_catalog_lookup_is_retried_by_every_chunk
       postgres:
-        na: "the PostgreSQL numeric catalog read is not cached across export calls (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
+        na: "the PostgreSQL numeric catalog read is not cached across export calls (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
@@ -9289,7 +9289,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source/src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:

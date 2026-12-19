@@ -1297,28 +1297,12 @@ fn mongo_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
 }
 
 /// Apply one engine-neutral write to a collection.
-fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
+pub(crate) fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
     match op {
         Churn::Insert(id) => m.insert_many(coll, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
         Churn::Update(id) => m.upsert_set(coll, id, "v", "99"),
         Churn::Delete(id) => m.delete_one(coll, id),
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let db = unique_name("cdc_rejoin");
-    let m = MongoTest::connect(mongo_rs_port(), &db);
-    let _g = MongoDbGuard {
-        port: mongo_rs_port(),
-        db: db.clone(),
-    };
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
-        ["a", "b", "c"],
-        &mut |t, op| mongo_churn(&m, t, op),
-    );
 }
 
 #[test]

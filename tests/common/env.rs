@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 use super::{need, stand};
+use rivet::config::SourceType;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -19,6 +20,12 @@ pub const POSTGRES_USER: &str = "rivet";
 pub const POSTGRES_PASSWORD: &str = "rivet";
 pub const POSTGRES_DB: &str = "rivet";
 pub const POSTGRES_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5432/rivet";
+
+/// [`POSTGRES_URL`], recorded as the cell driving Postgres.
+pub fn postgres_url() -> &'static str {
+    super::drove(SourceType::Postgres);
+    POSTGRES_URL
+}
 
 /// A spelling of 127.0.0.1 that rivet reads as a remote host and every resolver maps back to it.
 pub const REMOTE_SPELLING_OF_LOOPBACK: &str = "127.1";
@@ -77,14 +84,17 @@ pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet
 
 /// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
 pub fn postgres_cdc_url() -> &'static str {
+    super::drove(SourceType::Postgres);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("postgres-cdc"))
 }
 pub fn mysql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mysql);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("mysql-cdc"))
 }
 pub fn mssql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mssql);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("mssql-cdc"))
 }
@@ -140,6 +150,7 @@ pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
 /// the proxy and can be cut / delayed mid-scan. Proxy is created on demand with
 /// `ensure_toxi_proxy("mongo", 27019, "mongo:27017")`.
 pub fn mongo_toxi_url(db: &str) -> String {
+    super::drove(SourceType::Mongo);
     // serverSelectionTimeoutMS bounds how long a connect waits on a dead upstream
     // (the `..._fails_cleanly..` test) — 5s is well above the ~600ms mid-scan
     // outage window the recovery test needs to survive.
@@ -154,6 +165,7 @@ pub const ORACLE_URL: &str = "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1";
 /// The `rivet` user in LATIN1PDB, the stand's WE8ISO8859P1 database in the `oracle-latin1` service;
 /// `RIVET_TEST_ORACLE_LATIN1_URL` points it elsewhere.
 pub fn oracle_latin1_url() -> String {
+    super::reach_second_service(SourceType::Oracle, "oracle-latin1");
     std::env::var("RIVET_TEST_ORACLE_LATIN1_URL")
         .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
 }
@@ -163,6 +175,7 @@ pub const MONGO_URL: &str = "mongodb://127.0.0.1:27017";
 pub const MONGO_RS_URL: &str = "mongodb://127.0.0.1:27018/?directConnection=true";
 /// The `mongo-rs` stand's URL on the port the stand chose.
 pub fn mongo_rs_url() -> String {
+    super::drove(SourceType::Mongo);
     format!(
         "mongodb://127.0.0.1:{}/?directConnection=true",
         mongo_rs_port()
@@ -170,6 +183,7 @@ pub fn mongo_rs_url() -> String {
 }
 /// The `mongo-auth-rs` stand's URL for `user` on `db`; its root account is `root:rootpass`.
 pub fn mongo_auth_rs_url(user: &str, password: &str, db: &str) -> String {
+    super::drove(SourceType::Mongo);
     let port = stand_port("mongo-auth-rs");
     format!(
         "mongodb://{user}:{password}@127.0.0.1:{port}/{db}?authSource=admin&directConnection=true"
@@ -198,6 +212,7 @@ fn stand_port(service: &str) -> u16 {
 /// `clusterMonitor`, so `serverStatus` (the source-harm probe) is denied. For the
 /// harm-permission test: the export must succeed, the harm counters just absent.
 pub fn mongo_auth_reader_url() -> String {
+    super::drove(SourceType::Mongo);
     "mongodb://reader:readpass@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true"
         .to_string()
 }

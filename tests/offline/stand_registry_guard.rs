@@ -1,7 +1,11 @@
 //! The stand registry is read from the compose files (variables for addresses, `x-stand` for meaning); a hard-coded copy of a stand name must agree with it or not exist.
 
+#[allow(dead_code)]
+#[path = "../common/driven.rs"]
+mod driven;
 #[path = "../common/env.rs"]
 pub(crate) mod env;
+pub(crate) use driven::{drove, reach_second_service};
 #[path = "../common/registry.rs"]
 mod registry;
 use super::{need, stand};

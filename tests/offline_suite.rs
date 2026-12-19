@@ -58,6 +58,8 @@ mod seek_order_matrix;
 mod skip;
 #[path = "offline/skip_is_not_a_pass_guard.rs"]
 mod skip_is_not_a_pass_guard;
+#[path = "offline/testkit_release_guard.rs"]
+mod testkit_release_guard;
 #[path = "offline/tls_ca_file_sole_anchor.rs"]
 mod tls_ca_file_sole_anchor;
 #[path = "offline/validate_cdc_union.rs"]
@@ -193,6 +195,8 @@ mod error_code_ratchet;
 mod invariant_ratchets;
 #[path = "offline/known_red_guard.rs"]
 mod known_red_guard;
+#[path = "offline/live_call_graph.rs"]
+mod live_call_graph;
 #[path = "offline/live_only_purity_gate.rs"]
 mod live_only_purity_gate;
 #[path = "offline/live_service_ports_guard.rs"]

@@ -142,7 +142,7 @@ WHERE j <> ''
   -- rivet's OWN CYCLE BARRIER, excluded by SHAPE like the schema events above.
   --
   -- A bounded PostgreSQL run writes a marker into the WAL with
-  -- `pg_logical_emit_message` (src/source/postgres/cdc.rs), and Debezium
+  -- `pg_logical_emit_message` (crates/rivet-source/src/source/postgres/cdc.rs), and Debezium
   -- faithfully reports it as `op: "m"` with `message.prefix = "rivet"`. It is
   -- not a row change on either side, so leaving it to the UNKNOWN arm turned a
   -- correct reference into a DISAGREE — INTERMITTENTLY, because whether the

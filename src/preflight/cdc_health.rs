@@ -424,6 +424,17 @@ struct MssqlHealth {
     agent_running: Option<bool>,
 }
 
+impl From<crate::source::mssql::MssqlCdcProbe> for MssqlHealth {
+    /// The doctor's reading of one CDC probe.
+    fn from(p: crate::source::mssql::MssqlCdcProbe) -> Self {
+        Self {
+            cdc_enabled: p.cdc_enabled,
+            instance: p.instance,
+            agent_running: p.agent_running,
+        }
+    }
+}
+
 fn mssql_verdicts(
     export: &str,
     ci: Option<&str>,
@@ -591,11 +602,7 @@ fn mssql_checks(
                 }
             }
         };
-        let mssql_health = MssqlHealth {
-            cdc_enabled: health.cdc_enabled,
-            instance: health.instance,
-            agent_running: health.agent_running,
-        };
+        let mssql_health = MssqlHealth::from(health);
         if let Some(why) = ckpt_error {
             checks.push(check(
                 format!("CDC checkpoint (export '{}')", e.name),

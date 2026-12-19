@@ -23,16 +23,17 @@ use crate::site_ledger::{hold, number};
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SourceType", "crates/rivet-core/src/engine.rs"),
-    ("CdcEngineOpts", "src/source/cdc/mod.rs"),
+    ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
     ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
 
-/// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+/// The dialect module, the capability seam and the engine assembly: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
 const ENGINE_INTERFACE_HOMES: &[&str] = &[
     "crates/rivet-core/src/sql/dialect.rs",
     "crates/rivet-config/src/config/capability.rs",
+    "src/engines.rs",
 ];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
@@ -248,6 +249,16 @@ fn engine_enums_of(sources: &[(String, String)]) -> Vec<EngineEnum> {
     engine_enums(&parse_where(sources, |r| {
         ENGINE_ENUMS.iter().any(|(_, home)| *home == r)
     }))
+}
+
+/// The engine module names under `source`: the variants of the dispatch enum, lower-cased, read from its definition in `sources`.
+pub(crate) fn engine_module_names(sources: &[(String, String)]) -> Vec<String> {
+    engine_enums_of(sources)
+        .iter()
+        .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
+        .flat_map(|e| e.variants.iter())
+        .map(|v| v.to_lowercase())
+        .collect()
 }
 
 /// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
@@ -944,7 +955,7 @@ fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("src/source/{}/", v.to_lowercase()))
+        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
         .collect()
 }
 

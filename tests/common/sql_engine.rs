@@ -14,9 +14,8 @@ use arrow::array::{Array, Int32Array, Int64Array};
 use rivet::config::SourceType;
 use std::path::Path;
 
-/// `(SqlEngine variant, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard reads it.
-pub const SECOND_DATABASE_SERVICES: &[(&str, &str, &str)] =
-    &[("Oracle", "oracle-latin1", "oracle_latin1_url")];
+/// The compose service of a second database and the accessor of its URL.
+type SecondService = (&'static str, fn() -> String);
 
 #[derive(Clone, Copy, Debug)]
 pub enum SqlEngine {
@@ -37,6 +36,7 @@ pub enum LiveSource {
 impl LiveSource {
     /// The driver of `kind`; a build without the `oracle` feature has none for Oracle.
     pub fn of(kind: SourceType) -> LiveSource {
+        super::drove(kind);
         match kind {
             SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),
             SourceType::Mysql => LiveSource::Sql(SqlEngine::Mysql),
@@ -58,8 +58,16 @@ pub fn sql(kind: SourceType) -> SqlEngine {
     }
 }
 
+/// The URL of MongoDB database `db` for a body run for `kind`; stops when `kind` drives a SQL engine.
+pub fn mongo_url(kind: SourceType, db: &str) -> String {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => super::MongoTest::url(27017, db),
+        LiveSource::Sql(_) => stop(format!("{kind:?} is not a MongoDB source")),
+    }
+}
+
 /// The arm of a body for an engine its matrix row grades `na` or `gap`: no generated cell calls it.
-pub fn no_cell(kind: SourceType) {
+pub fn no_cell(kind: SourceType) -> ! {
     stop(format!(
         "{kind:?} has no generated cell in this row: the matrix grades it na or gap"
     ))
@@ -71,8 +79,25 @@ fn stop(why: String) -> ! {
 }
 
 impl SqlEngine {
+    /// The source engine this driver opens.
+    fn source_type(self) -> SourceType {
+        match self {
+            SqlEngine::Mysql => SourceType::Mysql,
+            SqlEngine::Pg => SourceType::Postgres,
+            SqlEngine::Mssql => SourceType::Mssql,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => SourceType::Oracle,
+        }
+    }
+
+    /// Record that the running generated cell opened this engine.
+    fn drove(self) {
+        super::drove(self.source_type());
+    }
+
     /// Skip unless this engine's live service is up.
     pub fn alive(self) {
+        self.drove();
         require_alive(match self {
             SqlEngine::Mysql => LiveService::Mysql,
             SqlEngine::Pg => LiveService::Postgres,
@@ -93,6 +118,7 @@ impl SqlEngine {
 
     /// The batch stand's source URL.
     pub fn url(self) -> &'static str {
+        self.drove();
         match self {
             SqlEngine::Mysql => MYSQL_URL,
             SqlEngine::Pg => POSTGRES_URL,
@@ -104,6 +130,7 @@ impl SqlEngine {
 
     /// Run setup SQL, panicking on error.
     pub fn exec(self, sql: &str) {
+        self.drove();
         match self {
             SqlEngine::Mysql => mysql_connect().query_drop(sql).expect("mysql exec"),
             SqlEngine::Pg => pg_connect().batch_execute(sql).expect("pg exec"),
@@ -143,6 +170,7 @@ impl SqlEngine {
 
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
     pub fn id_v_pairs(self, table: &str) -> Vec<(i64, i64)> {
+        self.drove();
         let text = |rows: Vec<(String, String)>| -> Vec<(i64, i64)> {
             rows.into_iter()
                 .map(|(a, b)| (a.parse().expect("id"), b.parse().expect("v")))
@@ -293,16 +321,22 @@ impl SqlEngine {
         ));
     }
 
-    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service named in [`SECOND_DATABASE_SERVICES`].
+    /// The compose service and URL of this engine's second database when its server cannot create one, else None; the skip-policy guard and the cell generator read the arms.
+    fn second_service(self) -> Option<SecondService> {
+        match self {
+            SqlEngine::Mysql => None,
+            SqlEngine::Pg => None,
+            SqlEngine::Mssql => None,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => Some(("oracle-latin1", super::oracle_latin1_url)),
+        }
+    }
+
+    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service [`SqlEngine::second_service`] names.
     pub fn second_database(self, tag: &str) -> SecondDatabase {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self {
-            let service = SECOND_DATABASE_SERVICES
-                .iter()
-                .find(|r| r.0 == "Oracle")
-                .unwrap()
-                .1;
-            super::require_url_reachable(&super::oracle_latin1_url(), service);
+        self.drove();
+        if let Some((service, url)) = self.second_service() {
+            super::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
@@ -329,6 +363,7 @@ impl SqlEngine {
 
     /// A fresh table with the given column definitions and its drop guard.
     pub fn create(self, prefix: &str, columns: &str) -> (String, Box<dyn std::any::Any>) {
+        self.drove();
         #[cfg(feature = "oracle")]
         if let SqlEngine::Oracle = self {
             let t = OracleTable::create(prefix, columns);
@@ -419,6 +454,7 @@ impl SqlEngine {
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.
     pub fn reader(self, table: &str) -> Reader {
+        self.drove();
         let name = unique_name("sab_reader");
         let (name, url) = match self {
             SqlEngine::Pg => {
@@ -458,6 +494,7 @@ impl SqlEngine {
 
     /// A batch rig for this engine.
     pub fn rig(self, export: &str) -> Rig {
+        self.drove();
         match self {
             SqlEngine::Mysql => Rig::mysql_batch(export),
             SqlEngine::Pg => Rig::pg_batch(export),
@@ -657,9 +694,8 @@ pub struct SecondDatabase {
 impl SecondDatabase {
     /// The source URL of this database: the stand URL with another database path.
     pub fn url(&self) -> String {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self.engine {
-            return super::oracle_latin1_url();
+        if let Some((_, url)) = self.engine.second_service() {
+            return url();
         }
         let (server, _) = self.engine.url().rsplit_once('/').expect("a database path");
         format!("{server}/{}", self.name)

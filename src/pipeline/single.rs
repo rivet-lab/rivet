@@ -67,7 +67,7 @@ pub(crate) fn run_with_reconnect(
             std::thread::sleep(Duration::from_millis(backoff));
         }
 
-        let mut src = match source::create_source(&plan.source) {
+        let mut src = match crate::engines::create_source(&plan.source) {
             Ok(mut s) => {
                 if let (Some(collection), Some(incarnation)) = (
                     crate::sql::strip_select_star_from(&plan.base_query),

@@ -198,7 +198,7 @@ impl IdleSources {
         let idle = self.0.lock().unwrap_or_else(|p| p.into_inner()).pop();
         match idle {
             Some(src) => Ok(src),
-            None => crate::source::create_source(cfg),
+            None => crate::engines::create_source(cfg),
         }
     }
 
