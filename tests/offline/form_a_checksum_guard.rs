@@ -15,9 +15,17 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The concatenated non-test Rust source of `crates/rivet-source/src/source/<engine>` (dir) or `crates/rivet-source/src/source/<engine>.rs`.
+/// The concatenated non-test Rust source of `source/<engine>` (dir) or `source/<engine>.rs` in the source crate or an engine crate.
 fn engine_source(engine: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-source/src/source");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roots = super::module_layer_guard::source_layer_dirs();
+    let Some(root) = roots
+        .iter()
+        .map(|d| repo.join(d))
+        .find(|r| r.join(engine).is_dir() || r.join(format!("{engine}.rs")).is_file())
+    else {
+        panic!("no source found for engine `{engine}` under {roots:?}");
+    };
     let mut out = String::new();
     let file = root.join(format!("{engine}.rs"));
     if file.is_file() {

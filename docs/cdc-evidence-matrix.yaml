@@ -241,7 +241,7 @@ shapes:
         shapes, and live by
         mssql_cdc_checkpoint_without_an_lsn_must_refuse_not_silently_reread_everything."
     mongo:
-      sound: "until_current_bound (crates/rivet-source/src/source/mongo/cdc.rs) replaces the `.ok()` that
+      sound: "until_current_bound (crates/rivet-source-mongo/src/source/mongo/cdc.rs) replaces the `.ok()` that
         swallowed every `hello` failure: a bounded run with no cluster-time ceiling now
         REFUSES. Mongo is the engine where this matters — the SQL engines keep a
         catch-up exit and terminate late without their bound, while past_time_bound is

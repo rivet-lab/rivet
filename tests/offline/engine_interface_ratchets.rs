@@ -950,14 +950,22 @@ fn read_engine_sites(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<S
     r.sites
 }
 
-/// The directories of the per-engine source modules, read from the variants of the dispatch enum.
+/// The directories of the per-engine source modules inside a crate's `src/`, read from the variants of the dispatch enum.
 fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
     enums
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
+        .map(|v| format!("source/{}/", v.to_lowercase()))
         .collect()
+}
+
+/// Whether repo-relative `file` sits in the engine directory `dir` of the source crate or of an engine crate.
+fn in_engine_dir(file: &str, dir: &str) -> bool {
+    file.starts_with("crates/rivet-source")
+        && file
+            .split_once("/src/")
+            .is_some_and(|(_, inner)| inner.starts_with(dir))
 }
 
 /// Every engine branch of shared product code, numbered.
@@ -968,7 +976,7 @@ fn engine_branch_sites(files: &[(String, syn::File)], enums: &[EngineEnum]) -> V
             .iter()
             .filter(|(f, _)| {
                 !ENGINE_INTERFACE_HOMES.contains(&f.as_str())
-                    && !dirs.iter().any(|d| f.starts_with(d))
+                    && !dirs.iter().any(|d| in_engine_dir(f, d))
             })
             .flat_map(|(f, ast)| read_engine_sites(f, ast, enums))
             .collect(),
@@ -1709,7 +1717,7 @@ fn engine_branches_are_each_listed() {
     let enums = engine_enums_of(&sources);
     let dirs = engine_dirs(&enums);
     let shared = parse_where(&sources, |f| {
-        !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| f.starts_with(d))
+        !ENGINE_INTERFACE_HOMES.contains(&f) && !dirs.iter().any(|d| in_engine_dir(f, d))
     });
     hold(
         "engine-branches",
@@ -1741,7 +1749,7 @@ fn every_per_engine_directory_exists_and_holds_product_files() {
     let sources = product_sources();
     let missing: Vec<String> = engine_dirs(&engine_enums_of(&sources))
         .into_iter()
-        .filter(|dir| !sources.iter().any(|(f, _)| f.starts_with(dir)))
+        .filter(|dir| !sources.iter().any(|(f, _)| in_engine_dir(f, dir)))
         .collect();
     assert_eq!(
         missing,

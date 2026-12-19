@@ -1,5 +1,5 @@
 crates/rivet-source/src/source/cdc/partition_guard.rs::partition_of: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
-crates/rivet-source/src/source/mongo/mod.rs::nested_i64: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
+crates/rivet-source-mongo/src/source/mongo/mod.rs::nested_i64: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source/src/source/mssql/arrow_convert.rs::binary: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source/src/source/mssql/arrow_convert.rs::binary_cell: _ => Ok(None)	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
 crates/rivet-source/src/source/mssql/arrow_convert.rs::boolean: _ => None	2026-11-10 goes when the I2 compatibility table decides the pair before the read (ADR 0040)
