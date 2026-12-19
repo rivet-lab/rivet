@@ -704,7 +704,7 @@ pub(crate) fn max_tx_rows() -> usize {
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
         tx_cap_from_env(
-            std::env::var("RIVET_CDC_MAX_TX_ROWS").ok().as_deref(),
+            crate::host_env::EnvVar::CdcMaxTxRows.var().ok().as_deref(),
             DEFAULT_MAX_TX_ROWS,
         )
     })
@@ -716,7 +716,7 @@ pub(crate) fn max_tx_bytes() -> usize {
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
         tx_cap_from_env(
-            std::env::var("RIVET_CDC_MAX_TX_BYTES").ok().as_deref(),
+            crate::host_env::EnvVar::CdcMaxTxBytes.var().ok().as_deref(),
             DEFAULT_MAX_TX_BYTES,
         )
     })
@@ -896,7 +896,7 @@ pub(crate) fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    let raw = crate::host_env::var("RIVET_CDC_SPILL_DIR").ok()?;
+    let raw = crate::host_env::EnvVar::CdcSpillDir.var().ok()?;
     let named = raw.trim();
     if named.is_empty() {
         return None;
@@ -2924,7 +2924,7 @@ mod tests {
     fn spilling_is_off_until_a_directory_is_named() {
         use std::path::Path;
         let cfg = Path::new("/etc/rivet");
-        let guard = EnvGuard::unset("RIVET_CDC_SPILL_DIR");
+        let guard = EnvGuard::unset(crate::host_env::EnvVar::CdcSpillDir);
         assert_eq!(
             spill_dir_for(Some(Path::new("/var/lib/rivet/cdc.json")), cfg),
             None,
@@ -2971,26 +2971,26 @@ mod tests {
 
     /// Save/restore one env var around a test that must read it.
     struct EnvGuard {
-        key: &'static str,
+        key: crate::host_env::EnvVar,
         prior: Option<String>,
     }
 
     impl EnvGuard {
-        fn unset(key: &'static str) -> Self {
-            let prior = crate::host_env::var(key).ok();
-            crate::host_env::remove(key);
+        fn unset(key: crate::host_env::EnvVar) -> Self {
+            let prior = key.var().ok();
+            crate::host_env::remove(key.name());
             Self { key, prior }
         }
         fn set(&self, v: &str) {
-            crate::host_env::set(self.key, v);
+            crate::host_env::set(self.key.name(), v);
         }
     }
 
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.prior {
-                Some(v) => crate::host_env::set(self.key, v),
-                None => crate::host_env::remove(self.key),
+                Some(v) => crate::host_env::set(self.key.name(), v),
+                None => crate::host_env::remove(self.key.name()),
             }
         }
     }

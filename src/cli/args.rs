@@ -32,7 +32,7 @@ pub struct Cli {
         global = true,
         value_name = "SECONDS",
         default_value_t = 600,
-        env = "RIVET_LOCK_WAIT"
+        env = crate::host_env::EnvVar::LockWait.name()
     )]
     pub lock_wait: u64,
 }
@@ -197,7 +197,7 @@ pub enum Commands {
         /// Correlation id stamped on every warehouse job/query of this load run
         /// (BigQuery `rivet_run` label / Snowflake `QUERY_TAG`), so cost slices
         /// per run as well as per table. Defaults to a generated id.
-        #[arg(long, env = "RIVET_RUN_ID")]
+        #[arg(long, env = crate::host_env::EnvVar::RunId.name())]
         run_id: Option<String>,
         /// Rebuild a `<table>__changes` whose partitioning differs from the config's
         /// `load.partition` — a billed query copying every row — and swap it in.
@@ -241,7 +241,7 @@ pub enum Commands {
         config: String,
         /// Correlation id stamped on every warehouse job of this compaction
         /// (BigQuery `rivet_run` label). Defaults to a generated id.
-        #[arg(long, env = "RIVET_RUN_ID")]
+        #[arg(long, env = crate::host_env::EnvVar::RunId.name())]
         run_id: Option<String>,
         /// Merge the config's tables on N worker threads instead of one after
         /// another: every freeing worker takes the next table. A failing table
@@ -842,6 +842,32 @@ pub enum ValidateFormat {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    /// Every variable a clap argument reads is an `EnvVar`, so the documented table lists it.
+    #[test]
+    fn every_clap_env_is_an_env_var() {
+        use clap::CommandFactory;
+        fn walk(cmd: &clap::Command, out: &mut Vec<String>) {
+            out.extend(
+                cmd.get_arguments()
+                    .filter_map(|a| a.get_env())
+                    .map(|e| e.to_string_lossy().into_owned()),
+            );
+            cmd.get_subcommands().for_each(|s| walk(s, out));
+        }
+        let mut found = Vec::new();
+        walk(&Cli::command(), &mut found);
+        assert!(found.iter().any(|n| n == "RIVET_LOCK_WAIT"), "{found:?}");
+        let names: Vec<&str> = crate::host_env::EnvVar::ALL
+            .iter()
+            .map(|v| v.name())
+            .collect();
+        let stray: Vec<&String> = found
+            .iter()
+            .filter(|n| !names.contains(&n.as_str()))
+            .collect();
+        assert!(stray.is_empty(), "a clap env that is no EnvVar: {stray:?}");
+    }
 
     /// Every argument that takes a connection URL parses into a `Secret`, never a plain string.
     #[test]

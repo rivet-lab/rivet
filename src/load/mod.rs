@@ -1178,10 +1178,10 @@ pub(crate) mod tests {
     #[test]
     fn the_snowflake_login_env_vars_override_the_config_unless_blank() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |var: &str| {
+            move |var: crate::host_env::EnvVar| {
                 pairs
                     .iter()
-                    .find(|(k, _)| *k == var)
+                    .find(|(k, _)| *k == var.name())
                     .map(|(_, v)| v.to_string())
             }
         };

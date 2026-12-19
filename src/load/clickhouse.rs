@@ -178,7 +178,7 @@ impl ClickhouseLoader {
 
     /// The password `password_env` names.
     fn password(&self) -> Result<crate::secret::Secret> {
-        crate::host_env::var(&self.password_env)
+        crate::host_env::operator_var(&self.password_env)
             .map(crate::secret::Secret::new)
             .with_context(|| {
                 format!(

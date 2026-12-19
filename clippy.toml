@@ -1,2 +1,7 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "std::env::var", reason = "read a fixed name through rivet_core::host_env::EnvVar, an operator-chosen one through host_env::operator_var" },
+    { path = "std::env::var_os", reason = "read a fixed name through rivet_core::host_env::EnvVar" },
+    { path = "std::env::vars", reason = "the product reads the names rivet_core::host_env::EnvVar lists" },
+]

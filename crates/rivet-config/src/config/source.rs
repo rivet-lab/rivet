@@ -361,7 +361,7 @@ impl SourceConfig {
                     });
                     resolve_env_vars(p.expose())?
                 }
-                (None, Some(env), None) => crate::host_env::var(env).map_err(|_| {
+                (None, Some(env), None) => crate::host_env::operator_var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(
@@ -464,7 +464,7 @@ impl SourceConfig {
         }
         let raw = match (&self.url, &self.url_env, &self.url_file) {
             (Some(_), None, None) => Some(self.inline_url_text()),
-            (None, Some(env), None) => crate::host_env::var(env).ok(),
+            (None, Some(env), None) => crate::host_env::operator_var(env).ok(),
             (None, None, Some(file)) => std::fs::read_to_string(file).ok(),
             _ => None,
         };
@@ -493,7 +493,7 @@ impl SourceConfig {
         let (raw, source) = match (&self.url, &self.url_env, &self.url_file, &self.url_secret) {
             (Some(_), None, None, None) => (self.inline_url_text(), UrlSource::InlineYaml),
             (None, Some(env), None, None) => (
-                crate::host_env::var(env).map_err(|_| {
+                crate::host_env::operator_var(env).map_err(|_| {
                     crate::error::coded(
                         crate::error::codes::CONFIG_SECRET_UNSET,
                         format!(

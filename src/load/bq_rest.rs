@@ -88,12 +88,13 @@ impl BigQueryApi {
         let http = shared_http()?;
         Ok(Self {
             project: project.to_string(),
-            location: std::env::var("RIVET_BQ_LOCATION")
+            location: crate::host_env::EnvVar::BqLocation
+                .var()
                 .ok()
                 .filter(|s| !s.is_empty()),
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
-            endpoint: api_endpoint(crate::host_env::var("RIVET_BQ_API_ENDPOINT").ok())?,
+            endpoint: api_endpoint(crate::host_env::EnvVar::BqApiEndpoint.var().ok())?,
             auth: Auth::resolve(&http, credential)?,
             http,
             journal: Default::default(),
@@ -557,7 +558,7 @@ impl Auth {
         http: &reqwest::blocking::Client,
         credential: &DestinationCredential,
     ) -> Result<Self> {
-        let static_token = crate::host_env::var("RIVET_BQ_ACCESS_TOKEN").ok();
+        let static_token = crate::host_env::EnvVar::BqAccessToken.var().ok();
         let static_given = static_token
             .as_deref()
             .is_some_and(|t| !t.trim().is_empty());

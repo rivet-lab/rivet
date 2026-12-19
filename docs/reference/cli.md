@@ -1068,11 +1068,7 @@ export RIVET_STATE_URL="postgresql://rivet:secret@10.0.0.5/rivet_state?sslmode=d
 
 ## Environment variables
 
-| Variable | Description |
-|----------|-------------|
-| `RUST_LOG` | Log level: `error`, `warn`, `info`, `debug`, `trace` |
-| `DATABASE_URL` | Commonly used with `url_env: DATABASE_URL` in source config |
-| `RIVET_STATE_URL` | PostgreSQL URL (`postgres://` or `postgresql://`) for the state backend. When set, activates the PG backend instead of the default SQLite file; any other non-empty value is refused. Example: `postgresql://rivet:rivet@localhost:5433/rivet_state` |
+Every variable rivet reads by a fixed name is listed in [environment.md](environment.md), which is generated from the code.
 
 ### Example: verbose logging
 

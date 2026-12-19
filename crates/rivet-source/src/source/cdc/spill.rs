@@ -597,7 +597,7 @@ mod tests {
     /// Off unix the fallback is the injected pid probe, sparing on doubt.
     #[test]
     fn regenerate_spill_fuzz_seeds() {
-        if std::env::var("RIVET_REGENERATE_FIXTURES").as_deref() != Ok("1") {
+        if crate::host_env::EnvVar::RegenerateFixtures.var().as_deref() != Ok("1") {
             return;
         }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1711,7 +1711,7 @@ mod spill_cost {
 
     /// Measurements must be ASKED for, not swept up.
     fn measuring() -> bool {
-        if std::env::var("RIVET_MEASURE").is_ok() {
+        if crate::host_env::EnvVar::Measure.var().is_ok() {
             return true;
         }
         eprintln!(
@@ -1886,7 +1886,7 @@ mod event_cost {
 
     /// Measurements must be ASKED for, not swept up.
     fn measuring() -> bool {
-        if std::env::var("RIVET_MEASURE").is_ok() {
+        if crate::host_env::EnvVar::Measure.var().is_ok() {
             return true;
         }
         eprintln!(

@@ -12,6 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use rivet_core::host_env::EnvVar;
+
 use crate::property_no_debris_after_stop::property_no_debris_after_stop_axes::{
     UNIT_PHASE_FILE, phase_hooks_of,
 };
@@ -235,25 +237,13 @@ const PRODUCT_READS_IN_HARNESS_ENV: &[(&str, &str)] = &[
     ),
 ];
 
-/// Every `RIVET_*` the product reads: an `env::var` or `host_env::var` literal, a clap `env = "..."`, or an `ENV_*` const naming one.
+/// Every `RIVET_*` the product reads: the names `EnvVar::ALL` holds.
 fn product_env_names() -> BTreeSet<String> {
-    let re = regex::Regex::new(
-        r#"\b(?:host_)?env::var(?:_os)?\(\s*"(RIVET_[A-Z0-9_]+)"|\benv\s*=\s*"(RIVET_[A-Z0-9_]+)"|\bconst\s+ENV_\w+\s*:\s*&str\s*=\s*"(RIVET_[A-Z0-9_]+)""#,
-    )
-    .unwrap();
-    product_rust_files()
+    EnvVar::ALL
         .iter()
-        .flat_map(|f| {
-            re.captures_iter(&std::fs::read_to_string(f).unwrap())
-                .filter_map(|c| {
-                    c.iter()
-                        .skip(1)
-                        .flatten()
-                        .next()
-                        .map(|m| m.as_str().to_string())
-                })
-                .collect::<Vec<_>>()
-        })
+        .map(|v| v.name())
+        .filter(|n| n.starts_with("RIVET_"))
+        .map(str::to_string)
         .collect()
 }
 
@@ -263,11 +253,6 @@ fn harness_env_holds_no_name_the_product_reads_unless_it_is_passed_on_purpose() 
     let core = std::fs::read_to_string(root().join("dev/release_oracle/core.py")).unwrap();
     let plain = gate_allow_list(&core, "HARNESS_ENV");
     let product = product_env_names();
-    assert!(
-        product.len() > 20,
-        "the scan found only {} product env names; the patterns drifted",
-        product.len()
-    );
     let passed: BTreeMap<&str, &str> = PRODUCT_READS_IN_HARNESS_ENV.iter().copied().collect();
     let leaks: Vec<&String> = plain
         .iter()
@@ -299,17 +284,13 @@ fn hook_fns() -> Vec<String> {
         .collect()
 }
 
-/// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`.
+/// `"file kind argument"` → `file:line` for every test-hook call under `src/` and `crates/`.
 fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(
         hooks.len() >= 5,
         "found only {hooks:?} in crates/rivet-core/src/test_hook.rs"
     );
-    let env = regex::Regex::new(
-        r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+(?:std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
-    )
-    .unwrap();
     let hook = regex::Regex::new(&format!(r"\b({})\s*\(\s*([^,)]*)", hooks.join("|"))).unwrap();
     let mut out = BTreeMap::new();
     for f in product_rust_files() {
@@ -317,16 +298,6 @@ fn product_env_surface() -> BTreeMap<String, String> {
         let text = std::fs::read_to_string(&f).unwrap();
         let line = |at: usize| text[..at].matches('\n').count() + 1;
         let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        for c in env.captures_iter(&text) {
-            let what = match (c.get(1), c.get(3), c.get(4)) {
-                (Some(_), ..) => format!("env::{} {}", &c[1], squash(&c[2])),
-                (_, Some(u), _) => format!("use std::env::{}", squash(u.as_str())),
-                (_, _, Some(a)) => format!("clap env {}", a.as_str()),
-                _ => unreachable!(),
-            };
-            out.entry(format!("{rel} {what}"))
-                .or_insert_with(|| format!("{rel}:{}", line(c.get(0).unwrap().start())));
-        }
         if rel != "crates/rivet-core/src/test_hook.rs" {
             for c in hook.captures_iter(&text) {
                 let at = || format!("{rel}:{}", line(c.get(0).unwrap().start()));
@@ -346,47 +317,18 @@ fn product_env_surface() -> BTreeMap<String, String> {
     out
 }
 
-/// Every environment read and test-hook call site under `src/`, keyed without line numbers so an edit does not move it.
+/// Every test-hook call site under `src/` and `crates/`, keyed without line numbers so an edit does not move it.
 const PRODUCT_ENV_SURFACE: &[&str] = &[
     // ratchet-pin: product-env-surface (review 2027-02-01) strings
-    "src/bin/rivet-mcp.rs clap env DATABASE_URL",
-    "src/cli/args.rs clap env RIVET_LOCK_WAIT",
-    "src/cli/args.rs clap env RIVET_RUN_ID",
-    "src/cli/params.rs env::var &var",
-    "crates/rivet-config/src/config/resolve.rs env::var var_name",
-    "crates/rivet-config/src/config/source.rs env::var env",
-    "src/destination/azure.rs env::var env_name",
     "src/destination/local.rs maybe_block_at \"before_commit_rename\"",
-    "src/destination/s3.rs env::var \"AWS_PROFILE\"",
-    "src/destination/s3.rs env::var env_name",
-    "crates/rivet-core/src/gcp_auth.rs env::var \"APPDATA\"",
-    "crates/rivet-core/src/gcp_auth.rs env::var \"GOOGLE_APPLICATION_CREDENTIALS\"",
-    "crates/rivet-core/src/gcp_auth.rs env::var \"HOME\"",
-    "crates/rivet-core/src/gcp_auth.rs env::var \"XDG_CONFIG_HOME\"",
-    "crates/rivet-core/src/host_env.rs env::var name",
     "src/load/bigquery/mod.rs maybe_panic_at \"compact_after_merge\"",
     "src/load/bigquery/mod.rs maybe_panic_at \"compact_before_merge\"",
-    "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_LOCATION\"",
-    "src/load/bigquery/tests.rs env::var \"BIGQUERY_TEST_PROJECT\"",
-    "src/load/bq_rest.rs env::var \"RIVET_BQ_ACCESS_TOKEN\"",
-    "src/load/bq_rest.rs env::var \"RIVET_BQ_API_ENDPOINT\"",
-    "src/load/assemble.rs env::var var",
-    "src/load/clickhouse.rs env::var &self.password_env",
-    "src/load/orchestrate.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "src/load/bigquery/tests.rs env::var \"RIVET_BQ_TEST_DATASET\"",
-    "src/load/bq_rest.rs env::var \"RIVET_BQ_LOCATION\"",
     "src/load/clickhouse.rs maybe_panic_at \"clickhouse_full_after_swap_created\"",
     "src/load/clickhouse.rs maybe_panic_at \"clickhouse_full_before_swap_in\"",
     "src/load/clickhouse.rs maybe_panic_at point",
     "src/load/clickhouse.rs maybe_panic_at_chunk \"clickhouse_after_part\"",
     "src/load/mod.rs maybe_panic_at \"load_after_adopt\"",
     "src/load/mod.rs maybe_panic_at \"load_after_append\"",
-    "src/load/snowflake.rs env::var \"RIVET_SNOWFLAKE_ACCOUNT\"",
-    "src/load/snowflake.rs env::var \"RIVET_SNOWFLAKE_KEY\"",
-    "src/load/snowflake.rs env::var \"RIVET_SNOWFLAKE_USER\"",
-    "src/load/snowflake.rs env::var k",
-    "src/mcp.rs env::var \"PGBOUNCER_ADMIN_URL\"",
-    "src/notify.rs env::var env",
     "src/pipeline/cdc/mod.rs maybe_panic_at \"cdc_after_open\"",
     "src/pipeline/cdc/mod.rs maybe_pause_at \"cdc_after_open\"",
     "src/pipeline/cdc/mod.rs maybe_panic_at \"cdc_before_resolve\"",
@@ -406,7 +348,6 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/chunked/sequential_checkpoint.rs maybe_panic_at_chunk \"after_chunk_file\"",
     "src/pipeline/chunked/sequential_checkpoint.rs maybe_transient_once \"after_resume_adopt\"",
     "src/pipeline/commit.rs maybe_error_at_index \"sink_part_write\"",
-    "src/pipeline/ipc.rs env::var ENV_IPC_EVENTS",
     "src/pipeline/keyset.rs maybe_error_at_index \"keyset_parallel_worker\"",
     "src/pipeline/keyset.rs maybe_error_at_index \"keyset_parallel_worker_midrange\"",
     "src/pipeline/keyset.rs maybe_exit_at_index \"keyset_parallel_range_committed\"",
@@ -414,46 +355,19 @@ const PRODUCT_ENV_SURFACE: &[&str] = &[
     "src/pipeline/keyset.rs maybe_panic_at \"keyset_after_open_before_first_page\"",
     "src/pipeline/keyset.rs maybe_panic_at &format!(\"after_keyset_page:{pages}\"",
     "src/pipeline/mongo_parallel.rs maybe_error_at_index \"mongo_parallel_worker\"",
-    "src/pipeline/run.rs env::var_os ENV_CONCURRENT_SIBLINGS",
-    "src/pipeline/run.rs env::var_os ENV_PARENT_SELF_CHECK",
-    "src/pipeline/run.rs env::var_os super::ENV_PARENT_SELF_CHECK",
-    "src/pipeline/sink/pipelined.rs env::var \"RIVET_PIPELINE_WRITES\"",
     "src/pipeline/unit_driver.rs maybe_block_at \"after_source_read\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_cursor_commit\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_file_write\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_manifest_update\"",
     "src/pipeline/unit_driver.rs maybe_panic_at \"after_source_read\"",
-    "crates/rivet-source/src/source/postgres/slot_retention.rs env::var \"RIVET_TEST_SLOT_WAL_BAR\"",
-    "crates/rivet-core/src/seeded.rs env::var \"RIVET_SEED\"",
-    "crates/rivet-core/src/skip_log.rs env::var \"CARGO_TARGET_DIR\"",
-    "crates/rivet-core/src/skip_log.rs env::var \"RIVET_SKIP_LOG\"",
-    "crates/rivet-source/src/source/cdc/mod.rs env::var \"RIVET_CDC_MAX_TX_BYTES\"",
-    "crates/rivet-source/src/source/cdc/mod.rs env::var \"RIVET_CDC_MAX_TX_ROWS\"",
-    "crates/rivet-source/src/source/cdc/mod.rs env::var \"RIVET_CDC_SPILL_DIR\"",
-    "crates/rivet-source/src/source/cdc/mod.rs env::var key",
-    "crates/rivet-source/src/source/cdc/spill.rs env::var \"RIVET_MEASURE\"",
-    "crates/rivet-source/src/source/cdc/spill.rs env::var \"RIVET_REGENERATE_FIXTURES\"",
     "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_gtid_subset_query\"",
     "crates/rivet-source/src/source/mysql/cdc.rs maybe_fail_at \"mysql_identity_query\"",
     "crates/rivet-source/src/source/postgres/mod.rs maybe_pause_at \"pg_after_snapshot_open\"",
-    "crates/rivet-state/src/state/load_lease.rs env::var \"RIVET_STATE_LEASE_TTL_S\"",
-    "crates/rivet-state/src/state/migrations.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "crates/rivet-state/src/state/mod.rs env::var \"RIVET_STATE_URL\"",
-    "crates/rivet-state/src/state/row.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "crates/rivet-state/src/state/run_status_store.rs env::var \"RIVET_TEST_STATE_URL\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_BLOCK_AT\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_BLOCK_MS\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_ERROR_AT\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_PANIC_AT\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_PAUSE_AT\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_PAUSE_MARKER\"",
-    "crates/rivet-core/src/test_hook.rs env::var \"RIVET_TEST_TRANSIENT_ONCE\"",
-    "crates/rivet-config/src/tuning/adaptive.rs env::var \"RIVET_GOVERNOR_INTERVAL_MS\"",
 ]; // ratchet-pin: end
 
-/// No new environment knob in the product: the env reads and hook points under `src/` are exactly the pinned set.
+/// No new test-hook point in the product: the hook points under `src/` and `crates/` are exactly the pinned set.
 #[test]
-fn the_product_adds_no_environment_read_and_no_test_hook_point() {
+fn the_product_adds_no_test_hook_point() {
     let found = product_env_surface();
     assert!(
         found.len() > 60,

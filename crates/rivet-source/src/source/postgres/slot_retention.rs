@@ -5,7 +5,8 @@ pub const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
 
 /// The bar, with a test seam.
 fn retained_wal_bar() -> i64 {
-    std::env::var("RIVET_TEST_SLOT_WAL_BAR")
+    crate::host_env::EnvVar::TestSlotWalBar
+        .var()
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(PG_RETAINED_WAL_FAIL_BYTES)

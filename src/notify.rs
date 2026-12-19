@@ -92,7 +92,7 @@ pub fn maybe_send(config: Option<&NotificationsConfig>, summary: &RunSummary) {
 fn webhook_url(slack: &crate::config::SlackConfig) -> Option<crate::secret::Secret> {
     match (&slack.webhook_url, &slack.webhook_url_env) {
         (Some(u), _) => Some(u.clone()),
-        (None, Some(env)) => match crate::host_env::var(env) {
+        (None, Some(env)) => match crate::host_env::operator_var(env) {
             Ok(u) => Some(crate::secret::Secret::new(u)),
             Err(_) => {
                 log::warn!("slack notification skipped: env var '{}' not set", env);

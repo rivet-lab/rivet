@@ -36,15 +36,11 @@ pub(crate) fn multi_export_mode() -> bool {
     MULTI_EXPORT_MODE.load(AtomicOrdering::Relaxed)
 }
 
-/// Env marker a parent sets on re-exec'd children (--parallel-export-processes, apply's wave-parallel batches) so a single-export child still knows sibling processes share its server-counter windows.
-pub(crate) const ENV_CONCURRENT_SIBLINGS: &str = "RIVET_CONCURRENT_SIBLINGS";
-
-/// Env marker a parent sets on re-exec'd children to claim their run-over-run throughput self-check.
-pub(crate) const ENV_PARENT_SELF_CHECK: &str = "RIVET_PARENT_OWNS_SELF_CHECK";
-
 pub(crate) fn multi_export_concurrent() -> bool {
     MULTI_EXPORT_CONCURRENT.load(AtomicOrdering::Relaxed)
-        || std::env::var_os(ENV_CONCURRENT_SIBLINGS).is_some()
+        || crate::host_env::EnvVar::ConcurrentSiblings
+            .var_os()
+            .is_some()
 }
 
 /// How a `rivet run` fans out: `(exports_in_parallel, snapshot_legs_may_fan_out)`.
@@ -239,7 +235,9 @@ pub(super) fn self_check_throughput(
         modes,
         is_reexecd_child(
             ipc::ipc_events_enabled(),
-            std::env::var_os(ENV_PARENT_SELF_CHECK).is_some(),
+            crate::host_env::EnvVar::ParentOwnsSelfCheck
+                .var_os()
+                .is_some(),
         ),
     );
 }
@@ -2517,14 +2515,14 @@ pub(crate) mod run_tail_tests {
         .expect("read the spawn site");
         let code = pipeline_product_code(&spawner);
         assert_eq!(
-            code.matches(".env(ENV_IPC_EVENTS").count(),
-            code.matches("ENV_PARENT_SELF_CHECK").count(),
+            code.matches(".env(EnvVar::IpcEvents.name()").count(),
+            code.matches("EnvVar::ParentOwnsSelfCheck").count(),
             "every child that gets the IPC flag must also get the parent's \
              self-check claim, or the child reports a regression into a captured \
              stderr file while the parent reports it too"
         );
         assert!(
-            code.contains("ENV_PARENT_SELF_CHECK"),
+            code.contains("EnvVar::ParentOwnsSelfCheck"),
             "the spawn site must claim the child's self-check"
         );
     }
@@ -2584,7 +2582,10 @@ pub(crate) mod run_tail_tests {
             lines[0]
         );
 
-        if std::env::var_os(super::ENV_PARENT_SELF_CHECK).is_none() {
+        if crate::host_env::EnvVar::ParentOwnsSelfCheck
+            .var_os()
+            .is_none()
+        {
             super::self_check_throughput(&state, &entries, &RunModes::uniform("sequential"));
             assert_eq!(
                 captured_warnings_mentioning(export).len(),

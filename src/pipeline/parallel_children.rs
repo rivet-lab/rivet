@@ -11,8 +11,9 @@ use crate::error::Result;
 use crate::state::StateStore;
 
 use super::aggregate::ChildReports;
-use super::ipc::{ChildEvent, ENV_IPC_EVENTS};
+use super::ipc::ChildEvent;
 use super::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
+use crate::host_env::EnvVar;
 
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {
@@ -132,10 +133,10 @@ pub(super) fn run_exports_as_child_processes(
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env(ENV_IPC_EVENTS, "1")
-            .env(super::run::ENV_PARENT_SELF_CHECK, "1");
+            .env(EnvVar::IpcEvents.name(), "1")
+            .env(EnvVar::ParentOwnsSelfCheck.name(), "1");
         if exports.len() > 1 {
-            cmd.env(super::run::ENV_CONCURRENT_SIBLINGS, "1");
+            cmd.env(EnvVar::ConcurrentSiblings.name(), "1");
         }
         log::debug!("spawning child for export '{}': {:?}", export.name, cmd);
         match cmd.spawn() {

@@ -293,7 +293,8 @@ fn keeper_unavailable(key: &str, cause: &anyhow::Error) -> anyhow::Error {
 
 /// Seconds a Postgres lease outlives its last renewal (`RIVET_STATE_LEASE_TTL_S`, default 30).
 fn lease_ttl_s() -> u64 {
-    std::env::var("RIVET_STATE_LEASE_TTL_S")
+    rivet_core::host_env::EnvVar::StateLeaseTtlS
+        .var()
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|&t| t > 0)
