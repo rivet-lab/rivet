@@ -71,8 +71,9 @@ fn every_config_rule_has_a_wrong_form_and_a_legit_form() {
         })
         .map(|r| r.id())
         .collect();
-    assert!(
-        empty.is_empty(),
-        "rules with no wrong or no legit form: {empty:?}"
+    assert_eq!(
+        empty,
+        Vec::<&str>::new(),
+        "rules with no wrong or no legit form"
     );
 }
