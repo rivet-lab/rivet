@@ -444,7 +444,7 @@ fn check_source_auth(config: &Config) -> Result<()> {
             Ok(())
         }
         SourceType::Oracle => {
-            crate::source::create_source(&config.source)?;
+            crate::engines::create_source(&config.source)?;
             Ok(())
         }
         SourceType::Mongo => {

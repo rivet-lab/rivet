@@ -2187,7 +2187,7 @@ fn nanosecond_boundary_table() -> OracleTable {
 /// A `timestamp_ns` override on a value past Arrow's nanosecond range is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code() {
+fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle() {
     require_alive(LiveService::Oracle);
     let t = OracleTable::create("ora_tsr", "id NUMBER(10) PRIMARY KEY, t9 TIMESTAMP(9)");
     for row in [

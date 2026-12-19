@@ -173,9 +173,27 @@ fn engine_arms(root: &std::path::Path) -> Vec<(String, String)> {
     arms
 }
 
-/// The text a generated cell runs itself: its own statements and its tail call's arm for the cell's engine, with the dispatch fn's name when the arm was cut out of it; any other test's own body.
-fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> (String, Option<String>) {
-    let own = || (cell.calls.clone(), None);
+/// The lines of the `pat` arm of `calls`, from its head to the next arm or `cfg` line; `None` when `calls` has no such arm.
+fn arm_of(calls: &str, pat: &str) -> Option<String> {
+    let start = calls.find(&format!("{pat} =>"))?;
+    Some(
+        calls[start..]
+            .lines()
+            .enumerate()
+            .take_while(|(n, l)| {
+                *n == 0
+                    || !["LiveSource::", "#[cfg"]
+                        .iter()
+                        .any(|k| l.trim_start().starts_with(k))
+            })
+            .map(|(_, l)| format!("{l}\n"))
+            .collect(),
+    )
+}
+
+/// The text a generated cell runs itself: its own statements and its tail call's arm for the cell's engine, or, for a body with no arm, the body and the arm of each per-engine table of its module it calls, with the fns whose arm was cut out of them; any other test's own body.
+fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> (String, Vec<String>) {
+    let own = || (cell.calls.clone(), vec![]);
     let call: String = cell.calls.split_whitespace().collect();
     let tail = call.trim_end_matches(';').rsplit(';').next().unwrap_or("");
     let Some((name, args)) = tail.split_once('(') else {
@@ -194,25 +212,24 @@ fn cell_body(items: &[Item], cell: &Item, arms: &[(String, String)]) -> (String,
     else {
         return own();
     };
-    let head = arms
-        .iter()
-        .find(|(v, _)| v == variant)
-        .and_then(|(_, pat)| body.calls.find(&format!("{pat} =>")));
-    let Some(start) = head else {
-        return (cell.calls.clone() + &body.calls, Some(name.to_string()));
+    let Some(pat) = arms.iter().find(|(v, _)| v == variant).map(|(_, p)| p) else {
+        return (cell.calls.clone() + &body.calls, vec![name.to_string()]);
     };
-    let arm: String = body.calls[start..]
-        .lines()
-        .enumerate()
-        .take_while(|(n, l)| {
-            *n == 0
-                || !["LiveSource::", "#[cfg"]
-                    .iter()
-                    .any(|k| l.trim_start().starts_with(k))
-        })
-        .map(|(_, l)| format!("{l}\n"))
-        .collect();
-    (cell.calls.clone() + &arm, Some(name.to_string()))
+    if let Some(arm) = arm_of(&body.calls, pat) {
+        return (cell.calls.clone() + &arm, vec![name.to_string()]);
+    }
+    let called = mentioned_names(&body.calls);
+    let mut text = cell.calls.clone() + &body.calls;
+    let mut cut = vec![name.to_string()];
+    for table in items.iter().filter(|i| {
+        !i.is_test && i.module == cell.module && i.name != name && called.contains(i.name.as_str())
+    }) {
+        if let Some(arm) = arm_of(&table.calls, pat) {
+            text.push_str(&arm);
+            cut.push(table.name.clone());
+        }
+    }
+    (text, cut)
 }
 
 /// Every `pub fn` of tests/common/toxi.rs that changes the admin API's state: all but the guard.
@@ -328,7 +345,13 @@ fn the_flock_scan_follows_helpers_through_files_arms_and_cells_without_an_arm() 
         #[test]\nfn mysql_cell() {\n    let _driven = Driven::stack(SourceType::Mysql);\n    dispatch(SourceType::Mysql);\n}\n\
         fn whole() {\n    far_away();\n}\n\
         #[test]\nfn no_arm_cell() {\n    whole();\n}\n\
-        #[test]\nfn direct_cell() {\n    whole();\n    toxi_disable(\"p\");\n}\n";
+        #[test]\nfn direct_cell() {\n    whole();\n    toxi_disable(\"p\");\n}\n\
+        fn table(kind: SourceType) -> Box<dyn Any> {\n    match LiveSource::of(kind) {\n\
+        LiveSource::Sql(SqlEngine::Pg) => Box::new(()),\n\
+        LiveSource::Sql(SqlEngine::Mysql) => Box::new(cross_process_serial(\"mssql_cdc\")),\n    }\n}\n\
+        fn by_table(kind: SourceType) {\n    let _held = table(kind);\n    plain_helper();\n}\n\
+        #[test]\nfn pg_table_cell() {\n    let _driven = Driven::stack(SourceType::Postgres);\n    by_table(SourceType::Postgres);\n}\n\
+        #[test]\nfn mysql_table_cell() {\n    let _driven = Driven::stack(SourceType::Mysql);\n    by_table(SourceType::Mysql);\n}\n";
     let other = "pub fn far_away() {\n    let _s = cross_process_serial(\"mssql_cdc\");\n}\n";
     let tree = Tree::from_sources(
         &[
@@ -367,6 +390,14 @@ fn the_flock_scan_follows_helpers_through_files_arms_and_cells_without_an_arm() 
     assert!(
         flock("m::no_arm_cell"),
         "a cell with no arm reaches a flock in another file"
+    );
+    assert!(
+        flock("m::mysql_table_cell"),
+        "a flock in the cell's arm of a per-engine table its body calls is seen"
+    );
+    assert!(
+        !flock("m::pg_table_cell"),
+        "another engine's arm of a per-engine table is not charged to the cell"
     );
 }
 

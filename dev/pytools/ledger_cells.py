@@ -10,6 +10,7 @@ ROW_AXES = ("engine", "runner", "target", NO_AXIS)
 AXIS_OF_ENUM = {"SourceType": "engine", "ExportTarget": "target", "DestinationType": "target", "LoadTargetKind": "target"}
 RUNNER_LEDGERS = ("docs/runner-coverage-matrix.yaml", "docs/durability-ordering-matrix.yaml")
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 
 
 class AxisError(ValueError):
@@ -28,8 +29,8 @@ def varies_over_nothing(row: dict) -> bool:
     return row.get("varies") == NO_AXIS
 
 
-def row_cells(columns: list[str], row: dict, axis: str | None) -> list[tuple[str, dict]]:
-    """Every `(column, cell)` the row grades: `(NO_AXIS, cell)` for a row that varies over nothing, else one per column of a ledger whose axis is `axis`."""
+def row_cells(columns: list[str], row: dict, axis: str | None, rel: str = "a ledger", root: Path = ROOT) -> list[tuple[str, dict]]:
+    """Every `(column, cell)` the row grades: `(NO_AXIS, cell)` for a row that varies over nothing, else one per column of a ledger whose axis is `axis`, a cited column resolved by `contract_cells.cited_cells` to the cited row's cell with its `cites`."""
     rid, varies = row.get("id"), row.get("varies")
     if varies is not None and varies not in ROW_AXES:
         raise AxisError(f"row {rid}: `varies: {varies}` is not one of {', '.join(ROW_AXES)}")
@@ -44,7 +45,12 @@ def row_cells(columns: list[str], row: dict, axis: str | None) -> list[tuple[str
         raise AxisError(f"row {rid}: declares `varies: {varies}`, but the ledger's columns are {axis}")
     if "cell" in row:
         raise AxisError(f"row {rid}: carries a `cell:` but varies over its columns")
-    return [(c, row[c]) for c in columns if isinstance(row.get(c), dict)]
+    from dev.pytools.contract_cells import cited_cells
+
+    cited = cited_cells(root, rel, row, columns)
+    own = {c: row[c] for c in columns if isinstance(row.get(c), dict)}
+    cells = own | {c: {**x.cell, "cites": f"{x.rel}#{x.row}"} for c, x in cited.items()}
+    return [(c, cells[c]) for c in columns if c in cells]
 
 
 def ledger_rows(root: Path = ROOT) -> list[tuple[str, dict, list[tuple[str, dict]]]]:
@@ -58,7 +64,7 @@ def ledger_rows(root: Path = ROOT) -> list[tuple[str, dict, list[tuple[str, dict
         axis = ledger_axis(rel, doc)
         for row in doc.get("scenarios") or []:
             try:
-                out.append((rel, row, row_cells(doc.get("engines") or [], row, axis)))
+                out.append((rel, row, row_cells(doc.get("engines") or [], row, axis, rel, root)))
             except AxisError as e:
                 raise AxisError(f"{rel} {e}") from None
     return out
@@ -88,6 +94,9 @@ def self_test() -> None:
     assert refused(cols, {**columns, "varies": "runner"}, "engine"), "a column row naming another ledger's axis is refused"
     assert refused(cols, {**columns, "varies": "none", "cell": {"test": "t"}}, "engine"), "a `varies: none` row that keeps column cells is refused"
     assert refused(cols, {"id": "e", "varies": "none"}, "engine"), "a `varies: none` row with no cell is refused"
+    cited = {"id": "s", "cites": "docs/sabotage-matrix.yaml#refusal_source_cdc_undecodable", "oracle": {"test": "t"}}
+    got = dict(row_cells(["mysql", "oracle"], cited, "engine"))
+    assert got["oracle"] == {"test": "t"} and got["mysql"]["cites"] == cited["cites"] and "test" in got["mysql"], got
     assert ledger_axis("docs/runner-coverage-matrix.yaml", {}) == "runner"
     assert ledger_axis("docs/sabotage-matrix.yaml", {"axis": "SourceType"}) == "engine"
     assert ledger_axis("docs/load-mode-matrix.yaml", {"axis": "LoadMode"}) is None

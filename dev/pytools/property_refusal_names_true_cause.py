@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools.ledger_cells import ledger_axis, row_cells  # noqa: E402
 
 MATRIX = "refusal_names_true_cause"
+SABOTAGE = "docs/sabotage-matrix.yaml"
 VERDICT = re.compile(rf"^{MATRIX} (\S+) (PASS|RED|NOT_GRADED) (.*)$")
 
 
@@ -57,16 +58,26 @@ def run_offline(stand: bool) -> list[str]:
     return verdict_lines(out.stdout)
 
 
+def row_code(row: dict) -> str:
+    """The registry code a `refusal_` row walks: its `code:`, else the one its id names."""
+    return row.get("code") or f"RIVET_{str(row['id']).removeprefix('refusal_').upper()}"
+
+
 def sabotage_cells(doc: dict) -> list[tuple[str, str, dict]]:
-    """Every (row id, engine, cell) of the refusal rows, in file order; a column a `needs:` row leaves absent is an `na` the capability seam derives."""
+    """Every (code, engine, cell) of the refusal rows, in file order, a cited cell once per code and engine; a column a `needs:` row leaves absent is an `na` the capability seam derives."""
+    rows = {row["id"]: row for row in doc["scenarios"]}
     cells = []
     for row in doc["scenarios"]:
         if not str(row["id"]).startswith("refusal_"):
             continue
-        got = dict(row_cells(doc["engines"], row, ledger_axis("docs/sabotage-matrix.yaml", doc)))
+        got = dict(row_cells(doc["engines"], row, ledger_axis(SABOTAGE, doc), SABOTAGE))
         derived = {"na": f"the engine capability seam refuses {row.get('needs')}"}
         columns = list(got) if row.get("varies") == "none" else doc["engines"]
-        cells += [(row["id"], c, got[c] if c in got or "needs" not in row else derived) for c in columns]
+        for c in columns:
+            home, _, cited = got.get(c, {}).get("cites", "").partition("#")
+            if home == SABOTAGE and row_code(rows[cited]) == row_code(row):
+                continue
+            cells.append((row_code(row), c, got[c] if c in got or "needs" not in row else derived))
     return cells
 
 
@@ -105,9 +116,9 @@ def run_live_cell(test: str) -> tuple[str, str]:
     return verdict, f"{test}: {tail}"
 
 
-def cause_key(row: str, engine: str) -> str:
-    """The offline cause key of a refusal row, so the live verdict replaces the stand NOT_GRADED line."""
-    return f"cause/RIVET_{row.removeprefix('refusal_').upper()}/{engine}"
+def cause_key(code: str, engine: str) -> str:
+    """The offline cause key of a refusal code on `engine`, so the live verdict replaces the stand NOT_GRADED line."""
+    return f"cause/{code}/{engine}"
 
 
 def run_live() -> list[str]:
@@ -115,8 +126,8 @@ def run_live() -> list[str]:
     doc = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     tests = live_tests()
     lines = []
-    for row, engine, cell in sabotage_cells(doc):
-        key = cause_key(row, engine)
+    for code, engine, cell in sabotage_cells(doc):
+        key = cause_key(code, engine)
         if "test" in cell:
             paths = tests.get(cell["test"], [])
             if len(paths) == 1:
@@ -150,14 +161,17 @@ def self_test() -> int:
     assert grade_live(True, False) == "NOT_GRADED", "a filter that ran nothing is not green"
     engines = ["postgres", "oracle"]
     doc = {"engines": engines, "scenarios": [{"id": "refusal_a", **{e: {"na": "x"} for e in engines}}, {"id": "other_b", **{e: {} for e in engines}}]}
-    assert [c[:2] for c in sabotage_cells(doc)] == [("refusal_a", e) for e in engines]
+    assert [c[:2] for c in sabotage_cells(doc)] == [("RIVET_A", e) for e in engines]
     derived = {"engines": engines, "scenarios": [{"id": "refusal_c", "needs": ["mode_chunked"], "postgres": {"test": "t"}}]}
     assert [c[2] for c in sabotage_cells(derived)] == [{"test": "t"}, {"na": "the engine capability seam refuses ['mode_chunked']"}], sabotage_cells(derived)
     live = yaml.safe_load((ROOT / "docs/sabotage-matrix.yaml").read_text())
     assert sabotage_cells(live), "the sabotage ledger has refusal rows"
     listing = "a::b::t_one: test\nc::t_one: test\nd::t_two: test\n2 tests, 0 benchmarks\n"
     assert test_paths(listing) == {"t_one": ["a::b::t_one", "c::t_one"], "t_two": ["d::t_two"]}, test_paths(listing)
-    assert cause_key("refusal_source_cdc_grants_changed", "mysql") == "cause/RIVET_SOURCE_CDC_GRANTS_CHANGED/mysql"
+    assert cause_key(row_code({"id": "refusal_source_cdc_grants_changed"}), "mysql") == "cause/RIVET_SOURCE_CDC_GRANTS_CHANGED/mysql"
+    assert row_code({"id": "refusal_source_cdc_undecodable_after_an_alter", "code": "RIVET_SOURCE_CDC_UNDECODABLE"}) == "RIVET_SOURCE_CDC_UNDECODABLE"
+    keys = [(code, e) for code, e, _ in sabotage_cells(live)]
+    assert len(keys) == len(set(keys)), "a cited cell is graded once per code and engine"
     stand = f"{MATRIX} cause/RIVET_A/- NOT_GRADED needs the live stand; sabotage row refusal_a injects it"
     other = f"{MATRIX} cause/RIVET_B/- NOT_GRADED needs the live stand; no sabotage row refusal_b"
     row = f"{MATRIX} cause/RIVET_A/postgres PASS t: test result: ok. 1 passed"

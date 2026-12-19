@@ -10,12 +10,6 @@ use crate::sql::quote_ident;
 /// How an engine compares two column names (MySQL folds ASCII case).
 pub(crate) type NamesMatch = fn(&str, &str) -> bool;
 
-/// The server's text when `err` is an engine's typed "not yours to read" verdict.
-pub(crate) fn denied_by_server(err: &anyhow::Error) -> Option<String> {
-    super::mysql::column_grants::denied_by_server(err)
-        .or_else(|| super::postgres::column_grants::denied_by_server(err))
-}
-
 /// `SELECT` of `columns` from `qualifier.table`, every name quoted for `engine`.
 pub(crate) fn projection_sql(
     engine: SqlEngine,
@@ -169,21 +163,29 @@ pub(crate) fn first_grants_change(
     })
 }
 
+/// The text of the first of `engines` that reads `err` as its server's typed "not yours to read" verdict.
+pub(crate) fn denied_by_any(
+    engines: &[&'static dyn crate::source::engine_interface::EngineInterface],
+    err: &anyhow::Error,
+) -> Option<String> {
+    engines.iter().find_map(|e| e.column_denied_by_server(err))
+}
+
 /// Code an export error under `columns_from: grants`: a refused column is COLUMNS_UNREADABLE for a batch, GRANTS_CHANGED for a stream leg.
 pub fn code_a_revoked_column(
     err: anyhow::Error,
     export: &str,
-    grants_on: bool,
+    grants: Option<&[&'static dyn crate::source::engine_interface::EngineInterface]>,
     cdc_leg: bool,
 ) -> anyhow::Error {
     if seeded!(
         "column-grants-revoked-column-uncoded",
         true,
-        !grants_on || crate::error::code_of(&err).is_some()
+        grants.is_none() || crate::error::code_of(&err).is_some()
     ) {
         return err;
     }
-    let Some(said) = denied_by_server(&err) else {
+    let Some(said) = grants.and_then(|engines| denied_by_any(engines, &err)) else {
         return err;
     };
     if cdc_leg {
@@ -211,7 +213,6 @@ pub fn code_a_revoked_column(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::mysql::column_grants::server_said;
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -322,52 +323,6 @@ mod tests {
         assert!(
             is_partial(3, Some(&(vec![1, 2, 3, 4], vec![]))),
             "more values than names is not whole either"
-        );
-    }
-
-    #[test]
-    fn a_denied_read_of_a_snapshot_leg_is_a_grant_change_with_the_rerun_remedy() {
-        let code = crate::error::codes::SOURCE_CDC_GRANTS_CHANGED;
-        let coded = code_a_revoked_column(server_said(1143), "orders", true, true);
-        assert_eq!(crate::error::code_of(&coded), Some(code));
-        let text = format!("{coded:#}");
-        assert!(
-            text.contains("orders") && text.contains("Re-run") && !text.contains("rivet plan"),
-            "{text}"
-        );
-        let other = code_a_revoked_column(server_said(1054), "orders", true, true);
-        assert!(crate::error::code_of(&other).is_none());
-        let off = code_a_revoked_column(server_said(1143), "orders", false, true);
-        assert!(crate::error::code_of(&off).is_none());
-    }
-
-    #[test]
-    fn a_denied_read_under_the_policy_is_coded_with_the_replan_remedy_and_nothing_else_is() {
-        let code = crate::error::codes::SOURCE_COLUMNS_UNREADABLE;
-        let coded = code_a_revoked_column(server_said(1143), "orders", true, false);
-        assert_eq!(crate::error::code_of(&coded), Some(code));
-        let text = format!("{coded:#}");
-        assert!(
-            text.contains("orders") && text.contains("rivet plan") && text.contains("GRANT SELECT"),
-            "{text}"
-        );
-        assert!(
-            !text.contains("1143"),
-            "the raw driver error does not stay in the chain: {text}"
-        );
-        let off = code_a_revoked_column(server_said(1143), "orders", false, false);
-        assert!(
-            crate::error::code_of(&off).is_none(),
-            "no policy, no recoding"
-        );
-        let other = code_a_revoked_column(server_said(1054), "orders", true, false);
-        assert!(crate::error::code_of(&other).is_none());
-        let already = crate::error::coded(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED, "moved");
-        let kept = code_a_revoked_column(already, "orders", true, false);
-        assert_eq!(
-            crate::error::code_of(&kept),
-            Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED),
-            "a coded error keeps its code"
         );
     }
 

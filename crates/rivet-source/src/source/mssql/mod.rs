@@ -3,6 +3,8 @@
 mod arrow_convert;
 pub mod cdc;
 pub mod column_grants;
+mod interface;
+pub use interface::MssqlEngine;
 mod proxy;
 
 pub use proxy::MssqlProxyKind;

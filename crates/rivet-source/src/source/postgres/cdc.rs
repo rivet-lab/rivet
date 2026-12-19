@@ -2359,10 +2359,8 @@ fn map_pg_value(typ: &str, val: &str, quoted: bool) -> Option<RivetValue> {
             parse_pg_interval(val)
                 .map(|(months, days, us)| {
                     RivetValue::Bytes(
-                        crate::source::postgres::arrow_convert::pg_interval_to_iso8601(
-                            months, days, us,
-                        )
-                        .into_bytes(),
+                        crate::source::interval_iso::pg_interval_to_iso8601(months, days, us)
+                            .into_bytes(),
                     )
                 })
                 .unwrap_or_else(|| RivetValue::Bytes(val.as_bytes().to_vec())),
@@ -7009,5 +7007,27 @@ mod foreign_advance_tests {
         assert!(slot_advanced_by_another("s", "1/0", Some("0/FFFFFFFF")).is_none());
         assert!(slot_advanced_by_another("s", "0/10", None).is_none());
         assert!(slot_advanced_by_another("s", "junk", Some("0/20")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod engine_interface_tests {
+    use crate::source::cdc::*;
+
+    #[test]
+    fn pg_cdc_open_names_the_refused_port() {
+        let open = super::PgChangeStream::open(
+            "postgresql://u:p@127.0.0.1:1/db",
+            "s",
+            PriorRun::default(),
+            None,
+            PeekBound::Unbounded,
+            DrainMode::Continuous,
+            &[],
+            None,
+            None,
+            None,
+        );
+        assert_names_refused_port(open.map(drop), PG_CDC_HINT);
     }
 }

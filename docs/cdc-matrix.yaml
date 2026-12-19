@@ -238,10 +238,10 @@ scenarios:
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: the stream records the tables each run captures (the `export_state` row of the export and source, per destination), and a table outside the last run's set whose baseline is recorded done is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5, nothing read or written) on every run until its files are moved out and its `cdc_snapshot` row deleted; the next run then re-reads it and captures it again. Before, the changes made while it was out were lost with exit 0 (the rig oracle: 2 source rows not delivered, 2 delivered rows not in the source). Each green run is graded against the source by the default rig oracle"
     needs: [cdc_multi_table]
-    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
+    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
+    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
+    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
 
   - id: cdc_table_switched_over_a_baseline_is_refused
     what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused the same way, twice, with nothing written (before: exit 0 and the new table's baseline skipped on the first one's snapshot/_SUCCESS marker); pointed back, the stream continues and delivers the row written meanwhile"

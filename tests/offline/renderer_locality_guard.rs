@@ -102,8 +102,8 @@ const CEILING: &[(&str, &[&str])] = &[
     (
         "iso8601_duration",
         &[
+            "interval_iso.rs::pg_interval_to_iso8601",
             "oracle/arrow_convert.rs::interval_ym_iso",
-            "postgres/arrow_convert.rs::pg_interval_to_iso8601",
         ],
     ),
     (
@@ -160,7 +160,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "time_beyond_day",
-        "mysql/arrow_convert.rs::fmt_micros_as_time",
+        "mysql_wire.rs::fmt_micros_as_time",
         "refusal message text",
     ),
     (

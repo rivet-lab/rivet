@@ -326,7 +326,7 @@ pub fn check(
                 seeded!(
                     "column-grants-boundary-unsaid",
                     "",
-                    crate::source::columns_from_grants_boundary(config.source.source_type)
+                    crate::engines::of(config.source.source_type).columns_from_grants_boundary()
                 )
             );
         }

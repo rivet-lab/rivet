@@ -34,7 +34,7 @@ fn ora_tx(stmts: &[String]) {
 }
 
 /// Three `(id, v)` capture tables and their config spellings (`RIVET.<name>`).
-fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
+pub(crate) fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
     let tables: Vec<OracleTable> = ["a", "b", "c"]
         .iter()
         .map(|x| {
@@ -46,18 +46,6 @@ fn ora_trio(label: &str) -> (Vec<OracleTable>, [String; 3]) {
         .collect();
     let names = [0, 1, 2].map(|i| format!("RIVET.{}", tables[i].name()));
     (tables, names)
-}
-
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let _serial = cross_process_serial("oracle_cdc");
-    let (tables, t) = ora_trio("ora_rejoin");
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::oracle_cdc(tables[0].name()),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| ora_exec(&op.sql(t)),
-    );
 }
 
 #[test]
@@ -1621,7 +1609,8 @@ fn stamp_legs(
     seed: &[&str],
     changes: &[&str],
 ) -> StampLegs {
-    let verdict = |run: &std::process::Output, dir: &Path| run_cells(run, dir, "ID", cols);
+    let verdict =
+        |run: &std::process::Output, side: Side, dir: &Path| run_cells(run, side, dir, "ID", cols);
     let t = cdc_table("ora_ts9", ddl);
     for row in seed {
         ora_exec(&format!("INSERT INTO {} VALUES ({row})", t.name()));
@@ -1640,13 +1629,13 @@ fn stamp_legs(
     let batch_leg = || {
         let r = with(Rig::oracle_batch(t.name()));
         let run = r.run();
-        verdict(&run, &r.out_dir())
+        verdict(&run, Side::Batch, &r.out_dir())
     };
     let batch = batch_leg();
     let ckpt = d.path().join("cdc.ckpt");
     let (snap, stream) = (d.path().join("snap"), d.path().join("stream"));
     let snap_run = with(rig(&t, &ckpt, &snap).cdc("initial: snapshot")).run();
-    let snapshot = verdict(&snap_run, &snap.join("snapshot"));
+    let snapshot = verdict(&snap_run, Side::Stream, &snap.join("snapshot"));
     for change in changes {
         ora_exec(&change.replace("{t}", t.name()));
     }
@@ -1654,7 +1643,7 @@ fn stamp_legs(
     StampLegs {
         batch,
         snapshot,
-        stream: verdict(&stream_run, &stream),
+        stream: verdict(&stream_run, Side::Stream, &stream),
         batch_after: batch_leg(),
     }
 }
@@ -1779,9 +1768,9 @@ fn oracle_timestamp9_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc()
         &TS9_SEED,
         &[far],
     );
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(legs.batch_after, want);
-    assert_eq!(legs.stream, want);
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(legs.batch_after, want(Side::Batch));
+    assert_eq!(legs.stream, want(Side::Stream));
 }
 
 /// A TIMESTAMP WITH LOCAL TIME ZONE value Oracle stored outside its range stops the batch export and the CDC snapshot with RIVET_SOURCE_VALUE_UNREPRESENTABLE and the change stream with RIVET_SOURCE_CDC_UNDECODABLE, never a delivery.
@@ -1807,7 +1796,13 @@ fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapsho
     let (snap, stream) = (d.path().join("snap"), d.path().join("stream"));
     let snap_run = rig(&t, &ckpt, &snap).cdc("initial: snapshot").run();
     assert_eq!(
-        run_cells(&snap_run, &snap.join("snapshot"), "ID", &["L"]),
+        run_cells(
+            &snap_run,
+            Side::Stream,
+            &snap.join("snapshot"),
+            "ID",
+            &["L"]
+        ),
         Ok(std::collections::BTreeMap::from([(
             ":1".to_string(),
             "Microsecond:1709200800000000".to_string()
@@ -1820,22 +1815,28 @@ fn oracle_cdc_an_ltz_value_outside_the_range_is_refused_by_code_on_batch_snapsho
         2,
         "TIMESTAMP '9999-12-31 10:00:00 +00:00'",
     );
-    let want = |code: &str| Err(format!("refused[{code} exit 5]"));
+    let want = |side: Side, code: &str| Err(side.refused(Some(code), Some(5)));
     let stream_run = ungraded(rig(&t, &ckpt, &stream)).run();
     assert_eq!(
-        run_cells(&stream_run, &stream, "ID", &["L"]),
-        want("RIVET_SOURCE_CDC_UNDECODABLE")
+        run_cells(&stream_run, Side::Stream, &stream, "ID", &["L"]),
+        want(Side::Stream, "RIVET_SOURCE_CDC_UNDECODABLE")
     );
     let batch = Rig::oracle_batch(t.name());
     assert_eq!(
-        run_cells(&batch.run(), &batch.out_dir(), "ID", &["L"]),
-        want("RIVET_SOURCE_VALUE_UNREPRESENTABLE")
+        run_cells(&batch.run(), Side::Batch, &batch.out_dir(), "ID", &["L"]),
+        want(Side::Batch, "RIVET_SOURCE_VALUE_UNREPRESENTABLE")
     );
     let (again, again_out) = (d.path().join("again.ckpt"), d.path().join("again"));
     let again_run = ungraded(rig(&t, &again, &again_out).cdc("initial: snapshot")).run();
     assert_eq!(
-        run_cells(&again_run, &again_out.join("snapshot"), "ID", &["L"]),
-        want("RIVET_SOURCE_VALUE_UNREPRESENTABLE")
+        run_cells(
+            &again_run,
+            Side::Stream,
+            &again_out.join("snapshot"),
+            "ID",
+            &["L"]
+        ),
+        want(Side::Stream, "RIVET_SOURCE_VALUE_UNREPRESENTABLE")
     );
 }
 
