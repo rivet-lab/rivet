@@ -41,7 +41,12 @@ pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::resource;
 pub use rivet_core::types;
-pub use rivet_source::source;
+/// The source layer under its old path: the shared `rivet-source` items and each engine crate's module.
+pub mod source {
+    pub use rivet_source::source::*;
+    #[cfg(feature = "oracle")]
+    pub use rivet_source_oracle::source::oracle;
+}
 pub use rivet_state::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external

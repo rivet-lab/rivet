@@ -122,7 +122,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ),
     ("crates/rivet-source/src/source/mysql/cdc.rs::fill#1", 228),
     (
-        "crates/rivet-source/src/source/oracle/arrow_convert.rs::build_column#1",
+        "crates/rivet-source-oracle/src/source/oracle/arrow_convert.rs::build_column#1",
         155,
     ),
 ]; // ratchet-pin: end

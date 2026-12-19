@@ -32,7 +32,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/preflight/type_report.rs", 3),
     ("crates/rivet-source/src/source/cdc/mod.rs", 1),
     ("crates/rivet-source/src/source/mssql/mod.rs", 1),
-    ("crates/rivet-source/src/source/oracle/mod.rs", 1),
+    ("crates/rivet-source-oracle/src/source/oracle/mod.rs", 1),
     ("crates/rivet-state/src/state/copy.rs", 5),
     ("crates/rivet-state/src/state/load_lease.rs", 1),
     ("crates/rivet-state/src/state/mod.rs", 5),

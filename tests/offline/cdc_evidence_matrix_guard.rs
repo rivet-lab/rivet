@@ -1,4 +1,4 @@
-//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source/src/source/<engine>/cdc.rs`.
+//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/*/src/source/<engine>/cdc.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -9,11 +9,15 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
+/// The CDC engine set, derived: every `crates/*/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
-    let dir = repo_root().join("crates/rivet-source/src/source");
     let mut out = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).expect("read crates/rivet-source/src/source") {
+    for entry in std::fs::read_dir(repo_root().join("crates"))
+        .expect("read crates")
+        .map(|c| c.expect("crate entry").path().join("src/source"))
+        .filter(|dir| dir.is_dir())
+        .flat_map(|dir| std::fs::read_dir(dir).expect("read crates/*/src/source"))
+    {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -23,7 +27,7 @@ fn cdc_engines() -> BTreeSet<String> {
     }
     assert!(
         out.len() >= 4,
-        "derived only {out:?} CDC engines from crates/rivet-source/src/source/*/cdc.rs — the derivation is \
+        "derived only {out:?} CDC engines from crates/*/src/source/*/cdc.rs — the derivation is \
          broken, and a broken derivation grades nothing while looking green"
     );
     out
@@ -99,7 +103,7 @@ fn every_cdc_engine_has_a_cell_in_every_shape() {
     assert_eq!(
         declared, engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         crates/rivet-source/src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
+         crates/*/src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
          engine — that is the defect this derivation exists to remove."
     );
     for s in shapes(&m) {

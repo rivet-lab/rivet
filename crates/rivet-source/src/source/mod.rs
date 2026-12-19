@@ -4,7 +4,7 @@ pub mod cdc;
 pub mod column_grants;
 pub mod cursor_plan;
 pub mod engine_interface;
-pub(crate) mod interval_iso;
+pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
@@ -12,8 +12,6 @@ pub mod mongo;
 pub mod mssql;
 pub mod mysql;
 pub(crate) mod mysql_wire;
-#[cfg(feature = "oracle")]
-pub mod oracle;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
 pub mod postgres;
@@ -376,7 +374,6 @@ pub(crate) fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
 }
 
 /// The refusal for `source.type: oracle` in a build without the `oracle` feature.
-#[cfg_attr(feature = "oracle", allow(dead_code))]
 pub fn oracle_feature_missing() -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::CONFIG_SOURCE_FEATURE_MISSING,
@@ -385,7 +382,7 @@ pub fn oracle_feature_missing() -> anyhow::Error {
 }
 
 /// The refusal every engine's schema probe raises when columns have no safe type mapping.
-pub(crate) fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
+pub fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::TYPE_UNSAFE_MAPPING, message)
 }
 
@@ -455,7 +452,7 @@ pub fn code_a_missing_relation(
 pub use crate::connect::driver_runtime;
 
 /// A key column list, or `None` when the table has no key.
-pub(crate) fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
+pub fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
@@ -508,7 +505,7 @@ fn is_wire_mismatch(err: &anyhow::Error) -> bool {
 }
 
 /// Turns the internal "no builder" stop of a zero-row build for a `columns:` override into the coded usage refusal naming the cause and the remedy.
-pub(crate) fn refuse_unbuildable_override<T>(
+pub fn refuse_unbuildable_override<T>(
     engine: &str,
     column: &str,
     declared: &crate::types::RivetType,
@@ -591,7 +588,7 @@ pub fn refuse_override_wire_mismatch(
 }
 
 /// Pre-allocation per-value size guard, shared by every engine's `arrow_convert`.
-pub(crate) fn value_within_ceiling(
+pub fn value_within_ceiling(
     column: &str,
     len: usize,
     max_value_bytes: Option<usize>,

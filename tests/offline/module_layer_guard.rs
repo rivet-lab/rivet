@@ -1865,12 +1865,12 @@ fn adr_placements(adr: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every reason the placement rows do not place each module of `layers` exactly once.
+/// Every reason the placement rows do not place each module of `layers` exactly once; a nested row (`source/oracle/`) places part of a top-level module of `layers` in another crate.
 fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     for (m, _) in placements {
-        if !layers.contains(&m.as_str()) {
+        if !layers.contains(&top_of(m)) {
             errors.push(format!("ADR-0044 places `{m}`, which LAYERS does not name"));
         }
         if !seen.insert(m.as_str()) {
@@ -1890,12 +1890,17 @@ fn core_of(placements: &[(String, String)]) -> Vec<&str> {
     modules_of(placements, "rivet-core")
 }
 
-/// The modules the placement rows put in `krate`, sorted.
+/// The top-level module a placement row names: `source` for `source/oracle`.
+fn top_of(module: &str) -> &str {
+    module.split('/').next().unwrap_or(module)
+}
+
+/// The top-level modules the placement rows put in `krate`, sorted.
 fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a str> {
     let mut modules: Vec<&str> = placements
         .iter()
         .filter(|(_, k)| k == krate)
-        .map(|(m, _)| m.as_str())
+        .map(|(m, _)| top_of(m))
         .collect();
     modules.sort_unstable();
     modules.dedup();
@@ -2147,8 +2152,14 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
-/// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
+/// The repo-relative `src/` of the crate that holds the shared source code.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
+
+/// Whether repo-relative `file` is source-layer code: the shared crate or an engine crate's `src/source/`.
+fn in_source_layer(file: &str) -> bool {
+    file.starts_with(SOURCE_CRATE_SRC)
+        || (file.starts_with("crates/") && file.contains("/src/source/"))
+}
 
 /// The engine module a library path sits in: `source::<engine>` and below.
 fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
@@ -2162,7 +2173,7 @@ fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
 fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
     edges
         .iter()
-        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC))
+        .filter(|e| in_source_layer(&e.file))
         .filter_map(|e| {
             let to = engine_of(&e.target, engines)?;
             let from = engine_of(&e.from, engines);
@@ -2307,6 +2318,60 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     );
 }
 
+/// Every `rivet-*` dependency of an engine crate (`crates/rivet-source-<engine>`) that is neither `rivet-source` nor a crate below it.
+fn engine_crate_verdict(deps: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let allowed = with_crates_below(deps, "rivet-source");
+    deps.iter()
+        .filter(|(krate, _)| krate.starts_with("rivet-source-"))
+        .flat_map(|(krate, own)| {
+            own.iter()
+                .filter(|d| !allowed.contains(d.as_str()))
+                .map(move |d| {
+                    format!(
+                        "crates/{krate}/Cargo.toml depends on {d}: an engine crate depends on rivet-source and the crates below it only, never on another engine crate or the bin (ADR-0044 rule 3)"
+                    )
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn no_engine_crate_depends_on_another_engine_crate_or_the_bin() {
+    let deps = crate_dependencies();
+    super::nonvacuity::require_enumerated(
+        deps.keys()
+            .filter(|k| k.starts_with("rivet-source-"))
+            .count(),
+        1,
+        "engine crates under crates/",
+        "crate_dependencies no longer reads the engine crates",
+    );
+    assert_eq!(engine_crate_verdict(&deps), Vec::<String>::new());
+}
+
+#[test]
+fn an_engine_crate_naming_another_engine_crate_or_the_bin_is_named() {
+    let deps = BTreeMap::from([
+        ("rivet-core".to_string(), Vec::new()),
+        ("rivet-source".to_string(), vec!["rivet-core".to_string()]),
+        (
+            "rivet-source-a".to_string(),
+            vec!["rivet-source".to_string(), "rivet-core".to_string()],
+        ),
+        (
+            "rivet-source-b".to_string(),
+            vec!["rivet-source-a".to_string(), "rivet-cli".to_string()],
+        ),
+    ]);
+    assert_eq!(
+        engine_crate_verdict(&deps),
+        vec![
+            "crates/rivet-source-b/Cargo.toml depends on rivet-source-a: an engine crate depends on rivet-source and the crates below it only, never on another engine crate or the bin (ADR-0044 rule 3)",
+            "crates/rivet-source-b/Cargo.toml depends on rivet-cli: an engine crate depends on rivet-source and the crates below it only, never on another engine crate or the bin (ADR-0044 rule 3)",
+        ]
+    );
+}
+
 #[test]
 fn every_crate_above_rivet_core_references_only_its_own_modules_and_those_of_the_crates_below_it() {
     let (refs, unread) = all_references(&src_files());
@@ -2402,6 +2467,25 @@ fn a_crate_manifest_names_its_rivet_dependencies_and_a_reference_past_them_is_na
         crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid", "high"]),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn a_nested_placement_row_places_part_of_a_top_level_module_and_an_unknown_top_fails() {
+    let adr = "| Module | Crate |\n|---|---|\n| `low/` | `rivet-core` | x |\n| `low/leaf/` | `rivet-leaf` | x |\n| `odd/leaf/` | `rivet-odd` | x |\n";
+    let placements = adr_placements(adr);
+    assert_eq!(modules_of(&placements, "rivet-leaf"), vec!["low"]);
+    assert_eq!(
+        placement_verdict(&placements[..2], &["low"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        placement_verdict(&placements, &["low"]),
+        vec!["ADR-0044 places `odd/leaf`, which LAYERS does not name"]
+    );
+    assert!(in_source_layer(
+        "crates/rivet-source-leaf/src/source/leaf/mod.rs"
+    ));
+    assert!(!in_source_layer("crates/rivet-load/src/load/mod.rs"));
 }
 
 #[test]
