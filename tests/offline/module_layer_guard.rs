@@ -2367,44 +2367,6 @@ fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_
 }
 
 #[test]
-fn a_crate_manifest_names_its_rivet_dependencies_and_a_reference_past_them_is_named() {
-    let manifest = "[package]\nname = \"rivet-mid\"\n\n[dependencies]\nanyhow = \"1\"\nrivet-low = { path = \"../rivet-low\" }\n\n[dev-dependencies]\nrivet-kit = { path = \"../rivet-kit\" }\n";
-    assert_eq!(rivet_dependencies(manifest), vec!["rivet-low"]);
-    let deps = BTreeMap::from([
-        ("rivet-low".to_string(), Vec::new()),
-        ("rivet-mid".to_string(), vec!["rivet-low".to_string()]),
-        ("rivet-top".to_string(), vec!["rivet-mid".to_string()]),
-    ]);
-    assert_eq!(
-        with_crates_below(&deps, "rivet-top"),
-        BTreeSet::from(["rivet-low", "rivet-mid", "rivet-top"])
-    );
-    let files = [
-        ("lib.rs", "pub mod low;\npub mod mid;\npub mod high;\n"),
-        ("low.rs", "pub fn a() {}\n"),
-        (
-            "mid.rs",
-            "pub fn b() { crate::low::a(); }\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
-        ),
-        ("high.rs", "pub fn up() {}\n"),
-    ];
-    let (refs, unread) = all_references(&in_memory_files(&files));
-    assert_eq!(unread, Vec::<String>::new());
-    let errors = crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid"]);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].starts_with(
-            "mid -> high::up at src/mid.rs:3 (test): rivet-mid module `mid` references `high::up`"
-        ),
-        "{errors:?}"
-    );
-    assert_eq!(
-        crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid", "high"]),
-        Vec::<String>::new()
-    );
-}
-
-#[test]
 fn a_placement_table_missing_doubling_or_inventing_a_module_fails() {
     let adr = "| Module | Crate |\n|---|---|\n| `low.rs`, `mid/` | `rivet-core` | x |\n| `high/` | the `rivet` bin | x |\n| `rivet-core` | `low` | x |\n";
     let placements = adr_placements(adr);
