@@ -34,6 +34,7 @@ const ENGINE_INTERFACE_HOMES: &[&str] = &[
     "crates/rivet-core/src/sql/dialect.rs",
     "crates/rivet-config/src/config/capability.rs",
     "src/engines.rs",
+    "tests/common/readiness.rs",
 ];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.

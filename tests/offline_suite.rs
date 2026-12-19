@@ -254,6 +254,8 @@ mod stand_census_ratchet;
 mod stand_database_owner_guard;
 #[path = "offline/stand_needs_guard.rs"]
 mod stand_needs_guard;
+#[path = "offline/stand_readiness_guard.rs"]
+mod stand_readiness_guard;
 #[path = "offline/stand_refusal_guard.rs"]
 mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
