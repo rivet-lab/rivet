@@ -179,7 +179,7 @@ proxy / gateway, rather than letting the operator find out later through
 an inexplicably long-running query or session-state leak:
 
 - **Postgres** — `detect_pg_transaction_pooler` in
-  `crates/rivet-source/src/connect/postgres.rs` compares `pg_backend_pid()` across two
+  `crates/rivet-source-pg/src/connect/postgres.rs` compares `pg_backend_pid()` across two
   consecutive queries. Different PIDs imply transaction-mode pooling
   (pgBouncer, Odyssey). The warning explicitly names what does not
   work: `SET LOCAL` is transaction-scoped, advisory locks / `LISTEN`
@@ -224,7 +224,7 @@ described when that text was first parsed. So the PostgreSQL source sends
 nothing whose columns follow a user table as a reusable named statement:
 the cursor `FETCH`, the scalar probes and the type probe are each prepared
 under a text unique to the call (`prepare_fresh` in
-`crates/rivet-source/src/source/postgres/mod.rs`, a trailing comment that carries a random
+`crates/rivet-source-pg/src/source/postgres/mod.rs`, a trailing comment that carries a random
 number), and a read reuses its own `FETCH` for every page it fetches. The
 statements left under a recurring text read the catalog with a fixed column
 list.

@@ -387,9 +387,10 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
             );
             every += names.len();
         }
+        let engine_crate = src.starts_with("crates/rivet-source-");
         super::nonvacuity::require_enumerated(
             every,
-            30,
+            if engine_crate { 1 } else { 30 },
             &format!("pub items of {src}"),
             "pub_names no longer reads the crate",
         );

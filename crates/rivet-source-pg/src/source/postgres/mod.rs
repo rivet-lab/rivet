@@ -28,7 +28,7 @@ use crate::error::Result;
 use crate::source::batch_controller::{AdaptiveBatchController, CapRule, FirstBatch, ServerLimit};
 use crate::source::catalog::Catalog;
 use crate::source::cdc::ReadableColumns;
-use crate::source::query::build_export_query;
+use crate::source::query::{BuiltQuery, build_export_query};
 use crate::sql::dialect::SqlEngine;
 use crate::tuning::SourceTuning;
 use crate::types::{ColumnOverrides, TypeMapping};
@@ -661,7 +661,8 @@ impl super::Source for PostgresSource {
         request: &super::ExportRequest<'_>,
         sink: &mut dyn super::BatchSink,
     ) -> Result<()> {
-        let built = build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
+        let built: BuiltQuery =
+            build_export_query(request, crate::sql::dialect::SqlEngine::Postgres)?;
         debug_assert!(
             built.cursor_param.is_none(),
             "Postgres path inlines cursor values as E'…' literals — binding is unused"

@@ -199,6 +199,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `state/` | `rivet-state` | none | crate table; it depends on `rivet-config` (corrections below) | 2 |
 | `source/` | `rivet-source` | the engine modules go to their engine crates | crate table | 3 |
 | `connect/` | `rivet-source` | `connect/postgres.rs` goes to `rivet-source-pg` (corrections below) | crate table | 3 |
+| `source/postgres/`, `connect/postgres.rs` | `rivet-source-pg` | extracted 2026-12-19 by the step-3 PostgreSQL crate PR: the `rivet` root re-exports both under their old paths, `src/engines.rs` names the crate; the PostgreSQL wire server of the tests moved to the `rivet-core` testkit (`test_stub::pg_wire`), which the shared `source` tests also read; the probe `preflight/postgres.rs` stays in the bin (step 3, open for the preflight probes) | crate table (one crate per engine); `connect/postgres.rs` by the corrections below | 3 |
 | `format/` | `rivet-load` | none | crate table | 4 |
 | `destination/` | `rivet-load` | none | crate table | 4 |
 | `manifest.rs` | `rivet-load` | none | crate table; `manifest` -> `rivet-load` above | 4 |

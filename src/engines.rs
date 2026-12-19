@@ -8,7 +8,7 @@ use crate::source::engine_interface::EngineInterface;
 /// The engine that answers for `source_type`.
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     match source_type {
-        SourceType::Postgres => &crate::source::postgres::PostgresEngine,
+        SourceType::Postgres => &rivet_source_pg::source::postgres::PostgresEngine,
         SourceType::Mysql => &crate::source::mysql::MysqlEngine,
         SourceType::Mssql => &crate::source::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]

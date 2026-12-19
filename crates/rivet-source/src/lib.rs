@@ -14,14 +14,10 @@ pub(crate) use rivet_config::tuning;
 pub(crate) use rivet_core::error;
 pub(crate) use rivet_core::host_env;
 #[cfg(test)]
-pub(crate) use rivet_core::object_name;
-#[cfg(test)]
 pub(crate) use rivet_core::redact;
 pub(crate) use rivet_core::secret;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::seeded;
-#[cfg(test)]
-pub(crate) use rivet_core::skip_log;
 pub(crate) use rivet_core::sql;
 #[cfg(test)]
 pub(crate) use rivet_core::test_arrow;

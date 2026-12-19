@@ -1870,7 +1870,8 @@ fn placement_verdict(placements: &[(String, String)], layers: &[&str]) -> Vec<St
     let mut errors = Vec::new();
     let mut seen = BTreeSet::new();
     for (m, _) in placements {
-        if !layers.contains(&m.as_str()) {
+        let top = m.split('/').next().unwrap_or_default();
+        if !layers.contains(&top) {
             errors.push(format!("ADR-0044 places `{m}`, which LAYERS does not name"));
         }
         if !seen.insert(m.as_str()) {
@@ -1902,6 +1903,54 @@ fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a st
     modules
 }
 
+/// The placement row a module path sits in: the longest sub-module row (`top/sub`) that holds it, else its top-level module.
+fn placement_unit(path: &[String], placements: &[(String, String)]) -> String {
+    placements
+        .iter()
+        .map(|(m, _)| m)
+        .filter(|m| m.contains('/'))
+        .filter(|m| {
+            let segs: Vec<&str> = m.split('/').collect();
+            path.len() >= segs.len() && path.iter().zip(&segs).all(|(a, b)| a == b)
+        })
+        .max_by_key(|m| m.len())
+        .cloned()
+        .unwrap_or_else(|| path.first().cloned().unwrap_or_default())
+}
+
+/// The module path of a repo-relative source file: `source/postgres/mod.rs` is `source::postgres`, a crate root is empty.
+fn module_path_of(rel: &str) -> Vec<String> {
+    let inner = module_rel(rel);
+    let mut path: Vec<String> = inner
+        .trim_end_matches(".rs")
+        .split('/')
+        .map(str::to_string)
+        .collect();
+    if path.last().is_some_and(|p| p == "mod") || inner == "lib.rs" {
+        path.pop();
+    }
+    path
+}
+
+/// `refs` with each end named by its placement row, so a sub-module placed in a crate of its own is graded as that crate's.
+fn placed(refs: &[Reference], placements: &[(String, String)]) -> Vec<Reference> {
+    refs.iter()
+        .map(|r| {
+            let from = module_path_of(&r.file);
+            let to: Vec<String> = r.item.split("::").map(str::to_string).collect();
+            Reference {
+                from: if from.is_empty() {
+                    r.from.clone()
+                } else {
+                    placement_unit(&from, placements)
+                },
+                to: placement_unit(&to, placements),
+                ..r.clone()
+            }
+        })
+        .collect()
+}
+
 /// The `rivet-*` packages the `[dependencies]` table of a crate manifest names.
 fn rivet_dependencies(manifest: &str) -> Vec<String> {
     manifest
@@ -1911,6 +1960,42 @@ fn rivet_dependencies(manifest: &str) -> Vec<String> {
         .filter_map(|l| l.split_once(" = ").map(|(name, _)| name.trim()))
         .filter(|name| name.starts_with("rivet-"))
         .map(str::to_string)
+        .collect()
+}
+
+/// The `rivet-*` packages a crate manifest names in its `[dependencies]` and `[dev-dependencies]` tables.
+fn rivet_dependencies_and_dev(manifest: &str) -> Vec<String> {
+    manifest
+        .split("\n[")
+        .filter(|table| {
+            table.starts_with("dependencies]") || table.starts_with("dev-dependencies]")
+        })
+        .flat_map(str::lines)
+        .filter_map(|l| l.split_once(" = ").map(|(name, _)| name.trim()))
+        .filter(|name| name.starts_with("rivet-"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every `rivet-*` dependency, normal or dev, of an engine crate (`rivet-source-<engine>`) outside `allowed` (`rivet-source` and the crates below it).
+fn engine_crate_verdict(
+    manifests: &BTreeMap<String, String>,
+    allowed: &BTreeSet<&str>,
+) -> Vec<String> {
+    manifests
+        .iter()
+        .filter(|(krate, _)| krate.starts_with("rivet-source-"))
+        .flat_map(|(krate, manifest)| {
+            rivet_dependencies_and_dev(manifest)
+                .into_iter()
+                .filter(|d| !allowed.contains(d.as_str()))
+                .map(move |d| {
+                    format!(
+                        "crates/{krate}/Cargo.toml depends on `{d}`: an engine crate depends on `rivet-source` and the crates below it only, \
+                         never on another engine crate or the bin (ADR-0044 rule 3)"
+                    )
+                })
+        })
         .collect()
 }
 
@@ -2011,6 +2096,17 @@ pub(crate) fn src_roots() -> Vec<String> {
     crates.sort();
     roots.extend(crates);
     roots
+}
+
+/// The repo-relative `src/source` directories of `rivet-source` and of every engine crate (`rivet-source-<engine>`).
+pub(crate) fn source_dirs() -> Vec<String> {
+    let repo = super::nonvacuity::repo_root();
+    src_roots()
+        .iter()
+        .filter(|r| in_a_source_crate(&format!("{r}/")))
+        .map(|r| format!("{r}/source"))
+        .filter(|d| repo.join(d).is_dir())
+        .collect()
 }
 
 /// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
@@ -2150,6 +2246,13 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
 /// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
 const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
 
+/// Whether a repo-relative file sits in `rivet-source` or in an engine crate (`rivet-source-<engine>`).
+fn in_a_source_crate(file: &str) -> bool {
+    file.strip_prefix("crates/")
+        .and_then(|r| r.split_once("/src/"))
+        .is_some_and(|(c, _)| c == "rivet-source" || c.starts_with("rivet-source-"))
+}
+
 /// The engine module a library path sits in: `source::<engine>` and below.
 fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
     match path {
@@ -2162,7 +2265,7 @@ fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
 fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
     edges
         .iter()
-        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC))
+        .filter(|e| in_a_source_crate(&e.file))
         .filter_map(|e| {
             let to = engine_of(&e.target, engines)?;
             let from = engine_of(&e.from, engines);
@@ -2206,6 +2309,65 @@ fn no_shared_source_code_or_other_engine_names_an_engine_module() {
     );
     let errors = engine_edge_verdict(&edges, &engines);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn no_engine_crate_depends_on_another_engine_crate_or_on_a_crate_above_rivet_source() {
+    let repo = super::nonvacuity::repo_root();
+    let deps = crate_dependencies();
+    let allowed = with_crates_below(&deps, "rivet-source");
+    let manifests: BTreeMap<String, String> = deps
+        .keys()
+        .map(|krate| {
+            let path = repo.join("crates").join(krate).join("Cargo.toml");
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            (krate.clone(), text)
+        })
+        .collect();
+    super::nonvacuity::require_enumerated(
+        manifests
+            .keys()
+            .filter(|k| k.starts_with("rivet-source-"))
+            .count(),
+        1,
+        "engine crates (crates/rivet-source-<engine>)",
+        "crate_dependencies no longer reads the engine crates",
+    );
+    assert_eq!(
+        engine_crate_verdict(&manifests, &allowed),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_engine_crate_naming_another_engine_crate_or_the_bin_is_named() {
+    let allowed = BTreeSet::from(["rivet-core", "rivet-config", "rivet-source"]);
+    let manifests = BTreeMap::from([
+        (
+            "rivet-source-pg".to_string(),
+            "[package]\nname = \"rivet-source-pg\"\n\n[dependencies]\nrivet-source = { path = \"../rivet-source\" }\nrivet-source-my = { path = \"../rivet-source-my\" }\n\n[dev-dependencies]\nrivet-cli = { path = \"../..\" }\n".to_string(),
+        ),
+        (
+            "rivet-source-my".to_string(),
+            "[package]\nname = \"rivet-source-my\"\n\n[dependencies]\nrivet-source = { path = \"../rivet-source\" }\nrivet-core = { path = \"../rivet-core\" }\n".to_string(),
+        ),
+        (
+            "rivet-load".to_string(),
+            "[dependencies]\nrivet-state = { path = \"../rivet-state\" }\n".to_string(),
+        ),
+    ]);
+    let named: Vec<String> = engine_crate_verdict(&manifests, &allowed)
+        .iter()
+        .map(|l| l.split(':').next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            "crates/rivet-source-pg/Cargo.toml depends on `rivet-source-my`",
+            "crates/rivet-source-pg/Cargo.toml depends on `rivet-cli`",
+        ]
+    );
 }
 
 #[test]
@@ -2258,14 +2420,19 @@ fn a_shared_or_cross_engine_path_into_an_engine_module_is_named_and_its_own_engi
     );
 }
 
-/// The top-level modules whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
-fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<&'a str> {
+/// The placement rows whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
+fn top_modules_under(
+    files: &[(String, String)],
+    root: &str,
+    placements: &[(String, String)],
+) -> BTreeSet<String> {
     files
         .iter()
-        .filter_map(|(rel, _)| rel.strip_prefix(root)?.strip_prefix('/'))
-        .filter_map(|inner| inner.split('/').next())
-        .map(|top| top.trim_end_matches(".rs"))
-        .filter(|top| !matches!(*top, "lib" | "main" | "bin"))
+        .filter(|(rel, _)| rel.strip_prefix(root).is_some_and(|r| r.starts_with('/')))
+        .map(|(rel, _)| module_path_of(rel))
+        .filter(|path| !path.is_empty())
+        .filter(|path| !matches!(path[0].as_str(), "lib" | "main" | "bin"))
+        .map(|path| placement_unit(&path, placements))
         .collect()
 }
 
@@ -2282,20 +2449,23 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     );
     let mut every = 0;
     for krate in deps.keys() {
-        let rows: BTreeSet<&str> = modules_of(&placements, krate).into_iter().collect();
-        let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"));
+        let rows: BTreeSet<String> = modules_of(&placements, krate)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"), &placements);
         every += in_crate.len();
         assert_eq!(
             in_crate, rows,
             "crates/{krate}/src holds a module the placement table does not put in {krate}, or misses one it does"
         );
-        let left: Vec<&str> = top_modules_under(&files, "src")
+        let left: Vec<String> = top_modules_under(&files, "src", &placements)
             .intersection(&rows)
-            .copied()
+            .cloned()
             .collect();
         assert_eq!(
             left,
-            Vec::<&str>::new(),
+            Vec::<String>::new(),
             "a {krate} module is still under src/"
         );
     }
@@ -2312,6 +2482,7 @@ fn every_crate_above_rivet_core_references_only_its_own_modules_and_those_of_the
     let (refs, unread) = all_references(&src_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
+    let refs = placed(&refs, &placements);
     let deps = crate_dependencies();
     let mut errors = Vec::new();
     let mut graded = 0;
@@ -2357,6 +2528,7 @@ fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_
     let (refs, unread) = all_references(&src_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
+    let refs = placed(&refs, &placements);
     let deps = crate_dependencies();
     let mut errors = Vec::new();
     for krate in deps.keys() {

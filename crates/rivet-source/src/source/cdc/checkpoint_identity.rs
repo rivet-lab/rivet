@@ -44,7 +44,7 @@ pub fn lost_file_anchor(
 }
 
 /// Refuse a resume position the source's log no longer reaches.
-pub(crate) fn log_gap(why: String) -> anyhow::Error {
+pub fn log_gap(why: String) -> anyhow::Error {
     refusal(crate::error::codes::SOURCE_CDC_LOG_GAP, why)
 }
 

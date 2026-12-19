@@ -121,7 +121,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
     ),
     (
-        "crates/rivet-source/src/source/postgres/cdc.rs::fill",
+        "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
         1,
         1,
         3,
@@ -249,7 +249,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
     ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
     (
-        "crates/rivet-source/src/source/postgres/mod.rs::pg_run_export",
+        "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
         0,
         1,

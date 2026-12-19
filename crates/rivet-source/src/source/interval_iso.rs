@@ -1,7 +1,7 @@
 //! The ISO 8601 duration text of a (months, days, microseconds) interval, shared by the PostgreSQL and Oracle readers.
 
 /// Serialise a PostgreSQL INTERVAL to an ISO 8601 duration string.
-pub(crate) fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
+pub fn pg_interval_to_iso8601(months: i32, days: i32, microseconds: i64) -> String {
     use std::fmt::Write as _;
     let years = months / 12;
     let m = months % 12;

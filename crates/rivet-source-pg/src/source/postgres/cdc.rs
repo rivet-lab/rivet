@@ -535,7 +535,8 @@ impl PgChangeStream {
             let resolved = if matches.is_empty() {
                 None
             } else {
-                let elected = crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
+                let elected: crate::source::cdc::identity::CapturedTable =
+                    crate::source::cdc::identity::resolve_captured_table(cfg, &matches)?;
                 if let Some(note) = election_note_to_say(elected.note.as_ref(), say_note) {
                     log::warn!(target: "rivet::source::postgres::cdc", "pg cdc: {note}");
                 }
@@ -5233,7 +5234,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
         let mut files = Vec::new();
         rust_files(&root.join("postgres"), &mut files);
-        files.push(root.join("cdc/mod.rs"));
+        files.push(root.join("../../../rivet-source/src/source/cdc/mod.rs"));
         assert!(
             files.len() >= 8,
             "the scan reads the source tree: {files:?}"
