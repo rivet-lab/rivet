@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from .core import Ledger, SkipCause, rivet_bin, run, run_lanes
+from .core import Ledger, SkipCause, Status, rivet_bin, run, run_lanes
 
 __all__ = ["verify_flat_rss", "verify_byte_identical_parts"]
 
@@ -240,7 +240,7 @@ def _grade_rss(led: Ledger, engine: str, path: str, peaks: dict[str, int | None]
     """Record one engine's peaks against the findings `bad` (none = held)."""
     shown = f"{_shown(peaks, samples)} ceiling {RSS_CEILING_MIB[path][engine]}MiB"
     if bad:
-        led.failed(engine, "-", RSS_SCEN, path, f"flat-rss[{engine}/{path}]: {'; '.join(bad)} ({shown})", shown)
+        led.failed_findings(engine, "-", RSS_SCEN, path, f"flat-rss[{engine}/{path}]", bad, shown)
     else:
         led.passed(engine, "-", RSS_SCEN, path, f"flat-rss[{engine}/{path}]: {shown}", shown)
 
@@ -274,8 +274,8 @@ def _batch_rss(led: Ledger, engine: str) -> None:
         return
     shown = _shown(peaks, n, "_capped/")
     if capped:
-        led.failed(engine, "-", RSS_SCEN, CAPPED, f"flat-rss[{engine}/{CAPPED}]: target_row_group_mb={GROUP_CAP_MB} "
-                   f"did not level the run off: {'; '.join(capped)} ({shown})", shown)
+        led.failed_findings(engine, "-", RSS_SCEN, CAPPED, f"flat-rss[{engine}/{CAPPED}]: target_row_group_mb={GROUP_CAP_MB} did not level the run off",
+                            capped, shown)
     else:
         led.passed(engine, "-", RSS_SCEN, CAPPED, f"flat-rss[{engine}/{CAPPED}]: target_row_group_mb={GROUP_CAP_MB}, "
                    f"within {FLAT_TOL}x from {SIZES[1]} to {SIZES[2]} rows: {shown}", shown)
@@ -554,6 +554,17 @@ def _rss_lanes_self_test() -> None:
     assert len(side_by_side.cells) == 3 and wall < 0.6, f"three 0.3 s engines took {wall:.2f} s: they did not run side by side"
 
 
+def _grade_self_test() -> None:
+    """A failing flat_rss row names the finding that failed it ahead of the readings, in the cell the table prints."""
+    peaks = {"chunked/1000000": 120 * MIB, "chunked/5000000": 162 * MIB}
+    for engine, path, bad in (("oracle", "batch", batch_flaws("oracle", peaks)[0]), ("postgres", "cdc", ["backlog: grew"])):
+        led = Ledger(colour=False)
+        led._buf = []
+        _grade_rss(led, engine, path, peaks, bad, 3)
+        (cell,) = led.cells
+        assert cell.status is Status.FAIL and cell.detail.startswith(bad[0]) and "(lowest of 3)" in cell.detail, cell.detail
+
+
 def _seed_decimal_self_test() -> None:
     """Every SQL engine's flat_rss table holds a decimal column, whether seeded afresh or copied up from a million rows."""
     from unittest import mock
@@ -596,6 +607,7 @@ def self_test() -> None:
     assert parts_differ([], []) == "no declared part (previous 0, this 0)"
     _stamped_self_test()
     _seed_decimal_self_test()
+    _grade_self_test()
     _settled_self_test()
     _rss_lanes_self_test()
     for path, per_engine in RSS_CEILING_MIB.items():
