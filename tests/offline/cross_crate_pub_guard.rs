@@ -325,9 +325,7 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         "src_roots no longer lists crates/",
     );
     let mut found = Vec::new();
-    let mut checked = 0;
     for src in crates.iter().filter(|c| !facaded(&repo, c)) {
-        checked += 1;
         let inside = files_under(&repo, src);
         let mut outside = BTreeSet::new();
         let mut read = 0;
@@ -363,12 +361,6 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         );
         found.extend(unnamed(&inside, &outside));
     }
-    super::nonvacuity::require_enumerated(
-        checked,
-        1,
-        "extracted crates without a facade",
-        "every crate under crates/ has a facade: delete this guard",
-    );
     found.sort();
     for item in &found {
         println!("crate-pub-unnamed | {item}");

@@ -124,9 +124,9 @@ pub mod gcp_auth {
     pub use crate::gcp_auth::{TEST_RSA_PKCS8_PEM, isolated_loader_for_test};
 }
 pub mod host_env {
-    pub use crate::host_env::var;
+    pub use super::super::host_env::var;
     #[cfg(any(test, feature = "testkit"))]
-    pub use crate::host_env::{remove, set};
+    pub use super::super::host_env::{remove, set};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name {

@@ -26,7 +26,7 @@ pub use rivet_core::{config_bail, rivet_bail};
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
 pub(crate) use rivet_core::facade::engine;
-pub(crate) use rivet_core::facade::error;
+pub use rivet_core::facade::error;
 pub(crate) use rivet_source::connect;
 pub mod engines;
 pub mod format;
@@ -39,8 +39,8 @@ pub mod load;
 pub mod manifest;
 pub mod pipeline;
 pub use rivet_config::tuning;
-pub(crate) use rivet_core::facade::resource;
-pub(crate) use rivet_core::facade::types;
+pub use rivet_core::facade::resource;
+pub use rivet_core::facade::types;
 pub use rivet_source::source;
 pub use rivet_state::state;
 
@@ -112,8 +112,8 @@ pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
 pub(crate) use rivet_core::facade::host_env;
-pub(crate) use rivet_core::facade::redact;
-pub(crate) use rivet_core::facade::secret;
+pub use rivet_core::facade::redact;
+pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
 pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]

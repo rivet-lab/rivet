@@ -2030,7 +2030,7 @@ pub(crate) fn src_roots() -> Vec<String> {
     roots
 }
 
-/// The files of every product crate's `src/` but its facades, as (repo-relative path, text), sorted.
+/// The files of every product crate's `src/`, as (repo-relative path, text), sorted.
 pub(crate) fn src_files() -> Vec<(String, String)> {
     let repo = super::nonvacuity::repo_root();
     let mut files = Vec::new();
@@ -2038,8 +2038,14 @@ pub(crate) fn src_files() -> Vec<(String, String)> {
     for root in src_roots().iter().skip(1) {
         read_rust_files(&repo, &repo.join(root), &mut files);
     }
-    files.retain(|(rel, _)| !is_facade(rel));
     files.sort();
+    files
+}
+
+/// `src_files()` without the facade files: a facade is a re-export window, not a module with a layer.
+fn module_files() -> Vec<(String, String)> {
+    let mut files = src_files();
+    files.retain(|(rel, _)| !is_facade(rel));
     files
 }
 
@@ -2083,7 +2089,7 @@ fn found_in(files: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn src_references_only_point_down_except_the_listed_ones() {
-    let files = src_files();
+    let files = module_files();
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     assert!(
         LAYERS.iter().all(|(_, what)| !what.trim().is_empty()),
@@ -2135,7 +2141,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
 
 #[test]
 fn module_cycles_are_the_pinned_ones() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let found = cycles_in(&refs);
     for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
@@ -2151,7 +2157,7 @@ fn module_cycles_are_the_pinned_ones() {
 
 #[test]
 fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     let placements = tree_placements();
@@ -2210,7 +2216,7 @@ fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
 
 #[test]
 fn no_shared_source_code_or_other_engine_names_an_engine_module() {
-    let files = src_files();
+    let files = module_files();
     let engines = super::engine_interface_ratchets::engine_module_names(&files);
     super::nonvacuity::require_enumerated(
         engines.len(),
@@ -2297,7 +2303,7 @@ fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<
 #[test]
 fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
-    let files = src_files();
+    let files = module_files();
     let deps = crate_dependencies();
     super::nonvacuity::require_enumerated(
         deps.len(),
@@ -2334,7 +2340,7 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
 
 #[test]
 fn every_crate_above_rivet_core_references_only_its_own_modules_and_those_of_the_crates_below_it() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
     let deps = crate_dependencies();
@@ -2379,7 +2385,7 @@ fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
 
 #[test]
 fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_gate() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
     let deps = crate_dependencies();
@@ -3200,7 +3206,7 @@ fn verdict_lines((refs, unread): (Vec<Reference>, Vec<String>)) -> Vec<String> {
 
 #[test]
 fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
-    let files = src_files();
+    let files = module_files();
     let plain = verdict_lines(all_references_with(&files, lex_for_modules));
     let raw = verdict_lines(all_references_with(&files, spelled_raw));
     super::nonvacuity::require_enumerated(
