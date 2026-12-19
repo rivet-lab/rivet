@@ -1,5 +1,9 @@
 //! Every CI step starts its compose services through `stand_stacks up STACK`, judged on the parsed steps by stand_stacks (ADR-0043 H7).
 
+use serde_yaml_ng::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
 const NIGHTLY: &str = ".github/workflows/nightly-live.yml";
 
 /// The output of `python3 -m dev.release_oracle.stand_stacks ARGS`, which reads the CI files as parsed steps; the exit status is part of it.
@@ -55,14 +59,132 @@ pub(crate) fn callers() -> Vec<Caller> {
         .collect()
 }
 
+type Site = (String, String, usize);
+
+/// The steps that call `up STACK`, by a plain YAML parse of the workflows and composite actions and a text match; it shares no code with the reader.
+fn plain_stack_sites() -> BTreeSet<Site> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut docs: Vec<(String, Value)> = Vec::new();
+    for dir in [".github/workflows", ".github/actions"] {
+        let mut stack = vec![root.join(dir)];
+        while let Some(d) = stack.pop() {
+            for entry in
+                std::fs::read_dir(&d).unwrap_or_else(|e| panic!("read {}: {e}", d.display()))
+            {
+                let path = entry
+                    .unwrap_or_else(|e| panic!("entry of {}: {e}", d.display()))
+                    .path();
+                let ext = path.extension().and_then(|e| e.to_str());
+                if path.is_dir() {
+                    stack.push(path);
+                } else if matches!(ext, Some("yml" | "yaml")) {
+                    let text = std::fs::read_to_string(&path)
+                        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                    let doc: Value = serde_yaml_ng::from_str(&text)
+                        .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    docs.push((rel, doc));
+                }
+            }
+        }
+    }
+    let mut sites = BTreeSet::new();
+    let mut skip: BTreeMap<String, String> = BTreeMap::new();
+    let steps = |doc: &Value| -> Vec<(String, usize, Value)> {
+        let jobs: Vec<(String, Value)> = match doc.get("jobs").and_then(Value::as_mapping) {
+            Some(m) => m
+                .iter()
+                .map(|(k, v)| (k.as_str().unwrap_or_default().to_string(), v.clone()))
+                .collect(),
+            None => vec![(
+                "runs".to_string(),
+                doc.get("runs").cloned().unwrap_or(Value::Null),
+            )],
+        };
+        jobs.into_iter()
+            .flat_map(|(job, body)| {
+                let list = body
+                    .get("steps")
+                    .and_then(Value::as_sequence)
+                    .cloned()
+                    .unwrap_or_default();
+                list.into_iter()
+                    .enumerate()
+                    .map(move |(i, s)| (job.clone(), i, s))
+            })
+            .collect()
+    };
+    for (file, doc) in &docs {
+        for (job, i, step) in steps(doc) {
+            let run = step.get("run").and_then(Value::as_str).unwrap_or_default();
+            if run.contains("stand_stacks up ") {
+                sites.insert((file.clone(), job, i));
+                let cond = step.get("if").and_then(Value::as_str).unwrap_or_default();
+                let skipped = cond
+                    .split("inputs.stack != '")
+                    .nth(1)
+                    .and_then(|r| r.split('\'').next());
+                if let (Some(action), Some(value)) = (
+                    file.strip_prefix(".github/actions/")
+                        .and_then(|r| r.split('/').next()),
+                    skipped,
+                ) {
+                    skip.insert(action.to_string(), value.to_string());
+                }
+            }
+        }
+    }
+    for (file, doc) in &docs {
+        for (job, i, step) in steps(doc) {
+            let used = step.get("uses").and_then(Value::as_str).unwrap_or_default();
+            let given = step
+                .get("with")
+                .and_then(|w| w.get("stack"))
+                .and_then(Value::as_str);
+            let none = used
+                .strip_prefix("./.github/actions/")
+                .and_then(|a| skip.get(a));
+            if none.is_some_and(|value| given != Some(value.as_str())) {
+                sites.insert((file.clone(), job, i));
+            }
+        }
+    }
+    sites
+}
+
+/// Refuses a read set that differs from the plain scan, and a plain scan that finds nothing (an equality of two empty sets compares nothing).
+fn same_nonempty(read: &BTreeSet<Site>, plain: &BTreeSet<Site>) -> Result<(), String> {
+    if plain.is_empty() {
+        return Err(format!(
+            "the plain YAML parse finds no stack call site, so this equality is a vacuous guard (reader: {})",
+            read.len()
+        ));
+    }
+    if read != plain {
+        return Err(format!(
+            "the reader derived {} stack call sites, a plain YAML parse finds {}: {:?}",
+            read.len(),
+            plain.len(),
+            read.symmetric_difference(plain).collect::<Vec<_>>()
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn every_derived_caller_starts_a_named_stack() {
     let rows = callers();
-    assert!(
-        rows.len() >= 4,
-        "the parsed CI steps hold {} stack callers; the reader lost its target",
-        rows.len()
-    );
+    let read: BTreeSet<Site> = rows
+        .iter()
+        .map(|r| (r.file.clone(), r.job.clone(), r.index))
+        .collect();
+    if let Err(e) = same_nonempty(&read, &plain_stack_sites()) {
+        panic!("{e}");
+    }
     let hand: Vec<String> = rows
         .iter()
         .filter(|r| r.stack.is_none())
@@ -72,6 +194,16 @@ fn every_derived_caller_starts_a_named_stack() {
         hand.is_empty(),
         "steps that start compose services with no stack: {hand:?}"
     );
+}
+
+#[test]
+fn an_equality_of_two_empty_site_sets_is_refused_as_vacuous() {
+    let one = BTreeSet::from([("w.yml".to_string(), "j".to_string(), 0)]);
+    let none = BTreeSet::new();
+    assert!(same_nonempty(&one, &one).is_ok());
+    assert!(same_nonempty(&none, &none).is_err_and(|e| e.contains("vacuous")));
+    assert!(same_nonempty(&one, &none).is_err_and(|e| e.contains("vacuous")));
+    assert!(same_nonempty(&none, &one).is_err_and(|e| e.contains("derived 0")));
 }
 
 const STACK_FILES: [&str; 2] = [".github/actions/live-stack/action.yml", NIGHTLY];
