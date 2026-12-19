@@ -91,7 +91,7 @@ pub(crate) fn check_tx_buffer_caps(
 }
 
 /// One engine's in-flight transaction (or SQL Server poll batch).
-pub(crate) struct TxBuffer {
+pub struct TxBuffer {
     engine: SourceType,
     spill_dir: Option<PathBuf>,
     caps: (usize, usize),
@@ -101,7 +101,10 @@ pub(crate) struct TxBuffer {
 }
 
 /// A closed transaction's tail on disk, replayed after its head by [`replay`].
-pub(crate) enum SpooledTail {
+pub struct SpooledTail(Tail);
+
+/// The shape of a spooled tail.
+enum Tail {
     /// One transaction: the tail's last row closes it.
     One(SpooledTx),
     /// Several transactions (SQL Server): each row's successor decides whether it closes one.
@@ -110,16 +113,12 @@ pub(crate) enum SpooledTail {
 
 impl TxBuffer {
     /// An empty buffer at the process caps; `spill_dir: None` makes crossing a cap a refusal.
-    pub(crate) fn new(engine: SourceType, spill_dir: Option<PathBuf>) -> Self {
+    pub fn new(engine: SourceType, spill_dir: Option<PathBuf>) -> Self {
         Self::with_caps(engine, spill_dir, (max_tx_rows(), max_tx_bytes()))
     }
 
     /// An empty buffer at explicit `(row, byte)` caps.
-    pub(crate) fn with_caps(
-        engine: SourceType,
-        spill_dir: Option<PathBuf>,
-        caps: (usize, usize),
-    ) -> Self {
+    pub fn with_caps(engine: SourceType, spill_dir: Option<PathBuf>, caps: (usize, usize)) -> Self {
         Self {
             engine,
             spill_dir,
@@ -131,7 +130,7 @@ impl TxBuffer {
     }
 
     /// Buffer `ev`, or append `record(&ev)` to the spill once a cap was crossed.
-    pub(crate) fn push(
+    pub fn push(
         &mut self,
         ev: ChangeEvent,
         record: impl FnOnce(&ChangeEvent) -> Vec<u8>,
@@ -159,24 +158,24 @@ impl TxBuffer {
     }
 
     /// Drop everything buffered and spilled: a transaction that is re-read, deferred or discarded.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.head.clear();
         self.bytes.reset();
         self.spill = None;
     }
 
     /// The in-memory head, in arrival order.
-    pub(crate) fn head(&self) -> &[ChangeEvent] {
+    pub fn head(&self) -> &[ChangeEvent] {
         &self.head
     }
 
     /// Rows on disk, `None` while nothing has spilled.
-    pub(crate) fn spilled_rows(&self) -> Option<usize> {
+    pub fn spilled_rows(&self) -> Option<usize> {
         self.spill.as_ref().map(SpillFile::len)
     }
 
     /// Close ONE transaction at `commit`: the head to deliver now, then the tail to [`replay`].
-    pub(crate) fn close_transaction(
+    pub fn close_transaction(
         &mut self,
         commit: &Position,
         at: &dyn Display,
@@ -193,7 +192,7 @@ impl TxBuffer {
             split_line(self.engine, at, head.len(), sp.len(), sp.bytes())
         );
         let tail = SpooledTx::new(sp.into_reader()?, commit.clone());
-        Ok((head, Some(SpooledTail::One(tail))))
+        Ok((head, Some(SpooledTail(Tail::One(tail)))))
     }
 
     /// Close a buffer of SEVERAL transactions whose rows carry their own commit position.
@@ -218,7 +217,7 @@ impl TxBuffer {
             &mut head,
             tail.as_ref().and_then(SpooledGroups::first_position),
         );
-        Ok((head, tail.map(|g| SpooledTail::Groups(Box::new(g)))))
+        Ok((head, tail.map(|g| SpooledTail(Tail::Groups(Box::new(g))))))
     }
 }
 
@@ -286,23 +285,23 @@ impl SpooledTail {
         &mut self,
         decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
     ) -> Result<Option<ChangeEvent>> {
-        match self {
-            Self::One(t) => t.next_event(decode),
-            Self::Groups(g) => g.next_event(decode),
+        match &mut self.0 {
+            Tail::One(t) => t.next_event(decode),
+            Tail::Groups(g) => g.next_event(decode),
         }
     }
 
     /// Rows not yet handed out.
     fn remaining(&self) -> usize {
-        match self {
-            Self::One(t) => t.remaining(),
-            Self::Groups(g) => g.remaining(),
+        match &self.0 {
+            Tail::One(t) => t.remaining(),
+            Tail::Groups(g) => g.remaining(),
         }
     }
 }
 
 /// The next row of `slot`'s tail; the tail (and its file) is dropped the moment it is finished.
-pub(crate) fn replay(
+pub fn replay(
     slot: &mut Option<SpooledTail>,
     decode: impl Fn(&[u8]) -> Result<ChangeEvent>,
 ) -> Result<Option<ChangeEvent>> {

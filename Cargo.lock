@@ -3915,6 +3915,7 @@ dependencies = [
  "rivet-core",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-pg",
  "rivet-state",
  "rsa",
  "rusqlite",
@@ -4030,7 +4031,6 @@ dependencies = [
  "postgres",
  "postgres-types",
  "proptest",
- "rand 0.10.3",
  "reqwest",
  "rivet-config",
  "rivet-core",
@@ -4045,6 +4045,28 @@ dependencies = [
  "tokio-util",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-pg"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "postgres",
+ "postgres-types",
+ "proptest",
+ "rand 0.10.3",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

@@ -1,7 +1,5 @@
 //! The dial every connection shares: the TLS gate, the connector and the PostgreSQL client.
 
-pub mod postgres;
-
 pub use crate::config::dial::{
     TlsRequiredError, describe_connect_error, driver_runtime, require_tls_or_loopback,
     require_url_has_host,

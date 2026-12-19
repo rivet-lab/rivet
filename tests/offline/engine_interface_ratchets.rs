@@ -950,13 +950,28 @@ fn read_engine_sites(file: &str, ast: &syn::File, enums: &[EngineEnum]) -> Vec<S
     r.sites
 }
 
-/// The directories of the per-engine source modules, read from the variants of the dispatch enum.
+/// The directories of the per-engine source modules, read from the variants of the dispatch enum: in `rivet-source` or in the engine crate (`rivet-source-<engine>`) that holds it.
 fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
+    let repo = super::nonvacuity::repo_root();
+    let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
+        .expect("read crates/")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|c| c == "rivet-source" || c.starts_with("rivet-source-"))
+        .collect();
+    crates.sort();
     enums
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
+        .map(|v| {
+            let dir = |c: &String| format!("crates/{c}/src/source/{}/", v.to_lowercase());
+            crates
+                .iter()
+                .map(dir)
+                .find(|d| repo.join(d).is_dir())
+                .unwrap_or_else(|| dir(&"rivet-source".to_string()))
+        })
         .collect()
 }
 

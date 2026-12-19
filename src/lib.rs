@@ -27,7 +27,12 @@ pub use rivet_core::{config_bail, rivet_bail};
 pub use rivet_config::config;
 pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
-pub(crate) use rivet_source::connect;
+/// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
+pub(crate) mod connect {
+    #[cfg(test)]
+    pub(crate) use rivet_source::connect::*;
+    pub(crate) use rivet_source_pg::connect::*;
+}
 pub mod engines;
 pub mod format;
 pub(crate) use rivet_core::gcp_auth;
@@ -41,7 +46,11 @@ pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::resource;
 pub use rivet_core::types;
-pub use rivet_source::source;
+/// The source layer, with each engine crate's module under its old path.
+pub mod source {
+    pub use rivet_source::source::*;
+    pub use rivet_source_pg::source::*;
+}
 pub use rivet_state::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external

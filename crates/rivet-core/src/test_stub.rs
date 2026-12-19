@@ -1,4 +1,4 @@
-//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand and a WARN log capture.
+//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand, a PostgreSQL wire server and a WARN log capture.
 
 use std::cell::RefCell;
 use std::io;
@@ -77,6 +77,9 @@ impl Listener {
         })
     }
 }
+
+/// An in-process PostgreSQL server that records what one client sends.
+pub mod pg_wire;
 
 /// A scripted HTTP endpoint on a loopback port: every request is recorded and answered by the script.
 pub mod http {
