@@ -256,11 +256,10 @@ fn env_rs_refusals(file: &syn::File) -> Vec<String> {
 
 #[test]
 fn env_rs_endpoints_are_the_compose_endpoints() {
-    let refused = env_rs_refusals(&env_file());
-    assert!(
-        refused.is_empty(),
-        "tests/common/env.rs spells endpoints the stand registry does not serve:\n{}",
-        refused.join("\n")
+    assert_eq!(
+        env_rs_refusals(&env_file()),
+        Vec::<String>::new(),
+        "tests/common/env.rs spells endpoints the stand registry does not serve"
     );
 }
 
