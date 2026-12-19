@@ -466,10 +466,11 @@ pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
     held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
 }
 
-/// The stand's pgBouncer (one server connection) for one cell alone.
+/// The stand's pgBouncer (one server connection) for one cell alone, its readiness asked under the lock.
 pub fn pgbouncer_alone() -> held_lock::HeldLock {
+    let alone = cross_process_serial("pgbouncer");
     require_alive(LiveService::PgBouncer);
-    cross_process_serial("pgbouncer")
+    alone
 }
 
 /// Make the pooler's one server connection forget every prepared statement.

@@ -2787,3 +2787,63 @@ mod error_code_tests {
         assert!(format!("{xml:#}").contains("V XMLTYPE"), "{xml:#}");
     }
 }
+
+#[cfg(test)]
+mod engine_interface_tests {
+    use crate::source::cdc::*;
+    use crate::source::oracle::OracleEngine;
+
+    /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
+    #[cfg(feature = "oracle")]
+    #[test]
+    fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
+        let driver = || anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let shown = format!(
+            "{:#}",
+            with_setup_hint(super::log_set_changed_error(driver()), ORACLE_CDC_HINT)
+        );
+        assert!(
+            shown.starts_with("oracle cdc: the redo log changed under LogMiner"),
+            "{shown}"
+        );
+        assert!(
+            format!("{:#}", with_setup_hint(driver(), ORACLE_CDC_HINT))
+                .starts_with("if this is a permissions/setup error"),
+            "the bare driver error is what got the hint before the wrap"
+        );
+    }
+
+    #[cfg(feature = "oracle")]
+    #[test]
+    fn the_oracle_stream_refuses_only_the_continuous_drain() {
+        let d = tempfile::tempdir().unwrap();
+        let ckpt = d.path().join("ck.json");
+        std::fs::write(&ckpt, b"{not valid json").unwrap();
+        let open = |drain| {
+            let cfg = CdcConfig {
+                config_dir: std::path::PathBuf::from("."),
+                url: "oracle://u:p@127.0.0.1:1/FREEPDB1".into(),
+                checkpoint: Some(ckpt.clone()),
+                drain,
+                tls: None,
+                engine: CdcEngineOpts::Oracle {
+                    configured_tables: Vec::new(),
+                    resolved_grants: None,
+                },
+            };
+            match create_change_stream(&OracleEngine, &cfg, PeekBound::Unbounded) {
+                Ok(_) => panic!("a corrupt checkpoint never opens a stream"),
+                Err(e) => format!("{e:#}"),
+            }
+        };
+        assert!(
+            open(DrainMode::Continuous).contains("Oracle CDC is always a bounded drain"),
+            "the continuous drain is refused before anything is read"
+        );
+        let bounded = open(DrainMode::BoundedAtOpen);
+        assert!(
+            bounded.contains("corrupt or truncated"),
+            "the bounded drain goes on to read the checkpoint: {bounded}"
+        );
+    }
+}

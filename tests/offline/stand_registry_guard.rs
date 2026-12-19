@@ -224,6 +224,30 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
     assert_ne!(at("3399").as_deref(), Some(env::mysql_cdc_url()));
 }
 
+/// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.
+#[test]
+fn every_stream_source_is_in_every_live_stack() {
+    let mut seen = 0;
+    for entry in compose_defaults().entries() {
+        if !entry.stream_source {
+            continue;
+        }
+        seen += 1;
+        for stack in [stand::Stack::Lean, stand::Stack::Full] {
+            assert!(
+                entry.stacks.contains(&stack),
+                "stream source `{}` is not in the `{}` stack, so that lane starts no CDC source for it",
+                entry.service,
+                stack.label()
+            );
+        }
+    }
+    assert!(
+        seen >= 4,
+        "the stand names too few stream sources ({seen}); the guard is vacuous"
+    );
+}
+
 #[test]
 fn the_json_view_is_the_committed_stand_json() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dev/stand/stand.json");
@@ -275,9 +299,7 @@ fn every_seeded_entry_names_files_the_read_back_derives() {
     }
 }
 
-const STAND_SOURCE_COUNT: usize = 10; // ratchet-pin: stand-sources (review 2027-02-01) min
-
-/// Every primary source and every always-on engine entry is a source, and the `source: true` count is the pinned floor.
+/// Every primary source and every always-on row-holding engine entry is a source, every engine and role of a compose file that holds rows has a source and every source holds rows.
 #[test]
 fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let entries = compose_defaults().entries();
@@ -289,19 +311,41 @@ fn the_stand_sources_cover_every_primary_and_always_on_engine() {
     let required: std::collections::BTreeSet<&str> = entries
         .iter()
         .filter(|e| {
-            e.primary_source || (matches!(e.subject, stand::Subject::Engine(_)) && e.gate.is_none())
+            e.primary_source
+                || (matches!(e.subject, stand::Subject::Engine(_))
+                    && e.role.holds_rows()
+                    && e.gate.is_none())
         })
         .map(|e| e.service.as_str())
         .collect();
-    let missing: Vec<&&str> = required.difference(&marked).collect();
+    let missing: Vec<_> = required.difference(&marked).collect();
     assert!(
         missing.is_empty(),
-        "primary or always-on engine entries not marked `source: true`: {missing:?}"
+        "primary or always-on row-holding engine entries not marked `source: true`: {missing:?}"
     );
+    let sourceless: std::collections::BTreeSet<String> = entries
+        .iter()
+        .filter(|g| g.role.holds_rows() && matches!(g.subject, stand::Subject::Engine(_)))
+        .filter(|g| {
+            !entries
+                .iter()
+                .any(|o| o.source && o.file == g.file && o.role == g.role && o.subject == g.subject)
+        })
+        .map(|g| format!("{}:{} ({} role)", g.file, g.service, g.role.label()))
+        .collect();
+    assert!(
+        sourceless.is_empty(),
+        "an engine and role of a compose file that hold rows but name no `source: true` entry: {sourceless:?}"
+    );
+    let rowless: Vec<_> = entries
+        .iter()
+        .filter(|e| e.source && !e.role.holds_rows())
+        .map(|e| e.service.as_str())
+        .collect();
     assert_eq!(
-        marked.len(),
-        STAND_SOURCE_COUNT,
-        "the compose `source: true` count moved: change STAND_SOURCE_COUNT in the same commit and give the dated reason"
+        rowless,
+        Vec::<&str>::new(),
+        "`source: true` entries whose role holds no rows"
     );
 }
 

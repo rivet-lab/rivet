@@ -383,7 +383,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 108 -> 109 (2026-11-11): the Mongo cell of refusal_source_id_types_mixed is a gap: three live cells assert the code and exit class; the walk with its remedies needs a rig cell, closes with typed _id keys (#926).
     // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
-    ("docs/sabotage-matrix.yaml", 109),
+    // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
+    ("docs/sabotage-matrix.yaml", 108),
     // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
     // scheduler layer above the runners (each unit runs through chunked/keyset), so its
     // per-engine behaviour (boundary probe, crash-recovery, finding-2 exact-partition
@@ -469,9 +470,12 @@ struct Scenario {
     /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
     #[serde(default, rename = "kind")]
     _kind: Option<String>,
-    /// The registered codes of a fail-loud row; `fail_loud_codes_guard` grades them.
-    #[serde(default, rename = "code")]
-    _code: Option<serde::de::IgnoredAny>,
+    /// The registered codes of a fail-loud row (`fail_loud_codes_guard` grades them), or the one code a `refusal_*` row split by scenario walks.
+    #[serde(default)]
+    code: Option<serde_yaml_ng::Value>,
+    /// The row whose cells grade this row's columns that hold no cell, `<matrix>#<row id>`; `dev/pytools/contract_cells.py` resolves it.
+    #[serde(default, rename = "cites")]
+    _cites: Option<String>,
     /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
     #[serde(default, rename = "body")]
     _body: Option<String>,
@@ -487,6 +491,9 @@ struct Scenario {
 
 #[derive(Deserialize)]
 struct Cell {
+    /// The row whose own cell this cell is, `<matrix>#<row id>`; [`cited_cells`] resolves it.
+    #[serde(default, rename = "cites")]
+    _cites: Option<String>,
     test: Option<String>,
     guarantee: Option<String>,
     gap: Option<String>,
@@ -570,15 +577,49 @@ impl Scenario {
             "{path} scenario '{}' carries a `cell:` but varies over its columns: declare `varies: none` or write the column cells",
             self.id
         );
+        let cited = cited_cells().get(&(path.to_string(), self.id.clone()));
         engines
             .iter()
-            .filter_map(|eng| match self.cells.get(eng) {
-                Some(cell) => Some((eng.as_str(), cell)),
-                None if !self.needs.is_empty() => None,
-                None => panic!("{path} scenario '{}' is missing column '{}'", self.id, eng),
-            })
+            .filter_map(
+                |eng| match (self.cells.get(eng), cited.and_then(|c| c.get(eng))) {
+                    (_, Some(cell)) => Some((eng.as_str(), cell)),
+                    (Some(cell), None) => Some((eng.as_str(), cell)),
+                    (None, None) if !self.needs.is_empty() => None,
+                    (None, None) => {
+                        panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
+                    }
+                },
+            )
             .collect()
     }
+}
+
+/// Every cited cell of every coverage ledger, by `(matrix, row id)` and column, as `dev/pytools/contract_cells.py --cites` resolves it.
+fn cited_cells() -> &'static HashMap<(String, String), HashMap<String, Cell>> {
+    static CITED: std::sync::OnceLock<HashMap<(String, String), HashMap<String, Cell>>> =
+        std::sync::OnceLock::new();
+    CITED.get_or_init(|| {
+        let out = std::process::Command::new("python3")
+            .args(["-m", "dev.pytools.contract_cells", "--cites"])
+            .current_dir(repo_root())
+            .output()
+            .expect("python3 is a prerequisite of every gate script in this repo");
+        assert!(
+            out.status.success(),
+            "contract_cells --cites: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let by_matrix: HashMap<String, HashMap<String, HashMap<String, Cell>>> =
+            serde_json::from_slice(&out.stdout)
+                .expect("contract_cells --cites prints one JSON object");
+        by_matrix
+            .into_iter()
+            .flat_map(|(matrix, rows)| {
+                rows.into_iter()
+                    .map(move |(row, cells)| ((matrix.clone(), row), cells))
+            })
+            .collect()
+    })
 }
 
 fn repo_root() -> PathBuf {
@@ -1873,10 +1914,24 @@ fn registry_refusal_codes() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// The registry code a `refusal_*` row id names.
-fn refusal_row_code(id: &str) -> Option<String> {
-    id.strip_prefix(REFUSAL_ROW)
-        .map(|c| format!("RIVET_{}", c.to_uppercase()))
+/// The registry code a `refusal_*` row walks: the one its id names, or for a row split by scenario its `code:`, which its id must start with.
+fn refusal_row_code(id: &str, code: Option<&serde_yaml_ng::Value>) -> Option<String> {
+    let named = id.strip_prefix(REFUSAL_ROW)?;
+    let Some(code) = code else {
+        return Some(format!("RIVET_{}", named.to_uppercase()));
+    };
+    let code = code
+        .as_str()
+        .unwrap_or_else(|| panic!("{SABOTAGE_MATRIX} {id}: `code:` is not one registry code"));
+    let stem = code
+        .strip_prefix("RIVET_")
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    assert!(
+        named.starts_with(&format!("{stem}_")),
+        "{SABOTAGE_MATRIX} {id}: a row split by scenario is named `refusal_<its code>_<scenario>`, and `{code}` is not its code"
+    );
+    Some(code.to_string())
 }
 
 /// The registry codes the `refusal_*` rows of the sabotage matrix name.
@@ -1884,7 +1939,7 @@ pub(super) fn sabotage_refusal_row_codes() -> std::collections::BTreeSet<String>
     load_matrix(SABOTAGE_MATRIX)
         .scenarios
         .iter()
-        .filter_map(|s| refusal_row_code(&s.id))
+        .filter_map(|s| refusal_row_code(&s.id, s.code.as_ref()))
         .collect()
 }
 
@@ -1929,7 +1984,7 @@ fn sabotage_refusal_cells_walk_out_of_the_code_their_row_names() {
     let matrix = load_matrix(SABOTAGE_MATRIX);
     let mut graded = 0;
     for sc in &matrix.scenarios {
-        let Some(code) = refusal_row_code(&sc.id) else {
+        let Some(code) = refusal_row_code(&sc.id, sc.code.as_ref()) else {
             continue;
         };
         for (col, cell) in sc.resolved_cells(&matrix.engines, SABOTAGE_MATRIX) {
@@ -1964,18 +2019,35 @@ fn a_refusal_row_set_that_misses_or_invents_a_code_is_reported() {
         ]
     );
     assert_eq!(
-        refusal_row_code("refusal_state_schema_newer").as_deref(),
+        refusal_row_code("refusal_state_schema_newer", None).as_deref(),
         Some("RIVET_STATE_SCHEMA_NEWER")
     );
-    assert_eq!(refusal_row_code("corrupt_part_removed"), None);
+    assert_eq!(refusal_row_code("corrupt_part_removed", None), None);
+    let split = serde_yaml_ng::Value::from("RIVET_SOURCE_CDC_UNDECODABLE");
+    assert_eq!(
+        refusal_row_code(
+            "refusal_source_cdc_undecodable_after_an_alter",
+            Some(&split)
+        )
+        .as_deref(),
+        Some("RIVET_SOURCE_CDC_UNDECODABLE")
+    );
+    let wrong = std::panic::catch_unwind(|| {
+        refusal_row_code("refusal_state_schema_newer_twice", Some(&split))
+    });
+    assert!(
+        wrong.is_err(),
+        "a split row's `code:` is the code its id starts with"
+    );
 }
 
 /// A cell whose walk lives in tests/common (one body for every engine) is followed there.
 #[test]
 fn a_cited_test_reaches_the_shared_harness_body_it_calls() {
-    let body =
-        test_closure("pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined")
-            .expect("the table-rejoined cell exists");
+    let body = test_closure(
+        "pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres",
+    )
+    .expect("the table-rejoined cell exists");
     assert_eq!(
         not_a_refusal_walk(&body, "RIVET_STATE_CDC_TABLE_REJOINED"),
         None

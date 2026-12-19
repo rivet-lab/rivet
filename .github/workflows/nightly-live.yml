@@ -99,26 +99,6 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Seed light fixtures (orders, etc.)
-        run: |
-          PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -v ON_ERROR_STOP=1 -f dev/e2e/seed_pg.sql
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
-
-      - name: Seed Oracle database
-        run: |
-          docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
-          uv run --frozen python -m dev.release_oracle.typed_seed --load oracle
-
-      - name: Seed MSSQL database
-        # Create the `rivet` database (no init hook in the SQL Server image) so
-        # the live_mssql_* recovery/resume/reconcile suites can connect + seed
-        # their own per-test tables.
-        run: |
-          docker compose cp dev/mssql/init.sql mssql:/tmp/init.sql
-          docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
-          uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
-
       - name: Load every seed file of the registry the stand does not hold yet
         run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
 
@@ -602,23 +582,6 @@ jobs:
         run: |
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
-
-      - name: Seed databases
-        run: |
-          PGPASSWORD=rivet psql -h 127.0.0.1 -U rivet -d rivet -v ON_ERROR_STOP=1 -f dev/e2e/seed_pg.sql
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
-
-      - name: Seed Oracle database
-        run: |
-          docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
-          uv run --frozen python -m dev.release_oracle.typed_seed --load oracle
-
-      - name: Seed MSSQL database
-        run: |
-          docker compose cp dev/mssql/init.sql mssql:/tmp/init.sql
-          docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
-          uv run --frozen python -m dev.release_oracle.typed_seed --load mssql
 
       - name: Load every seed file of the registry the stand does not hold yet
         run: uv run --frozen python -m dev.pytools.stand_seed --load-absent

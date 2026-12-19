@@ -66,6 +66,10 @@ const LAYERS: &[(&str, &str)] = &[
     ),
     ("sql", "dialect SQL text sent to a source"),
     ("source", "source engines: batch extract and CDC"),
+    (
+        "engines",
+        "the engine assembly: the one place a SourceType becomes its engine",
+    ),
     ("format", "Parquet and CSV writers"),
     ("destination", "file destinations: local, S3, GCS, stdout"),
     ("manifest", "the public run manifest"),
@@ -912,6 +916,9 @@ const LIST_GATE: &str = "a `cfg(test)` on a field, variant, element or parameter
 const INCLUDE_NOT_FOLLOWED: &str =
     "`include!` is not followed by this guard: write the code in the file";
 
+/// Why an `extern crate self` alias is refused: a `::alias::` path is skipped as an extern crate, so it could hide an in-tree edge.
+const EXTERN_CRATE_SELF: &str = "`extern crate self` is refused by this guard: a `::<alias>::` path is read as an extern crate and could hide an in-tree edge; name the root as `crate`";
+
 /// Why a test gate in the attribute chain that starts at `head` cannot be bounded where it stands; None when it can.
 fn unbounded_gate(
     t: &[(Tok, usize)],
@@ -1162,6 +1169,9 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                         && ident_at(t, i + 3) == Some("as"))
                     .then(|| name_at(t, i + 4))
                     .flatten();
+                    if name_at(t, i + 2) == Some("self") {
+                        out.unread.push(format!("{line}: {EXTERN_CRATE_SELF}"));
+                    }
                     out.extern_self
                         .extend(alias.filter(|a| *a != "_").map(str::to_string));
                 }
@@ -1191,10 +1201,15 @@ fn scan_item(t: &[(Tok, usize)], base: &[String], mut pending: Pending) -> FileS
                     }
                     pending = Pending::default();
                 } else if segs.len() > 1 {
+                    let rooted = i > 0 && tok(t, i - 1) == Some(&Tok::Sep);
                     out.paths.push(PathRef {
                         line,
                         ctx: ctx(&mods),
-                        segs,
+                        segs: if rooted {
+                            chained(&["::".to_string()], &segs)
+                        } else {
+                            segs
+                        },
                         bind: None,
                     });
                 } else if call {
@@ -1225,6 +1240,10 @@ fn resolve_path(
     modules: &BTreeSet<Vec<String>>,
 ) -> Option<Vec<String>> {
     let head = p.segs[0].as_str();
+    if head == "::" {
+        let krate = aliases.get(p.segs.get(1)?.as_str())?;
+        return krate.is_empty().then(|| p.segs[2..].to_vec());
+    }
     if head == root {
         return Some(p.segs[1..].to_vec());
     }
@@ -1402,6 +1421,23 @@ fn all_references_with(
     files: &[(String, String)],
     lexer: fn(&str) -> Toks,
 ) -> (Vec<Reference>, Vec<String>) {
+    let (refs, _, unread) = scan_tree(files, lexer);
+    (refs, unread)
+}
+
+/// One path a file names, from the module path of the file that names it, code or test.
+struct PathEdge {
+    from: Vec<String>,
+    target: Vec<String>,
+    file: String,
+    line: usize,
+}
+
+/// Every reference between top-level modules, every path a file names inside the library, and what the scan could not read.
+fn scan_tree(
+    files: &[(String, String)],
+    lexer: fn(&str) -> Toks,
+) -> (Vec<Reference>, Vec<PathEdge>, Vec<String>) {
     let units: Vec<Unit> = files
         .iter()
         .map(|(rel, text)| unit_of(rel, text, lexer))
@@ -1499,6 +1535,7 @@ fn all_references_with(
     }
     let (mut refs, mut unread): (Vec<Reference>, Vec<String>) =
         (Vec::new(), clashes.into_iter().collect());
+    let mut edges: Vec<PathEdge> = Vec::new();
     for u in &units {
         let whole = under_test(u);
         let mut scans: Vec<(&FileScan, bool)> = vec![(&u.found, whole)];
@@ -1522,6 +1559,14 @@ fn all_references_with(
                 BTreeMap::new()
             });
             let mut push = |target: Vec<String>, line: usize| {
+                if library(&u) {
+                    edges.push(PathEdge {
+                        from: u.base.clone(),
+                        target: target.clone(),
+                        file: u.rel.to_string(),
+                        line,
+                    });
+                }
                 if target[0] != u.layer {
                     let test_only = (1..=target.len()).find(|k| test_items.contains(&target[..*k]));
                     let kit = test_only.is_some_and(|k| kit_paths.contains(&target[..k]));
@@ -1571,7 +1616,7 @@ fn all_references_with(
             }
         }
     }
-    (refs, unread)
+    (refs, edges, unread)
 }
 
 /// Every product reference between top-level modules of `files`, and what the scan could not read.
@@ -2102,6 +2147,117 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
+/// The repo-relative `src/` of the crate that holds the shared source code and the engine modules under `source`.
+const SOURCE_CRATE_SRC: &str = "crates/rivet-source/src/";
+
+/// The engine module a library path sits in: `source::<engine>` and below.
+fn engine_of<'a>(path: &'a [String], engines: &[String]) -> Option<&'a str> {
+    match path {
+        [top, engine, ..] if top == "source" && engines.contains(engine) => Some(engine.as_str()),
+        _ => None,
+    }
+}
+
+/// Every path a file of the source crate names, code or test, that reaches an engine module from shared source code or from another engine.
+fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
+    edges
+        .iter()
+        .filter(|e| e.file.starts_with(SOURCE_CRATE_SRC))
+        .filter_map(|e| {
+            let to = engine_of(&e.target, engines)?;
+            let from = engine_of(&e.from, engines);
+            (from != Some(to)).then(|| {
+                let who = match from {
+                    Some(other) => format!("the {other} engine module"),
+                    None => format!("shared source code (`{}`)", e.from.join("::")),
+                };
+                format!(
+                    "{}:{}: {who} names `{}`, inside the {to} engine module: ask the engine interface \
+                     (`source::engine_interface::EngineInterface`) or move the item to a shared module",
+                    e.file,
+                    e.line,
+                    e.target.join("::")
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn no_shared_source_code_or_other_engine_names_an_engine_module() {
+    let files = src_files();
+    let engines = super::engine_interface_ratchets::engine_module_names(&files);
+    super::nonvacuity::require_enumerated(
+        engines.len(),
+        5,
+        "engine modules under source",
+        "engine_module_names no longer reads SourceType",
+    );
+    let (_, edges, unread) = scan_tree(&files, lex_for_modules);
+    assert_eq!(unread, Vec::<String>::new());
+    super::nonvacuity::require_enumerated(
+        edges
+            .iter()
+            .filter(|e| engine_of(&e.from, &engines).is_some())
+            .count(),
+        1000,
+        "paths named inside the engine modules",
+        "scan_tree no longer reads the engine modules",
+    );
+    let errors = engine_edge_verdict(&edges, &engines);
+    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
+}
+
+#[test]
+fn a_shared_or_cross_engine_path_into_an_engine_module_is_named_and_its_own_engine_is_not() {
+    let files = [
+        (
+            "source/mod.rs",
+            "pub mod cdc;\npub mod pg;\npub mod my;\npub fn shared() {}\n",
+        ),
+        (
+            "source/cdc/mod.rs",
+            "fn f() { crate::source::pg::open(); }\nfn extern_crate_of_that_name() { ::pg::Error::new(); }\nfn through_the_crate_name() { ::rivet_source::source::my::g(); }\n",
+        ),
+        (
+            "source/pg/mod.rs",
+            "pub fn open() { super::shared(); crate::source::pg::open(); }\n",
+        ),
+        (
+            "source/my/mod.rs",
+            "pub fn g() { super::pg::open(); }\n#[cfg(test)]\nmod tests { fn t() { crate::source::pg::open(); } }\n",
+        ),
+    ];
+    let tree: Vec<(String, String)> = files
+        .iter()
+        .map(|(rel, text)| (format!("{SOURCE_CRATE_SRC}{rel}"), text.to_string()))
+        .collect();
+    let (_, edges, unread) = scan_tree(&tree, lex_for_modules);
+    assert_eq!(unread, Vec::<String>::new());
+    let engines = vec!["pg".to_string(), "my".to_string()];
+    let found: Vec<String> = engine_edge_verdict(&edges, &engines)
+        .iter()
+        .map(|l| l.split(": ask").next().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            format!(
+                "{SOURCE_CRATE_SRC}source/cdc/mod.rs:1: shared source code (`source::cdc`) names `source::pg::open`, inside the pg engine module"
+            ),
+            format!(
+                "{SOURCE_CRATE_SRC}source/cdc/mod.rs:3: shared source code (`source::cdc`) names `source::my::g`, inside the my engine module"
+            ),
+            format!(
+                "{SOURCE_CRATE_SRC}source/my/mod.rs:1: the my engine module names `source::pg::open`, inside the pg engine module"
+            ),
+            format!(
+                "{SOURCE_CRATE_SRC}source/my/mod.rs:3: the my engine module names `source::pg::open`, inside the pg engine module"
+            ),
+        ]
+    );
+}
+
 /// The top-level modules whose files sit under `root` (a repo-relative `src/` directory), crate roots left out.
 fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<&'a str> {
     files
@@ -2609,6 +2765,25 @@ fn the_testing_reference_names_the_same_order() {
     assert!(
         doc.contains(&line),
         "docs/reference/testing.md, \"Module layers\", must name the order of LAYERS:\n{line}"
+    );
+}
+
+#[test]
+fn an_upward_reference_through_a_workspace_crate_name_with_a_leading_colon_pair_is_named() {
+    let files = in_memory_files(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "fn b() { ::rivet_core::high::up(); }\nfn c() { ::mysql::Error::new(); }\n",
+        ),
+        ("high.rs", "pub fn up() {}\n"),
+    ]);
+    assert_eq!(
+        layer_verdict(&files, &["low", "high", "lib"], &[]),
+        vec![
+            "src/low.rs:1: `low` (layer 0) references `high::up` in `high` (layer 1) above it: move \
+             the item down or pass it in from above"
+        ]
     );
 }
 
@@ -3358,10 +3533,6 @@ fn a_crate_alias_is_followed_and_a_variable_path_segment_is_an_error() {
         ),
         ("use crate as c;\npub fn g() { c::high::f(); }\n", ""),
         (
-            "pub fn g() { me::high::f(); }\n",
-            "extern crate self as me;\n",
-        ),
-        (
             "use crate::{self as c};\npub fn g() { c::high::f(); }\n",
             "",
         ),
@@ -3372,6 +3543,14 @@ fn a_crate_alias_is_followed_and_a_variable_path_segment_is_an_error() {
         .map(|(low, lib)| format!("{low} {lib} -> {:?}", read(low, lib)))
         .collect();
     assert_eq!(flaws, Vec::<String>::new());
+    for low in [
+        "pub fn g() { me::high::f(); }\n",
+        "pub fn g() { ::me::high::f(); }\n",
+    ] {
+        let (_, unread) = read(low, "extern crate self as me;\n");
+        assert_eq!(unread.len(), 1, "{low} {unread:?}");
+        assert!(unread[0].contains(EXTERN_CRATE_SELF), "{low} {unread:?}");
+    }
     let (_, unread) = low_over_high(
         "use crate::high as x;\nuse crate::low as x;\npub fn g() { x::f(); }\n",
         &[],

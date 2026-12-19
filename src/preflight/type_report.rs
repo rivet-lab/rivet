@@ -431,7 +431,7 @@ pub(crate) fn connect_source(
     url: &str,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<Box<dyn source::Source>> {
-    source::connect(
+    crate::engines::connect(
         config.source.source_type,
         url,
         tls,

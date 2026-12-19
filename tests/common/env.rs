@@ -9,8 +9,6 @@
 
 use super::{need, stand};
 use rivet::config::SourceType;
-use std::net::TcpStream;
-use std::time::Duration;
 
 // ─── Live service endpoints (match docker-compose.yaml) ────────────────────
 
@@ -44,12 +42,9 @@ pub fn remote_spelling_of_loopback(url: &str) -> String {
 /// Optional: tests using it SKIP when the stand is down (see `pg_modern_alive`).
 pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/rivet";
 
-/// Is the optional PG 17+ stand reachable? Unlike [`require_alive`], a missing
-/// stand is not a failure — `dev/stand` is opt-in (`make stand-up`), so a test
-/// that needs a modern catalog reports SKIPPED instead of failing a developer
-/// who only brought up the main stack.
+/// Whether the opt-in PG 18 stand is up: a closed port skips, a stranger or an unanswered port panics naming it.
 pub fn pg_modern_alive() -> bool {
-    need::tcp_alive("127.0.0.1", stand_port("pg18-batch"))
+    need::opt_in_alive(stand::stand(), "pg18-batch")
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
@@ -77,9 +72,7 @@ pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
 pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
-/// SQL Server (`service: mssql`, port :1433). The `sa` login + dev password
-/// match `docker-compose.yaml`; the `rivet` database is seeded by
-/// `dev/mssql/init.sql` (piped through sqlcmd by the live-test setup).
+/// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
 
 /// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
@@ -453,31 +446,34 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-/// Stop with the down text of `service` unless it answers; the text is the need declaration's, held by `stand_needs_guard`.
+/// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
 pub fn require_alive(service: LiveService) {
-    let postgres = matches!(service, LiveService::Postgres);
-    let (host, port, hint) = service.addr();
-    match port {
-        Some(port) => need::require_reachable(&format!("{service:?}"), &host, port, &hint),
-        None => need::require_healthy(&host, &hint),
-    }
-    if postgres {
+    let (entry, at) = service.reach();
+    let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
+    need::require_entry(&format!("{service:?}"), entry, at);
+    if matches!(service, LiveService::Postgres) {
         need::require_no_shadowing_schema(POSTGRES_URL);
     }
 }
 
-/// Fail naming the compose `service` when nothing listens where `url` points.
+/// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
+    let entry = stand::stand().entry(service).ok();
     let target = url.rsplit_once('@').map_or(url, |(_, t)| t);
     let hostport = target.split(['/', '?']).next().unwrap_or_default();
-    let alive = std::net::ToSocketAddrs::to_socket_addrs(hostport)
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok());
-    if !alive {
+    let Some((host, port)) = hostport
+        .rsplit_once(':')
+        .and_then(|(h, p)| Some((h, p.parse().ok()?)))
+    else {
+        panic!("{url} names no host:port for the `{service}` stand entry");
+    };
+    let readiness = match entry {
+        Some(entry) => entry.readiness_at(host, port),
+        None => stand::readiness::outside_registry(service, host, port),
+    };
+    if let stand::readiness::Readiness::Down(down) = readiness {
         panic!(
-            "live test requires the `{service}` compose service reachable at {hostport} ({url}).\n\
-             hint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
+            "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
     }
 }
@@ -596,25 +592,23 @@ impl LiveService {
         all
     };
 
-    /// The host, port and start hint the stand registry gives this service; `None` port when it is probed by container health.
-    fn addr(self) -> (String, Option<u16>, String) {
+    /// The stand entry behind this service and the host and port it is reached at; `None` when it is probed by container health.
+    fn reach(self) -> (&'static stand::Entry, Option<(String, u16)>) {
         let name = format!("{self:?}");
         let registry = stand::stand();
         let (entry, _) = match registry.live(&name) {
             Ok(found) => found,
             Err(e) => panic!("{name}: {e}"),
         };
-        let hint = entry.start_hint();
         if let LiveService::ClickHouse = self {
-            let (host, port) = clickhouse_http_addr()
+            let at = clickhouse_http_addr()
                 .rsplit_once(':')
                 .and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?)))
                 .unwrap_or_else(|| panic!("RIVET_TEST_CLICKHOUSE_URL names host:port"));
-            return (host, Some(port), hint);
+            return (entry, Some(at));
         }
         match registry.live_addr(&name) {
-            Ok(Some((host, port))) => (host, Some(port), hint),
-            Ok(None) => (entry.container.clone(), None, hint),
+            Ok(at) => (entry, at),
             Err(e) => panic!("{name}: {e}"),
         }
     }

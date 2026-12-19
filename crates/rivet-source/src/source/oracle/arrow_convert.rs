@@ -304,7 +304,9 @@ fn interval_ds_iso(
         + i64::from(minutes) * 60_000_000
         + i64::from(seconds) * 1_000_000
         + i64::from(nanos) / 1_000;
-    Ok(crate::source::postgres::pg_interval_to_iso8601(0, days, us))
+    Ok(crate::source::interval_iso::pg_interval_to_iso8601(
+        0, days, us,
+    ))
 }
 
 /// ISO 8601 for a YEAR TO MONTH interval, straight from its fields (YEAR(9) overflows i32 months).

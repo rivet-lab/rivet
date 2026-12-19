@@ -1504,21 +1504,21 @@ seeds:
     engines:
       postgres:
         cells:
-          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres
           - pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mysql:
         cells:
-          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql
           - mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mssql:
         cells: [mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues]
       mongo:
         cells:
-          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo
           - mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       oracle:
         cells:
-          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle
           - oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
 
   - name: failed-validation-exits-zero
@@ -6297,10 +6297,10 @@ seeds:
     engines:
       mssql:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       oracle:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code]
+        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle]
       postgres:
         na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (live check_override_wire cells a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres), so no value reaches a nanosecond builder"
       mysql:
@@ -6346,7 +6346,7 @@ seeds:
     engines:
       mssql:
         switch: mssql-text-over-datetime-refused
-        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       postgres:
         na: "the PostgreSQL table (postgres_reads) is a separate read, changed by its own PR"
       mysql:
@@ -6614,13 +6614,13 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
         na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 

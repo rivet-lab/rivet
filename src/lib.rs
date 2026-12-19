@@ -27,6 +27,7 @@ pub use rivet_core::{config_bail, rivet_bail};
 pub use rivet_config::config;
 pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
+pub mod engines;
 pub(crate) use rivet_core::gcp_auth;
 pub use rivet_delivery::format;
 pub(crate) use rivet_source::connect;

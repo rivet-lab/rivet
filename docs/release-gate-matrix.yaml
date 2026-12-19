@@ -41,14 +41,7 @@ grid:
                                      # each version" claim stays true.
   mysql:
     gated: ["8.0", "8.4"]
-    gaps:  ["5.7"]                   # MEASURED 2026-08-30, not argued: the seed dies with
-                                     # `ERROR 1064 at line 111 … near '(ORDER BY id) AS chunk_rownum'`
-                                     # — a WINDOW FUNCTION (dev/mysql/init.sql), which is 8.0+.
-                                     # The old note blamed a recursive CTE: right family, wrong
-                                     # construct, and the CTE had already been removed. Closing this
-                                     # means emulating ROW_NUMBER with a session variable in a seed
-                                     # every other version shares — a change with its own blast
-                                     # radius, deliberately not made on the way to a release.
+    gaps:  ["5.7"]                   # 2026-12-17: seeds/mysql.sql loads on 5.7 (no window functions); the gate has no 5.7 row; a row in matrix.yaml closes it.
     # `mariadb-11` removed 2026-08-30: MariaDB is not a source engine, so the row was a debt that could never be paid.
   mssql:
     gated: ["2022"]
@@ -63,12 +56,7 @@ grid:
     gated: ["4.4", "5", "6", "7", "8"]   # 5/6/8 added; 4.4 is arm64-flaky on the colima devbox (documented, not a rivet bug)
     gaps:  []
   oracle:
-    gated: ["23-free"]               # gvenzl/oracle-free:23-slim-faststart, the compose stand's image,
-                                     # brought up by the gate on :55023 and seeded from
-                                     # seeds/common/oracle.sql + dev/release-oracle/oracle_tz_probe.sql.
-                                     # The gate grades Oracle BATCH only. Oracle CDC ships (#324) as a
-                                     # bounded drain to files, tested in tests/live/live_cdc_oracledb.rs;
-                                     # continuous CDC and a `load:` over it are refused at config load.
+    gated: ["23-free"]
     gaps:  []
 
 # ── Per-(engine, version) DATA / BEHAVIOUR scenarios (run once per gridded version) ──
@@ -321,7 +309,7 @@ preflights:
     backends: [postgres, mysql, mssql, oracle, mongo]
     status: test        # verify_flat_rss (dev/release_oracle/guarantees.py)
   - id: memory_within_budget
-    what: "a table of 200 rows of 1 MiB (`wide_rows`, seeded in native SQL or `seeds/mongo_seed.py`) is read back by each server's own client (per-row length and md5), then this binary runs `full` under `/usr/bin/time` with `source.tuning.batch_size_memory_mb: 16` (`max_batch_memory_mb` for MongoDB), and on postgres, mysql and mssql again with `batch_size: 16`. The peak RSS stays under the engine's batch ceiling (RSS_CEILING_MIB) plus three copies of the rows one batch holds, computed from the seed's row width and the product's `PROBE_BATCH_SIZE` (`min(table rows, 500)` rows on the SQL engines' budget leg): that first read is documented and kept by design (docs/reference/tuning.md), so the batch leg is the graded remedy. On oracle and mongo a run at a budget four times as large must peak between one and three copies of its extra rows above the 16 MB run, so an ignored or overshot budget fails; DuckDB over the declared parts returns every row with the source's length and md5. A run that failed or delivered other rows is a FAIL, never a number."
+    what: "a table of 200 rows of 1 MiB (`wide_rows`, seeded in native SQL or `seeds/wide_rows/mongo.js`) is read back by each server's own client (per-row length and md5), then this binary runs `full` under `/usr/bin/time` with `source.tuning.batch_size_memory_mb: 16` (`max_batch_memory_mb` for MongoDB), and on postgres, mysql and mssql again with `batch_size: 16`. The peak RSS stays under the engine's batch ceiling (RSS_CEILING_MIB) plus three copies of the rows one batch holds, computed from the seed's row width and the product's `PROBE_BATCH_SIZE` (`min(table rows, 500)` rows on the SQL engines' budget leg): that first read is documented and kept by design (docs/reference/tuning.md), so the batch leg is the graded remedy. On oracle and mongo a run at a budget four times as large must peak between one and three copies of its extra rows above the 16 MB run, so an ignored or overshot budget fails; DuckDB over the declared parts returns every row with the source's length and md5. A run that failed or delivered other rows is a FAIL, never a number."
     backends: [postgres, mysql, mssql, oracle, mongo]
     status: test        # verify_memory_within_budget (dev/release_oracle/memory_within_budget.py)
   - id: byte_identical_parts
