@@ -1586,11 +1586,11 @@ mod render_guard_tests {
         );
     }
 
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn a_panic_under_the_card_ui_clears_the_sender_and_restores_the_flags() {
         let unwound = std::panic::catch_unwind(|| {
             let _flags = RenderFlags::set(true, Some(true));

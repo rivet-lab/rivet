@@ -172,11 +172,11 @@ mod tests {
     }
 
     /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "the test builds an uncoded error around a typed payload"
     )]
+    #[test]
     fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
         use crate::error::{UnreachableKind, UnreachableTarget, codes};
         let marked = anyhow::Error::msg(UnreachableTarget::new(

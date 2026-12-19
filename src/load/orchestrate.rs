@@ -4275,11 +4275,11 @@ mod load_ledger_tests {
     }
 
     /// A load that dies at the probe deciding ownership leaves no row claiming the table, so the next load still refuses it.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign() {
         use load::ObjectKind::Table;
         let dir = tempfile::tempdir().unwrap();

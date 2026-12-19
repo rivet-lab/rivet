@@ -338,11 +338,11 @@ mod connect_error_tests {
         );
     }
 
-    #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "the test builds an uncoded error around a typed payload"
     )]
+    #[test]
     fn the_connect_code_keeps_the_retry_class_and_the_typed_marker() {
         let refused = describe_connect_error(
             "postgresql://u:p@127.0.0.1:1/db",

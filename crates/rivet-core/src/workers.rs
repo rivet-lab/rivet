@@ -523,11 +523,11 @@ mod tests {
     }
 
     /// The panic's own message reaches the log line, whatever the payload's string type.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn panic_text_reads_str_and_string_payloads() {
         let from_str = std::panic::catch_unwind(|| panic!("static boom")).unwrap_err();
         assert_eq!(panic_text(&*from_str), "static boom");

@@ -233,11 +233,11 @@ mod tests {
     }
 
     /// The spawner's permit is released when its worker UNWINDS — a leaked one stalls the spawner at `parallel = 1`.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn an_adopted_permit_is_released_by_a_panicking_worker() {
         let sem = Arc::new(Semaphore::new(1));
         sem.acquire();
@@ -451,11 +451,11 @@ mod tests {
     }
 
     /// A task that UNWINDS must still return its permit and, when the worker dies with it, still count as finished.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn a_panicking_pool_task_returns_its_permit_and_counts_its_worker() {
         let sem = Arc::new(Semaphore::new(2));
         let finished = AtomicUsize::new(0);

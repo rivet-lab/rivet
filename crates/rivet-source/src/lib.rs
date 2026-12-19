@@ -3,9 +3,34 @@
 #[macro_use]
 extern crate rivet_core;
 
+/// An uncoded error built from `args` the way `anyhow!` builds it.
 #[cfg(test)]
-#[macro_use]
-mod test_error;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(test)]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::test_error(format_args!($($arg)+))
+    };
+}
+
+/// Return an uncoded error, as `bail!` does.
+#[cfg(test)]
+macro_rules! test_bail {
+    ($($arg:tt)+) => {
+        return Err(test_anyhow!($($arg)+))
+    };
+}
 
 pub(crate) use rivet_core::rivet_bail;
 

@@ -415,11 +415,11 @@ mod tests {
     }
 
     /// The file is GONE once the spill is dropped.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn the_file_does_not_outlive_the_spill() {
         let d = dir();
         let path = {

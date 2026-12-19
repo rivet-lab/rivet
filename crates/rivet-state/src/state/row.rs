@@ -338,11 +338,11 @@ mod tests {
     }
 
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
@@ -435,11 +435,11 @@ mod tests {
         );
     }
 
-    #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test reads the payload of a caught panic"
+        reason = "the test catches the panic it provokes"
     )]
+    #[test]
     fn a_panicking_unit_of_work_rolls_back_and_the_store_stays_usable() {
         let s = StateStore::open_in_memory().unwrap();
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
