@@ -674,6 +674,27 @@ def load_absent(load: Loader, rows: Rows, entries: dict[str, dict] | None = None
     return problems, loaded
 
 
+def unheld(rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None) -> list[str]:
+    """Every table a running `init` entry's seed fills that its server holds no rows of: a load is graded by the server, not by its loader's exit."""
+    entries = registry.stand_entries() if entries is None else entries
+    problems = []
+    for service in sorted(entries):
+        seed = entries[service].get("seed")
+        if not isinstance(seed, dict) or seed["loaded_by"] in (REPLICATION, SETUP_SCRIPT) or (running is not None and service not in running):
+            continue
+        engine, url = entries[service]["subject"]["engine"], registry.url_of(entries[service])
+        for name, want in sorted(expected_rows(seed["files"], engine).values()):
+            if want and not rows(engine, url, name):
+                problems.append(f"{service}: {name} holds no rows, the seed writes {want}")
+    return problems
+
+
+def load_and_grade(load: Loader, rows: Rows, entries: dict[str, dict] | None = None, running: set[str] | None = None, script: Script = run_script, hook: Loader = run_hook) -> tuple[list[str], list[str]]:
+    """`load_absent`, then every table the loaded entries' seeds fill read back: (problems, what was loaded)."""
+    problems, loaded = load_absent(load, rows, entries, running, script, hook)
+    return [*problems, *unheld(rows, entries, running)], loaded
+
+
 def run_setup(service: str, entries: dict[str, dict], rows: Rows, script: Script, problems: list[str], loaded: list[str]) -> None:
     """Run the setup script of `service` once when none of the servers the registry says it seeds holds a table of the seed."""
     name = entries[service]["seed"]["script"]
@@ -1051,6 +1072,11 @@ def self_test() -> None:
         noop = _fixture_entries([str(empty), str(fill)])
         assert any("creates and fills no table" in m for m in load_absent(record, gone, noop)[0]), "a seed file that creates and fills no table is not a SeedFault"
         assert any("creates and fills no table" in m for m in check(noop)), "the check passes a seed file that creates and fills no table"
+    assert load_and_grade(lambda e, u, p: True, gone, both)[0] == ["pg: wide_rows holds no rows, the seed writes 200"], "RED: a load the loader accepted while the server holds none of the table is not a problem"
+    assert load_and_grade(lambda e, u, p: True, lambda e, u, t: {"wide_rows": 200}.get(t, want), both) == ([], []), "GREEN: a server holding every table of the seed is graded good after a load"
+    assert load_and_grade(lambda e, u, p: True, lambda e, u, t: None if t == "wide_rows" else want, both)[0], "a table whose count cannot be read passes the grade"
+    assert unheld(lambda e, u, t: 0, two, {"a"}) == ["a: rivet_type_matrix holds no rows, the seed writes %d" % want], "the grade skips a table or reads an entry that is not running"
+    assert unheld(lambda e, u, t: 0, {"r": {**both["pg"], "seed": {**both["pg"]["seed"], "loaded_by": REPLICATION}}}) == [], "a replication entry is graded where its primary loads it"
     assert load_absent(lambda e, u, p: False, gone, both)[0], "a refused load is not a problem"
     assert load_absent(record, gone, both, set()) == ([], []), "a service that is not running is loaded"
     required = {"cell": ("wide_rows",)}
@@ -1086,7 +1112,7 @@ def main(argv: list[str]) -> int:
         from dev.release_oracle import engines
 
         only = {a for a in argv[argv.index("--load-absent") + 1 :] if not a.startswith("--")}
-        problems, _ = load_absent(run_loader, engines.rows, running=compose_running() & only if only else compose_running())
+        problems, _ = load_and_grade(run_loader, engines.rows, running=compose_running() & only if only else compose_running())
         for p in problems:
             print(f"SEED NOT LOADED: {p}")
         return 1 if problems else 0
