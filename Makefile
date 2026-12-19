@@ -139,26 +139,21 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 	$(PY) -m dev.pytools.stand_seed --load-absent
-	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
 	$(PY) -m dev.pytools.stand_seed --load-absent postgres
-	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
 seed-oracle:
 	$(PY) -m dev.release_oracle.typed_seed --load oracle
 	$(PY) -m dev.pytools.stand_seed --load-absent oracle
-	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
 	$(PY) -m dev.release_oracle.typed_seed --load mysql
 	$(PY) -m dev.pytools.stand_seed --load-absent mysql
-	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
 	$(PY) -m dev.release_oracle.typed_seed --load mssql
 	$(PY) -m dev.pytools.stand_seed --load-absent mssql
-	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
 .PHONY: seed-never-healthy
 seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ARGS="--plan" resolves offline; --engines takes a service, row or engine, --scenarios).
@@ -170,7 +165,6 @@ typed-seed-coverage:
 
 seed-mongo:
 	$(PY) -m dev.pytools.stand_seed --load-absent mongo
-	$(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # The BARE target ADDS no baseline of its own, so it must GIVE UP the
 # prev-release comparison BY NAME. Since a missing `RIVET_PREV_RELEASE_BIN`

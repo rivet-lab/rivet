@@ -36,6 +36,13 @@ def sql(engine: str, url: str, statement: str) -> Proc:
     return _sqlcmd(url, q=statement)
 
 
+def probe(engine: str, url: str, lits: list[str]) -> Proc:
+    """The gate's seed_charset byte probe of `lits` through the engine's client: the transcript holds the hex of each literal as the server holds it."""
+    from . import seed_charset
+
+    return sql(engine, url, seed_charset.statements(engine, lits).replace(seed_charset.ORACLE_SESSION, ""))
+
+
 def rows(engine: str, url: str, table: str) -> int | None:
     """`table`'s row count, read by the engine's own client; None when it could not be read."""
     from .cdc import _mongosh, _mysql, _psql, _sqlcmd
@@ -123,9 +130,11 @@ def _oracle(url: str, statement: str) -> Proc:
         with oracledb.connect(user=unquote(u.username or ""), password=unquote(u.password or ""),
                               dsn=f"{u.hostname}:{u.port or 1521}/{u.path.lstrip('/')}") as con:
             cur = con.cursor()
+            shown = []
             for s in split_statements(statement):
                 cur.execute(s)
+                shown += [str(r[0]) for r in cur.fetchall()] if cur.description else []
             con.commit()
-        return Proc(("oracledb",), 0, "", "")
+        return Proc(("oracledb",), 0, "\n".join(shown), "")
     except oracledb.DatabaseError as e:
         return Proc(("oracledb",), 1, "", str(e))

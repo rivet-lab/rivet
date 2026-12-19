@@ -17,6 +17,7 @@ MAX_SEED_LITERALS = 3
 MAX_LITERAL_CHARS = 60
 SQL_ENGINES = ("postgres", "mysql", "mssql", "oracle")
 CHARSET_FLAG = "--default-character-set=utf8mb4"
+ORACLE_SESSION = "SET LINESIZE 2000 PAGESIZE 0 FEEDBACK OFF DEFINE OFF\n"
 
 _LITERAL = re.compile(r"N?'([^'\\\r\n&]{1,%d})'" % MAX_LITERAL_CHARS)
 
@@ -38,7 +39,7 @@ def statements(engine: str, lits: list[str]) -> str:
         raise ValueError(f"no seed read-back for engine {engine!r}")
     out = ["\n"]
     if engine == "oracle":
-        out.append("SET LINESIZE 2000 PAGESIZE 0 FEEDBACK OFF DEFINE OFF\n")
+        out.append(ORACLE_SESSION)
     for i, lit in enumerate(lits):
         tag = f"{MARK}:{i}:"
         if engine == "postgres":

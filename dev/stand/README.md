@@ -78,7 +78,7 @@ The cells read the sharded cluster at `RIVET_TEST_MONGO_SHARD_PORT` (default 279
   entrypoint once the shards are added). `RIVET_SEED_SIZES` (JSON) overrides the collection sizes.
 
 Every container seeds itself on the FIRST boot of an empty volume and reports healthy only once its seed
-is loaded; `python3 -m dev.pytools.stand_seed --read-back-seeded` grades what the server holds.
+is loaded; `python3 -m dev.pytools.stand_seed --load-absent` loads what a stand lacks and grades the counts and bytes the server holds.
 
 ## Notes
 
