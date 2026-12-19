@@ -81,11 +81,6 @@ exclude_re = [
     "replace > with (==|<|>=) in rehydrate_manifest_parts_probed$",
     "replace print_pool_estimate with \\(\\)",
     "replace \\+ with [-*] in print_pool_estimate$",
-    # The trait default is unreachable: its only caller, `retire_running_marker`,
-    # returns before it for Local and Stdout, the two backends that do not
-    # override it. The cloud override is live-guarded by
-    # `a_skipped_run_on_s3_leaves_no_live_running_marker`.
-    "replace Destination::remove -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 
     # 2026-08-24: equivalent: with the guard off an escaped quote pair toggles `in_quotes` twice, so nothing the function returns differs.
     "replace match guard in_quotes && qual.as_bytes\\(\\).get\\(i \\+ 1\\) == Some\\(&b'\"'\\) with false in split_qualified_ident",

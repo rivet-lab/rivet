@@ -351,74 +351,25 @@ mod dest_for_table_tests {
 
 #[cfg(test)]
 mod error_code_tests {
-    /// A backend with only the required methods: every optional one is a bug to reach.
-    struct Bare;
-    impl super::Destination for Bare {
-        fn write(&self, _: &std::path::Path, _: &str) -> super::Result<super::WriteOutcome> {
-            Ok(super::WriteOutcome { content_md5: None })
-        }
-        fn capabilities(&self) -> super::DestinationCapabilities {
-            super::DestinationCapabilities {
-                commit_protocol: super::WriteCommitProtocol::FinalizeOnClose,
-                idempotent_overwrite: true,
-                retry_safe: true,
-                partial_write_risk: false,
-            }
-        }
-
-        fn list_prefix(
-            &self,
-            prefix: &str,
-        ) -> crate::error::Result<Vec<crate::destination::ObjectMeta>> {
-            let _ = prefix;
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_DEST_INVARIANT,
-                "list_prefix is not supported by this destination backend"
-            )
-        }
-
-        fn read(&self, key: &str) -> crate::error::Result<Vec<u8>> {
-            let _ = key;
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_DEST_INVARIANT,
-                "read is not supported by this destination backend"
-            )
-        }
-
-        fn head(&self, key: &str) -> crate::error::Result<Option<crate::destination::ObjectMeta>> {
-            let _ = key;
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_DEST_INVARIANT,
-                "head is not supported by this destination backend"
-            )
-        }
-
-        fn remove(&self, key: &str) -> crate::error::Result<()> {
-            let _ = key;
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_DEST_INVARIANT,
-                "remove is not supported by this destination backend"
-            )
-        }
-
-        fn r#move(&self, from: &str, to: &str) -> crate::error::Result<()> {
-            let _ = (from, to);
-            crate::rivet_bail!(
-                crate::error::codes::INTERNAL_DEST_INVARIANT,
-                "move is not supported by this destination backend"
-            )
-        }
-    }
-
     #[test]
     fn an_unsupported_backend_operation_is_an_internal_invariant() {
         use super::Destination as _;
         for err in [
-            Bare.list_prefix("").unwrap_err(),
-            Bare.read("k").unwrap_err(),
-            Bare.head("k").unwrap_err(),
-            Bare.remove("k").unwrap_err(),
-            Bare.r#move("a", "b").unwrap_err(),
+            crate::destination::stdout::StdoutDestination
+                .list_prefix("")
+                .unwrap_err(),
+            crate::destination::stdout::StdoutDestination
+                .read("k")
+                .unwrap_err(),
+            crate::destination::stdout::StdoutDestination
+                .head("k")
+                .unwrap_err(),
+            crate::destination::stdout::StdoutDestination
+                .remove("k")
+                .unwrap_err(),
+            crate::destination::stdout::StdoutDestination
+                .r#move("a", "b")
+                .unwrap_err(),
         ] {
             crate::error::assert_coded(&err, "RIVET_INTERNAL_DEST_INVARIANT", 6);
         }
