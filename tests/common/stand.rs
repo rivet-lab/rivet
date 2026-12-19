@@ -380,6 +380,14 @@ pub enum StandError {
     Include {
         file: String,
     },
+    NoHealthcheck {
+        service: String,
+        file: String,
+    },
+    NoRestart {
+        service: String,
+        file: String,
+    },
 }
 
 impl fmt::Display for StandError {
@@ -441,6 +449,12 @@ impl fmt::Display for StandError {
                 write!(f, "{service}: only an engine entry can be a source")
             }
             StandError::Seed { service, why } => write!(f, "{service}: seed: {why}"),
+            StandError::NoHealthcheck { service, file } => {
+                write!(f, "{file}: service `{service}` has no healthcheck")
+            }
+            StandError::NoRestart { service, file } => {
+                write!(f, "{file}: service `{service}` has no restart policy")
+            }
             StandError::Template { site, spec, fault } => {
                 write!(f, "{site}: `{spec}`: {fault}")
             }
@@ -1719,6 +1733,25 @@ pub struct Source<'a> {
     pub dotenv: &'a str,
 }
 
+/// Refuses a service of a stand file that has no healthcheck or no restart policy.
+fn check_containers(file: &str, compose: &ComposeFile) -> Result<(), StandError> {
+    for service in &compose.services {
+        let refuse = |make: fn(String, String) -> StandError| {
+            make(service.name.clone(), file.to_string())
+        };
+        if service.healthcheck.is_none() {
+            return Err(refuse(|service, file| StandError::NoHealthcheck { service, file }));
+        }
+        if matches!(
+            service.settings.get("restart").map(String::as_str),
+            None | Some("no" | "false")
+        ) {
+            return Err(refuse(|service, file| StandError::NoRestart { service, file }));
+        }
+    }
+    Ok(())
+}
+
 fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
     for (at, entry) in entries.iter().enumerate() {
         let before = entries.get(..at).unwrap_or(&[]);
@@ -1796,6 +1829,9 @@ impl Stand {
             let dotenv = parse_dotenv(source.file, source.dotenv)?;
             let lookup = |name: &str| process(name).or_else(|| dotenv.get(name).cloned());
             let compose = read_file(source.text, source.file, &lookup)?;
+            if compose.stand.is_some() {
+                check_containers(source.file, &compose)?;
+            }
             entries.extend(entries_of(source.file, &compose, &lookup)?);
         }
         check_entries(&entries)?;
