@@ -39,7 +39,8 @@ fn check_refuses_a_float8_column_declared_string_postgres() {
         .export_line("columns:")
         .export_line("  n: \"string\"")
         .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike(rig, &name);
+    let stderr = check_and_run_refuse_alike(rig, &name);
+    assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
 #[test]
@@ -74,7 +75,8 @@ fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
         .export_line("columns:")
         .export_line("  ts: \"timestamp_ns\"")
         .dest_path(out.path().to_path_buf());
-    check_and_run_refuse_alike(rig, &name);
+    let stderr = check_and_run_refuse_alike(rig, &name);
+    assert!(stderr.contains(CODE), "the run names {CODE}: {stderr}");
 }
 
 #[test]
