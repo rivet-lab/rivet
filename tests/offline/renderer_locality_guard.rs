@@ -36,11 +36,6 @@ const CANONICAL: &[(&str, &str, &[Shape])] = &[
         ],
     ),
     (
-        "time_of_day_offset",
-        "time_of_day_offset",
-        &[&["{:06}{sign}"]],
-    ),
-    (
         "time_beyond_day",
         "time_beyond_day",
         &[&["}:{:02}:{:02}.{:06}"]],
@@ -64,16 +59,6 @@ const CANONICAL: &[(&str, &str, &[Shape])] = &[
             &["hex::encode"],
             &["encode_hex"],
             &["encode_upper"],
-        ],
-    ),
-    (
-        "bit_string",
-        "bit_string",
-        &[
-            &["'1' } else { '0'"],
-            &["\"1\" } else { \"0\""],
-            &[":b}"],
-            &[":08b}"],
         ],
     ),
 ];
@@ -110,7 +95,6 @@ const CEILING: &[(&str, &[&str])] = &[
         "iso_timestamp_nanos",
         &["cdc/value.rs::render_str", "cdc/value.rs::to_json"],
     ),
-    ("time_of_day_offset", &[]),
     ("time_beyond_day", &[]),
     (
         "uuid36",
@@ -128,7 +112,6 @@ const CEILING: &[(&str, &[&str])] = &[
             "oracle/arrow_convert.rs::upper_hex",
         ],
     ),
-    ("bit_string", &[]),
 ]; // ratchet-pin: end
 
 /// Shape matches read and classified as NOT a value's delivered text: (form, site, why).

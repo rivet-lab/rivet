@@ -299,7 +299,7 @@ fn hook_fns() -> Vec<String> {
         .collect()
 }
 
-/// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`; a crate's `facade.rs` only re-exports and reads nothing.
+/// `"file kind argument"` → `file:line` for every environment read and test-hook call under `src/`.
 fn product_env_surface() -> BTreeMap<String, String> {
     let hooks = hook_fns();
     assert!(
@@ -307,24 +307,26 @@ fn product_env_surface() -> BTreeMap<String, String> {
         "found only {hooks:?} in crates/rivet-core/src/test_hook.rs"
     );
     let env = regex::Regex::new(
-        r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|\buse\s+(?:std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
+        r#"\b(?:host_)?env::(var|var_os|vars|vars_os)\s*\(([^)]*)\)|(pub(?:\([^)]*\))?\s+)?\buse\s+(std::env|(?:crate::)?host_env)::(\{[^}]*\}|var\w*)|\benv\s*=\s*"([^"]+)""#,
     )
     .unwrap();
     let hook = regex::Regex::new(&format!(r"\b({})\s*\(\s*([^,)]*)", hooks.join("|"))).unwrap();
     let mut out = BTreeMap::new();
     for f in product_rust_files() {
         let rel = f.strip_prefix(root()).unwrap().display().to_string();
-        if rel.starts_with("crates/") && rel.ends_with("/src/facade.rs") {
-            continue;
-        }
         let text = std::fs::read_to_string(&f).unwrap();
         let line = |at: usize| text[..at].matches('\n').count() + 1;
         let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
         for c in env.captures_iter(&text) {
-            let what = match (c.get(1), c.get(3), c.get(4)) {
+            let what = match (c.get(1), c.get(4), c.get(5), c.get(6)) {
                 (Some(_), ..) => format!("env::{} {}", &c[1], squash(&c[2])),
-                (_, Some(u), _) => format!("use std::env::{}", squash(u.as_str())),
-                (_, _, Some(a)) => format!("clap env {}", a.as_str()),
+                (_, Some(root), Some(u), _) => {
+                    if c.get(3).is_some() && root.as_str() != "std::env" {
+                        continue;
+                    }
+                    format!("use std::env::{}", squash(u.as_str()))
+                }
+                (_, _, _, Some(a)) => format!("clap env {}", a.as_str()),
                 _ => unreachable!(),
             };
             out.entry(format!("{rel} {what}"))

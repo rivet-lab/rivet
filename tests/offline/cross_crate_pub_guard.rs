@@ -1,4 +1,4 @@
-//! Cross-crate `pub` items of each extracted crate under `crates/` that has no facade yet (no `unreachable_pub = "deny"`): rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
+//! Cross-crate `pub` items of each extracted crate under `crates/` that has no facade yet (no `unreachable_pub = "deny"` with a `lib.rs` whose only `pub mod` is `facade`): rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -71,17 +71,30 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     ),
 ]; // ratchet-pin: end
 
-/// Whether the crate at the repo-relative `src` root holds `unreachable_pub = "deny"` in its manifest: its facade is then held by the compiler.
+/// Whether the crate at the repo-relative `src` root has a facade: its manifest denies `unreachable_pub` and its `lib.rs` declares no `pub mod` or `pub use` but `pub mod facade`.
 fn facaded(repo: &Path, src: &str) -> bool {
-    let manifest = Path::new(src)
+    let root = repo.join(src);
+    let denies = root
         .parent()
-        .map(|dir| repo.join(dir).join("Cargo.toml"));
-    manifest
-        .and_then(|m| std::fs::read_to_string(m).ok())
+        .and_then(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).ok())
         .is_some_and(|text| {
             text.lines()
                 .any(|l| l.split_whitespace().collect::<String>() == "unreachable_pub=\"deny\"")
-        })
+        });
+    denies
+        && std::fs::read_to_string(root.join("lib.rs"))
+            .ok()
+            .and_then(|text| syn::parse_file(&text).ok())
+            .is_some_and(|file| {
+                let facade = |i: &syn::Item| {
+                    matches!(i, syn::Item::Mod(m) if public(&m.vis) && m.ident == "facade")
+                };
+                let other_pub = |i: &syn::Item| {
+                    matches!(i, syn::Item::Mod(m) if public(&m.vis)) && !facade(i)
+                        || matches!(i, syn::Item::Use(u) if public(&u.vis))
+                };
+                file.items.iter().any(facade) && !file.items.iter().any(other_pub)
+            })
 }
 
 /// Whether `attrs` hold `#[cfg(test)]`: such an item is compiled only for rivet-core's own unit tests.
@@ -354,7 +367,7 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         checked,
         1,
         "extracted crates without a facade",
-        "every crate under crates/ holds unreachable_pub = \"deny\": delete this guard",
+        "every crate under crates/ has a facade: delete this guard",
     );
     found.sort();
     for item in &found {
@@ -406,20 +419,42 @@ fn an_unnamed_pub_item_is_reported_and_test_items_crate_items_and_named_ones_are
 }
 
 #[test]
-fn a_crate_is_facaded_only_when_its_manifest_denies_unreachable_pub() {
+fn a_crate_is_facaded_only_when_it_denies_unreachable_pub_and_lib_rs_exposes_only_the_facade() {
     let repo = tempfile::tempdir().unwrap();
-    for (name, lints) in [
-        ("held", "[lints.rust]\nunreachable_pub = \"deny\"\n"),
-        ("warned", "[lints.rust]\nunreachable_pub = \"warn\"\n"),
-        ("bare", "[package]\nname = \"bare\"\n"),
+    let deny = "[lints.rust]\nunreachable_pub = \"deny\"\n";
+    let warn = "[lints.rust]\nunreachable_pub = \"warn\"\n";
+    let facade = "mod inner;\npub mod facade;\npub(crate) mod shared;\n";
+    for (name, manifest, lib) in [
+        ("held", deny, facade),
+        (
+            "deny_with_pub_mod",
+            deny,
+            "pub mod inner;\npub mod facade;\n",
+        ),
+        (
+            "deny_with_pub_use",
+            deny,
+            "pub use inner::X;\npub mod facade;\n",
+        ),
+        ("deny_no_facade", deny, "mod inner;\n"),
+        ("shape_without_deny", warn, facade),
+        ("bare", "[package]\nname = \"bare\"\n", facade),
     ] {
         let dir = repo.path().join("crates").join(name);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("Cargo.toml"), lints).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
     }
     let facaded_of = |name: &str| facaded(repo.path(), &format!("crates/{name}/src"));
     assert!(facaded_of("held"));
-    assert!(!facaded_of("warned"));
-    assert!(!facaded_of("bare"));
-    assert!(!facaded_of("missing"));
+    for not in [
+        "deny_with_pub_mod",
+        "deny_with_pub_use",
+        "deny_no_facade",
+        "shape_without_deny",
+        "bare",
+        "missing",
+    ] {
+        assert!(!facaded_of(not), "{not}");
+    }
 }
