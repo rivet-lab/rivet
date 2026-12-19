@@ -8,6 +8,10 @@ use std::path::Path;
 /// Top-level modules of `src/` and every `crates/*/src/`, bottom layer first: (module, what the layer is for).
 const LAYERS: &[(&str, &str)] = &[
     ("engine", "the engine identity every layer names"),
+    (
+        "host_env",
+        "EnvVar, every env name the product reads, and the one module that reads the environment",
+    ),
     ("error", "error type, exit codes and the bail macros"),
     ("test_hook", "fault-injection points the crash tests arm"),
     ("skip_log", "the one live-test skip recorder"),
@@ -20,10 +24,6 @@ const LAYERS: &[(&str, &str)] = &[
     (
         "test_budget",
         "wall-clock ceilings of unit tests, widened under coverage",
-    ),
-    (
-        "host_env",
-        "the seam every new env read goes through, overlaid by unit tests; existing reads are counted by the product-env-surface ratchet",
     ),
     (
         "test_arrow",
