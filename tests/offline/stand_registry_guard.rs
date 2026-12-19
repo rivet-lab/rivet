@@ -53,14 +53,6 @@ fn compose_defaults() -> &'static stand::Stand {
     })
 }
 
-fn compose_url(service: &str) -> String {
-    compose_defaults()
-        .entry(service)
-        .ok()
-        .and_then(|e| e.compose_url())
-        .unwrap_or_else(|| panic!("`{service}` has no compose dsn"))
-}
-
 /// The password of a URL and the rest of it after the login; a hard-coded copy must share both with compose whichever user it names.
 fn without_user(url: &str) -> (String, String) {
     let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
