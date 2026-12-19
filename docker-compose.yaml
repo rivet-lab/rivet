@@ -255,10 +255,12 @@ x-stand:
     mongo-rs2-a:
       role: scratch
       engine: mongo
+      dsn: "mongodb://{addr}"
       stacks: [mongo]
     mongo-rs2-b:
       role: scratch
       engine: mongo
+      dsn: "mongodb://{addr}"
       stacks: [mongo]
     mongo-shard-cfg:
       role: scratch
@@ -324,7 +326,7 @@ x-stand:
       gate: mysql-stmt
       stacks: [lean, full, mysql-stmt]
     pgbouncer-state:
-      role: member
+      role: infra-pooler
       port: 6433
       stacks: [lean, full]
 x-images:
@@ -915,6 +917,11 @@ services:
 
   minio:
     image: *img-minio
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/cluster HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *' 200 '* ]]"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
@@ -926,6 +933,11 @@ services:
   # GCS JSON API emulator (OpenDAL uses /storage/v1/... under this base URL).
   fake-gcs:
     image: *img-fake-gcs
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4443/storage/v1/b"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     ports:
       - "127.0.0.1:${RIVET_FAKE_GCS_PORT:-4443}:4443"
     command:
@@ -942,6 +954,11 @@ services:
   # tolerant of the OpenDAL/azure REST version rivet sends.
   azurite:
     image: *img-azurite
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:10000/devstoreaccount1?comp=list', (r) => process.exit(String(r.headers.server).startsWith('Azurite-Blob/') ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     command:
       - "azurite-blob"
       - "--blobHost"
@@ -955,6 +972,11 @@ services:
   # --- Monitoring stack (Postgres metrics under load) ---
   postgres-exporter:
     image: *img-postgres-exporter
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     # Dashboards only: no test or gate reads these. Start them by name or with --profile observability.
     profiles: ["observability"]
     environment:
@@ -966,6 +988,11 @@ services:
 
   prometheus:
     image: *img-prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     # Dashboards only: no test or gate reads these. Start them by name or with --profile observability.
     profiles: ["observability"]
     volumes:
@@ -977,6 +1004,11 @@ services:
 
   grafana:
     image: *img-grafana
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     # Dashboards only: no test or gate reads these. Start them by name or with --profile observability.
     profiles: ["observability"]
     environment:
@@ -1108,6 +1140,11 @@ services:
 
   toxiproxy:
     image: *img-toxiproxy
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     ports:
       - "127.0.0.1:${RIVET_TOXIPROXY_PORT_8474:-8474}:8474"   # HTTP API
       - "127.0.0.1:${RIVET_TOXIPROXY_PORT_15432:-15432}:15432"  # proxied Postgres

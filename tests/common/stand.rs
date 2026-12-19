@@ -11,6 +11,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
+#[path = "readiness.rs"]
+pub mod readiness;
+
 const LIVE_HEALTH: &str = "health";
 const LOOPBACK: &str = "127.0.0.1";
 
@@ -50,7 +53,7 @@ labelled_enum! {
         Validator => "validator",
         State => "state",
         Scratch => "scratch",
-        Member => "member",
+        InfraPooler => "infra-pooler",
     }
 }
 
@@ -80,7 +83,7 @@ impl Role {
             | Role::Validator
             | Role::State
             | Role::Scratch
-            | Role::Member => false,
+            | Role::InfraPooler => false,
         }
     }
 }
@@ -248,7 +251,7 @@ impl Role {
             }
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator | Role::Member => SubjectKind::Infra,
+            Role::Proxy | Role::Validator | Role::InfraPooler => SubjectKind::Infra,
         }
     }
 }
@@ -647,7 +650,7 @@ pub struct ComposeService {
     pub file: String,
     /// Every volume the service mounts, in compose order.
     pub mounts: Vec<Mount>,
-    /// The healthcheck's test as one text, `None` when the service has none.
+    /// The healthcheck's test as one text, `None` when the service has none or disables it.
     pub healthcheck: Option<String>,
     /// The whole healthcheck mapping with every alias and merge applied, `None` when the service has none.
     pub healthcheck_spec: Option<Value>,
@@ -661,6 +664,8 @@ pub struct ComposeService {
     pub healthy_after: Vec<String>,
     /// The image repository without its tag or digest, `None` for a service that builds its image.
     pub image: Option<String>,
+    /// The `image:` value as written, `None` for a service that builds its image.
+    pub image_spec: Option<String>,
     /// The runtime settings the reader records beside the fields above (`restart`, `user`, `mem_limit` and the like), by key.
     pub settings: BTreeMap<String, String>,
     /// The compose keys of the service that no reader line looked at, so nothing here understands them.
@@ -939,10 +944,8 @@ fn read_service(
         environment: environment(svc),
         healthy_after: healthy_after(svc),
         image: image_repo(name, svc)?,
-        healthcheck: svc
-            .get("healthcheck")
-            .and_then(|h| h.get("test"))
-            .map(text_of),
+        image_spec: svc.get("image").and_then(scalar),
+        healthcheck: health_test(svc.get("healthcheck")),
         healthcheck_spec: svc.get("healthcheck").cloned(),
         settings: SETTING_KEYS
             .iter()
@@ -991,6 +994,16 @@ fn text_of(value: &Value) -> String {
                 .join(" ")
         },
     )
+}
+
+/// The test text of a compose `healthcheck:` block; `disable: true` or a `NONE` test defines none.
+fn health_test(block: Option<&Value>) -> Option<String> {
+    let block = block?;
+    if block.get("disable").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let text = text_of(block.get("test")?);
+    (text != "NONE").then_some(text)
 }
 
 /// A service's volumes.
@@ -1113,6 +1126,7 @@ pub struct Entry {
     pub seed_sql: Option<String>,
     pub seed: Seed,
     pub live: Vec<(String, Probe)>,
+    pub image: Option<String>,
 }
 
 impl Entry {
@@ -1641,6 +1655,11 @@ fn entry_of(
         seed_sql: f.text("seed_sql")?.map(str::to_string),
         seed: seed_of(&f, role, subject)?,
         live: live_of(service, &f)?,
+        image: service
+            .image_spec
+            .as_deref()
+            .map(|spec| expand(&format!("{name}.image"), spec, lookup))
+            .transpose()?,
     })
 }
 
@@ -1885,6 +1904,7 @@ impl Stand {
                         "seed_sql": e.seed_sql,
                         "seed": seed,
                         "live": e.live.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
+                        "version": e.version().map(|v| v.to_string()),
                     }),
                 )
             })

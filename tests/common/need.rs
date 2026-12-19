@@ -1,10 +1,9 @@
 //! Cell needs (ADR-0043 S2): a live cell names the stand entries it needs once, and the handle it gets back is its only way to their DSNs.
 
-use super::stand::{Entry, stand};
+use super::stand::readiness::{Down, Readiness};
+use super::stand::{Entry, Stand, stand};
 use std::io::Write;
 use std::marker::PhantomData;
-use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
 
 /// The variable that turns a declaration into a listing: the cell prints its needs and ends before it touches the stand.
 pub const LIST_VAR: &str = "RIVET_STAND_NEEDS";
@@ -17,8 +16,6 @@ pub const NEXTEST_VAR: &str = "NEXTEST";
 
 /// The first word of a listed line: `RIVET-STAND-NEEDS <cell> <service>[,<service>...]`.
 pub const LIST_MARK: &str = "RIVET-STAND-NEEDS";
-
-const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A stand entry a cell can need: one marker type per compose service, so a handle reaches only the entries its cell declared.
 pub trait StandEntry {
@@ -52,7 +49,12 @@ impl<E: StandEntry> Held<E> {
             Ok(entry) => entry,
             Err(e) => panic!("{}: {e}", E::NAME),
         };
-        require_entry(E::NAME, entry);
+        let at = entry.published_at();
+        require_entry(
+            E::NAME,
+            entry,
+            at.as_ref().map(|(host, port)| (host.as_str(), *port)),
+        );
         if E::SERVICE == "postgres"
             && let Some(url) = entry.url()
         {
@@ -232,53 +234,41 @@ pub fn list_line(cell: &str, entries: &[(&str, &str)]) -> String {
     format!("{LIST_MARK} {cell} {}", services.join(","))
 }
 
-/// Stop with the down text unless the entry answers: a TCP connect to its published port, or its container's health when it publishes none.
-fn require_entry(name: &str, entry: &Entry) {
-    let hint = entry.start_hint();
-    if let (Some(primary), Some(port)) = (&entry.primary, entry.host_port()) {
-        require_reachable(name, &primary.host_ip, port, &hint);
-    } else {
-        require_healthy(&entry.container, &hint);
-    }
-}
-
-/// Whether a TCP connect to `host:port` succeeds within the probe timeout.
-pub fn tcp_alive(host: &str, port: u16) -> bool {
-    format!("{host}:{port}")
-        .parse::<SocketAddr>()
-        .ok()
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok())
-}
-
-/// Stop with the down text unless something listens on `host:port`.
-pub fn require_reachable(name: &str, host: &str, port: u16, hint: &str) {
-    if !tcp_alive(host, port) {
-        panic!("{}", unreachable_text(name, host, port, hint));
-    }
-}
-
-/// Stop with the down text unless docker reports `container` healthy.
-pub fn require_healthy(container: &str, hint: &str) {
-    let output = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Health.Status}}", container])
-        .output();
-    let status = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => format!(
-            "docker inspect failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Err(e) => format!("docker not available: {e}"),
+/// Stop with the down text of `name` unless `entry` is ready at `at`, or by container health when `at` is `None`: the one refusal every live path goes through.
+pub fn require_entry(name: &str, entry: &Entry, at: Option<(&str, u16)>) {
+    let readiness = match at {
+        Some((host, port)) => entry.readiness_at(host, port),
+        None => entry.health(),
     };
-    if status != "healthy" {
-        panic!("{}", unhealthy_text(container, &status, hint));
+    if let Readiness::Down(down) = readiness {
+        panic!("{}", down_text(name, &down, &entry.start_hint()));
     }
 }
 
-/// The down text of an entry nothing answers for on `host:port`; the gate's `PANIC` regex grades it STAND-DOWN.
-pub fn unreachable_text(name: &str, host: &str, port: u16, hint: &str) -> String {
+/// Whether the opt-in entry `service` of `stand` is up: a closed port is false, any other DOWN or an unknown entry panics naming it.
+pub fn opt_in_alive(stand: &Stand, service: &str) -> bool {
+    match stand.entry(service) {
+        Ok(entry) => entry.readiness().of_opt_in(),
+        Err(e) => panic!("{service}: {e}"),
+    }
+}
+
+/// The down text of `name` for each cause; the gate's `PANIC` regex grades every one STAND-DOWN.
+pub fn down_text(name: &str, down: &Down, hint: &str) -> String {
+    match down {
+        Down::Closed { addr, .. } | Down::Unanswered { addr, .. } | Down::Stranger { addr, .. } => {
+            unreachable_text(name, addr, down, hint)
+        }
+        Down::Unhealthy {
+            container, status, ..
+        } => unhealthy_text(container, status, hint),
+    }
+}
+
+/// The down text of an entry that does not answer as itself on `addr`; the gate's `PANIC` regex grades it STAND-DOWN.
+pub fn unreachable_text(name: &str, addr: &str, down: &Down, hint: &str) -> String {
     format!(
-        "live test requires {name} reachable on {host}:{port}.\n\
+        "live test requires {name} reachable on {addr}: {down}.\n\
          hint: {hint}\n\
          run `docker compose up -d` in the project root first."
     )

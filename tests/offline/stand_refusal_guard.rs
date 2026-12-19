@@ -315,6 +315,11 @@ fn a_role_serves_one_kind_of_subject_and_the_dsn_speaks_the_subject_scheme() {
             with("role: batch\n      engine: postgres", "role: validator"),
             is(scheme),
         ),
+        (
+            "infra-pooler serving an engine",
+            with("role: batch", "role: infra-pooler"),
+            is(role_subject),
+        ),
     ]);
 }
 
