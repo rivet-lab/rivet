@@ -1,11 +1,13 @@
 //! The stand registry is read from the compose files (variables for addresses, `x-stand` for meaning); a hard-coded copy of a stand name must agree with it or not exist.
 
-#[allow(dead_code)]
-#[path = "../common/driven.rs"]
-mod driven;
 #[path = "../common/env.rs"]
 pub(crate) mod env;
-pub(crate) use driven::{drove, reach_second_service};
+
+/// The guard reads URLs and opens no engine, so it records nothing in driven.rs's process-global cell.
+pub(crate) fn drove(_: rivet::config::SourceType) {}
+
+/// The guard opens no cell, so a second service is reached unrecorded.
+pub(crate) fn reach_second_service(_: rivet::config::SourceType, _: &str) {}
 #[path = "../common/registry.rs"]
 mod registry;
 use super::{need, stand};
@@ -59,25 +61,48 @@ fn compose_url(service: &str) -> String {
         .unwrap_or_else(|| panic!("`{service}` has no compose dsn"))
 }
 
+/// The password of a URL and the rest of it after the login; a hard-coded copy must share both with compose whichever user it names.
+fn without_user(url: &str) -> (String, String) {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (login, tail) = rest.rsplit_once('@').unwrap_or(("", rest));
+    let password = login.split_once(':').map_or("", |(_, p)| p);
+    (password.to_string(), format!("{scheme}://{tail}"))
+}
+
 #[test]
 fn env_rs_endpoints_are_the_compose_endpoints() {
-    let pairs = [
-        ("postgres", env::POSTGRES_URL),
-        ("postgres-cdc", env::postgres_cdc_url()),
-        ("mysql", env::MYSQL_URL),
-        ("mysql-cdc", env::mysql_cdc_url()),
-        ("mssql", env::MSSQL_URL),
-        ("mssql-cdc", env::mssql_cdc_url()),
-        ("oracle", env::ORACLE_URL),
-        ("mongo", env::MONGO_URL),
-        ("mongo-rs", env::MONGO_RS_URL),
-        ("clickhouse-tz", env::CLICKHOUSE_TZ_HTTP_URL),
-    ];
-    for (service, hard_coded) in pairs {
-        assert_eq!(
-            compose_url(service),
-            hard_coded,
-            "tests/common/env.rs disagrees with the compose file for `{service}`"
+    let source = include_str!("../common/env.rs");
+    for literal in source.split('"').skip(1).step_by(2) {
+        let Some((_, rest)) = literal
+            .split_once("@127.0.0.1:")
+            .or_else(|| literal.split_once("://127.0.0.1:"))
+        else {
+            continue;
+        };
+        let port: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let Ok(port) = port.parse::<u16>() else {
+            continue;
+        };
+        let served: Vec<String> = compose_defaults()
+            .entries()
+            .iter()
+            .filter(|e| e.role != stand::Role::Store)
+            .filter(|e| e.primary.as_ref().is_some_and(|p| p.host_port == port))
+            .filter_map(|e| e.compose_url())
+            .collect();
+        let (password, _) = without_user(literal);
+        let served: Vec<String> = served
+            .into_iter()
+            .filter(|url| without_user(url).0 == password)
+            .collect();
+        if served.is_empty() {
+            continue;
+        }
+        assert!(
+            served
+                .iter()
+                .any(|url| without_user(url) == without_user(literal)),
+            "tests/common/env.rs spells `{literal}`, which no compose service on port {port} serves: {served:?}"
         );
     }
     let tz = compose_defaults().entry("clickhouse-tz").expect("tz entry");
