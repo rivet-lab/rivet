@@ -19,6 +19,7 @@ use std::time::Duration;
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use rivet::error::Result;
 use rivet::source::mysql::MysqlSource;
@@ -89,9 +90,10 @@ fn tuning_adaptive() -> SourceTuning {
 // ─── Postgres OLTP load tests ──────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_export_survives_concurrent_inserts() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // Seed a table with a modest initial row count.
     let tbl = seed_pg_numeric_table(5_000);
@@ -101,9 +103,10 @@ fn pg_export_survives_concurrent_inserts() {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_writer = Arc::clone(&stop);
     let tname_writer = tname.clone();
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut client = Client::connect(POSTGRES_URL, NoTls).expect("writer connect");
+        let mut client = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
         let mut id: i64 = 1_000_000;
         while !stop_writer.load(Ordering::Relaxed) {
             let _ = client.execute(
@@ -120,7 +123,7 @@ fn pg_export_survives_concurrent_inserts() {
     });
 
     // Export while the writer is running.
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = CountingSink::new();
     let result = source.export(
         &ExportRequest {
@@ -152,9 +155,10 @@ fn pg_export_survives_concurrent_inserts() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_export_adaptive_under_write_pressure() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // Larger table so we hit the adaptive sample interval (every 10 batches).
     let tbl = seed_pg_numeric_table(20_000);
@@ -163,9 +167,10 @@ fn pg_export_adaptive_under_write_pressure() {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_writer = Arc::clone(&stop);
     let tname_writer = tname.clone();
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut client = Client::connect(POSTGRES_URL, NoTls).expect("writer connect");
+        let mut client = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
         let mut id: i64 = 2_000_000;
         while !stop_writer.load(Ordering::Relaxed) {
             let _ = client.execute(
@@ -182,7 +187,7 @@ fn pg_export_adaptive_under_write_pressure() {
         }
     });
 
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = CountingSink::new();
     let result = source.export(
         &ExportRequest {

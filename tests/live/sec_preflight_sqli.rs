@@ -44,6 +44,7 @@
 //!   MySQL payload `id) AS CHAR), CAST(min(id`   → prints `Cursor range: … .. …`
 //! Both should print NO cursor-range line once the column is quoted.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Seeded benchmark table the live stack ships with: `orders`, 2500 rows,
@@ -92,9 +93,9 @@ fn rig_with_chunk_column(base: Rig, name: &str, payload: &str, out_dir: &std::pa
 
 // SEC-RED V0: preflight raw-interpolates chunk_column into the PG range probe (src/preflight/postgres.rs:242) — SQL injection. Asserts SECURE behavior (column treated as one identifier, no injected range); expected to FAIL until quote_ident is applied.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn sec_pg_chunk_column_quoted_not_injected() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let out_dir = tempfile::tempdir().unwrap();
 

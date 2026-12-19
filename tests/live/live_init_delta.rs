@@ -20,6 +20,7 @@
 //! Until 2026-10-01 the one-table row was "nothing": that scaffold carried no
 //! baseline, and its first `rivet compact` refused a base never loaded.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Sorted `id`s of every part directly under `dir` — an INDEPENDENT read of the
@@ -660,9 +661,10 @@ fn a_cyrillic_lookalike_column_lands_under_its_latin_name_with_every_value() {
 // ── batch: incremental ────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let e = SqlEngine::Pg;
     let (table, _guard) = e.create(
         "init_delta_inc",
@@ -679,7 +681,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
     init_ok(&[
         "init",
         "--source",
-        POSTGRES_URL,
+        pg_url.as_str(),
         "--table",
         &table,
         "--mode",
@@ -697,7 +699,7 @@ fn a_generated_incremental_config_takes_everything_then_only_the_delta() {
         "init must resume from the MUTATION stamp:\n{generated}"
     );
 
-    let db = [("DATABASE_URL", POSTGRES_URL)];
+    let db = [("DATABASE_URL", pg_url.as_str())];
     let run = || {
         rivet_ok_in(dir.path(), &["run", "-c", "rivet.yaml"], &db);
     };

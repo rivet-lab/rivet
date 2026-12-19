@@ -20,15 +20,16 @@
 //!
 //! Run with: `cargo test --test audit_column_validation -- --ignored`
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── #31: missing cursor column must be flagged by `check` ────────────────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 // AUDIT-RED column-applicability: `cursor_column: does_not_exist` — `check` exits 0 (DEGRADED), only `run` hits "column does not exist". Asserts CORRECT behavior; expected to FAIL until fixed.
 fn audit_check_flags_missing_cursor_column() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let export_name = unique_name("audit_missing_cursor");
     let out = tempfile::tempdir().unwrap();
@@ -73,10 +74,10 @@ fn audit_check_flags_missing_cursor_column() {
 // ─── #33: quality gate on a nonexistent column must not silently pass ─────────
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 // AUDIT-RED column-applicability: quality `unique_columns:[nonexistent_col]` is a silent no-op (run exits 0, quality: pass) — the gate vanishes. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn audit_run_rejects_quality_on_nonexistent_column() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let export_name = unique_name("audit_quality_ghost_col");
     let out = tempfile::tempdir().unwrap();
@@ -122,9 +123,9 @@ fn audit_run_rejects_quality_on_nonexistent_column() {
 
 /// `check --type-report` labels a scale-reducing override `lossy` when the value the check reads fits it.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_type_report_flags_lossy_scale_reduction() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(2);
     let export_name = unique_name("audit_lossy_scale");
@@ -192,12 +193,13 @@ fn audit_type_report_flags_lossy_scale_reduction() {
 /// target scale is 0.
 // AUDIT-RED decimal-scale0: a scale-0 `columns:` override silently truncates cents while every other scale fails loudly. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_scale_zero_override_must_not_silently_truncate() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = unique_name("audit_scale0");
-    let mut c = postgres::Client::connect(POSTGRES_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(pg_url.as_str(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id int PRIMARY KEY, amount numeric(10,2));
          INSERT INTO {table} VALUES (1, 123.45), (2, -99.99), (3, 1000.01), (4, 5.50);"

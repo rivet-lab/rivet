@@ -1,5 +1,6 @@
 //! `rivet check` refuses a `columns:` override the run's converter refuses, with the run's code and exit class.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const CODE: &str = "RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH";
@@ -27,9 +28,9 @@ pub(crate) fn check_and_run_refuse_alike_of(rig: &Rig, name: &str, want: Refused
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_refuses_a_float8_column_declared_string_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovw_wire_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -62,9 +63,9 @@ fn check_refuses_a_text_value_declared_uuid_mysql() {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovw_ns_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -141,9 +142,9 @@ fn check_says_it_read_no_values_only_under_columns(declared: Rig, plain: Rig, na
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_says_it_read_no_values_only_under_columns_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovw_note_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = || {
@@ -207,9 +208,9 @@ fn check_says_it_read_no_values_only_under_columns_oracle() {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_still_accepts_overrides_the_run_accepts_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("ovw_ok_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -251,9 +252,9 @@ fn lossy_scale_override_is_refused_like_the_run(rig: Rig, name: &str) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_lossy_scale_override_is_refused_by_check_like_the_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(2);
     let name = unique_name("ovw_scale_pg");
     let out = tempfile::tempdir().unwrap();
@@ -514,9 +515,9 @@ fn unmapped_column_is_refused_like_the_run(rig: Rig, name: &str, column: &str) {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("fmt_dec_pg");
     let table = unique_name("fmt_dec_tbl");
     pg_connect()
@@ -546,9 +547,9 @@ fn a_csv_export_of_a_decimal256_column_is_delivered_like_check_admits_mysql() {
 
 /// A column no Arrow type carries, declared as an integer, is refused by the run and both `check` spellings with the one wire-mismatch code, naming the column.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_declared_type_on_a_column_without_an_arrow_type_is_refused_by_check_like_the_run_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("unmapped_ovr_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -579,9 +580,9 @@ fn open_defect_a_mysql_null_literal_column_is_refused_by_check_like_the_run() {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_still_accepts_a_csv_decimal128_export_and_a_declared_cidr_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let name = unique_name("fmt_ok_pg");
     let out = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(&name)
@@ -808,12 +809,13 @@ fn check_probes_an_override_once(
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_reads_the_first_row_of_an_overridden_export_once_postgres() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     check_probes_an_override_once(
         |name| Rig::pg_batch(name).query("SELECT CAST(1 AS BIGINT) AS n"),
-        POSTGRES_URL,
+        pg_url.as_str(),
         "n",
         "int64",
         "ovw_once_pg",

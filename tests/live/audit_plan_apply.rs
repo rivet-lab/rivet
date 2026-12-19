@@ -19,6 +19,7 @@
 //! common::*;`, `#[ignore = "live: postgres"]`, drive the real binary via
 //! `run_rivet` / `run_rivet_env`, assert on exit code + output files.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -111,9 +112,10 @@ fn replace_json_string_field(json: &str, key: &str, new_value: &str) -> String {
 /// overwrites the same path, keeping only the last. Asserts CORRECT behaviour
 /// (both export names recoverable); expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_plan_output_preserves_all_exports() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let out_dir = tempfile::tempdir().unwrap();
     let plan_dir = tempfile::tempdir().unwrap();
@@ -140,7 +142,7 @@ fn audit_plan_output_preserves_all_exports() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -168,9 +170,10 @@ fn audit_plan_output_preserves_all_exports() {
 /// than exporting users under the orders export name); expected to FAIL until
 /// fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_apply_rejects_tampered_plan() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let out_dir = tempfile::tempdir().unwrap();
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -184,7 +187,7 @@ fn audit_apply_rejects_tampered_plan() {
         .dest_path(out_dir.path().to_path_buf());
     let plan_path = cfg_dir.path().join("plan.json");
 
-    let plan_out = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let plan_out = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
     assert!(
         plan_out.status.success(),
         "rivet plan must exit 0; stderr:\n{}",
@@ -208,7 +211,7 @@ fn audit_apply_rejects_tampered_plan() {
     let tampered_path = cfg_dir.path().join("tampered_plan.json");
     std::fs::write(&tampered_path, &tampered).expect("write tampered plan");
 
-    let apply_out = rig.apply_env(&tampered_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let apply_out = rig.apply_env(&tampered_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
 
     // If apply DID run (exit 0), surface which table it exported so the failure
     // message names the wrong value: a users export under the orders name is
@@ -273,9 +276,10 @@ pub(crate) fn block_manifest(dir: &std::path::Path) {
 /// describe the run that just ended, while the cursor decides where the next one
 /// starts, which is where the loss would actually happen.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let out_dir = tempfile::tempdir().unwrap();
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -284,7 +288,7 @@ fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
     let cfg = rig.config_path();
     let plan_path = cfg_dir.path().join("plan.json");
 
-    let plan_out = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let plan_out = rig.plan_json_env(&plan_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
     assert!(
         plan_out.status.success(),
         "rivet plan must exit 0; stderr:\n{}",
@@ -293,7 +297,7 @@ fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
 
     block_manifest(out_dir.path());
 
-    let apply_out = rig.apply_env(&plan_path, &[], &[("DATABASE_URL", POSTGRES_URL)]);
+    let apply_out = rig.apply_env(&plan_path, &[], &[("DATABASE_URL", pg_url.as_str())]);
     let stderr = String::from_utf8_lossy(&apply_out.stderr).into_owned();
 
     // The fixture must not be inert: if no part landed, the run failed for an
@@ -353,12 +357,13 @@ fn apply_must_not_advance_the_cursor_when_the_manifest_did_not_land() {
 /// skips it for chunked exports", which are the ones moving the most data.
 // AUDIT-RED plan-apply-drift: `apply` of a chunked plan skips `on_schema_drift`, exporting against a changed source and exiting 0, while `run` with the same config refuses. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_apply_honours_on_schema_drift_for_a_chunked_plan() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = unique_name("audit_drift");
-    let mut c = postgres::Client::connect(POSTGRES_URL, postgres::NoTls).expect("connect");
+    let mut c = postgres::Client::connect(pg_url.as_str(), postgres::NoTls).expect("connect");
     c.batch_execute(&format!(
         "CREATE TABLE {table} (id int PRIMARY KEY, keepme text, dropme text);
          INSERT INTO {table} SELECT g, 'k'||g, 'd'||g FROM generate_series(1,500) g;"
@@ -376,7 +381,7 @@ fn audit_apply_honours_on_schema_drift_for_a_chunked_plan() {
         .export_line("chunk_size: 100")
         .export_line("on_schema_drift: fail")
         .dest_path(out.path().to_path_buf());
-    let env = [("DATABASE_URL", POSTGRES_URL)];
+    let env = [("DATABASE_URL", pg_url.as_str())];
 
     // 1. A first run records the schema the drift gate will compare against.
     let first = rig.run_args_env(&[], &env);

@@ -16,6 +16,7 @@
 //! matches the manifest — so the assertions accept either and only fail on the
 //! silent-doubling that the live audit observed.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use std::path::Path;
@@ -81,10 +82,10 @@ fn warned_about_existing_prefix(stderr: &str) -> bool {
 // ─── (a) full re-run must not orphan part files ───────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_full_rerun_does_not_orphan_parts() {
     // AUDIT-RED rerun-accumulation: a full re-run to the same prefix (no --resume) orphans the prior timestamp-named part while manifest.json is overwritten to part_count=1. Asserts CORRECT behavior; expected to FAIL until fixed.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(120);
     let out = tempfile::tempdir().unwrap();
@@ -133,10 +134,10 @@ fn audit_full_rerun_does_not_orphan_parts() {
 // ─── (b) chunked re-run must not double the dataset ───────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_chunked_rerun_does_not_double() {
     // AUDIT-RED rerun-accumulation: a chunked re-run to the same prefix (no --resume) accumulates a fresh nonce-named part set, so a glob over the prefix counts 2x source rows. Asserts CORRECT behavior; expected to FAIL until fixed.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     const ROWS: i64 = 150;
     const CHUNK_SIZE: i64 = 50; // 3 chunks per run
@@ -225,9 +226,9 @@ fn audit_chunked_rerun_does_not_double() {
 /// not which enum arm it took to get there.
 // AUDIT-RED skipped-status-fallthrough: a healthy `skipped` run writes an `interrupted` canonical manifest over a good one and leaves a stale _SUCCESS, so validate fails. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_a_healthy_noop_run_does_not_invalidate_the_prefix() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();
@@ -287,9 +288,9 @@ fn audit_a_healthy_noop_run_does_not_invalidate_the_prefix() {
 /// `keyset_incremental` whose clean re-run finds no new key must leave a prefix
 /// that still verifies — `skip_empty` means the same thing on every runner.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_a_healthy_noop_keyset_run_does_not_invalidate_the_prefix() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out = tempfile::tempdir().unwrap();

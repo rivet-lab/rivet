@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use rivet::error::Result;
 use rivet::source::postgres::PostgresSource;
@@ -102,12 +103,13 @@ fn pg_checkpoints_req() -> Option<i64> {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (content_items pre-seeded by seeds/fixture)"]
 fn pg_content_export_under_update_pressure() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // Verify content_items exists and is large enough.
     let count: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one("SELECT COUNT(*) FROM content_items", &[])
             .expect("count content_items")
             .get(0)
@@ -127,9 +129,10 @@ fn pg_content_export_under_update_pressure() {
     let updates_done = Arc::new(AtomicU64::new(0));
     let stop_w = Arc::clone(&stop);
     let updates_w = Arc::clone(&updates_done);
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer connect");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
         // Update a rotating window of rows; batch=200 keeps each statement cheap
         // but the cumulative WAL is significant over many iterations.
         let mut base_id: i64 = 1;
@@ -151,9 +154,10 @@ fn pg_content_export_under_update_pressure() {
     let stop_i = Arc::clone(&stop);
     let inserts_done = Arc::new(AtomicU64::new(0));
     let inserts_w = Arc::clone(&inserts_done);
+    let thread_url = pg_url.clone();
     let inserter = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("insert connect");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("insert connect");
         let mut id_offset: i64 = 10_000_000; // well above current max
         while !stop_i.load(Ordering::Relaxed) {
             let _ = c.execute(
@@ -186,7 +190,7 @@ fn pg_content_export_under_update_pressure() {
     let tuning = SourceTuning::from_config(Some(&cfg));
 
     let started = Instant::now();
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = LoadSink::new();
 
     // Export only the first `export_limit` rows so the test is bounded in time.
@@ -273,11 +277,12 @@ fn pg_content_export_under_update_pressure() {
 #[test]
 #[ignore = "live+gate-only: slow (~3–5 min), left to the release gate; requires docker compose up -d postgres with content_items seeded"]
 fn pg_full_content_export_max_pressure() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let count: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one("SELECT COUNT(*) FROM content_items", &[])
             .expect("count")
             .get(0)
@@ -294,9 +299,10 @@ fn pg_full_content_export_max_pressure() {
     // Aggressive writer: updates 500 rows per batch, no sleep.
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = Arc::clone(&stop);
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("writer");
         let mut base: i64 = 1;
         while !stop_w.load(Ordering::Relaxed) {
             let _ = c.execute(
@@ -317,7 +323,7 @@ fn pg_full_content_export_max_pressure() {
     let tuning = SourceTuning::from_config(Some(&cfg));
 
     let started = Instant::now();
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = LoadSink::new();
     let result = source.export(
         &ExportRequest {
@@ -372,7 +378,7 @@ fn pg_full_content_export_max_pressure() {
     // legitimate.
     let count_after: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one("SELECT COUNT(*) FROM content_items", &[])
             .expect("count after")
             .get(0)

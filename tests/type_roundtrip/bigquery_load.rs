@@ -19,6 +19,7 @@
 //! test records a skip naming what is missing otherwise. The dataset and location default to the
 //! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -154,7 +155,7 @@ impl BqConfig {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = bq_config() else {
         return;
     };
