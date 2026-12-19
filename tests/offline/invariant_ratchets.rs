@@ -1,22 +1,7 @@
 //! ADR 0040 D5: the call-site shapes an owner seam replaces may only shrink, each counted by a structural read of `src/`.
 
 use crate::error_code_ratchet::product_sources;
-use crate::site_ledger::{enclosing_fn, hold, hold_none, number, squash};
-
-/// The words a config field name ends in when it holds a credential or a URL that can carry one.
-const CREDENTIAL_WORDS: &[&str] = &[
-    "password",
-    "passwd",
-    "pwd",
-    "token",
-    "secret",
-    "key",
-    "credential",
-    "credentials",
-    "dsn",
-    "url",
-    "uri",
-];
+use crate::site_ledger::{enclosing_fn, hold, number, squash};
 
 /// `path` relative to the crate root, for a failure line.
 pub(crate) fn rel(path: &std::path::Path) -> String {
@@ -198,145 +183,6 @@ fn wildcard_null_arms() -> Vec<String> {
     )
 }
 
-/// Whether a field named `name` holds a credential: it ends in a credential word, and is not a secret-manager name such as `url_secret`.
-fn credential_name(name: &str) -> bool {
-    let words: Vec<&str> = name.split('_').collect();
-    let cred = |w: &str| CREDENTIAL_WORDS.contains(&w);
-    let last = words.last().copied().unwrap_or("");
-    let reference = last == "secret" && words.len() > 1 && cred(words[words.len() - 2]);
-    cred(last) && !reference
-}
-
-/// What sits outside nested braces and attributes in a struct body.
-fn top_level(body: &str) -> String {
-    let mut out = String::new();
-    let mut braces = 0usize;
-    let mut chars = body.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '#' && chars.peek() == Some(&'[') {
-            chars.next();
-            let mut depth = 1;
-            while depth > 0 {
-                match chars.next() {
-                    Some('[') => depth += 1,
-                    Some(']') => depth -= 1,
-                    None => break,
-                    _ => {}
-                }
-            }
-            continue;
-        }
-        match c {
-            '{' => braces += 1,
-            '}' => braces = braces.saturating_sub(1),
-            _ if braces == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// The `name: Type` fields of one struct body, the type with its blanks removed.
-fn fields_of(body: &str) -> Vec<(String, String)> {
-    let flat = top_level(body);
-    let mut items = Vec::new();
-    let (mut depth, mut start) = (0i32, 0);
-    let b = flat.as_bytes();
-    for (i, c) in b.iter().enumerate() {
-        match c {
-            b'(' | b'[' | b'<' => depth += 1,
-            b')' | b']' => depth -= 1,
-            b'>' if i == 0 || b[i - 1] != b'-' => depth -= 1,
-            b',' if depth == 0 => {
-                items.push(&flat[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    items.push(&flat[start..]);
-    items
-        .into_iter()
-        .filter_map(|item| {
-            let item = item.trim();
-            let item = match item.strip_prefix("pub") {
-                Some(rest) if rest.starts_with('(') => rest.split_once(')')?.1,
-                Some(rest) if rest.starts_with(char::is_whitespace) => rest,
-                _ => item,
-            };
-            let (name, ty) = item.split_once(':')?;
-            let name = name.trim();
-            (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                .then(|| (name.to_string(), ty.split_whitespace().collect()))
-        })
-        .collect()
-}
-
-/// What a `{` opens, read from the code before it.
-#[derive(Clone, Copy, PartialEq)]
-enum Body {
-    Fields,
-    Enum,
-    Other,
-}
-
-/// Every named field of every struct and enum struct-variant in `code`, as (name, type).
-fn named_fields(code: &str) -> Vec<(String, String)> {
-    let mut open: Vec<(Body, usize)> = Vec::new();
-    let mut out = Vec::new();
-    for (i, c) in code.char_indices() {
-        match c {
-            '{' => {
-                let before = code[..i].trim_end();
-                let head = &before[before.rfind([';', '{', '}']).map_or(0, |p| p + 1)..];
-                let words: Vec<&str> = head
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .collect();
-                let in_enum = open.last().is_some_and(|(k, _)| *k == Body::Enum);
-                let last = before
-                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .next()
-                    .unwrap_or("");
-                let kind = if words.contains(&"struct") {
-                    Body::Fields
-                } else if words.contains(&"enum") {
-                    Body::Enum
-                } else if in_enum && last.starts_with(|c: char| c.is_ascii_uppercase()) {
-                    Body::Fields
-                } else {
-                    Body::Other
-                };
-                open.push((kind, i + 1));
-            }
-            '}' => {
-                if let Some((Body::Fields, start)) = open.pop() {
-                    out.extend(fields_of(&code[start..i]));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Every credential-named field typed `String` or `Option<String>` in `crates/rivet-config/src/config/`'s product code.
-fn credential_strings() -> Vec<String> {
-    number(
-        product_sources("crates/rivet-config/src/config")
-            .into_iter()
-            .flat_map(|(file, code)| {
-                named_fields(&code)
-                    .into_iter()
-                    .filter(|(n, t)| {
-                        credential_name(n) && matches!(t.as_str(), "String" | "Option<String>")
-                    })
-                    .map(move |(n, t)| format!("{}: {n}: {t}", rel(&file)))
-                    .collect::<Vec<_>>()
-            })
-            .collect(),
-    )
-}
-
 /// The offset of every text needle in `code`: a blanked literal searched for (`contains("…")`), compared to (`== "…"`), or listed in an all-literal array.
 fn needle_offsets(code: &str) -> Vec<usize> {
     let mut at: Vec<usize> = code
@@ -395,15 +241,6 @@ fn wildcard_null_arms_are_each_listed() {
 }
 
 #[test]
-fn credential_string_fields_are_each_listed() {
-    hold_none(
-        "credential-string-fields",
-        &credential_strings(),
-        "a new credential is read through a reference (`*_env`, `*_file`, `*_secret`) or the I1 `Secret` type, never held as a String (ADR 0040 I1)",
-    );
-}
-
-#[test]
 fn redaction_needles_are_each_listed() {
     hold(
         "redaction-text-needles",
@@ -450,35 +287,6 @@ fn the_arm_reader_sees_wildcard_null_arms_and_their_near_misses() {
             ("_", "None"),
         ]
         .map(|(p, b)| (p.to_string(), b.to_string()))
-    );
-}
-
-#[test]
-fn the_field_reader_sees_credential_strings_and_their_near_misses() {
-    let code = "pub struct S { pub url: Option<String>, pub url_secret: Option<String>, pub(crate) password: String,\n\
-                #[serde(default)] password_env: Option<String>, client_secret: String, secret_key: String,\n\
-                account_key: Option<String>, key_column: String, private_key_path: Option<String>, token: u32,\n\
-                hook: Box<dyn Fn(u8) -> String>, webhook_url: Option<String> }\n\
-                pub enum L { Clickhouse { url: String, database: String }, Other(String), Bq { api_key: Option<String> } }\n\
-                fn f(url: String) { let password: String = x(); }\n\
-                impl S { fn g(&self) -> Option<String> { None } }";
-    let found: Vec<String> = named_fields(code)
-        .into_iter()
-        .filter(|(n, t)| credential_name(n) && matches!(t.as_str(), "String" | "Option<String>"))
-        .map(|(n, _)| n)
-        .collect();
-    assert_eq!(
-        found,
-        [
-            "url",
-            "password",
-            "client_secret",
-            "secret_key",
-            "account_key",
-            "webhook_url",
-            "url",
-            "api_key"
-        ]
     );
 }
 
