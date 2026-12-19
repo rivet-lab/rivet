@@ -56,6 +56,8 @@ AMBIENT_ECOSYSTEM = ("PGPASSWORD", "MYSQL_PWD", "MSSQL_SA_PASSWORD", "SNOWSQL_PW
                      "AWS_SESSION_TOKEN", "AZURE_STORAGE_KEY", "AZURE_STORAGE_SAS_TOKEN", "DATABASE_URL")
 SECRET_ENV_NAME = re.compile(r"PASS|SECRET|TOKEN|KEY|CRED|URL")
 ENV_READ = re.compile(r'env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]+)"')
+TYPED_READ = re.compile(r"\bEnvVar::(\w+)\s*\.\s*var(?:_os)?\(")
+ENV_VAR_ROW = re.compile(r'^\s+(\w+) => "([A-Z][A-Z0-9_]+)";', re.M)
 DIRECT_ENV = {"RIVET_STATE_URL", "GOOGLE_APPLICATION_CREDENTIALS"}
 CONNECT_SHAPED = re.compile(r"refused|connect|reset|unreachable|timed? ?out|eof|broken pipe|handshake|closed|resolve", re.I)
 PANIC = re.compile(r"panicked at|RUST_BACKTRACE", re.I)
@@ -219,13 +221,19 @@ def ambient_identity(module: str) -> tuple[dict[str, str], list[str], list[str]]
 REDIRECT_ENV_NAME = re.compile(r"ENDPOINT|_HOST$|_ADDR$")
 
 
+def env_reads(text: str) -> list[str]:
+    """The variable names a source file reads by a fixed name: a literal `env::var` or an `EnvVar` variant, named by its row in host_env.rs."""
+    names = dict(ENV_VAR_ROW.findall((REPO / "crates/rivet-core/src/host_env.rs").read_text()))
+    return ENV_READ.findall(text) + [names[v] for v in TYPED_READ.findall(text) if v in names]
+
+
 def product_redirect_env() -> list[str]:
     """Environment variables `src/` reads by a literal name that move where an authenticated request goes, tests and test seams left out."""
     found: set[str] = set()
     for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
-        found.update(n for n in ENV_READ.findall(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
+        found.update(n for n in env_reads(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
     return sorted(found)
 
 
@@ -254,7 +262,7 @@ def product_secret_env() -> list[str]:
     for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
-        for name in ENV_READ.findall(p.read_text(errors="replace")):
+        for name in env_reads(p.read_text(errors="replace")):
             if SECRET_ENV_NAME.search(name) and not name.startswith("RIVET_TEST_") and name not in DIRECT_ENV:
                 found.add(name)
     return sorted(found)
