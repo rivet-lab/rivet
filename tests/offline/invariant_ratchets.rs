@@ -174,11 +174,12 @@ fn is_null_body(body: &str) -> bool {
         || s.strip_suffix("::default()").is_some_and(path)
 }
 
-/// Every wildcard arm answering NULL or a default in the product code under `crates/rivet-source/src/source/`.
+/// Every wildcard arm answering NULL or a default in the product code under `crates/*/src/source/`.
 fn wildcard_null_arms() -> Vec<String> {
     number(
-        product_sources("crates/rivet-source/src/source")
+        product_sources("crates")
             .into_iter()
+            .filter(|(file, _)| rel(file).contains("/src/source/"))
             .flat_map(|(file, code)| {
                 match_arms(&code)
                     .into_iter()

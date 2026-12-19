@@ -2794,7 +2794,6 @@ mod engine_interface_tests {
     use crate::source::oracle::OracleEngine;
 
     /// A redo log that kept changing under LogMiner reaches the operator as that, never as a grants problem.
-    #[cfg(feature = "oracle")]
     #[test]
     fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
         let driver = || anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
@@ -2813,7 +2812,6 @@ mod engine_interface_tests {
         );
     }
 
-    #[cfg(feature = "oracle")]
     #[test]
     fn the_oracle_stream_refuses_only_the_continuous_drain() {
         let d = tempfile::tempdir().unwrap();
