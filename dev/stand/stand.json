@@ -37,7 +37,8 @@
       },
       "live": [
         "Postgres"
-      ]
+      ],
+      "version": "16.14"
     },
     "postgres-12": {
       "project": "rivet",
@@ -67,7 +68,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "12.22"
     },
     "postgres-13": {
       "project": "rivet",
@@ -97,7 +99,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "13.23"
     },
     "postgres-14": {
       "project": "rivet",
@@ -127,7 +130,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "14.23"
     },
     "postgres-15": {
       "project": "rivet",
@@ -157,7 +161,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "15.19"
     },
     "mysql": {
       "project": "rivet",
@@ -195,7 +200,8 @@
       },
       "live": [
         "Mysql"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "mssql": {
       "project": "rivet",
@@ -233,7 +239,8 @@
       },
       "live": [
         "Mssql"
-      ]
+      ],
+      "version": null
     },
     "oracle": {
       "project": "rivet",
@@ -270,7 +277,8 @@
       },
       "live": [
         "Oracle"
-      ]
+      ],
+      "version": null
     },
     "postgres-cdc": {
       "project": "rivet",
@@ -304,7 +312,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "16.14"
     },
     "pg-cdc-primary": {
       "project": "rivet",
@@ -334,7 +343,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "16.14"
     },
     "pg-cdc-standby": {
       "project": "rivet",
@@ -364,7 +374,8 @@
         "loaded_by": "replication",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "16.14"
     },
     "mysql-cdc": {
       "project": "rivet",
@@ -399,7 +410,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-reset": {
       "project": "rivet",
@@ -434,7 +446,8 @@
       },
       "live": [
         "MysqlReset"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "mssql-cdc": {
       "project": "rivet",
@@ -467,7 +480,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql-ag-primary": {
       "project": "rivet",
@@ -497,7 +511,8 @@
         "loaded_by": "setup_script",
         "script": "dev/mssql-ag/setup.sh"
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql-ag-secondary": {
       "project": "rivet",
@@ -527,7 +542,8 @@
         "loaded_by": "setup_script",
         "script": "dev/mssql-ag/setup.sh"
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql-governor": {
       "project": "rivet",
@@ -562,7 +578,8 @@
       },
       "live": [
         "MssqlGovernor"
-      ]
+      ],
+      "version": null
     },
     "oracle-latin1": {
       "project": "rivet",
@@ -585,7 +602,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": null
     },
     "minio": {
       "project": "rivet",
@@ -615,7 +633,8 @@
       "seed": null,
       "live": [
         "Minio"
-      ]
+      ],
+      "version": null
     },
     "fake-gcs": {
       "project": "rivet",
@@ -645,7 +664,8 @@
       "seed": null,
       "live": [
         "FakeGcs"
-      ]
+      ],
+      "version": "1.55.0"
     },
     "azurite": {
       "project": "rivet",
@@ -674,7 +694,8 @@
       "seed": null,
       "live": [
         "Azurite"
-      ]
+      ],
+      "version": null
     },
     "pgbouncer": {
       "project": "rivet",
@@ -702,7 +723,8 @@
       "seed": null,
       "live": [
         "PgBouncer"
-      ]
+      ],
+      "version": null
     },
     "proxysql": {
       "project": "rivet",
@@ -730,7 +752,8 @@
       "seed": null,
       "live": [
         "ProxySql"
-      ]
+      ],
+      "version": null
     },
     "mysql-tz": {
       "project": "rivet",
@@ -765,7 +788,8 @@
       },
       "live": [
         "MysqlTz"
-      ]
+      ],
+      "version": "8.0.46"
     },
     "proxysql-tz": {
       "project": "rivet",
@@ -793,7 +817,8 @@
       "seed": null,
       "live": [
         "ProxySqlTz"
-      ]
+      ],
+      "version": null
     },
     "toxiproxy": {
       "project": "rivet",
@@ -825,7 +850,8 @@
         "PostgresToxi",
         "PostgresStateToxi",
         "MysqlToxi"
-      ]
+      ],
+      "version": null
     },
     "duckdb": {
       "project": "rivet",
@@ -856,7 +882,8 @@
       "seed": null,
       "live": [
         "DuckDb"
-      ]
+      ],
+      "version": "3.12.13"
     },
     "clickhouse": {
       "project": "rivet",
@@ -886,7 +913,8 @@
       "seed": null,
       "live": [
         "ClickHouse"
-      ]
+      ],
+      "version": "24.8.14.39"
     },
     "clickhouse-tz": {
       "project": "rivet",
@@ -914,7 +942,8 @@
       "seed": null,
       "live": [
         "ClickHouseTz"
-      ]
+      ],
+      "version": "24.8.14.39"
     },
     "mongo": {
       "project": "rivet",
@@ -952,7 +981,8 @@
       },
       "live": [
         "Mongo"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-rs": {
       "project": "rivet",
@@ -988,7 +1018,8 @@
       },
       "live": [
         "MongoRs"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-auth": {
       "project": "rivet",
@@ -1024,7 +1055,8 @@
       },
       "live": [
         "MongoAuth"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-auth-rs": {
       "project": "rivet",
@@ -1060,7 +1092,8 @@
       },
       "live": [
         "MongoAuthRs"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongos": {
       "project": "rivet",
@@ -1096,7 +1129,8 @@
       },
       "live": [
         "MongoShard"
-      ]
+      ],
+      "version": "7.0.37"
     },
     "mongo-rs2-a": {
       "project": "rivet",
@@ -1113,7 +1147,7 @@
       "host_port": 27022,
       "host_port_var": "RIVET_MONGO_RS2_A_PORT",
       "port_env": null,
-      "url": null,
+      "url": "mongodb://127.0.0.1:27022",
       "gate": null,
       "stacks": [
         "mongo"
@@ -1121,7 +1155,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "7.0.37"
     },
     "mongo-rs2-b": {
       "project": "rivet",
@@ -1138,7 +1173,7 @@
       "host_port": 27023,
       "host_port_var": "RIVET_MONGO_RS2_B_PORT",
       "port_env": null,
-      "url": null,
+      "url": "mongodb://127.0.0.1:27023",
       "gate": null,
       "stacks": [
         "mongo"
@@ -1146,7 +1181,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "7.0.37"
     },
     "mongo-shard-cfg": {
       "project": "rivet",
@@ -1169,7 +1205,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "7.0.37"
     },
     "mongo-shard-a": {
       "project": "rivet",
@@ -1192,7 +1229,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "7.0.37"
     },
     "mongo-shard-b": {
       "project": "rivet",
@@ -1215,7 +1253,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "7.0.37"
     },
     "postgres-state": {
       "project": "rivet",
@@ -1242,7 +1281,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": "16.14"
     },
     "mysql-57": {
       "project": "rivet",
@@ -1272,7 +1312,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "5.7.44"
     },
     "mysql-primary": {
       "project": "rivet",
@@ -1304,7 +1345,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-replica": {
       "project": "rivet",
@@ -1336,7 +1378,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-replica-nolog": {
       "project": "rivet",
@@ -1368,7 +1411,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-stmt-80": {
       "project": "rivet",
@@ -1400,7 +1444,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql-stmt-84": {
       "project": "rivet",
@@ -1432,7 +1477,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.4.13"
     },
     "mysql-stmt-84-lctn1": {
       "project": "rivet",
@@ -1466,14 +1512,15 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.4.13"
     },
     "pgbouncer-state": {
       "project": "rivet",
       "file": "docker-compose.yaml",
       "container": "rivet-pgbouncer-state-1",
       "profile": "pool",
-      "role": "member",
+      "role": "infra-pooler",
       "subject": {
         "infra": ""
       },
@@ -1492,7 +1539,8 @@
       "half": null,
       "seed_sql": null,
       "seed": null,
-      "live": []
+      "live": [],
+      "version": null
     },
     "pg18-batch": {
       "project": "stand",
@@ -1522,7 +1570,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "18.4"
     },
     "pg14-batch": {
       "project": "stand",
@@ -1552,7 +1601,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "14.23"
     },
     "pg14-cdc": {
       "project": "stand",
@@ -1582,7 +1632,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "14.23"
     },
     "pg18-cdc": {
       "project": "stand",
@@ -1612,7 +1663,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "18.4"
     },
     "mysql57-batch": {
       "project": "stand",
@@ -1642,7 +1694,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "5.7.44"
     },
     "mysql80-batch": {
       "project": "stand",
@@ -1672,7 +1725,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mysql57-cdc": {
       "project": "stand",
@@ -1702,7 +1756,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "5.7.44"
     },
     "mysql80-cdc": {
       "project": "stand",
@@ -1732,7 +1787,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.46"
     },
     "mongo44-batch": {
       "project": "stand",
@@ -1762,7 +1818,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "4.4.30"
     },
     "mongo50-batch": {
       "project": "stand",
@@ -1792,7 +1849,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "5.0.33"
     },
     "mongo80-batch": {
       "project": "stand",
@@ -1822,7 +1880,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.13"
     },
     "mongo44-cdc": {
       "project": "stand",
@@ -1852,7 +1911,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "4.4.30"
     },
     "mongo50-cdc": {
       "project": "stand",
@@ -1882,7 +1942,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "5.0.33"
     },
     "mongo80-cdc": {
       "project": "stand",
@@ -1912,7 +1973,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": "8.0.13"
     },
     "mssql2019-batch": {
       "project": "stand",
@@ -1942,7 +2004,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql2022-batch": {
       "project": "stand",
@@ -1972,7 +2035,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql2019-cdc": {
       "project": "stand",
@@ -2002,7 +2066,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": null
     },
     "mssql2022-cdc": {
       "project": "stand",
@@ -2032,7 +2097,8 @@
         "loaded_by": "init",
         "script": null
       },
-      "live": []
+      "live": [],
+      "version": null
     }
   }
 }

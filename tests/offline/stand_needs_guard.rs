@@ -1,10 +1,10 @@
 //! The need declaration (ADR-0043 S2): one marker per stand entry, a listed line per cell, and a down text the gate grades STAND-DOWN.
 
 use super::need::{
-    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, list_line, list_refusal, under_nextest,
-    unhealthy_text, unreachable_text,
+    ENTRIES, LIST_MARK, Mysql, MysqlCdc, Needs, down_text, list_line, list_refusal, under_nextest,
 };
 use super::nonvacuity::require_enumerated;
+use super::stand::readiness::Down;
 use super::stand::stand;
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -65,7 +65,7 @@ fn every_stand_entry_has_one_marker() {
     );
 }
 
-/// Both down texts the declaration can print, for every entry, are graded DOWN by the gate.
+/// Every down text the declaration can print, one per `Down` cause for every entry, is graded DOWN by the gate.
 #[test]
 fn the_down_text_is_what_the_gate_reads_as_stand_down() {
     let registry = stand();
@@ -80,13 +80,39 @@ fn the_down_text_is_what_the_gate_reads_as_stand_down() {
                 .primary
                 .as_ref()
                 .map_or(("", 0), |p| (p.host_ip.as_str(), p.host_port));
+            let service = entry.service.clone();
+            let addr = format!("{host}:{port}");
             [
-                unreachable_text(name, host, port, &hint),
-                unhealthy_text(&entry.container, "unhealthy", &hint),
+                Down::Closed {
+                    service: service.clone(),
+                    addr: addr.clone(),
+                },
+                Down::Unanswered {
+                    service: service.clone(),
+                    addr: addr.clone(),
+                    error: "not the MySQL protocol".into(),
+                },
+                Down::Stranger {
+                    service: service.clone(),
+                    addr,
+                    want: entry.identity(),
+                    answered: "another server".into(),
+                },
+                Down::Unhealthy {
+                    service,
+                    container: entry.container.clone(),
+                    status: "unhealthy".into(),
+                },
             ]
+            .map(|down| down_text(name, &down, &hint))
         })
         .collect();
-    require_enumerated(texts.len(), 40, "down texts", "every entry gives two");
+    require_enumerated(
+        texts.len(),
+        40,
+        "down texts",
+        "every entry gives one per Down cause",
+    );
     let verdicts = gate_verdicts(&texts);
     let missed: Vec<&String> = texts
         .iter()
