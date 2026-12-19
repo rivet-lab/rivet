@@ -320,7 +320,7 @@ def tree_cases() -> None:
     """The stand registry, its stacks and the CI files of this checkout agree."""
     compose = set(yaml.safe_load(COMPOSE.read_text())["services"])
     plain_live = {n for n, e in yaml.safe_load(COMPOSE.read_text())["x-stand"]["services"].items() if e.get("live") and n in compose}
-    assert required_services(registry.live_services(), compose) == plain_live, "the live services the registry reads differ from the `live` entries of docker-compose.yaml read by a plain YAML parse"
+    assert plain_live and required_services(registry.live_services(), compose) == plain_live, "the live services the registry reads differ from the `live` entries of docker-compose.yaml read by a plain YAML parse"
     assert set(stacks_spec()) >= {"core", *LIVE_STACKS, "mongo", "mysql-stmt"}
     assert {s for e in registry.stand_entries().values() for s in e["stacks"]} <= set(stacks_spec()), "an entry names a stack the registry does not list"
     assert all(stack_services(s) for s in stacks_spec()), "a registry stack no entry names starts nothing"
@@ -328,11 +328,11 @@ def tree_cases() -> None:
     assert {sv.service for sv in statement_truth_mysql.SERVERS.values()} == set(stack_services("mysql-stmt")), "the statement-truth servers drift from the `mysql-stmt` stack"
     derived = derived_steps()
     docs = plain_docs()
-    assert set(ci_files()) == set(docs), "the reader's CI files differ from the YAML files a plain walk of the workflows and actions finds"
+    assert docs and set(ci_files()) == set(docs), "the reader's CI files differ from the YAML files a plain walk of the workflows and actions finds"
     plain = plain_sites(docs)
     for kind in ("stack", "use"):
         read = {(s.file, s.job, s.index) for s in derived if s.kind == kind}
-        assert read == plain[kind], f"the reader judged {len(read)} `{kind}` steps, a plain YAML and regex scan finds {len(plain[kind])}: {sorted(read ^ plain[kind])}"
+        assert read and read == plain[kind], f"the reader judged {len(read)} `{kind}` steps, a plain YAML and regex scan finds {len(plain[kind])}: {sorted(read ^ plain[kind])}"
     found = live_gaps()
     assert not found, f"a stack is not derived from the stand entries: {found}"
 

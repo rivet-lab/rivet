@@ -164,6 +164,10 @@ fn every_derived_caller_starts_a_named_stack() {
         .map(|r| (r.file.clone(), r.job.clone(), r.index))
         .collect();
     let plain = plain_stack_sites();
+    assert!(
+        !plain.is_empty(),
+        "a plain YAML parse finds no stack call site; the guard reads nothing"
+    );
     assert_eq!(
         read,
         plain,
