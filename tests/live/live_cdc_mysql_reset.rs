@@ -5,7 +5,7 @@ use mysql::prelude::Queryable;
 
 /// A root connection to the server these cells may reset.
 fn reset_root() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_RESET_ROOT_URL)
+    mysql::Pool::new(mysql_reset_root_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -18,7 +18,7 @@ fn pinned(root: &mut mysql::PooledConn, label: &str) -> (String, Rig) {
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT); FLUSH BINARY LOGS; FLUSH BINARY LOGS"
     ))
     .expect("create");
-    let rig = Rig::mysql_cdc(&tbl).source_url(MYSQL_RESET_URL);
+    let rig = Rig::mysql_cdc(&tbl).source_url(mysql_reset_url());
     rig.run_ok();
     (tbl, rig)
 }
