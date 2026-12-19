@@ -1736,17 +1736,22 @@ pub struct Source<'a> {
 /// Refuses a service of a stand file that has no healthcheck or no restart policy.
 fn check_containers(file: &str, compose: &ComposeFile) -> Result<(), StandError> {
     for service in &compose.services {
-        let refuse = |make: fn(String, String) -> StandError| {
-            make(service.name.clone(), file.to_string())
-        };
+        let refuse =
+            |make: fn(String, String) -> StandError| make(service.name.clone(), file.to_string());
         if service.healthcheck.is_none() {
-            return Err(refuse(|service, file| StandError::NoHealthcheck { service, file }));
+            return Err(refuse(|service, file| StandError::NoHealthcheck {
+                service,
+                file,
+            }));
         }
         if matches!(
             service.settings.get("restart").map(String::as_str),
             None | Some("no" | "false")
         ) {
-            return Err(refuse(|service, file| StandError::NoRestart { service, file }));
+            return Err(refuse(|service, file| StandError::NoRestart {
+                service,
+                file,
+            }));
         }
     }
     Ok(())
