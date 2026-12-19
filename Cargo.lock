@@ -3915,6 +3915,7 @@ dependencies = [
  "rivet-core",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-mongo",
  "rivet-state",
  "rsa",
  "rusqlite",
@@ -4022,7 +4023,6 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
- "mongodb",
  "mysql",
  "mysql_common",
  "oracledb",
@@ -4045,6 +4045,23 @@ dependencies = [
  "tokio-util",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-mongo"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "futures-util",
+ "log",
+ "mongodb",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

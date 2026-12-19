@@ -21,7 +21,6 @@ chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
-mongodb = "3.9.1"
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"], optional = true }
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 oracledb = { version = "=26.0.0-beta.4", optional = true }

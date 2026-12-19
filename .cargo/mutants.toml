@@ -603,7 +603,7 @@ exclude_re = [
     # 2026-12-12: the Catalog type_mappings stub (Ok(vec![])) reads the live server; run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{mysql,mongo,oracle} and live_cursor_admission::nullable_cursor_is_refused_postgres; closes never.
     "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     # 2026-12-12: MssqlSource::described_nullable reads sp_describe_first_result_set; run by hand, GREEN unmutated and RED in live_cursor_admission::nullable_cursor_is_refused_mssql (Ok(None), Ok(Some(false)), `==` to `!=`), not_null_cursor_delivers_once_mssql (Ok(Some(true))) and an_aliased_expression_over_a_nullable_column_delivers_mssql (guard to true); closes never.
     "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace MssqlSource::described_nullable -> ",
@@ -648,12 +648,12 @@ exclude_re = [
     "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_columns -> ",
     "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_in_query -> ",
     "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::native_column_types -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::primary_key -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::readable_columns -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::column_nullable -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_columns -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_in_query -> ",
-    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::native_column_types -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::primary_key -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::readable_columns -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::column_nullable -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source-mongo/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::native_column_types -> ",
     # 2026-12-12: the SQL Server column-grant key catalog, run by hand with each primary_key stub, GREEN unmutated and RED in live_cdc_column_grants_mssql::a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql; closes never.
     "^crates/rivet-source/src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
     # Binlog framing inside the live-only `MysqlChangeStream::fill` (already

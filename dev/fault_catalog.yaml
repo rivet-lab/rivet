@@ -170,7 +170,7 @@
 
 - id: mongo-heterogeneous-id-guard-off
   class: "Mongo keyset heterogeneous-_id guard disabled -> $gt seek pages one BSON bracket, silently drops the rest"
-  file: crates/rivet-source/src/source/mongo/mod.rs
+  file: crates/rivet-source-mongo/src/source/mongo/mod.rs
   old: |2-
                 if id_types_collide(lo_id, hi_id) {
   new: |2-

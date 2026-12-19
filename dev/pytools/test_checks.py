@@ -106,7 +106,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-source/src/source/cdc/spill.rs::how_much_disk_does_a_spilled_row_take": "unchecked",
     "crates/rivet-source/src/source/cdc/value.rs::build_column_is_total_over_arbitrary_cells": "totality",
     "crates/rivet-source/src/source/cdc/value.rs::cell_fixes_are_total_over_arbitrary_wire_values": "totality",
-    "crates/rivet-source/src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
+    "crates/rivet-source-mongo/src/source/mongo/cdc.rs::decode_resume_token_does_not_panic_on_wellformed_bson_of_the_wrong_shape": "totality",
     "crates/rivet-source/src/source/postgres/cdc.rs::map_pg_value_never_panics": "totality",
     "crates/rivet-source/src/source/postgres/cdc.rs::parse_test_decoding_never_panics": "totality",
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
