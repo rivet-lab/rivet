@@ -24,7 +24,7 @@ use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
-use crate::source::{self, Source};
+use crate::source::Source;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
@@ -1191,7 +1191,7 @@ pub(crate) fn run_keyset_parallel(
             let unit = super::commit::UnitId::Range(ridx as i64);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = source::create_source(&plan_r.source)
+                let mut wsrc = crate::engines::create_source(&plan_r.source)
                     .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
                 let mut cursor = lo;
                 let mut pages = 0usize;

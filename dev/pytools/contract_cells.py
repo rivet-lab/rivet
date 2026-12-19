@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from dev.pytools import generated_regions, registry  # noqa: E402
 from dev.pytools.engine_keys import ENGINE_TABLE, KEY_ARM  # noqa: E402
 
-MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml")
+MATRICES = ("docs/operator-contract-matrix.yaml", "docs/mode-transition-matrix.yaml", "docs/sabotage-matrix.yaml")
 BEGIN = generated_regions.CONTRACT
 REASON = "live: requires docker compose stand"
 GATE_ONLY = "live+gate-only"
@@ -43,6 +43,10 @@ URL_CONST = re.compile(r"^pub const (\w+_URL)\s*:", re.M)
 FN_QUALIFIERS = r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+'
 FN_HEAD = re.compile(rf"^(\s*){FN_QUALIFIERS}(\w+)")
 TEST_FN = re.compile(rf"^#\[test\]\n(?:#\[[^\n]*\]\n)*{FN_QUALIFIERS}(\w+)\s*\(", re.M)
+TOP_FN = re.compile(rf"^{FN_QUALIFIERS}(\w+)\s*\(", re.M)
+CITE = re.compile(r"^(docs/[a-z0-9-]+-matrix\.yaml)#([a-z0-9_]+)$")
+STREAM = "mode_cdc"
+OWN_CELL = ("test", "na", "gap")
 
 
 class MatrixError(ValueError):
@@ -66,7 +70,8 @@ class Cell(NamedTuple):
         call = f"    {self.body}({inline})"
         if len(call) > MAX_WIDTH or len(inline) > FN_CALL_WIDTH:
             call = f"    {self.body}(\n" + "".join(f"        {a},\n" for a in self.args) + "    )"
-        head = f"fn {self.name}() {{" if len(f"fn {self.name}() {{") <= MAX_WIDTH else f"fn {self.name}()\n{{"
+        sig = f"fn {self.name}()"
+        head = f"{sig} {{" if len(sig) + 2 <= MAX_WIDTH else f"{sig}\n{{" if len(sig) <= MAX_WIDTH else f"{sig}\n {{"
         kind = "gate_only" if self.reason.startswith(GATE_ONLY) else "stack"
         driven = f"    let _driven = Driven::{kind}(SourceType::{self.variant});"
         return f'{gate}#[test]\n#[ignore = "{self.reason}"]\n{head}\n{driven}\n{call}\n}}\n'
@@ -87,6 +92,12 @@ def features(root: Path) -> set[str]:
 def services() -> dict[str, str]:
     """The compose service of each engine key: the stand entry that is the engine's primary source."""
     return {e["subject"]["engine"]: name for name, e in registry.stand_entries().items() if e.get("primary_source")}
+
+
+def streams() -> dict[str, str]:
+    """The compose service a stream of each engine key reads: its one `cdc` source entry, else its primary source."""
+    cdc = {e["subject"]["engine"]: name for name, e in registry.stand_entries().items() if e.get("role") == "cdc" and e.get("source")}
+    return services() | cdc
 
 
 def second_databases(root: Path) -> list[tuple[str, str, str, str]]:
@@ -113,7 +124,7 @@ def engine_variants(root: Path) -> frozenset[str]:
 
 
 def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: str | None) -> str:
-    """A cell's ignore reason: its own `ignore:`, else gate-only on the second database its body reaches, else the stand, or under `ignore_reason: service` the engine's service and the row's `state:`."""
+    """A cell's ignore reason: its own `ignore:`, else gate-only on the second database its body reaches, else the stand, or under `ignore_reason: service` the engine's service (its stream service when the row `needs: [mode_cdc]`) and the row's `state:`."""
     if "ignore" in row[key]:
         return row[key]["ignore"]
     if second:
@@ -127,8 +138,9 @@ def reason(matrix: dict, row: dict, key: str, served: dict[str, str], second: st
         return REASON
     if key not in served:
         raise MatrixError(f"row {row['id']}: engine {key} has no primary service in the stand registry")
+    service = (streams() if STREAM in row.get("needs", []) else served)[key]
     state = row.get("state")
-    return f"live: requires {served[key]} + {state}" if state else f"live: requires docker compose {served[key]}"
+    return f"live: requires {service} + {state}" if state else f"live: requires docker compose {service}"
 
 
 def fn_head(body: str) -> re.Pattern[str]:
@@ -136,9 +148,29 @@ def fn_head(body: str) -> re.Pattern[str]:
     return re.compile(rf"^{FN_QUALIFIERS}{body}\s*\(", re.M)
 
 
-def body_files(root: Path, body: str) -> list[Path]:
+class Tree(NamedTuple):
+    """One read of the Rust files under tests/: each file's text, the files that define each top-level `fn`, and the `*_URL` consts of tests/common."""
+
+    texts: dict[Path, str]
+    homes: dict[str, list[Path]]
+    urls: frozenset[str]
+
+
+def tree(root: Path) -> Tree:
+    """Read every `.rs` file under tests/ once and index the files each `fn <name>(` opens in."""
+    texts = {p: p.read_text() for p in sorted((root / "tests").rglob("*.rs"))}
+    homes: dict[str, list[Path]] = {}
+    for path, text in texts.items():
+        for name in dict.fromkeys(TOP_FN.findall(text)):
+            homes.setdefault(name, []).append(path)
+    common = root / "tests/common"
+    urls = frozenset(n for p, t in texts.items() if p.is_relative_to(common) for n in URL_CONST.findall(t))
+    return Tree(texts, homes, urls)
+
+
+def body_files(files: Tree, body: str) -> list[Path]:
     """The files under tests/ that define `fn <body>(`."""
-    return sorted(p for p in (root / "tests").rglob("*.rs") if fn_head(body).search(p.read_text()))
+    return files.homes.get(body, [])
 
 
 def param_types(text: str, body: str) -> list[str]:
@@ -185,15 +217,9 @@ def reached(text: str, start: str) -> list[str]:
     return out
 
 
-def url_consts(root: Path) -> frozenset[str]:
-    """The `*_URL` consts of tests/common: a body naming one connects without the recorder's connection seam."""
-    return frozenset(n for p in (root / "tests/common").rglob("*.rs") for n in URL_CONST.findall(p.read_text()))
-
-
-def recorder_escapes(root: Path, text: str, body: str) -> list[str]:
-    """What the fns `body` reaches name that would open, hold or bypass the cell's recorder: its own `Driven`, a forget of a guard, a `*_URL` const."""
+def recorder_escapes(consts: frozenset[str], text: str, body: str) -> list[str]:
+    """What the fns `body` reaches name that would open, hold or bypass the cell's recorder: its own `Driven`, a forget of a guard, a `*_URL` const of tests/common in `consts`."""
     reach = "\n".join(reached(text, body))
-    consts = url_consts(root)
     return sorted({m.group(0) for m in RECORDER_ESCAPE.finditer(reach)} | {w for w in WORD.findall(reach) if w in consts})
 
 
@@ -249,6 +275,7 @@ def const_defs(text: str) -> list[tuple[str, str]]:
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def own_values(text: str, words: frozenset[str], keys: frozenset[str]) -> Own:
     """The top-level consts and the unit variants of each top-level enum that `text` defines itself; a const or an enum of an engine type in `words` is set apart; `keys` are the engine key names no `{ str: }` arg may spell."""
     consts, engine_consts = set(), set()
@@ -412,7 +439,7 @@ def call_args(root: Path, rel: str, row: dict, cell: dict, variant: str, text: s
     return body, tuple(engine + args)
 
 
-def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
+def row_cells(root: Path, files: Tree, rel: str, matrix: dict, row: dict, keyed: list[tuple[str, str]], gated: set[str], served: dict[str, str]) -> list[Cell]:
     """The cells of one row: every engine whose cell is a `test:` named `<name>_<engine>`; a row of two or more engines without a body is refused."""
     tests = {k: c for k, c in row.items() if isinstance(c, dict) and "test" in c}
     own = sorted(k for k, c in row.items() if isinstance(c, dict) and "ignore" in c)
@@ -426,15 +453,15 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
     unknown = set(tests) - {k for _, k in keyed}
     if unknown:
         raise MatrixError(f"{rel} row {row['id']}: cells of no SourceType: {sorted(unknown)}")
-    homes = body_files(root, body)
+    homes = body_files(files, body)
     if len(homes) != 1:
         raise MatrixError(f"{rel} row {row['id']}: `fn {body}(` is defined in {len(homes)} files under tests/")
-    text = homes[0].read_text()
+    text = files.texts[homes[0]]
     seconds, variants = second_databases(root), engine_variants(root)
     binders = binders_for(root, text)
     cells = []
     for variant, key in keyed:
-        if key not in row and not row.get("needs"):
+        if key not in row and not row.get("needs") and "cites" not in row:
             raise MatrixError(f"{rel} row {row['id']}: no cell for engine {key}; give it a test, na or gap")
         if key not in tests:
             continue
@@ -442,7 +469,7 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
         if not name.endswith(f"_{key}"):
             raise MatrixError(f"{rel} row {row['id']}: the {key} cell is `{name}`, a generated cell is named `<name>_{key}`")
         called, args = call_args(root, rel, row, tests[key], variant, text, len(tests), binders)
-        escapes = recorder_escapes(root, text, called)
+        escapes = recorder_escapes(files.urls, text, called)
         if escapes:
             raise MatrixError(f"{rel} row {row['id']}: `{called}` reaches {escapes}; a generated cell's body opens no `Driven`, forgets no guard and names no `*_URL` const (a connection helper of tests/common records the engine)")
         second = second_service(seconds, variants, text, called, variant)
@@ -450,23 +477,109 @@ def row_cells(root: Path, rel: str, matrix: dict, row: dict, keyed: list[tuple[s
     return cells
 
 
+class Cited(NamedTuple):
+    """A cell a row cites: the matrix and row that hold it, and the cell as that row states it."""
+
+    rel: str
+    row: str
+    cell: dict
+
+
+@functools.lru_cache(maxsize=None)
+def parsed(text: str) -> dict:
+    """The YAML document `text`, parsed once per process; an empty document is an empty map."""
+    return yaml.safe_load(text) or {}
+
+
+def load(path: Path) -> dict:
+    """The matrix at `path`, parsed once per text."""
+    return parsed(path.read_text())
+
+
+@functools.lru_cache(maxsize=None)
+def rows_by_id(text: str) -> dict[str, dict]:
+    """The rows of the matrix `text`, by id."""
+    return {row["id"]: row for row in parsed(text).get("scenarios") or []}
+
+
+def matrix_rows(root: Path, rel: str) -> dict[str, dict]:
+    """The rows of the matrix at `rel`, by id; an empty map when no such matrix exists."""
+    path = root / rel
+    return rows_by_id(path.read_text()) if path.is_file() else {}
+
+
+def cite_target(root: Path, where: str, target: object) -> tuple[str, dict]:
+    """The matrix and row a `cites:` value names, as `docs/<name>-matrix.yaml#<row id>`; any other spelling and a dangling target are refused."""
+    m = CITE.fullmatch(target) if isinstance(target, str) else None
+    if m is None:
+        raise MatrixError(f"{where}: `cites: {target}` is not `docs/<name>-matrix.yaml#<row id>`")
+    cited = matrix_rows(root, m[1]).get(m[2])
+    if cited is None:
+        raise MatrixError(f"{where}: `cites: {target}` dangles; no row `{m[2]}` in {m[1]}")
+    return m[1], cited
+
+
+def cited_cells(root: Path, rel: str, row: dict, columns: list[str]) -> dict[str, Cited]:
+    """The cells `row` cites, by column: an entry `{ cites: <matrix>#<row> }`, or a column with no entry under a row-level `cites:`, resolved to the cited row's own cell; a cited row that holds no own cell for the column, and a row that names a cell it cites, are refused."""
+    where = f"{rel} row {row['id']}"
+    out, cited_rows = {}, []
+    if "cites" in row:
+        cited_rows.append((row["cites"], *cite_target(root, where, row["cites"])))
+    for col in columns:
+        entry = row.get(col)
+        if isinstance(entry, dict) and "cites" in entry:
+            if set(entry) != {"cites"}:
+                raise MatrixError(f"{where}: the {col} cell holds `cites:` beside {sorted(set(entry) - {'cites'})}; a cited cell is the citation alone")
+            target = entry["cites"]
+        elif entry is None and "cites" in row:
+            target = row["cites"]
+        else:
+            continue
+        cited_rel, cited = cite_target(root, where, target)
+        cited_rows.append((target, cited_rel, cited))
+        cell = cited.get(col)
+        if not isinstance(cell, dict) or not any(k in cell for k in OWN_CELL):
+            raise MatrixError(f"{where}: cites {target}, which holds no {col} cell of its own; the citing row grades {col} through it")
+        out[col] = Cited(cited_rel, cited["id"], cell)
+    own = {c["test"] for c in row.values() if isinstance(c, dict) and "test" in c}
+    for target, _, cited in cited_rows:
+        both = sorted(own & {c["test"] for c in cited.values() if isinstance(c, dict) and "test" in c})
+        if both:
+            raise MatrixError(f"{where}: names {both} and cites {target}, which generates them; a row cites a cell or generates it, never both")
+    return out
+
+
+def citations(root: Path = ROOT) -> dict[str, dict[str, dict[str, dict]]]:
+    """Every cited cell of every coverage ledger: `{matrix: {row id: {column: {test|na|gap, cites}}}}`, the one reader of `cites:`."""
+    out: dict[str, dict[str, dict[str, dict]]] = {}
+    for path in sorted((root / "docs").glob("*-matrix.yaml")):
+        rel = path.relative_to(root).as_posix()
+        doc = load(path)
+        for row in doc.get("scenarios") or []:
+            cited = cited_cells(root, rel, row, doc.get("engines") or [k for _, k in engines(root)])
+            if cited:
+                out.setdefault(rel, {})[row["id"]] = {c: {**x.cell, "cites": f"{x.rel}#{x.row}"} for c, x in cited.items()}
+    return out
+
+
 def generated(root: Path = ROOT) -> dict[Path, str]:
     """Each body file and the region the matrices generate into it."""
-    keyed, gated, served = engines(root), features(root), services()
+    keyed, gated, served, files = engines(root), features(root), services(), tree(root)
     out: dict[Path, list[str]] = {}
     made: dict[str, str] = {}
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         if "hand_rows" in matrix:
             raise MatrixError(f"{rel}: `hand_rows` is gone; a row of two or more engines names its `body:`")
         for row in matrix["scenarios"]:
-            cells = row_cells(root, rel, matrix, row, keyed, gated, served)
+            cited_cells(root, rel, row, matrix.get("engines") or [k for _, k in keyed])
+            cells = row_cells(root, files, rel, matrix, row, keyed, gated, served)
             for c in cells:
                 if c.name in made:
                     raise MatrixError(f"{rel} row {row['id']}: the cell `{c.name}` is also generated by {made[c.name]}")
                 made[c.name] = f"{rel} row {row['id']}"
             if cells:
-                out.setdefault(body_files(root, row["body"])[0], []).extend(c.render() for c in cells)
+                out.setdefault(body_files(files, row["body"])[0], []).extend(c.render() for c in cells)
     return {path: "\n".join(cells) for path, cells in out.items()}
 
 
@@ -504,7 +617,7 @@ def hand(root: Path = ROOT) -> list[str]:
     """The `#[test]` fns outside a generated region that a row grading two or more engines names."""
     names = set()
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         for row in matrix["scenarios"]:
             tests = {c["test"] for c in row.values() if isinstance(c, dict) and "test" in c}
             if len(tests) >= 2:
@@ -523,7 +636,7 @@ def counts(root: Path = ROOT) -> dict[str, int]:
     cells = sum(len(TEST_FN.findall(text)) for text in want.values())
     rows = 0
     for rel in MATRICES:
-        matrix = yaml.safe_load((root / rel).read_text())
+        matrix = load(root / rel)
         rows += sum(1 for row in matrix["scenarios"] if row.get("body"))
     return {"generated_cells": cells, "body_rows": rows, "hand_cells": len(hand(root))}
 
@@ -832,7 +945,8 @@ def fixture(root: Path, yaml_text: str) -> None:
     (root / "tests/live/a.rs").write_text(FIXTURE_RS)
     (root / "docs").mkdir()
     (root / MATRICES[0]).write_text(yaml_text)
-    (root / MATRICES[1]).write_text("scenarios: []\n")
+    for rel in MATRICES[1:]:
+        (root / rel).write_text("scenarios: []\n")
 
 
 def self_test() -> None:
@@ -968,6 +1082,16 @@ def self_test() -> None:
         "a body that names a url const": (one.format(body="dials", args="[]"), "reaches ['POSTGRES_URL']"),
         "a state row without ignore_reason service": (good + "    state: postgres-state\n", "needs `ignore_reason: service`"),
     }
+    cite = f"  - id: c\n    cites: {MATRICES[0]}#r\n"
+    refused |= {
+        "a cite of a row no matrix holds": (good + cite.replace("#r", "#gone"), "dangles; no row `gone`"),
+        "a cite of a matrix that is not there": (good + cite.replace(MATRICES[0], "docs/gone-matrix.yaml"), "dangles"),
+        "a cite spelled without its row": (good + cite.replace("#r", ""), "is not `docs/<name>-matrix.yaml#<row id>`"),
+        "a cite of a row that grades no cell of a column": (good.replace("    oracle: { test: holds_oracle }\n", "    needs: [mode_x]\n") + cite, "holds no oracle cell of its own"),
+        "a cite of a cell that is itself cited": (good + cite + f"  - id: d\n    cites: {MATRICES[0]}#c\n", "holds no postgres cell of its own"),
+        "a row that names a cell it cites": (good + cite + "    postgres: { test: holds_postgres }\n", "names ['holds_postgres'] and cites"),
+        "a cited cell that also names a test": (good + "  - id: e\n    postgres: { cites: docs/operator-contract-matrix.yaml#r, test: x_postgres }\n    oracle: { na: none }\n", "a cited cell is the citation alone"),
+    }
     for case, (text, expect) in refused.items():
         with tempfile.TemporaryDirectory() as tmp:
             fixture(Path(tmp), text)
@@ -1063,9 +1187,17 @@ def self_test() -> None:
     wide = Cell("t_postgres", "b" * 80, ("SourceType::Postgres",), REASON, None, "Postgres").render()
     assert wide.endswith(f"    {'b' * 80}(\n        SourceType::Postgres,\n    )\n}}\n"), wide
     long = Cell("n" * 100 + "_postgres", "b", ("1", "2"), REASON, None, "Postgres").render()
-    assert f"fn {'n' * 100}_postgres()\n{{\n    let _driven = Driven::stack(SourceType::Postgres);\n    b(1, 2)\n}}\n" in long, long
+    assert f"fn {'n' * 100}_postgres()\n {{\n    let _driven = Driven::stack(SourceType::Postgres);\n    b(1, 2)\n}}\n" in long, long
+    edge = Cell("n" * 86 + "_postgres", "b", ("1",), REASON, None, "Postgres").render()
+    assert f"fn {'n' * 86}_postgres()\n{{\n" in edge, edge
     many = Cell("t_postgres", "b", ("x" * 30, "y" * 31), REASON, None, "Postgres").render()
     assert many.endswith(f"    b(\n        {'x' * 30},\n        {'y' * 31},\n    )\n}}\n"), many
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        fixture(root, good + f"  - id: c\n    cites: {MATRICES[0]}#r\n    oracle: {{ na: none }}\n")
+        write(root)
+        assert citations(root) == {MATRICES[0]: {"c": {"postgres": {"test": "holds_postgres", "cites": f"{MATRICES[0]}#r"}}}}, citations(root)
+        assert stale(root) == [] and counts(root)["generated_cells"] == 2, counts(root)
     print("contract_cells self-test: ok")
 
 
@@ -1078,6 +1210,8 @@ def main(argv: list[str]) -> int:
             write()
         elif argv == ["--hand"]:
             print("\n".join(hand()))
+        elif argv == ["--cites"]:
+            print(json.dumps(citations(), sort_keys=True))
         elif not argv:
             bad = stale()
             if bad:
@@ -1085,7 +1219,7 @@ def main(argv: list[str]) -> int:
                 return 1
             print(json.dumps(counts(), sort_keys=True))
         else:
-            print("usage: python3 -m dev.pytools.contract_cells [--write | --hand | --self-test]", file=sys.stderr)
+            print("usage: python3 -m dev.pytools.contract_cells [--write | --hand | --cites | --self-test]", file=sys.stderr)
             return 2
     except MatrixError as e:
         print(e, file=sys.stderr)

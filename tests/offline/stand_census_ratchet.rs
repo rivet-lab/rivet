@@ -43,7 +43,8 @@ const PORT_LITERAL_PIN: usize = 780; // ratchet-pin: stand-port-literals (review
 
 // 0 -> 229 (2026-12-11): the census at da28da9c (ADR-0043 H0); names are read from the two compose files.
 // 229 -> 228 (2026-12-15): ADR-0043 H7 PR 1, the deleted dev/stand/seeds/mongo_seed.py named a container in its usage text.
-const CONTAINER_LITERAL_PIN: usize = 228; // ratchet-pin: stand-container-literals (review 2027-02-01)
+// 228 -> 226 (2026-12-18): the hand CDC sabotage cells that named their container in the ignore reason are generated from docs/sabotage-matrix.yaml.
+const CONTAINER_LITERAL_PIN: usize = 226; // ratchet-pin: stand-container-literals (review 2027-02-01)
 
 // 450 -> 445 (2026-12-12): ADR-0043 H1 PR 1, the CDC DSN consts come from the stand registry dsn; each DSN a cell takes from its need lowers it.
 // 445 -> 442 (2026-12-15): ADR-0043 H7 PR 1, the Mongo seed URLs of dev/mongo/seed.js and the Makefile go with the fold into one seed.
@@ -51,7 +52,8 @@ const DSN_LITERAL_PIN: usize = 442; // ratchet-pin: stand-dsn-literals (review 2
 
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 // 1225 -> 1221 (2026-12-15): ADR-0043 H3 PR 1, the type_roundtrip MySQL cells declare their needs; each family PR lowers it.
-const REQUIRE_ALIVE_PIN: usize = 1221; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+// 1221 -> 1220 (2026-12-18): the two MongoDB sabotage cursor fixtures are one per-engine fixture of live_sabotage.rs.
+const REQUIRE_ALIVE_PIN: usize = 1220; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).

@@ -1879,3 +1879,56 @@ mod identity_tests {
         assert_eq!(DbIdentity::from_checkpoint(&pos), None);
     }
 }
+
+#[cfg(test)]
+mod engine_interface_tests {
+    use crate::source::cdc::*;
+    use crate::source::mssql::MssqlEngine;
+
+    #[test]
+    fn mssql_cdc_open_names_the_refused_port() {
+        let open = super::MssqlChangeStream::from_url(
+            "sqlserver://u:p@127.0.0.1:1/db",
+            "dbo_t",
+            super::resume_from_checkpoint(None, "").unwrap(),
+            None,
+            PeekBound::Unbounded,
+            DrainMode::Continuous,
+            &[],
+            None,
+            None,
+        );
+        assert_names_refused_port(open.map(drop), MSSQL_CDC_HINT);
+    }
+
+    #[test]
+    fn tiberius_config_dials_the_host_and_port_it_was_given() {
+        let c =
+            crate::source::mssql::tiberius_config("db.example", 14330, "d", "u", &"p".into(), None);
+        assert_eq!(c.get_addr(), "db.example:14330");
+    }
+
+    #[test]
+    fn a_missing_mssql_capture_instance_names_the_config_key() {
+        let cfg = CdcConfig {
+            config_dir: std::path::PathBuf::from("."),
+            url: "sqlserver://sa:x@127.0.0.1:1/rivet".into(),
+            checkpoint: None,
+            drain: DrainMode::BoundedAtOpen,
+            tls: None,
+            engine: CdcEngineOpts::Mssql {
+                capture_instance: None,
+                configured_tables: Vec::new(),
+                resolved_grants: None,
+            },
+        };
+        let err = match create_change_stream(&MssqlEngine, &cfg, PeekBound::Unbounded) {
+            Ok(_) => panic!("no capture instance must error"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            err.contains("set `cdc.capture_instance:` on the export"),
+            "{err}"
+        );
+    }
+}

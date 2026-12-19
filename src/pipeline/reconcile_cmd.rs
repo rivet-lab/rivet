@@ -9,7 +9,6 @@ use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
     ResolvedRunPlan,
 };
-use crate::source;
 use crate::state::{ChunkTaskInfo, StateStore};
 
 use crate::plan::partition::build_chunk_query_sql;
@@ -160,7 +159,7 @@ fn reconcile_chunked_inner(
         );
     }
 
-    let mut src = source::create_source(&plan.source)?;
+    let mut src = crate::engines::create_source(&plan.source)?;
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let count_sql = format!(
             "SELECT COUNT(*) FROM ({chunk_query}) {}",

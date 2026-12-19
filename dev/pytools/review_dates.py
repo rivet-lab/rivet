@@ -129,7 +129,7 @@ def known_red_entries(root: Path) -> list[tuple[str, str, str]]:
 
 def excuse_entries(root: Path) -> list[tuple[str, str, str]]:
     """(cell, reason, expires) of the excused env skips."""
-    return [(f"{k.scenario}/{k.engine}/{k.store}", k.reason, k.expires) for k in ledger(root, "dev/release_oracle/skip_allow.py", "EXCUSES")]
+    return [(f"{k.scenario}/{k.engine.value}/{k.store}", k.reason, k.expires) for k in ledger(root, "dev/release_oracle/skip_allow.py", "EXCUSES")]
 
 
 def skip_allowed(root: Path) -> dict[str, str]:
@@ -164,7 +164,7 @@ def fixture(root: Path, day: str) -> Path:
     files = {
         "a.rs": f"const X: usize = 3; // ratchet-pin: x (review {day})\n]; // ratchet-pin: end\n",
         "dev/release_oracle/known_red.py": f'class K:\n    def __init__(s, **kw):\n        s.__dict__.update(kw)\n\nKNOWN_RED = [K(match="c — l", reason="a reason of words", expires="{day}")]\n',
-        "dev/release_oracle/skip_allow.py": f'class K:\n    def __init__(s, **kw):\n        s.__dict__.update(kw)\n\nEXCUSES = [K(scenario="s", engine="e", store="-", reason="a reason of words", expires="{day}")]\n',
+        "dev/release_oracle/skip_allow.py": f'from enum import Enum\n\nE = Enum("E", {{"X": "e"}})\n\n\nclass K:\n    def __init__(s, **kw):\n        s.__dict__.update(kw)\n\nEXCUSES = [K(scenario="s", engine=E.X, store="-", reason="a reason of words", expires="{day}")]\n',
         "dev/release_oracle/core.py": f'SKIP_ALLOWED: dict[str, str] = {{"m::ok": "a fixture generator (review {day})"}}\n',
     }
     for rel, text in files.items():

@@ -366,7 +366,7 @@ pub(crate) fn plan_run(
             .flatten(),
         StateStore::open_beside_if_present(config_dir)?
     );
-    let mut src = match crate::source::create_source(&config.source) {
+    let mut src = match crate::engines::create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
             return Err(super::attach_connect_hint(e, &config.source));
@@ -875,7 +875,7 @@ mod tests {
     {
         crate::test_stub::warn_log::install_warn_capture();
         let (config, leg) = declared_text_leg("agree_unreachable");
-        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
@@ -904,7 +904,7 @@ mod tests {
         let mut config = one_export_config("postgres", "");
         config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
         let leg = named_leg(&config, "agree_int_only");
-        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,

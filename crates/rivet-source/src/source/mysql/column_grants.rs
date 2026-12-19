@@ -222,4 +222,85 @@ mod tests {
         assert!(denied_by_server(&wrapped).is_some(), "found down the chain");
         assert!(denied_by_server(&anyhow::anyhow!("ERROR 1143 in the text")).is_none());
     }
+
+    #[test]
+    fn a_denied_read_of_a_snapshot_leg_is_a_grant_change_with_the_rerun_remedy() {
+        let code = crate::error::codes::SOURCE_CDC_GRANTS_CHANGED;
+        let coded = crate::source::column_grants::code_a_revoked_column(
+            server_said(1143),
+            "orders",
+            Some(&[&crate::source::mysql::MysqlEngine]),
+            true,
+        );
+        assert_eq!(crate::error::code_of(&coded), Some(code));
+        let text = format!("{coded:#}");
+        assert!(
+            text.contains("orders") && text.contains("Re-run") && !text.contains("rivet plan"),
+            "{text}"
+        );
+        let other = crate::source::column_grants::code_a_revoked_column(
+            server_said(1054),
+            "orders",
+            Some(&[&crate::source::mysql::MysqlEngine]),
+            true,
+        );
+        assert!(crate::error::code_of(&other).is_none());
+        let off = crate::source::column_grants::code_a_revoked_column(
+            server_said(1143),
+            "orders",
+            None,
+            true,
+        );
+        assert!(crate::error::code_of(&off).is_none());
+    }
+
+    #[test]
+    fn a_denied_read_under_the_policy_is_coded_with_the_replan_remedy_and_nothing_else_is() {
+        let code = crate::error::codes::SOURCE_COLUMNS_UNREADABLE;
+        let coded = crate::source::column_grants::code_a_revoked_column(
+            server_said(1143),
+            "orders",
+            Some(&[&crate::source::mysql::MysqlEngine]),
+            false,
+        );
+        assert_eq!(crate::error::code_of(&coded), Some(code));
+        let text = format!("{coded:#}");
+        assert!(
+            text.contains("orders") && text.contains("rivet plan") && text.contains("GRANT SELECT"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("1143"),
+            "the raw driver error does not stay in the chain: {text}"
+        );
+        let off = crate::source::column_grants::code_a_revoked_column(
+            server_said(1143),
+            "orders",
+            None,
+            false,
+        );
+        assert!(
+            crate::error::code_of(&off).is_none(),
+            "no policy, no recoding"
+        );
+        let other = crate::source::column_grants::code_a_revoked_column(
+            server_said(1054),
+            "orders",
+            Some(&[&crate::source::mysql::MysqlEngine]),
+            false,
+        );
+        assert!(crate::error::code_of(&other).is_none());
+        let already = crate::error::coded(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED, "moved");
+        let kept = crate::source::column_grants::code_a_revoked_column(
+            already,
+            "orders",
+            Some(&[&crate::source::mysql::MysqlEngine]),
+            false,
+        );
+        assert_eq!(
+            crate::error::code_of(&kept),
+            Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED),
+            "a coded error keeps its code"
+        );
+    }
 }

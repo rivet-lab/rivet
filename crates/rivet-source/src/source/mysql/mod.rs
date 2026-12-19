@@ -1,12 +1,11 @@
 //! MySQL `Source` implementation.
 
 mod arrow_convert;
-pub(crate) use arrow_convert::{
-    flag_bool, is_spatial_native, time_outside_day, wkb_hex_of_internal,
-};
 pub use arrow_convert::{zero_date_counts, zero_date_warning};
 pub mod cdc;
 pub mod column_grants;
+mod interface;
+pub use interface::MysqlEngine;
 #[cfg(any(test, feature = "testkit"))]
 pub mod fake_server;
 mod folded_name;
