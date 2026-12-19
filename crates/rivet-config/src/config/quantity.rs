@@ -40,7 +40,7 @@ impl Knob {
     };
     pub(crate) const PAGE_SIZE: Knob = Knob {
         name: "page_size",
-        zero: RaisedBy::Rule(ConfigRule::MongoPageSizeZero),
+        zero: RaisedBy::Rule(ConfigRule::SourcePageSizeZero),
         zero_text: "{scope}: {name} must be >= 1 (got 0). A zero page reads nothing; omit the {field} to read with a single cursor.",
         past: PAST,
     };

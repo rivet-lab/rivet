@@ -716,7 +716,7 @@ impl Config {
             && m.page_size.is_none()
         {
             rule::rule_bail!(
-                ConfigRule::MongoResumeWithoutPageSize,
+                ConfigRule::SourceResumeWithoutPageSize,
                 "`source.mongo.resume: true` requires `source.mongo.page_size` (keyset paging) — \
                  the full-scan path (no `page_size`) reads no checkpoint, so resume is silently \
                  ignored and the whole collection re-reads every run. Set `page_size:` to enable \

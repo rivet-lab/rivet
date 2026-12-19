@@ -174,13 +174,13 @@ fn settle_after_malformed_legit_form_loads() {
 }
 
 #[test]
-fn mongo_resume_without_page_size_is_refused_by_its_rule() {
-    refused_by_its_rule(ConfigRule::MongoResumeWithoutPageSize)
+fn source_resume_without_page_size_is_refused_by_its_rule() {
+    refused_by_its_rule(ConfigRule::SourceResumeWithoutPageSize)
 }
 
 #[test]
-fn mongo_resume_without_page_size_legit_form_loads() {
-    legit_form_loads(ConfigRule::MongoResumeWithoutPageSize)
+fn source_resume_without_page_size_legit_form_loads() {
+    legit_form_loads(ConfigRule::SourceResumeWithoutPageSize)
 }
 
 #[test]
@@ -284,13 +284,13 @@ fn cdc_rollover_zero_legit_form_loads() {
 }
 
 #[test]
-fn mongo_page_size_zero_is_refused_by_its_rule() {
-    refused_by_its_rule(ConfigRule::MongoPageSizeZero)
+fn source_page_size_zero_is_refused_by_its_rule() {
+    refused_by_its_rule(ConfigRule::SourcePageSizeZero)
 }
 
 #[test]
-fn mongo_page_size_zero_legit_form_loads() {
-    legit_form_loads(ConfigRule::MongoPageSizeZero)
+fn source_page_size_zero_legit_form_loads() {
+    legit_form_loads(ConfigRule::SourcePageSizeZero)
 }
 
 #[test]

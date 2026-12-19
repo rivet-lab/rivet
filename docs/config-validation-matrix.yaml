@@ -85,10 +85,10 @@ scenarios:
     refused_by_its_rule: { test: settle_after_malformed_is_refused_by_its_rule }
     legit_form_loads: { test: settle_after_malformed_legit_form_loads }
 
-  - id: mongo_resume_without_page_size
+  - id: source_resume_without_page_size
     code: RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED
-    refused_by_its_rule: { test: mongo_resume_without_page_size_is_refused_by_its_rule }
-    legit_form_loads: { test: mongo_resume_without_page_size_legit_form_loads }
+    refused_by_its_rule: { test: source_resume_without_page_size_is_refused_by_its_rule }
+    legit_form_loads: { test: source_resume_without_page_size_legit_form_loads }
 
   - id: gzip_level_above_9
     code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
@@ -140,10 +140,10 @@ scenarios:
     refused_by_its_rule: { test: cdc_rollover_zero_is_refused_by_its_rule }
     legit_form_loads: { test: cdc_rollover_zero_legit_form_loads }
 
-  - id: mongo_page_size_zero
+  - id: source_page_size_zero
     code: RIVET_CONFIG_VALUE_OUT_OF_RANGE
-    refused_by_its_rule: { test: mongo_page_size_zero_is_refused_by_its_rule }
-    legit_form_loads: { test: mongo_page_size_zero_legit_form_loads }
+    refused_by_its_rule: { test: source_page_size_zero_is_refused_by_its_rule }
+    legit_form_loads: { test: source_page_size_zero_legit_form_loads }
 
   - id: quality_null_ratio_outside_unit_interval
     code: RIVET_CONFIG_VALUE_OUT_OF_RANGE

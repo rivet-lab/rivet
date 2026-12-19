@@ -37,8 +37,8 @@ pub enum ConfigRule {
     SettleOutsideIncremental,
     /// A `settle.after` that is not a positive duration with a unit.
     SettleAfterMalformed,
-    /// `source.mongo.resume` without `source.mongo.page_size`.
-    MongoResumeWithoutPageSize,
+    /// `source.mongo.resume` without `source.mongo.page_size` on a MongoDB source.
+    SourceResumeWithoutPageSize,
     /// A gzip `compression_level` above 9.
     GzipLevelAbove9,
     /// A `cdc:` block that is not the CDC block's shape, such as a mistyped key.
@@ -59,8 +59,8 @@ pub enum ConfigRule {
     ChunkSizePastI64,
     /// A CDC rollover of zero, in the config or on the flag.
     CdcRolloverZero,
-    /// A Mongo `page_size` of zero.
-    MongoPageSizeZero,
+    /// A MongoDB `source.mongo.page_size` of zero.
+    SourcePageSizeZero,
     /// A `quality.null_ratio_max` outside 0 to 1.
     QualityNullRatioOutsideUnitInterval,
 }
@@ -304,7 +304,7 @@ impl ConfigRule {
             Self::KeysetIncrementalNeedsKey => "keyset_incremental_needs_key",
             Self::SettleOutsideIncremental => "settle_outside_incremental",
             Self::SettleAfterMalformed => "settle_after_malformed",
-            Self::MongoResumeWithoutPageSize => "mongo_resume_without_page_size",
+            Self::SourceResumeWithoutPageSize => "source_resume_without_page_size",
             Self::GzipLevelAbove9 => "gzip_level_above_9",
             Self::CdcBlockMalformed => "cdc_block_malformed",
             Self::CdcBackfillMongoRecipeLiteralName => "cdc_backfill_mongo_recipe_literal_name",
@@ -317,7 +317,7 @@ impl ConfigRule {
             Self::SnowflakeConnectionNamesACliLogin => "snowflake_connection_names_a_cli_login",
             Self::ChunkSizePastI64 => "chunk_size_past_i64",
             Self::CdcRolloverZero => "cdc_rollover_zero",
-            Self::MongoPageSizeZero => "mongo_page_size_zero",
+            Self::SourcePageSizeZero => "source_page_size_zero",
             Self::QualityNullRatioOutsideUnitInterval => "quality_null_ratio_outside_unit_interval",
         }
     }
@@ -339,11 +339,11 @@ impl ConfigRule {
             | Self::SettleAfterMalformed
             | Self::GzipLevelAbove9
             | Self::ChunkSizePastI64
-            | Self::MongoPageSizeZero
+            | Self::SourcePageSizeZero
             | Self::QualityNullRatioOutsideUnitInterval => codes::CONFIG_VALUE_OUT_OF_RANGE,
             Self::PartitionByUnsafeColumn | Self::CdcTablesUnsafeEntry => codes::CONFIG_PATH_UNSAFE,
             Self::CrossWarehouseLoadField | Self::CdcBlockMalformed => codes::CONFIG_YAML_INVALID,
-            Self::MongoResumeWithoutPageSize => codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            Self::SourceResumeWithoutPageSize => codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
             Self::CdcBackfillMongoRecipeLiteralName | Self::CdcBackfillSameLeafTypedRecipes => {
                 codes::CONFIG_CDC_SHAPE_INVALID
             }
@@ -375,418 +375,476 @@ impl ConfigRule {
     /// The configs this rule refuses and the configs it lets load.
     pub const fn forms(self) -> RuleForms {
         match self {
-            Self::ChunkColumnOutsideChunked => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, table: events, chunk_column: id, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: CHUNK_KNOBS_LOAD,
-            },
-            Self::NondefaultChunkSizeOutsideChunked => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: full, table: events, chunk_size: 5000, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: CHUNK_KNOBS_LOAD,
-            },
-            Self::ChunkSizeVsMemoryMbConflict => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 5000, chunk_size_memory_mb: 256, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 5000, ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size_memory_mb: 256, ",
-                        local!(),
-                        " }\n"
-                    ),
-                ],
-            },
-            Self::PartitionByIncompatibleMode => RuleForms {
-                wrong: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: cdc, table: events, partition_by: created_at, cdc: { slot: s }, ",
-                        "format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: time_window, time_column: created_at, days_window: 3, table: events, ",
-                        "partition_by: created_at, format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
-                    ),
-                ],
-                legit: PARTITIONED_LOADS,
-            },
-            Self::PartitionByMissingToken => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: full, table: events, partition_by: created_at, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: PARTITIONED_LOADS,
-            },
-            Self::PartitionByUnsafeColumn => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: full, table: events, partition_by: '../x', ",
-                    "format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
-                )],
-                legit: PARTITIONED_LOADS,
-            },
-            Self::CdcTablesUnsafeEntry => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: leak, mode: cdc, tables: ['../../evil'], cdc: { slot: s }, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: cdc, tables: [orders, public.customers], cdc: { slot: s }, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::PartitionByTopLevelLoad => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t1, query: 'SELECT 1 as id', format: parquet, partition_by: id, ",
-                    "destination: { type: local, path: './out/{partition}/' } }\n",
-                    "load: { target: bigquery, project: p, dataset: d }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t1, query: 'SELECT 1 as id', format: parquet, partition_by: id, ",
-                    "destination: { type: local, path: './out/{partition}/' } }\n"
-                )],
-            },
-            Self::MaxFileSizeInvalid => RuleForms {
-                wrong: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, max_file_size: '0', ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, max_file_size: 0B, ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, max_file_size: '-5MB', ",
-                        local!(),
-                        " }\n"
-                    ),
-                ],
-                legit: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, max_file_size: 1B, ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, max_file_size: 64MB, ",
-                        local!(),
-                        " }\n"
-                    ),
-                ],
-            },
-            Self::CrossWarehouseLoadField => RuleForms {
-                wrong: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, ",
-                        gcs!(),
-                        " }\n",
-                        "load: { ",
-                        snowflake!(),
-                        ", project: p }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, ",
-                        gcs!(),
-                        " }\n",
-                        "load: { ",
-                        bigquery!(),
-                        ", allow_plaintext: true }\n"
-                    ),
-                ],
-                legit: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, ",
-                        gcs!(),
-                        " }\n",
-                        "load: { ",
-                        snowflake!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, table: events, ",
-                        gcs!(),
-                        " }\n",
-                        "load: { ",
-                        bigquery!(),
-                        " }\n"
-                    ),
-                ],
-            },
-            Self::ChunkedNeedsAStrategy => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: c, query: 'SELECT id FROM t', mode: chunked, format: csv, ",
-                    local_dest!(),
-                    " }\n"
-                )],
-                legit: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: c, query: 'SELECT id FROM t', mode: chunked, chunk_by_key: id, format: csv, ",
-                        local_dest!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: c, query: 'SELECT id FROM t', mode: chunked, chunk_column: id, format: csv, ",
-                        local_dest!(),
-                        " }\n"
-                    ),
-                ],
-            },
-            Self::KeysetIncrementalOutsideChunked => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: full, table: events, keyset_incremental: true, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: KEYSET_LOADS,
-            },
-            Self::KeysetIncrementalNeedsKey => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: chunked, table: events, chunk_column: id, keyset_incremental: true, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: KEYSET_LOADS,
-            },
-            Self::SettleOutsideIncremental => RuleForms {
-                wrong: &[settle!("mode: full", "{ after: 1h }")],
-                legit: SETTLE_LOADS,
-            },
-            Self::SettleAfterMalformed => RuleForms {
-                wrong: &[
-                    settle!("mode: incremental, cursor_column: id", "{ after: '3600' }"),
-                    settle!("mode: incremental, cursor_column: id", "{ after: 0h }"),
-                    settle!("mode: incremental, cursor_column: id", "{ after: 1x }"),
-                    settle!("mode: incremental, cursor_column: id", "{ after: h }"),
-                    settle!("mode: incremental, cursor_column: id", "{ after: '-1h' }"),
-                    settle!("mode: incremental, cursor_column: id", "{ after: 1.5h }"),
-                    settle!(
-                        "mode: incremental, cursor_column: id",
-                        "{ after: 99999999d }"
-                    ),
-                ],
-                legit: SETTLE_LOADS,
-            },
-            Self::MongoResumeWithoutPageSize => RuleForms {
-                wrong: &[concat!(
-                    mongo!("{ resume: true }"),
-                    "  - { name: t, mode: full, table: events, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    mongo!("{ resume: true, page_size: 5000 }"),
-                    "  - { name: t, mode: full, table: events, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::GzipLevelAbove9 => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, table: events, compression: gzip, compression_level: 10, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t, table: events, compression: gzip, compression_level: 9, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::CdcBlockMalformed => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: cdc, table: events, cdc: { checkpont: /tmp/x, slot: s }, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: cdc, table: events, cdc: { checkpoint: /tmp/x, slot: s }, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::CdcBackfillMongoRecipeLiteralName => RuleForms {
-                wrong: &[mongo_recipe!("events", "public.events")],
-                legit: &[mongo_recipe!("events", "events")],
-            },
-            Self::CdcBackfillSameLeafTypedRecipes => RuleForms {
-                wrong: &[same_leaf!("columns: { amount: 'decimal(18,2)' }, ")],
-                legit: &[same_leaf!("")],
-            },
-            Self::LoadTablesNamesCapturedTables => RuleForms {
-                wrong: &[
-                    multiplex!("{ tables: { payments: { partition: none } } }"),
-                    multiplex!("{ tables: { customers: { tables: { orders: { pk: [id] } } } } }"),
-                    concat!(
-                        mysql!(),
-                        "  - { name: t, table: t, mode: full, ",
-                        gcs!(),
-                        ", load: { tables: { t: { pk: [id] } } } }\n",
-                        "load: { ",
-                        bigquery!(),
-                        " }\n"
-                    ),
-                ],
-                legit: &[multiplex!("{ tables: { customers: { partition: none } } }")],
-            },
-            Self::LayoutBaseBufferNeedsACompactingWarehouse => RuleForms {
-                wrong: &[
-                    layout!(clickhouse, ", layout: base_buffer", ""),
-                    layout!(clickhouse, "", ", load: { layout: base_buffer }"),
-                ],
-                legit: &[
-                    layout!(bigquery, ", layout: base_buffer", ""),
-                    layout!(snowflake, ", layout: base_buffer", ""),
-                    layout!(snowflake, "", ", load: { layout: base_buffer }"),
-                    layout!(clickhouse, "", ""),
-                ],
-            },
-            Self::SnowflakeCdcBaseNeedsABaseline => RuleForms {
-                wrong: &[
-                    baseline!(snowflake, "{ slot: s }", ""),
-                    baseline!(snowflake, "{ slot: s }", ", layout: base_buffer"),
-                ],
-                legit: &[
-                    baseline!(snowflake, "{ slot: s, initial: snapshot }", ""),
-                    baseline!(snowflake, "{ slot: s, backfill: auto }", ""),
-                    baseline!(snowflake, "{ slot: s }", ", layout: log_view"),
-                    baseline!(bigquery, "{ slot: s }", ""),
-                    baseline!(clickhouse, "{ slot: s }", ""),
-                ],
-            },
-            Self::SnowflakeConnectionNamesACliLogin => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, table: events, ",
-                    gcs!(),
-                    " }\n",
-                    "load: { target: snowflake, connection: my_conn, warehouse: w, database: d, schema: s, storage_integration: i }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t, table: events, ",
-                    gcs!(),
-                    " }\n",
-                    "load: { ",
-                    snowflake!(),
-                    ", role: LOADER }\n"
-                )],
-            },
-            Self::ChunkSizePastI64 => RuleForms {
-                wrong: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 9223372036854775808, ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 18446744073709551615, ",
-                        local!(),
-                        " }\n"
-                    ),
-                ],
-                legit: &[
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 1, ",
-                        local!(),
-                        " }\n"
-                    ),
-                    concat!(
-                        pg!(),
-                        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 9223372036854775807, ",
-                        local!(),
-                        " }\n"
-                    ),
-                ],
-            },
-            Self::CdcRolloverZero => RuleForms {
-                wrong: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: cdc, table: events, cdc: { slot: s, rollover: 0 }, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    pg!(),
-                    "  - { name: t, mode: cdc, table: events, cdc: { slot: s, rollover: 1 }, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::MongoPageSizeZero => RuleForms {
-                wrong: &[concat!(
-                    mongo!("{ page_size: 0 }"),
-                    "  - { name: t, mode: full, table: events, ",
-                    local!(),
-                    " }\n"
-                )],
-                legit: &[concat!(
-                    mongo!("{ page_size: 1 }"),
-                    "  - { name: t, mode: full, table: events, ",
-                    local!(),
-                    " }\n"
-                )],
-            },
-            Self::QualityNullRatioOutsideUnitInterval => RuleForms {
-                wrong: &[
-                    null_ratio!("1.5"),
-                    null_ratio!("-0.1"),
-                    null_ratio!(".nan"),
-                    null_ratio!(".inf"),
-                ],
-                legit: &[null_ratio!("0"), null_ratio!("0.5"), null_ratio!("1")],
-            },
+            Self::ChunkColumnOutsideChunked => CHUNK_COLUMN_OUTSIDE_CHUNKED,
+            Self::NondefaultChunkSizeOutsideChunked => NONDEFAULT_CHUNK_SIZE_OUTSIDE_CHUNKED,
+            Self::ChunkSizeVsMemoryMbConflict => CHUNK_SIZE_VS_MEMORY_MB_CONFLICT,
+            Self::PartitionByIncompatibleMode => PARTITION_BY_INCOMPATIBLE_MODE,
+            Self::PartitionByMissingToken => PARTITION_BY_MISSING_TOKEN,
+            Self::PartitionByUnsafeColumn => PARTITION_BY_UNSAFE_COLUMN,
+            Self::CdcTablesUnsafeEntry => CDC_TABLES_UNSAFE_ENTRY,
+            Self::PartitionByTopLevelLoad => PARTITION_BY_TOP_LEVEL_LOAD,
+            Self::MaxFileSizeInvalid => MAX_FILE_SIZE_INVALID,
+            Self::CrossWarehouseLoadField => CROSS_WAREHOUSE_LOAD_FIELD,
+            Self::ChunkedNeedsAStrategy => CHUNKED_NEEDS_A_STRATEGY,
+            Self::KeysetIncrementalOutsideChunked => KEYSET_INCREMENTAL_OUTSIDE_CHUNKED,
+            Self::KeysetIncrementalNeedsKey => KEYSET_INCREMENTAL_NEEDS_KEY,
+            Self::SettleOutsideIncremental => SETTLE_OUTSIDE_INCREMENTAL,
+            Self::SettleAfterMalformed => SETTLE_AFTER_MALFORMED,
+            Self::SourceResumeWithoutPageSize => SOURCE_RESUME_WITHOUT_PAGE_SIZE,
+            Self::GzipLevelAbove9 => GZIP_LEVEL_ABOVE9,
+            Self::CdcBlockMalformed => CDC_BLOCK_MALFORMED,
+            Self::CdcBackfillMongoRecipeLiteralName => CDC_BACKFILL_MONGO_RECIPE_LITERAL_NAME,
+            Self::CdcBackfillSameLeafTypedRecipes => CDC_BACKFILL_SAME_LEAF_TYPED_RECIPES,
+            Self::LoadTablesNamesCapturedTables => LOAD_TABLES_NAMES_CAPTURED_TABLES,
+            Self::LayoutBaseBufferNeedsACompactingWarehouse => {
+                LAYOUT_BASE_BUFFER_NEEDS_A_COMPACTING_WAREHOUSE
+            }
+            Self::SnowflakeCdcBaseNeedsABaseline => SNOWFLAKE_CDC_BASE_NEEDS_A_BASELINE,
+            Self::SnowflakeConnectionNamesACliLogin => SNOWFLAKE_CONNECTION_NAMES_A_CLI_LOGIN,
+            Self::ChunkSizePastI64 => CHUNK_SIZE_PAST_I64,
+            Self::CdcRolloverZero => CDC_ROLLOVER_ZERO,
+            Self::SourcePageSizeZero => SOURCE_PAGE_SIZE_ZERO,
+            Self::QualityNullRatioOutsideUnitInterval => QUALITY_NULL_RATIO_OUTSIDE_UNIT_INTERVAL,
         }
     }
 }
+
+const CHUNK_COLUMN_OUTSIDE_CHUNKED: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, table: events, chunk_column: id, ",
+        local!(),
+        " }\n"
+    )],
+    legit: CHUNK_KNOBS_LOAD,
+};
+
+const NONDEFAULT_CHUNK_SIZE_OUTSIDE_CHUNKED: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: full, table: events, chunk_size: 5000, ",
+        local!(),
+        " }\n"
+    )],
+    legit: CHUNK_KNOBS_LOAD,
+};
+
+const CHUNK_SIZE_VS_MEMORY_MB_CONFLICT: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 5000, chunk_size_memory_mb: 256, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 5000, ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size_memory_mb: 256, ",
+            local!(),
+            " }\n"
+        ),
+    ],
+};
+
+const PARTITION_BY_INCOMPATIBLE_MODE: RuleForms = RuleForms {
+    wrong: &[
+        concat!(
+            pg!(),
+            "  - { name: t, mode: cdc, table: events, partition_by: created_at, cdc: { slot: s }, ",
+            "format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, mode: time_window, time_column: created_at, days_window: 3, table: events, ",
+            "partition_by: created_at, format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
+        ),
+    ],
+    legit: PARTITIONED_LOADS,
+};
+
+const PARTITION_BY_MISSING_TOKEN: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: full, table: events, partition_by: created_at, ",
+        local!(),
+        " }\n"
+    )],
+    legit: PARTITIONED_LOADS,
+};
+
+const PARTITION_BY_UNSAFE_COLUMN: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: full, table: events, partition_by: '../x', ",
+        "format: parquet, destination: { type: local, path: ./out, prefix: 'p/{partition}/' } }\n"
+    )],
+    legit: PARTITIONED_LOADS,
+};
+
+const CDC_TABLES_UNSAFE_ENTRY: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: leak, mode: cdc, tables: ['../../evil'], cdc: { slot: s }, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t, mode: cdc, tables: [orders, public.customers], cdc: { slot: s }, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const PARTITION_BY_TOP_LEVEL_LOAD: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t1, query: 'SELECT 1 as id', format: parquet, partition_by: id, ",
+        "destination: { type: local, path: './out/{partition}/' } }\n",
+        "load: { target: bigquery, project: p, dataset: d }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t1, query: 'SELECT 1 as id', format: parquet, partition_by: id, ",
+        "destination: { type: local, path: './out/{partition}/' } }\n"
+    )],
+};
+
+const MAX_FILE_SIZE_INVALID: RuleForms = RuleForms {
+    wrong: &[
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, max_file_size: '0', ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, max_file_size: 0B, ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, max_file_size: '-5MB', ",
+            local!(),
+            " }\n"
+        ),
+    ],
+    legit: &[
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, max_file_size: 1B, ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, max_file_size: 64MB, ",
+            local!(),
+            " }\n"
+        ),
+    ],
+};
+
+const CROSS_WAREHOUSE_LOAD_FIELD: RuleForms = RuleForms {
+    wrong: &[
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, ",
+            gcs!(),
+            " }\n",
+            "load: { ",
+            snowflake!(),
+            ", project: p }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, ",
+            gcs!(),
+            " }\n",
+            "load: { ",
+            bigquery!(),
+            ", allow_plaintext: true }\n"
+        ),
+    ],
+    legit: &[
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, ",
+            gcs!(),
+            " }\n",
+            "load: { ",
+            snowflake!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, table: events, ",
+            gcs!(),
+            " }\n",
+            "load: { ",
+            bigquery!(),
+            " }\n"
+        ),
+    ],
+};
+
+const CHUNKED_NEEDS_A_STRATEGY: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: c, query: 'SELECT id FROM t', mode: chunked, format: csv, ",
+        local_dest!(),
+        " }\n"
+    )],
+    legit: &[
+        concat!(
+            pg!(),
+            "  - { name: c, query: 'SELECT id FROM t', mode: chunked, chunk_by_key: id, format: csv, ",
+            local_dest!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: c, query: 'SELECT id FROM t', mode: chunked, chunk_column: id, format: csv, ",
+            local_dest!(),
+            " }\n"
+        ),
+    ],
+};
+
+const KEYSET_INCREMENTAL_OUTSIDE_CHUNKED: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: full, table: events, keyset_incremental: true, ",
+        local!(),
+        " }\n"
+    )],
+    legit: KEYSET_LOADS,
+};
+
+const KEYSET_INCREMENTAL_NEEDS_KEY: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: chunked, table: events, chunk_column: id, keyset_incremental: true, ",
+        local!(),
+        " }\n"
+    )],
+    legit: KEYSET_LOADS,
+};
+
+const SETTLE_OUTSIDE_INCREMENTAL: RuleForms = RuleForms {
+    wrong: &[settle!("mode: full", "{ after: 1h }")],
+    legit: SETTLE_LOADS,
+};
+
+const SETTLE_AFTER_MALFORMED: RuleForms = RuleForms {
+    wrong: &[
+        settle!("mode: incremental, cursor_column: id", "{ after: '3600' }"),
+        settle!("mode: incremental, cursor_column: id", "{ after: 0h }"),
+        settle!("mode: incremental, cursor_column: id", "{ after: 1x }"),
+        settle!("mode: incremental, cursor_column: id", "{ after: h }"),
+        settle!("mode: incremental, cursor_column: id", "{ after: '-1h' }"),
+        settle!("mode: incremental, cursor_column: id", "{ after: 1.5h }"),
+        settle!(
+            "mode: incremental, cursor_column: id",
+            "{ after: 99999999d }"
+        ),
+    ],
+    legit: SETTLE_LOADS,
+};
+
+const SOURCE_RESUME_WITHOUT_PAGE_SIZE: RuleForms = RuleForms {
+    wrong: &[concat!(
+        mongo!("{ resume: true }"),
+        "  - { name: t, mode: full, table: events, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        mongo!("{ resume: true, page_size: 5000 }"),
+        "  - { name: t, mode: full, table: events, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const GZIP_LEVEL_ABOVE9: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, table: events, compression: gzip, compression_level: 10, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t, table: events, compression: gzip, compression_level: 9, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const CDC_BLOCK_MALFORMED: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: cdc, table: events, cdc: { checkpont: /tmp/x, slot: s }, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t, mode: cdc, table: events, cdc: { checkpoint: /tmp/x, slot: s }, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const CDC_BACKFILL_MONGO_RECIPE_LITERAL_NAME: RuleForms = RuleForms {
+    wrong: &[mongo_recipe!("events", "public.events")],
+    legit: &[mongo_recipe!("events", "events")],
+};
+
+const CDC_BACKFILL_SAME_LEAF_TYPED_RECIPES: RuleForms = RuleForms {
+    wrong: &[same_leaf!("columns: { amount: 'decimal(18,2)' }, ")],
+    legit: &[same_leaf!("")],
+};
+
+const LOAD_TABLES_NAMES_CAPTURED_TABLES: RuleForms = RuleForms {
+    wrong: &[
+        multiplex!("{ tables: { payments: { partition: none } } }"),
+        multiplex!("{ tables: { customers: { tables: { orders: { pk: [id] } } } } }"),
+        concat!(
+            mysql!(),
+            "  - { name: t, table: t, mode: full, ",
+            gcs!(),
+            ", load: { tables: { t: { pk: [id] } } } }\n",
+            "load: { ",
+            bigquery!(),
+            " }\n"
+        ),
+    ],
+    legit: &[multiplex!("{ tables: { customers: { partition: none } } }")],
+};
+
+const LAYOUT_BASE_BUFFER_NEEDS_A_COMPACTING_WAREHOUSE: RuleForms = RuleForms {
+    wrong: &[
+        layout!(clickhouse, ", layout: base_buffer", ""),
+        layout!(clickhouse, "", ", load: { layout: base_buffer }"),
+    ],
+    legit: &[
+        layout!(bigquery, ", layout: base_buffer", ""),
+        layout!(snowflake, ", layout: base_buffer", ""),
+        layout!(snowflake, "", ", load: { layout: base_buffer }"),
+        layout!(clickhouse, "", ""),
+    ],
+};
+
+const SNOWFLAKE_CDC_BASE_NEEDS_A_BASELINE: RuleForms = RuleForms {
+    wrong: &[
+        baseline!(snowflake, "{ slot: s }", ""),
+        baseline!(snowflake, "{ slot: s }", ", layout: base_buffer"),
+    ],
+    legit: &[
+        baseline!(snowflake, "{ slot: s, initial: snapshot }", ""),
+        baseline!(snowflake, "{ slot: s, backfill: auto }", ""),
+        baseline!(snowflake, "{ slot: s }", ", layout: log_view"),
+        baseline!(bigquery, "{ slot: s }", ""),
+        baseline!(clickhouse, "{ slot: s }", ""),
+    ],
+};
+
+const SNOWFLAKE_CONNECTION_NAMES_A_CLI_LOGIN: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, table: events, ",
+        gcs!(),
+        " }\n",
+        "load: { target: snowflake, connection: my_conn, warehouse: w, database: d, schema: s, storage_integration: i }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t, table: events, ",
+        gcs!(),
+        " }\n",
+        "load: { ",
+        snowflake!(),
+        ", role: LOADER }\n"
+    )],
+};
+
+const CHUNK_SIZE_PAST_I64: RuleForms = RuleForms {
+    wrong: &[
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 9223372036854775808, ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 18446744073709551615, ",
+            local!(),
+            " }\n"
+        ),
+    ],
+    legit: &[
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 1, ",
+            local!(),
+            " }\n"
+        ),
+        concat!(
+            pg!(),
+            "  - { name: t, mode: chunked, table: events, chunk_column: id, chunk_size: 9223372036854775807, ",
+            local!(),
+            " }\n"
+        ),
+    ],
+};
+
+const CDC_ROLLOVER_ZERO: RuleForms = RuleForms {
+    wrong: &[concat!(
+        pg!(),
+        "  - { name: t, mode: cdc, table: events, cdc: { slot: s, rollover: 0 }, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        pg!(),
+        "  - { name: t, mode: cdc, table: events, cdc: { slot: s, rollover: 1 }, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const SOURCE_PAGE_SIZE_ZERO: RuleForms = RuleForms {
+    wrong: &[concat!(
+        mongo!("{ page_size: 0 }"),
+        "  - { name: t, mode: full, table: events, ",
+        local!(),
+        " }\n"
+    )],
+    legit: &[concat!(
+        mongo!("{ page_size: 1 }"),
+        "  - { name: t, mode: full, table: events, ",
+        local!(),
+        " }\n"
+    )],
+};
+
+const QUALITY_NULL_RATIO_OUTSIDE_UNIT_INTERVAL: RuleForms = RuleForms {
+    wrong: &[
+        null_ratio!("1.5"),
+        null_ratio!("-0.1"),
+        null_ratio!(".nan"),
+        null_ratio!(".inf"),
+    ],
+    legit: &[null_ratio!("0"), null_ratio!("0.5"), null_ratio!("1")],
+};

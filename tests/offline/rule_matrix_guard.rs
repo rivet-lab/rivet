@@ -60,3 +60,19 @@ fn the_config_rule_matrix_is_the_generators_output() {
     assert_eq!(counts["rows"], ConfigRule::ALL.len(), "{counts}");
     assert_eq!(counts["cells"], 2 * ConfigRule::ALL.len(), "{counts}");
 }
+
+#[test]
+fn every_config_rule_has_a_wrong_form_and_a_legit_form() {
+    let empty: Vec<&str> = ConfigRule::ALL
+        .iter()
+        .filter(|r| {
+            let forms: rivet::config::rule::RuleForms = r.forms();
+            forms.wrong.is_empty() || forms.legit.is_empty()
+        })
+        .map(|r| r.id())
+        .collect();
+    assert!(
+        empty.is_empty(),
+        "rules with no wrong or no legit form: {empty:?}"
+    );
+}
