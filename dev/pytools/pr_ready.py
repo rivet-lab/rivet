@@ -1423,6 +1423,8 @@ def self_test() -> int:
     for name, text in refused_tests.items():
         assert graded("tests/t.rs", text) and not graded("tests/t.rs", text, on=False), f"tests/ must refuse: {name}"
     assert graded("fuzz/f.rs", "#![allow(clippy::unwrap_used)]\n"), "outside the test roots the unwrap/expect crate allow is refused"
+    assert not graded("crates/rivet-state/tests/t.rs", "#![allow(clippy::unwrap_used, clippy::expect_used)]\n"), "crates/*/tests/ is test code"
+    assert graded("crates/rivet-state/tests/t.rs", "#![allow(clippy::as_conversions)]\n") and graded("crates/rivet-core/src/a.rs", "#![allow(clippy::unwrap_used)]\n"), "crates/*/tests/ refuses what tests/ refuses; crates/*/src/ stays product"
     for name, text in {
         "crate unwrap expect": "#![allow(clippy::unwrap_used, clippy::expect_used)]\n",
         "crate unwrap expect multi-line": "#![allow(\n    clippy::unwrap_used,\n    clippy::expect_used\n)]\n",

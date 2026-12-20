@@ -13,9 +13,9 @@ LEVELS = frozenset({"allow", "warn", "expect", "deny", "forbid"})
 LOWERING = frozenset({"allow", "warn", "expect"})
 CLIPPY_GROUPS = frozenset({"all", "correctness", "suspicious", "style", "complexity", "perf", "pedantic", "restriction", "nursery", "cargo"})
 TEST_LINT_ALLOWED = frozenset({"unwrap_used", "expect_used"})
-TEST_ROOTS = ("tests/", "benches/", "examples/")
-LENIENT_ROOTS = (*TEST_ROOTS, "fuzz/")
-GRADED_ROOTS = ("src/", *LENIENT_ROOTS)
+TEST_ROOTS = re.compile(r"(?:crates/[^/]+/)?tests/|benches/|examples/")
+LENIENT_ROOTS = re.compile(TEST_ROOTS.pattern + r"|fuzz/")
+GRADED_ROOTS = re.compile(r"src/|" + LENIENT_ROOTS.pattern)
 SRC_DIR = re.compile(r"(?:[^/]+/)*?src/")
 WHOLE_SCOPE = frozenset({"impl", "mod", "trait", "extern", "const block", "static block"})
 ITEM_PREFIX = frozenset({"pub", "unsafe", "async", "const", "default", "safe", "extern"})
@@ -247,12 +247,12 @@ def is_group(lint: tuple[str, ...]) -> bool:
 
 def graded(path: str) -> bool:
     """True for a file whose attributes are graded: any `.rs` file and everything under a Rust root or a `src/` directory (an include! or #[path] target may carry any extension)."""
-    return path.endswith(".rs") or path.startswith(GRADED_ROOTS) or bool(SRC_DIR.match(path))
+    return path.endswith(".rs") or bool(GRADED_ROOTS.match(path)) or bool(SRC_DIR.match(path))
 
 
 def product(path: str) -> bool:
-    """True for a graded file that is not test code: everything outside tests/, benches/, examples/ and fuzz/ (src/, build.rs, a member crate's src/, a generated module)."""
-    return not path.startswith(LENIENT_ROOTS)
+    """True for a graded file that is not test code: everything outside tests/, crates/*/tests/, benches/, examples/ and fuzz/ (src/, build.rs, a member crate's src/, a generated module)."""
+    return not LENIENT_ROOTS.match(path)
 
 
 def initializer_is_block(tokens: list[Tok], i: int) -> bool:
@@ -334,7 +334,7 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str
         if kind in WHOLE_SCOPE:
             return f"{spelled} on a whole {kind} switches a denied lint off for every site in it (put the expect on the statement)"
         return None
-    if edit.level == "allow" and attr.inner and edit.direct and path.startswith(TEST_ROOTS) and name in TEST_LINT_ALLOWED:
+    if edit.level == "allow" and attr.inner and edit.direct and TEST_ROOTS.match(path) and name in TEST_LINT_ALLOWED:
         return None
     return f"{spelled} switches a denied lint off beyond one site (use an outer #[expect] on the statement)"
 
