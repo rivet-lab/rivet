@@ -303,7 +303,7 @@ The crate split of ADR-0044 makes crate-level imports a compile error. It does n
 
 - **A branch on the engine in shared code compiles in any crate.** `source_type == SourceType::Mongo` in shared code builds in `rivet-core`, `rivet-source` or any other crate, because `SourceType` lives in `rivet-core` (ADR-0044 Decision). This rule stays with the capability seam (`src/config/capability.rs`, D4) and the engine-branches ledger (`tests/offline/ledgers/engine-branches.txt`). Neither is removed by ADR-0044; only the ledger rows for imports the crate graph forbids are removed.
 - **Layering inside one crate is not held.** `pipeline` and `load` stay single crates in ADR-0044, so a `pipeline` module importing a `load` module compiles. It stays with `tests/offline/module_layer_guard.rs`.
-- **Cross-crate `pub` items are not reported dead.** An item that crosses a crate boundary becomes `pub`, and rustc does not report an unused `pub` item. Each crate enables the `unreachable_pub` lint, and a separate check for unused cross-crate `pub` items is added in the ADR-0044 step that introduces it; the tool is chosen in that step.
+- **Cross-crate `pub` items are not reported dead.** An item that crosses a crate boundary becomes `pub`, and rustc does not report an unused `pub` item. Each crate gets a facade and `unreachable_pub = "deny"` (ADR-0044, *Crate facades*, 2026-12-19), so an item the facade does not name is a compile error. A facade line that nothing outside uses is not caught.
 
 ## Relation to other ADRs
 

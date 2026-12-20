@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use std::collections::BTreeMap;
 
-use rivet::types::target::ExportTarget;
-use rivet::types::{TargetOutcome, TextForm};
+use rivet_core::facade::types::target::ExportTarget;
+use rivet_core::facade::types::{TargetOutcome, TextForm};
 use serde_yaml_ng::Value;
 
 use super::chunking_matrix_guard::{export_target_labels, source_engine_variants};
@@ -420,7 +420,9 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
     {
         let code = delete.strip_prefix("refuse:").unwrap_or("");
         if verdict != "exact"
-            || !rivet::error::codes::ALL.iter().any(|c| c.id == code)
+            || !rivet_core::facade::error::codes::ALL
+                .iter()
+                .any(|c| c.id == code)
             || !reason.is_some_and(dated_reason)
         {
             bad.push(format!(
@@ -441,9 +443,9 @@ fn cdc_violations(at: &str, r: &Value) -> Vec<String> {
         )),
         Some(coded) => {
             let code = coded.strip_suffix("@extract").unwrap_or(coded);
-            if !rivet::error::codes::ALL.iter().any(|c| c.id == code) {
+            if !rivet_core::facade::error::codes::ALL.iter().any(|c| c.id == code) {
                 bad.push(format!(
-                    "{at}: `cdc: {verdict}` names `{code}`, no registered code (rivet::error::codes::ALL)"
+                    "{at}: `cdc: {verdict}` names `{code}`, no registered code (rivet_core::facade::error::codes::ALL)"
                 ));
             }
             let dated = reason.is_some_and(|w| {

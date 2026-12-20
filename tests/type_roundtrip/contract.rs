@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use arrow::datatypes::DataType;
-use rivet::types::{RivetType, SourceColumn};
-use rivet::types::{
+use rivet_core::facade::types::{RivetType, SourceColumn};
+use rivet_core::facade::types::{
     TypeFidelity, TypeMapping, build_arrow_field, derive_fidelity, rivet_type_to_arrow,
 };
 use serde::Deserialize;
@@ -141,7 +141,7 @@ fn contract_nullable_flag_propagates() {
 #[test]
 fn contract_timestamptz_carries_utc_not_none() {
     let tz = RivetType::Timestamp {
-        unit: rivet::types::TimeUnit::Microsecond,
+        unit: rivet_core::facade::types::TimeUnit::Microsecond,
         timezone: Some("UTC".into()),
     };
     let dt = rivet_type_to_arrow(&tz).unwrap();

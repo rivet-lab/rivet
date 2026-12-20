@@ -353,17 +353,19 @@ mod tests {
     /// An unused `--param` is warned about by name, and a used one is not.
     #[test]
     fn an_unused_param_is_warned_about_by_name_and_a_used_one_is_not() {
-        rivet_core::test_stub::warn_log::install_warn_capture();
+        rivet_core::facade::test_stub::warn_log::install_warn_capture();
         let mut p = HashMap::new();
         p.insert("warn_used_id".into(), "1".into());
         p.insert("warn_typo_id".into(), "2".into());
         warn_unused_params("SELECT * FROM t WHERE id <= ${warn_used_id}", Some(&p));
-        let typo =
-            rivet_core::test_stub::warn_log::captured_warnings_mentioning("--param 'warn_typo_id'");
+        let typo = rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(
+            "--param 'warn_typo_id'",
+        );
         assert_eq!(typo.len(), 1, "{typo:?}");
         assert!(typo[0].contains("was not referenced"), "{typo:?}");
-        let used =
-            rivet_core::test_stub::warn_log::captured_warnings_mentioning("--param 'warn_used_id'");
+        let used = rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(
+            "--param 'warn_used_id'",
+        );
         assert!(used.is_empty(), "{used:?}");
     }
 

@@ -171,7 +171,7 @@ pub fn server_and_path(url: &str) -> &str {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub mod corpus {
+pub(crate) mod corpus {
     /// Every `scheme://userinfo host tail` shape: each userinfo form, host list, path and query/fragment with an `@`.
     pub fn urls(scheme: &str) -> Vec<String> {
         let userinfos = [
