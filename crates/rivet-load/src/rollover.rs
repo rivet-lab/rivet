@@ -28,7 +28,7 @@ pub fn partition_buckets_note(column: &str, granularity: Granularity, buckets: u
 }
 
 /// The note read back as `(column, granularity, buckets)`; `None` for anything else.
-pub fn parse_partition_buckets_note(note: &str) -> Option<(&str, &str, i64)> {
+pub(crate) fn parse_partition_buckets_note(note: &str) -> Option<(&str, &str, i64)> {
     let mut parts = note.rsplitn(3, '|');
     let (buckets, granularity, column) = (parts.next()?, parts.next()?, parts.next()?);
     Some((column, granularity, buckets.parse().ok()?))

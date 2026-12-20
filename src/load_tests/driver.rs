@@ -3,8 +3,8 @@
 use crate::bq_rest::stand::StandApi as _;
 use crate::destination::gcs::GcsStore;
 use crate::error::Refused;
-use crate::{bigquery, snowflake};
 use crate::types::target::{TargetColumnSpec, TargetStatus};
+use crate::{bigquery, snowflake};
 use anyhow::Result;
 use rivet_load::load::*;
 use staging::Cleanup;

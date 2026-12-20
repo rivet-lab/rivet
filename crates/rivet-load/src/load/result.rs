@@ -10,7 +10,7 @@ pub(crate) const UP_TO_DATE: &str = "up_to_date";
 
 /// What one table of a load or compact came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TableDone {
+pub(crate) enum TableDone {
     /// The command did its work.
     Work(Work),
     /// Nothing to do, for a word of the command's closed set of skip reasons.
@@ -25,10 +25,10 @@ pub struct Work {
     pub wrote: Option<String>,
     /// The change log a load appended to besides its target (a CDC baseline and its changes).
     pub buffer: Option<String>,
-    pub rows_inserted: Option<u64>,
-    pub rows_updated: Option<u64>,
-    pub rows_deleted: Option<u64>,
-    pub rows_merged: Option<u64>,
+    pub(crate) rows_inserted: Option<u64>,
+    pub(crate) rows_updated: Option<u64>,
+    pub(crate) rows_deleted: Option<u64>,
+    pub(crate) rows_merged: Option<u64>,
     pub base_rows_after: Option<u64>,
 }
 
@@ -160,7 +160,7 @@ pub(crate) struct Address {
 
 /// One `per_table[]` entry.
 #[derive(Debug, Serialize)]
-pub struct TableResult {
+pub(crate) struct TableResult {
     pub export: String,
     pub table: String,
     pub target: String,
@@ -168,14 +168,14 @@ pub struct TableResult {
     pub status: &'static str,
     pub skip_reason: Option<&'static str>,
     pub rows: u64,
-    pub rows_inserted: Option<u64>,
-    pub rows_updated: Option<u64>,
-    pub rows_deleted: Option<u64>,
-    pub rows_merged: Option<u64>,
+    pub(crate) rows_inserted: Option<u64>,
+    pub(crate) rows_updated: Option<u64>,
+    pub(crate) rows_deleted: Option<u64>,
+    pub(crate) rows_merged: Option<u64>,
     pub base_rows_after: Option<u64>,
     pub files: Option<u64>,
     pub runs: Option<u64>,
-    pub warehouse_job_ids: Option<Vec<String>>,
+    pub(crate) warehouse_job_ids: Option<Vec<String>>,
     pub bytes_processed: Option<u64>,
     pub bytes_billed: Option<u64>,
     pub error: Option<serde_json::Value>,
@@ -183,7 +183,7 @@ pub struct TableResult {
 
 /// The document one `rivet load` or `rivet compact` prints.
 #[derive(Debug, Serialize)]
-pub struct CommandResult {
+pub(crate) struct CommandResult {
     pub run_id: String,
     pub per_table: Vec<TableResult>,
 }

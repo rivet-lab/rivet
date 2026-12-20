@@ -117,7 +117,7 @@ pub fn resolved_layout(
     cdc_layout(export, load_mode_of(config, export), choice, support)
 }
 
-pub fn cdc_layout(
+pub(crate) fn cdc_layout(
     export: &crate::config::ExportConfig,
     mode: LoadMode,
     choice: Option<crate::config::load::LayoutChoice>,

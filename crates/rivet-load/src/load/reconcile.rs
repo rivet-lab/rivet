@@ -21,7 +21,7 @@ pub struct LoadIntegrity {
 
 impl LoadIntegrity {
     /// A one-line human summary of the chain, e.g.
-    pub fn chain_prefix(&self) -> String {
+    pub(crate) fn chain_prefix(&self) -> String {
         let src = self
             .source_rows
             .map_or_else(|| "?".to_string(), |n| n.to_string());
@@ -62,7 +62,7 @@ fn still_a_running_marker(store: &GcsStore, key: &str) -> bool {
 
 /// Full `gs://` URIs of the parquet to load for `new` (the not-yet-loaded run manifests), preferring each manifest's own parts over a blanket listing.
 #[allow(private_interfaces)]
-pub fn select_load_uris(
+pub(crate) fn select_load_uris(
     store: &GcsStore,
     gcs_prefix: &str,
     new: &[(String, RunManifest)],
@@ -198,7 +198,8 @@ pub fn gc_orphans(
 }
 
 /// Is a LIVE run's `running` MARKER manifest present under the prefix.
-pub fn has_active_running_manifest(keyed: &[(String, RunManifest)]) -> bool {
+#[cfg(test)]
+pub(crate) fn has_active_running_manifest(keyed: &[(String, RunManifest)]) -> bool {
     ManifestCensus::new(keyed).active_running()
 }
 
@@ -210,7 +211,7 @@ pub fn active_running_run_ids(
 }
 
 /// Full/chunked loads care only about the LATEST snapshot.
-pub fn latest_full(keyed: Vec<(String, RunManifest)>) -> Vec<(String, RunManifest)> {
+pub(crate) fn latest_full(keyed: Vec<(String, RunManifest)>) -> Vec<(String, RunManifest)> {
     let picked: Vec<usize> = ManifestCensus::new(&keyed)
         .latest_generation()
         .iter()
@@ -231,10 +232,10 @@ fn latest_single_generation(
 }
 
 /// Manifests keyed by their bucket key.
-pub type Keyed = Vec<(String, RunManifest)>;
+pub(crate) type Keyed = Vec<(String, RunManifest)>;
 
 /// The baseline legs a base+buffer load writes (the newest generation, as a Full load picks it) and the run ids of the older legs that generation supersedes.
-pub fn latest_baseline_generation(
+pub(crate) fn latest_baseline_generation(
     baseline: Vec<(String, RunManifest)>,
 ) -> Result<(Keyed, Vec<String>)> {
     let all: Vec<String> = baseline.iter().map(|(_, m)| m.run_id.clone()).collect();
@@ -259,7 +260,7 @@ fn take_in_order(
 }
 
 /// Which run manifests to load for `mode`, given the ledger's already-`loaded` run_ids.
-pub fn select_runs(
+pub(crate) fn select_runs(
     keyed: Vec<(String, RunManifest)>,
     loaded: &std::collections::HashSet<String>,
     mode: crate::load::plan::LoadMode,
@@ -279,7 +280,7 @@ pub fn select_runs(
 }
 
 /// Whether a FAILED read of the already-loaded set must stop the load.
-pub fn ledger_read_failure_is_fatal(mode: crate::load::plan::LoadMode) -> bool {
+pub(crate) fn ledger_read_failure_is_fatal(mode: crate::load::plan::LoadMode) -> bool {
     !matches!(mode, crate::load::plan::LoadMode::Full)
 }
 
@@ -305,7 +306,7 @@ fn is_run_unique_manifest(base: &str) -> bool {
 }
 
 /// The manifests under a load's prefix without the runs of a CDC export nested inside it, and a one-line note naming the directories skipped (`None` when nothing was skipped).
-pub fn own_manifests(
+pub(crate) fn own_manifests(
     keyed: Vec<(String, RunManifest)>,
     gcs_prefix: &str,
     export_name: &str,
@@ -358,7 +359,7 @@ pub fn own_manifests(
 }
 
 /// Refuse a load whose prefix holds MORE THAN ONE export's manifests.
-pub fn ensure_single_export(keyed: &[(String, RunManifest)]) -> Result<()> {
+pub(crate) fn ensure_single_export(keyed: &[(String, RunManifest)]) -> Result<()> {
     let mut names: std::collections::BTreeSet<&str> = keyed
         .iter()
         .map(|(_, m)| crate::manifest::identity_family(m, keyed))

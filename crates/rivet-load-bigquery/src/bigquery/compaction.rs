@@ -6,12 +6,12 @@ use crate::types::target::{BqType, TargetColumnSpec, TargetType};
 
 /// A half-open window on the partition column, as typed SQL literals.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RangeBound {
+pub(crate) struct RangeBound {
     pub column: String,
     pub lo: String,
-    pub hi_exclusive: String,
-    pub all_lo: String,
-    pub all_hi_exclusive: String,
+    pub(crate) hi_exclusive: String,
+    pub(crate) all_lo: String,
+    pub(crate) all_hi_exclusive: String,
 }
 
 /// `__rivet_t.k = __rivet_s.k AND …` over the key columns.
@@ -45,7 +45,7 @@ fn touched_values_sql(
 const KEY_ARRAY_BYTES: u64 = 700_000;
 
 /// The script-variable element type for a key column's warehouse type.
-pub fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
+pub(crate) fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
     let TargetType::BigQuery(t) = target_type else {
         return None;
     };
@@ -116,7 +116,7 @@ fn touched_days_script(
 }
 
 /// Whether a compaction takes its partitions from the buffer alone.
-pub fn trusts_buffer_days(order: &CompactOrder) -> bool {
+pub(crate) fn trusts_buffer_days(order: &CompactOrder) -> bool {
     matches!(order, CompactOrder::Cdc(SourceEngine::MySql))
 }
 
@@ -140,7 +140,7 @@ pub(crate) fn column_type_of(specs: &[TargetColumnSpec], col: &str) -> TargetTyp
 }
 
 /// `(rows, min, max, null_count)` — rows and NULLs of the buffer, min/max of the partition column over everything the compaction touches ([`touched_values_sql`]).
-pub fn compact_probe_sql(
+pub(crate) fn compact_probe_sql(
     changes_fqtn: &str,
     base_fqtn: &str,
     pk: &[String],
@@ -179,13 +179,13 @@ pub fn compact_probe_sql(
 }
 
 /// The days BigQuery's time-unit partitions cover, `[from, until)`.
-pub const PARTITIONED_DAYS: (&str, &str) = ("1960-01-01", "2160-01-01");
+pub(crate) const PARTITIONED_DAYS: (&str, &str) = ("1960-01-01", "2160-01-01");
 
 /// The probe's `in_lo`/`in_hi` when no value lies inside [`PARTITIONED_DAYS`].
-pub const NOTHING_INSIDE: &str = "none";
+pub(crate) const NOTHING_INSIDE: &str = "none";
 
 /// Split `[lo, hi]` (inclusive dates) into half-open day windows of at most `step_days`.
-pub fn day_windows(
+pub(crate) fn day_windows(
     lo: chrono::NaiveDate,
     hi: chrono::NaiveDate,
     step_days: i64,
@@ -202,7 +202,7 @@ pub fn day_windows(
 }
 
 /// A `date` as a literal of the partition column's BigQuery type.
-pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String {
+pub(crate) fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String {
     let d = date.format("%Y-%m-%d");
     #[expect(clippy::wildcard_enum_match_arm)]
     match target_type {
@@ -214,7 +214,7 @@ pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String
 
 /// The compaction MERGE: the latest change per key in `changes` (the buffer) is upserted into `base`.
 #[allow(clippy::too_many_arguments)]
-pub fn compact_merge_sql(
+pub(crate) fn compact_merge_sql(
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -242,7 +242,7 @@ pub fn compact_merge_sql(
 
 /// Which of the buffer's WINNERS one MERGE takes, and the matching constant predicate on the base so BigQuery prunes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeFilter {
+pub(crate) enum MergeFilter {
     All,
     Range(RangeBound),
     /// A day-partitioned base: the winners in `DATE(column) IN UNNEST(chunk)`, the base bounded by `all`.
@@ -312,7 +312,7 @@ impl MergeFilter {
 }
 
 /// [`compact_merge_sql`] over a [`MergeFilter`].
-pub fn compact_merge_filtered_sql(
+pub(crate) fn compact_merge_filtered_sql(
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -375,18 +375,18 @@ fn unreadable_range(base: &str, col: &str, lo: &str, hi: &str) -> anyhow::Error 
 }
 /// What the compaction probe read from the buffer.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CompactProbe {
+pub(crate) struct CompactProbe {
     pub rows: u64,
     pub lo: String,
     pub hi: String,
     pub nulls: u64,
     /// A time key's min/max inside [`PARTITIONED_DAYS`], or [`NOTHING_INSIDE`].
-    pub in_lo: String,
-    pub in_hi: String,
+    pub(crate) in_lo: String,
+    pub(crate) in_hi: String,
 }
 
 /// The MERGE statements one compaction runs, decided from the probe alone.
-pub fn plan_compact_merges(
+pub(crate) fn plan_compact_merges(
     base: &str,
     changes_fqtn: &str,
     specs: &[TargetColumnSpec],
@@ -523,15 +523,15 @@ pub fn plan_compact_merges(
 }
 
 /// Partitions one MERGE statement may touch (BigQuery's cap per DML statement).
-pub const MERGE_PARTITION_CAP: usize = 4000;
+pub(crate) const MERGE_PARTITION_CAP: usize = 4000;
 
 /// Rename the LIVE buffer out of the way as the script's first act.
 #[derive(Clone, Copy)]
-pub struct CompactRename<'a> {
+pub(crate) struct CompactRename<'a> {
     /// The live buffer, fully qualified — what the script renames AWAY.
-    pub from_fqtn: &'a str,
+    pub(crate) from_fqtn: &'a str,
     /// The bare table name it becomes.
-    pub to_bare: &'a str,
+    pub(crate) to_bare: &'a str,
 }
 
 /// The `ALTER TABLE … RENAME TO …` line, or nothing on the recovery pass.
@@ -542,7 +542,7 @@ fn rename_stmt(rename: Option<CompactRename<'_>>) -> String {
 }
 
 /// ONE multi-statement job that compacts a base whose partition key is a DAY column.
-pub fn compact_script_sql(
+pub(crate) fn compact_script_sql(
     base_fqtn: &str,
     changes_fqtn: &str,
     rename: Option<CompactRename<'_>>,
@@ -630,7 +630,7 @@ pub fn compact_script_sql(
 
 /// Which compaction a base's partition key gets: one scripted job, or windowed MERGEs then a DROP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompactArm<'a> {
+pub(crate) enum CompactArm<'a> {
     /// One scripted job; `day_column` is the DATE-pruned column, `None` for an unbounded MERGE.
     Scripted { day_column: Option<&'a str> },
     /// Hour/month/year or integer-range keys: probe, one MERGE per window, then DROP.
@@ -639,7 +639,7 @@ pub enum CompactArm<'a> {
 
 impl<'a> CompactArm<'a> {
     /// The day column a recovered leftover's script prunes by; unbounded off the scripted arm.
-    pub fn recovery_day_column(self) -> Option<&'a str> {
+    pub(crate) fn recovery_day_column(self) -> Option<&'a str> {
         match self {
             CompactArm::Scripted { day_column } => day_column,
             CompactArm::Windowed => None,
@@ -648,7 +648,7 @@ impl<'a> CompactArm<'a> {
 }
 
 /// Picks the compaction arm for a base partitioned on `key` (unpartitioned or a load date prunes nothing).
-pub fn compact_arm(key: Option<&crate::load::plan::PartitionKey>) -> CompactArm<'_> {
+pub(crate) fn compact_arm(key: Option<&crate::load::plan::PartitionKey>) -> CompactArm<'_> {
     use crate::load::plan::{Granularity, PartitionKey};
     match key {
         None => CompactArm::Scripted { day_column: None },

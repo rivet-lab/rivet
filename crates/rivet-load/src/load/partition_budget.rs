@@ -487,7 +487,7 @@ pub fn budgeted_uris(
 }
 
 /// The pre-load partition budget of a BigQuery plan (ADR-0034 D4).
-pub fn partition_budget_ok(
+pub(crate) fn partition_budget_ok(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     uris: &[String],
@@ -502,7 +502,7 @@ pub fn partition_budget_ok(
 }
 
 /// The partition a load declares, for the progress line.
-pub fn partition_label(plan: &load::plan::LoadPlan) -> String {
+pub(crate) fn partition_label(plan: &load::plan::LoadPlan) -> String {
     plan.partition
         .as_ref()
         .map_or_else(|| "none".to_string(), |p| p.key.describe())

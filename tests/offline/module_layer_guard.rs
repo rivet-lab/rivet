@@ -89,7 +89,10 @@ const LAYERS: &[(&str, &str)] = &[
     ("plan", "the resolved plan of a run and its artifacts"),
     ("preflight", "check and doctor diagnostics"),
     ("init", "config scaffolding from a live source"),
-    ("load", "the warehouse-neutral load driver and its interface"),
+    (
+        "load",
+        "the warehouse-neutral load driver and its interface",
+    ),
     ("bq_rest", "the BigQuery REST client"),
     ("bigquery", "the BigQuery target"),
     ("snowflake_rest", "the Snowflake REST client"),

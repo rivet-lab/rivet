@@ -24,5 +24,4 @@ pub(crate) use rivet_core::test_stub;
 pub(crate) use rivet_core::types;
 pub(crate) use rivet_core::unreachable;
 pub(crate) use rivet_load::load;
-pub(crate) use rivet_load::load::*;
 pub(crate) use rivet_source::source;

@@ -194,7 +194,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
 }
 
 /// The document of one load or compact: each plan's entry, in config order.
-pub fn command_result(
+pub(crate) fn command_result(
     run_id: &str,
     plans: &[load::plan::LoadPlan],
     outcomes: &[Result<TableDone>],
@@ -247,7 +247,7 @@ pub(super) fn address_of(
 }
 
 /// One journal per plan, naming jobs where the plan's warehouse does.
-pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
+pub(crate) fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
     plans
         .iter()
         .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
@@ -525,7 +525,7 @@ fn lease_lost_message(target_fqtn: &str, written: bool) -> String {
 }
 
 /// Stop once the table's lease is not `held`.
-pub fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> Result<()> {
+pub(crate) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> Result<()> {
     if held {
         return Ok(());
     }
@@ -1643,7 +1643,7 @@ pub enum IncrementalReport {
 
 impl IncrementalReport {
     /// The rows this load landed.
-    pub fn rows(&self) -> u64 {
+    pub(crate) fn rows(&self) -> u64 {
         match self {
             IncrementalReport::Table(r) => r.rows_loaded,
             IncrementalReport::Changelog(r) => r.rows_appended,
@@ -1651,7 +1651,7 @@ impl IncrementalReport {
     }
 
     /// The object this load wrote, as its loader named it.
-    pub fn wrote(&self) -> &str {
+    pub(crate) fn wrote(&self) -> &str {
         match self {
             IncrementalReport::Table(r) => &r.target_table,
             IncrementalReport::Changelog(r) => &r.changes_table,
@@ -1659,7 +1659,7 @@ impl IncrementalReport {
     }
 
     /// One line saying what landed where.
-    pub fn summary(&self) -> String {
+    pub(crate) fn summary(&self) -> String {
         match self {
             IncrementalReport::Table(r) => format!(
                 "{} rows landed as table {}{}",

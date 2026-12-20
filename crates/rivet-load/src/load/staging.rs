@@ -14,7 +14,7 @@ fn ledger_writers(state: Option<&StateStore>, prefix: &str) -> Option<Result<Run
 }
 
 /// The ledger's writers sampled before the manifests are read.
-pub fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<RunIds> {
+pub(crate) fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<RunIds> {
     ledger_writers(state, prefix).and_then(|r| match r {
         Ok(a) => Some(a),
         Err(e) => {
@@ -29,7 +29,7 @@ pub fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<
 }
 
 /// The writers at record time: ledger plus bucket, every selected run when the ledger cannot answer, `None` when stateless.
-pub fn writers_at_record(
+pub(crate) fn writers_at_record(
     state: Option<&StateStore>,
     prefix: &str,
     bucket: &RunIds,
