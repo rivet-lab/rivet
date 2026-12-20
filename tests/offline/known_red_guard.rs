@@ -225,7 +225,7 @@ fn axes_view() -> String {
         (None, None),
     ];
     let view = serde_json::json!({
-        "codes": rivet::error::codes::ALL.iter().map(|c| c.id).collect::<Vec<_>>(),
+        "codes": rivet_core::facade::error::codes::ALL.iter().map(|c| c.id).collect::<Vec<_>>(),
         "leftovers": rivet_scenarios::leftover::Leftover::ALL.iter().map(|l| l.slug()).collect::<Vec<_>>(),
         "sides": Side::ALL.iter().map(|s| (s.slug(), s.refused(Some("RIVET_CODE"), Some(1)))).collect::<std::collections::BTreeMap<_, _>>(),
         "refusals": ends.iter().map(|&(code, exit)| serde_json::json!([code, exit, refusal(code, exit)])).collect::<Vec<_>>(),

@@ -148,7 +148,7 @@ pub fn plan_columns(
 }
 
 /// The warning line for each non-fatal violation, prefixed with `subject`.
-pub fn warnings(violations: &[PolicyViolation], subject: &str) -> Vec<String> {
+fn warnings(violations: &[PolicyViolation], subject: &str) -> Vec<String> {
     violations
         .iter()
         .filter(|v| !v.fatal)

@@ -5,7 +5,7 @@ use crate::engine::SourceType;
 /// Initial probe size: small enough to measure per-row Arrow bytes before a memory cap exists, without a wide-row first batch blowing the budget.
 pub const PROBE_BATCH_SIZE: usize = 500;
 
-crate::engine::enum_with_all! {
+crate::enum_with_all! {
     /// The engines that speak SQL: a dialect fact exists for each, so a match over it needs no arm for MongoDB.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum SqlEngine {
