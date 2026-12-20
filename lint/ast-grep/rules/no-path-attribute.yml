@@ -7,7 +7,6 @@ files:
   - "**/src/**"
 ignores:
   - "tests/**"
-  - "crates/*/tests/**"
   - "benches/**"
   - "examples/**"
   - "fuzz/**"
