@@ -406,7 +406,7 @@ def held(line: str, pin: object) -> RedKey:
     return replace(key, detail=label(pin), seen=key.detail, pin=pin)
 
 
-EXPIRES = "2027-01-31"
+_EXPIRES = "2027-01-31"
 HORIZON = _dt.timedelta(days=92)
 MAX_PIN_LEN = 48
 RENEWED = "renewed 2026-12-16 without re-review by owner decision: the ledgers are re-reviewed on the live stand when the ADR-0042/0043/0044 architecture work closes"
@@ -481,51 +481,51 @@ def perf_red(line: str) -> str | None:
 
 def _open(cell: str, panic: str, pin: object, cause: Cause, written: _dt.date, reason: str) -> KnownRed:
     """The entry of one `open_defect_*` live cell: its test path, the first line of its panic as recorded and the typed code it carries."""
-    return KnownRed(held(f"{cell} — {panic}", pin), cause, reason, EXPIRES, written)
+    return KnownRed(held(f"{cell} — {panic}", pin), cause, reason, _EXPIRES, written)
 
 
 
 KNOWN_RED: tuple[KnownRed, ...] = (
     KnownRed(held(f"upgrade[oracle/cdc-load]: {_LOAD_BLOCK}", Code.RIVET_LOAD_BLOCK_MISSING), Cause.PRODUCT,
              _ORACLE_CDC_LOAD,
-             EXPIRES, _dt.date(2026, 11, 1)),
+             _EXPIRES, _dt.date(2026, 11, 1)),
     KnownRed(held(f"upgrade[oracle/cdc-load/tz=Asia/Tokyo]: {_LOAD_BLOCK}", Code.RIVET_LOAD_BLOCK_MISSING), Cause.PRODUCT,
              _ORACLE_CDC_LOAD,
-             EXPIRES, _dt.date(2026, 11, 1)),
+             _EXPIRES, _dt.date(2026, 11, 1)),
     KnownRed(held("no_silent_null_cdc[mssql]: CHECK_RUN_SPLIT over 3 source->override pairs #1d290db3", Verdict.CHECK_RUN_SPLIT), Cause.PRODUCT,
              "2026-11-19: CDC leg, PR-PRECHECK: check exits 0 and run refuses RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) because check reads no values; open, closes when check decides the remaining refusal or the owner accepts it; accepted 2026-11-12: 0.33 ships it as a known issue, 0.34 closes it; re-keyed 2026-11-21 from two release-binary runs on 4b389582 over the pairs left once the grid stopped grading group-mates of a refused column and format refusals as stream failures; reviewed 2026-11-22 on main 1606571b: cdc stage on the live stand printed this exact key (35 pairs), still red; reviewed 2026-11-28 on main cfefd496: the cdc stage on the live stand printed this exact key (35 pairs), still red; re-measured 2026-11-28 on the PR build (live stand, release binary of 8ee7cb4a, product code unchanged): 40 pairs over 138 cells, every cell CHECK_RUN_SPLIT; main with the same binary reads 38 pairs over 134 cells, and the two added pairs are the DATETIMEOFFSET to timestamp and timestamp_tz fine-fraction units on the added and type_changed legs (4 cells, RIVET_SOURCE_CDC_PREREQUISITE, the same refusal as every other unit on those legs); closes with the same check decision; re-review 2026-12-15; keyed by class 2026-11-29: the delivered columns add pairs on the added and type_changed legs, so the pair count grows with the ledger, same cause; measured on the live stand with the release binary of 388d352a1: 72 pairs #8d01f621 over 264 CHECK_RUN_SPLIT cells and the 6 SILENT_NULL cells of the entry below; re-keyed 2026-11-30 from 72 to 2 pairs #04533e41 over 10 CHECK_RUN_SPLIT cells, all RIVET_SOURCE_VALUE_UNREPRESENTABLE (BIGINT to decimal(18,4) and decimal(9,2) on the data legs, a value refusal that belongs to the run): check and doctor now ask the stream's prerequisites the run asks, so the 250 RIVET_SOURCE_CDC_PREREQUISITE cells on the added and type_changed legs are a stop check reports alike, graded by the grid as the contract (a capture instance keeps the columns it was enabled over; the stop names the re-enable remedy); measured on the live stand with the release binary of the PR build; re-keyed 2026-12-02 from 2 to 5 pairs #80330756 over 26 CHECK_RUN_SPLIT cells on the merged head 8d51a80f (PASS 1787, SILENT_NULL 0, CDC_VERDICT_DIFFERS 0): the 8 cells of the 2 BIGINT pairs, and the 18 cells of TEXT, NTEXT and IMAGE (system_type_id 35, 99, 34; every stream leg in csv and parquet) where check exits 0 and run exits 1 RIVET_SOURCE_CDC_PREREQUISITE: since #1295 the run refuses a delete row whose columns include text, ntext or image (refuse_legacy_lob_delete, crates/rivet-source/src/source/mssql/cdc.rs), so the refusal comes only when a delete row arrives and check does not signal it yet (the 6 SILENT_NULL cells of the deleted #1d290db3 entry are these refusals now); the removed DDL leg is the contract stop like added and type_changed, since the grid's legs share one table that keeps nsn_add; closes with a check-side WARN or coded report line for these columns, not a hard refusal, so insert-only tables are not over-refused; re-keyed 2026-12-03 from 5 to 3 pairs #1d290db3 over 18 CHECK_RUN_SPLIT cells on the release binary of 214d252d (live stand, PASS all other cells, SILENT_NULL 0): only TEXT, NTEXT and IMAGE remain red, the BIGINT pairs no longer split; the no_silent_null_cdc[mysql] entry is deleted, its cell measured RED=0 over 3325 PASS; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 19)),
+             _EXPIRES, _dt.date(2026, 11, 19)),
     KnownRed(held("ab-diff[keyset_parallel]: DIFFERS from the previous release in files, manifest.fingerp, manifest.part_co, manifest.fingerprints[len], "
                   "manifest.fingerprints[0], manifest.part_count — an observable behaviour change; it needs a verdict (intended and changelogged, or a regression)",
                   Shape.DIFFERS), Cause.PRODUCT,
              "2026-11-24: ab-diff against the previous release: the parallel keyset export (chunk_by_key, chunk_size 5000, parallel 4, 50000 rows) writes 64 parts where 0.33.0 wrote 12; rows read back by DuckDB are identical (50000), exit 0 on both; the cause is the recut of #1125 (an integer or uuid key takes the seek and recut path at any table size, so the ranges are cut by density instead of by exact row percentiles), changelogged in changelog.d/keyset-uuid-recut.md; a run crashed by the previous release is resumed by this build with no duplicate and no lost row (50000 rows, 50000 distinct ids, manifest success), as it is by each release alone, measured 2026-11-24 on the live stand; intended by #1125, recorded 2026-11-24; closes when 0.34.0 is the previous release the ab-diff compares against, or when the part count is graded as intended; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact key, still red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 24)),
+             _EXPIRES, _dt.date(2026, 11, 24)),
     KnownRed(held("ab-diff: 8 scenarios compared, 1 DIFFER (keyset_parallel) — see the rows above", Shape.COUNT), Cause.PRODUCT,
              "2026-11-24: the count row of the ab-diff stage that reports the keyset_parallel part-count difference of the entry above; closes with it; reviewed 2026-11-28 on main cfefd496: the ab-diff stage on the live stand against the v0.33.0 binary printed this exact count row, still red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 24)),
+             _EXPIRES, _dt.date(2026, 11, 24)),
     KnownRed(held("byte-identical[mysql/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
              "2026-11-24: v0.33.0 against this binary, same rows, same init config: the part's bytes differ and nothing else does; the Arrow field metadata of every MySQL date, datetime and timestamp column reads rivet.fidelity compatible where v0.33.0 wrote exact (#1084, see #994, changelog.d/fix-994-zero-date-fidelity-and-counts.md, a declared Behaviour change); the rows, the Parquet schema and the column statistics are equal, which is why the stamped cells pass; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1084: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed both keys (full 1 of 1, chunked 3 of 3), still red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 24),
+             _EXPIRES, _dt.date(2026, 11, 24),
              alt=(held("byte-identical[mysql/chunked]: 3 of 3 parts differ in bytes", Shape.PARTS),)),
     KnownRed(held("byte-identical[mssql/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
              "2026-11-24: v0.33.0 against this binary, same rows, same init config: a DATETIME2(7) column is Timestamp(ns) where v0.33.0 wrote Timestamp(us), so the part's bytes differ and the stamped cells read updated_at as TIMESTAMP_NS against TIMESTAMP (#1083, ADR-0038 CP1, changelog.d/mssql-datetime2-7-nanoseconds.md, a declared Behaviour change that keeps the 100 ns tick the old type dropped); datetime2(0..6), datetime and smalldatetime are unchanged; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-row seed; open, closes when the release the gate grades against carries #1083: the cells pass and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed all four keys, still red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 24),
+             _EXPIRES, _dt.date(2026, 11, 24),
              alt=(held("byte-identical[mssql/chunked]: 3 of 3 parts differ in bytes", Shape.PARTS),
                   held(f"byte-identical[mssql/full_as_init_writes_it]: {_MSSQL_NS}", Shape.SCHEMA),
                   held(f"byte-identical[mssql/chunked_as_init_writes_it]: {_MSSQL_NS}", Shape.SCHEMA))),
     KnownRed(held("byte-identical[mongo/full]: 1 of 1 parts differ in bytes", Shape.PARTS), Cause.PRODUCT,
              "2026-11-24: v0.33.0 against this binary, same documents, same init config: the part's bytes differ and nothing else does; the flat _id column of a collection holding int keys is labelled rivet.native_type number (int, long, double or decimal) with rivet.fidelity logical_string where v0.33.0 wrote objectid and exact (#1045, see #996, changelog.d/fix-996-mongo-flat-id-label.md, a declared Behaviour change); the value of every cell and the column's Arrow type are unchanged, which is why the stamped cell passes; measured 2026-11-24 on a v0.33.0 release binary and a debug build of main 65586b63 over the gate's own 250000-document seed; open, closes when the release the gate grades against carries #1045: the cell passes and the entry is removed; reviewed 2026-11-28 on main cfefd496: the bytes stage on the live stand against the v0.33.0 binary printed this exact key, still red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 24)),
+             _EXPIRES, _dt.date(2026, 11, 24)),
     KnownRed(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), Cause.PRODUCT,
              "2026-12-06: accepted by the owner for 0.34.0; oracle_logical_reads 8994 > 6497×1.25+200 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; scoped to linux 2026-12-07: the devbox (macos) reads 454-531 against 453 and the cell passes there, so the entry excuses and is owed on linux only; closes with #1407",
-             EXPIRES, _dt.date(2026, 12, 6),
+             _EXPIRES, _dt.date(2026, 12, 6),
              platform="linux"),
     KnownRed(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), Cause.PRODUCT,
              "2026-12-06: accepted by the owner for 0.34.0; mssql_logical_reads 126 < 1359/4 (run 47638128909 on 007aa0ae); first reading of a cell added by #1377; closes with #1408",
-             EXPIRES, _dt.date(2026, 12, 6)),
+             _EXPIRES, _dt.date(2026, 12, 6)),
     KnownRed(nightly_red("refusal_names_true_cause", "source", "named"), Cause.PRODUCT,
              "2026-11-14: #917, the nightly refusal-names-true-cause part: refusals stay uncoded, name the wrong cause or a remedy flag that does not exist; open, closes with the fix of #917; reviewed 2026-11-28 on main cfefd496: nightly run 46123315079 printed exactly these 4 red classes (Gate parts verdict refusal-names-true-cause KNOWN 4, new 0): source|named (21 source/RIVET_VERIFY_* named in src and in neither errors.md nor codes::ALL), reader|the (metrics, metrics_json and journal name RIVET_SOURCE_CONNECT_FAILED, SOURCE_TABLE_NOT_FOUND or SOURCE_COLLECTION_NOT_FOUND where the reader does not, 15 rows offline and 15 live), word|printed (mysql max_execution_time prints RIVET_SOURCE_STATEMENT_TIMEOUT where TABLE_NOT_FOUND was injected), wording|remedy (RIVET_STATE_CHUNK_CHECKPOINT_GONE leads with a bare retry on exit 5); the 8 classes this entry held before (cause|uncoded, cmd|printed, cmd|uncoded, decoy|uncoded, field|uncoded, guard|printed, remedy|remedy, site|remedy) printed green and are removed so that a regression in them is a new red; " + RENEWED,
-             EXPIRES, _dt.date(2026, 11, 14),
+             _EXPIRES, _dt.date(2026, 11, 14),
              alt=tuple(nightly_red("refusal_names_true_cause", kind, cause) for kind, cause in (
                  ("reader", "the"), ("word", "printed"), ("wording", "remedy")))),
     _open("live_cdc::open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stream",
@@ -796,17 +796,17 @@ def _self_test() -> None:
     mysql_cdc = "no_silent_null_cdc[mysql]: CHECK_RUN_SPLIT over {} source->override pairs #{}"
     assert match(mysql_cdc.format(2, "748fc529"), day)[0] is None, "the mysql CDC ledger row is gone: any such key is a new red"
     own = nightly_key("refusal_names_true_cause", "source", "named")
-    nightly = _entry(nightly_red("refusal_names_true_cause", "source", "named"), "2026-11-19: x", EXPIRES)
+    nightly = _entry(nightly_red("refusal_names_true_cause", "source", "named"), "2026-11-19: x", _EXPIRES)
     assert lane_of(own, NO_ISLAND) == NIGHTLY and not any(owed_by(nightly, lane, NO_ISLAND) for lane in (GATE, ISLAND, OFFLINE)), \
         "a nightly class is owed by no gate run: a full gate would block on it"
-    cut = nightly_classes((_entry(RedKey.parse("no_silent_null[mysql] smoke: CHECK_RUN_SPLIT"), "2026-11-19: x", EXPIRES), _entry(RedKey.parse("no_silent_null[oracle] full: CHECK_RUN_SPLIT"), "2026-11-19: x", EXPIRES)))
+    cut = nightly_classes((_entry(RedKey.parse("no_silent_null[mysql] smoke: CHECK_RUN_SPLIT"), "2026-11-19: x", _EXPIRES), _entry(RedKey.parse("no_silent_null[oracle] full: CHECK_RUN_SPLIT"), "2026-11-19: x", _EXPIRES)))
     assert nightly_key("no_silent_null", "mysql", "CHECK_RUN_SPLIT") in cut and nightly_key("no_silent_null", "oracle", "CHECK_RUN_SPLIT") in cut, \
         "a gate entry is cut to its (matrix, engine, cause) class"
     from .property_no_silent_null import Result, failure_message
     rs = [Result("mysql/a->b/full/parquet", "x")]
     for scenario, tier in (("no_silent_null", "smoke"), ("no_silent_null", "full"), ("no_silent_null_load", ""), ("no_silent_null_cdc", ""), ("no_silent_null_load_cloud", "")):
         msg = failure_message("mysql", "CHECK_RUN_SPLIT", rs, scenario, tier)
-        assert nightly_key(scenario, "mysql", "CHECK_RUN_SPLIT") in nightly_classes((_entry(RedKey.parse(msg), "2026-11-19: x", EXPIRES),)), f"a producer line is cut to its class: {msg}"
+        assert nightly_key(scenario, "mysql", "CHECK_RUN_SPLIT") in nightly_classes((_entry(RedKey.parse(msg), "2026-11-19: x", _EXPIRES),)), f"a producer line is cut to its class: {msg}"
     assert all(nightly_classes((k,)) for k in KNOWN_RED if _GATE_CLASS.match(k.match)), "every per-cell-set entry of the ledger is cut to a class"
     one = _entry(RedKey.parse("m::open_defect_x — boom"), "2026-11-16: why", "2026-11-22")
     assert cells((one,)) == {"m::open_defect_x": one} == nightly_classes((one,)), "a live-cell entry is held under its cell"
@@ -1037,11 +1037,11 @@ def _platform_entries_are_owed_where_measured() -> None:
     """An entry scoped to a platform excuses and is owed there only, and no full run on another host grades it; an unscoped entry whose cell passed fails the full run."""
     from . import known_red as kr
 
-    stale = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", EXPIRES)
-    scoped = _entry(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), "2026-12-07: x", EXPIRES, platform="linux")
+    stale = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", _EXPIRES)
+    scoped = _entry(RedKey(Stage.PERF, Engine.ORACLE, "cdc", "oracle_logical_reads >"), "2026-12-07: x", _EXPIRES, platform="linux")
     line = "perf[oracle/cdc]: oracle_logical_reads 8994 > 6497×1.25+200"
     day = _dt.date(2026, 12, 6)
-    assert problems((scoped,)) == [] and problems((_entry(RedKey.parse("m::t — boom"), "2026-12-07: x", EXPIRES, platform="plan9"),)), "a platform the seeded recall does not name is refused"
+    assert problems((scoped,)) == [] and problems((_entry(RedKey.parse("m::t — boom"), "2026-12-07: x", _EXPIRES, platform="plan9"),)), "a platform the seeded recall does not name is refused"
 
     def ran(led) -> None:
         """Both perf cells ran and passed."""
@@ -1062,7 +1062,7 @@ def _skipped_cell_still_owes_its_entry() -> None:
     """An entry whose cell did not run in a full run is FAIL as on main, and so is one whose cell ran red for another cause."""
     from .core import SkipCause
 
-    entry = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", EXPIRES)
+    entry = _entry(RedKey(Stage.PERF, Engine.MSSQL, "incremental", "mssql_logical_reads <"), "2026-12-07: x", _EXPIRES)
 
     def skipped(led) -> None:
         """The cell's leg did not run: its engine was down."""
@@ -1081,7 +1081,7 @@ def _skipped_cell_still_owes_its_entry() -> None:
 
 _DRIFT_LINE = RedKey.parse("m::open_defect_drift — refused[RIVET_X exit 1] at src/a.rs:10 after 3.2s reading /tmp/rivet-a81f/rivet.yaml (12.4s)")
 _DRIFTED = _entry(replace(_DRIFT_LINE, detail="src/a.rs", seen=_DRIFT_LINE.detail),
-                  "2026-12-16: an untyped line (RIVET_X is no product code) whose recorded words carry a location, timings and a temp path", EXPIRES)
+                  "2026-12-16: an untyped line (RIVET_X is no product code) whose recorded words carry a location, timings and a temp path", _EXPIRES)
 
 
 def _drift_in_numbers_and_paths_stays_known() -> None:
@@ -1296,7 +1296,7 @@ def _none_is_a_side_of_its_own() -> None:
     wire = Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH
     line = {s: f"m::open_defect_side — {f'side={s.value} ' if s in (Side.BATCH, Side.STREAM) else ''}refused[{wire.value} exit 1]" for s in (Side.NONE, Side.STREAM, Side.BATCH)}
     for recorded in line:
-        entry = _entry(held(line[recorded], wire), f"2026-12-18: an entry recorded with side {recorded.value}", EXPIRES)
+        entry = _entry(held(line[recorded], wire), f"2026-12-18: an entry recorded with side {recorded.value}", _EXPIRES)
         with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (entry,)):
             got = {s: match(text, day)[0] is entry for s, text in line.items()}
         assert got == {s: s is recorded for s in line}, f"an entry recorded with side {recorded.value} holds only that side: {got}"
@@ -1307,7 +1307,7 @@ def _the_exit_is_part_of_the_key() -> None:
     day = _dt.date(2026, 12, 18)
     wire = Code.RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH
     line = {n: f"m::open_defect_exit — side=stream refused[{wire.value} exit {n}]" for n in (1, 5, 2)}
-    one = _entry(held(line[1], wire), "2026-12-18: an entry recorded with exit 1", EXPIRES)
+    one = _entry(held(line[1], wire), "2026-12-18: an entry recorded with exit 1", _EXPIRES)
     both = replace(one, alt=(held(line[5], wire),))
     for entry, holds_exit in ((one, {1}), (both, {1, 5})):
         with mock.patch.object(sys.modules[__name__], "KNOWN_RED", (entry,)):
@@ -1336,7 +1336,7 @@ def _other_cause_in_a_held_cell_blocks() -> None:
 
 def _bulk_dated_renewal_is_refused() -> None:
     """A fresh date prepended to every reason with every expiry pushed out and no Renewal is refused for each entry."""
-    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires=str(_dt.date.fromisoformat(EXPIRES) + _dt.timedelta(days=45))) for k in KNOWN_RED)
+    bulk = tuple(replace(k, reason="2026-12-16: renewed by owner decision without re-review; " + k.reason, expires=str(_dt.date.fromisoformat(_EXPIRES) + _dt.timedelta(days=45))) for k in KNOWN_RED)
     refused = [p for p in problems(bulk) if "Renewal(reviewed, why)" in p]
     assert len(refused) == len(KNOWN_RED), f"a bulk-prepended date renews {len(KNOWN_RED) - len(refused)} of {len(KNOWN_RED)} entries with no Renewal"
 

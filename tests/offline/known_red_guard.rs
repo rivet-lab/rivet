@@ -1,6 +1,6 @@
 //! The known-red ledger (dev/release_oracle/known_red.py) is held by three guards: every entry
 //! carries a dated reason (its count is the `known-red-entries` pin that pr_ready.py grades
-//! against the base), no date passes its horizon, and every open-defect entry names a live
+//! against the base), its horizon never moves unseen, and every open-defect entry names a live
 //! cell that exists. A red gate is red ONLY for recorded reasons; this keeps the
 //! record from quietly becoming a place where reds go to be forgotten.
 
@@ -11,6 +11,9 @@ const EXCUSES: &str = "dev/release_oracle/skip_allow.py";
 const AXES: &str = "dev/release_oracle/red_axes.json";
 
 // ratchet-pin: known-red-entries (review 2027-02-01) count dev/release_oracle/known_red.py ^    (_open|KnownRed)\(
+
+/// The horizon every known-red entry and every excused skip expires at; moves only here and in both ledgers together.
+const EXPIRES: &str = "2027-01-31";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -134,7 +137,7 @@ fn the_entry_pin_counts_every_ledger_entry() {
 }
 
 #[test]
-fn no_ledger_date_is_past_the_known_red_horizon() {
+fn the_known_red_horizon_moves_only_with_this_guard() {
     let is_date = |s: &str| {
         s.len() == 10
             && s.bytes().enumerate().all(|(i, b)| {
@@ -145,26 +148,23 @@ fn no_ledger_date_is_past_the_known_red_horizon() {
                 }
             })
     };
-    let horizon = ledger()
-        .lines()
-        .find_map(|l| l.strip_prefix("EXPIRES = \""))
-        .and_then(|l| l.strip_suffix('"'))
-        .expect("the horizon in the known-red ledger")
-        .to_string();
-    let horizon = horizon.as_str();
     for path in [LEDGER, EXCUSES] {
         let text = std::fs::read_to_string(root().join(path)).expect("a dated ledger");
+        assert!(
+            text.contains(&format!("\n_EXPIRES = \"{EXPIRES}\"\n")),
+            "{path}: the horizon is {EXPIRES} and moves only together with this guard: an extension is a reviewed diff, not an edit"
+        );
         let later: Vec<&str> = text
             .match_indices('"')
             .filter_map(|(i, _)| {
                 text.get(i + 1..i + 11)
                     .filter(|s| is_date(s) && text[i + 11..].starts_with('"'))
             })
-            .filter(|s| *s > horizon)
+            .filter(|s| *s > EXPIRES)
             .collect();
         assert!(
             later.is_empty(),
-            "{path}: dates {later:?} past the horizon {horizon}. An entry that must outlive the horizon moves the horizon here, in the open."
+            "{path}: dates {later:?} past the horizon {EXPIRES}. An entry that must outlive the horizon moves the horizon here, in the open."
         );
     }
 }
