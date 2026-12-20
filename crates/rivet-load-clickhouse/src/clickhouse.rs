@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use crate::load::cdc;
-use crate::load::target::Warehouse;
+use super::cdc;
+use super::target::Warehouse;
 use crate::load::{GcsStore, ObjectKind, TargetLoader};
 use crate::types::target::{ChType, TargetColumnSpec, TargetType};
 
@@ -163,7 +163,7 @@ impl ClickhouseLoader {
         if let Some(s) = self.store.get() {
             return Ok(s);
         }
-        let s = crate::load::open_store(&self.destination)?;
+        let s = super::open_store(&self.destination)?;
         Ok(self.store.get_or_init(|| s))
     }
 
@@ -267,7 +267,7 @@ impl ClickhouseLoader {
             true => Ok(text.trim().to_string()),
             false => Err((
                 Failure::Status(status.as_u16(), code),
-                crate::load::warehouse_http_error(
+                super::warehouse_http_error(
                     status.as_u16(),
                     format!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),
                 ),
@@ -299,7 +299,7 @@ impl ClickhouseLoader {
                 r.status,
             ))),
             Some(ACCESS_DENIED) => {
-                let code = crate::load::warehouse_http_code(r.status);
+                let code = super::warehouse_http_code(r.status);
                 Ok(seeded!(
                     "check-reads-denied-as-missing",
                     DatabaseState::Missing(code),
@@ -377,7 +377,7 @@ impl ClickhouseLoader {
         repeat: Repeat,
         read: Option<&PartRead>,
     ) -> Result<u64> {
-        let (bucket, key) = crate::load::split_object_uri(uri)?;
+        let (bucket, key) = super::split_object_uri(uri)?;
         let pull = self
             .named_collection
             .as_ref()
@@ -397,7 +397,7 @@ impl ClickhouseLoader {
                     ),
                     None => format!(
                         "INSERT INTO {target} SELECT * FROM {}",
-                        pull_source(nc, crate::load::scheme_of(uri), bucket, key, None)
+                        pull_source(nc, super::scheme_of(uri), bucket, key, None)
                     ),
                 },
                 bytes::Bytes::new(),
@@ -501,7 +501,7 @@ impl TargetLoader for ClickhouseLoader {
         _expected_rows: Option<u64>,
     ) -> Result<u64> {
         if let Some(c) = unsafe_column(&self.cluster_by) {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_IDENTIFIER_UNSAFE,
                 format!(
                     "ClickHouse load: `cluster_by` column `{}` is not a plain SQL identifier",
@@ -509,7 +509,7 @@ impl TargetLoader for ClickhouseLoader {
                 ),
             ));
         }
-        let part_rows = crate::load::before_write(checked_part_rows(
+        let part_rows = super::before_write(checked_part_rows(
             || self.store(),
             uris,
             self.role(PartRole::CdcBaseline),
@@ -544,21 +544,21 @@ impl TargetLoader for ClickhouseLoader {
         uris: &[String],
         pk: &[String],
     ) -> Result<u64> {
-        let part_rows = crate::load::before_write(checked_part_rows(
+        let part_rows = super::before_write(checked_part_rows(
             || self.store(),
             uris,
             self.role(PartRole::CdcChangeLog),
         ))?;
         let full = changelog_specs(specs);
         let changes = self.quoted(&format!("{table}__changes"));
-        let shape = crate::load::before_write(changelog_shape(
+        let shape = super::before_write(changelog_shape(
             self.cdc,
             table,
             pk,
             self.partition_by.as_deref(),
         ))?;
         if let Some(why) = self.existing_changelog_conflict(table, &shape, pk, &full)? {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 why,
             ));
@@ -660,7 +660,7 @@ impl TargetLoader for ClickhouseLoader {
     fn adopt_as_changelog(&self, table: &str) -> Result<()> {
         let from = self.quoted(table);
         if self.cdc {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                 format!(
                     "`{}` is a table from an earlier whole-table load; a ClickHouse CDC change log is \
@@ -804,7 +804,7 @@ fn parse_pair(tsv: &str) -> Option<(u64, u64)> {
 
 /// The first of `cols` that is not a plain SQL identifier.
 fn unsafe_column(cols: &[String]) -> Option<&String> {
-    cols.iter().find(|c| !crate::load::is_safe_load_ident(c))
+    cols.iter().find(|c| !super::is_safe_load_ident(c))
 }
 
 /// A change log's columns: rivet's meta columns, then the data columns.
@@ -1300,7 +1300,7 @@ fn checked_part_rows<'s>(
         return Ok(Vec::new());
     }
     let store = store()?;
-    crate::load::target_range::map_footers(store, uris, |key, uri, meta| {
+    super::target_range::map_footers(store, uris, |key, uri, meta| {
         refuse_unholdable_temporals(meta, uri)?;
         refuse_null_lists(store, key, meta, uri, role)?;
         if role == PartRole::CdcChangeLog {
@@ -1321,9 +1321,9 @@ fn refuse_null_lists(
     let columns = seeded!(
         "clickhouse-null-array-loads-as-empty",
         Vec::new(),
-        crate::load::part_lists::list_columns(meta)
+        super::part_lists::list_columns(meta)
     );
-    match crate::load::part_lists::first_null_list(
+    match super::part_lists::first_null_list(
         store,
         key,
         meta,
@@ -1335,7 +1335,7 @@ fn refuse_null_lists(
             crate::error::codes::LOAD_VALUE_OUT_OF_TARGET_RANGE,
             "{uri}: column `{column}` holds a NULL list, and a ClickHouse Array cannot be NULL: it would load as [], the same value as an empty list. \
              Nothing was written and no table was created. {}",
-            crate::load::part_lists::null_list_remedy(
+            super::part_lists::null_list_remedy(
                 column,
                 seeded!(
                     "clickhouse-cdc-null-array-names-a-query",
@@ -1354,9 +1354,9 @@ fn refuse_unorderable_positions(
     meta: &parquet::file::metadata::ParquetMetaData,
     uri: &str,
 ) -> Result<()> {
-    for pos in crate::load::part_pos::head_positions(store, key, meta)? {
+    for pos in super::part_pos::head_positions(store, key, meta)? {
         if let Some(why) = crate::source::cdc::order::clickhouse_legacy_refusal(&pos) {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_CDC_POSITION_UNORDERABLE,
                 format!(
                     "{uri}: {why}. Nothing was written and no table was created. {}",
@@ -1373,7 +1373,7 @@ fn refuse_unholdable_temporals(
     meta: &parquet::file::metadata::ParquetMetaData,
     uri: &str,
 ) -> Result<()> {
-    crate::load::target_range::refuse_outside_ranges(
+    super::target_range::refuse_outside_ranges(
         meta,
         uri,
         &crate::types::target::CLICKHOUSE_TEMPORAL_RANGES,

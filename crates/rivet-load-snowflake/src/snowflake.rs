@@ -221,7 +221,7 @@ impl TargetLoader for SnowflakeLoader {
         expected_rows: Option<u64>,
     ) -> Result<u64> {
         if uris.is_empty() {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_EMPTY_RUN_UNSUPPORTED,
                 format!(
                     "the newest run of `{table}` exported 0 rows; emptying a Snowflake table to \
@@ -236,7 +236,7 @@ impl TargetLoader for SnowflakeLoader {
         let landed = self.run_sql(&sql).and_then(|result| {
             let rows = extract_count(&result)
                 .context("COPY ran but the row count could not be read from the answer")?;
-            crate::load::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
+            super::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
             if seeded!("snowflake-full-load-empties-before-copy", false, true) {
                 self.run_sql(&self.build_clone_in_sql(table, &staging))?;
             }
@@ -255,7 +255,7 @@ impl TargetLoader for SnowflakeLoader {
         uris: &[String],
         _pk: &[String],
     ) -> Result<u64> {
-        let sql = crate::load::before_write(self.build_append_changelog_sql(table, specs, uris))?;
+        let sql = super::before_write(self.build_append_changelog_sql(table, specs, uris))?;
         let result = self.run_sql(&sql)?;
         let before = extract_named(&result, "BEFORE_")
             .context("CDC load ran but the pre-append count (BEFORE_) could not be read")?;
@@ -268,7 +268,7 @@ impl TargetLoader for SnowflakeLoader {
         if seeded!(
             "snowflake-change-log-told-by-error-text",
             false,
-            self.object_kind(&format!("{table}__changes"))? == crate::load::ObjectKind::Absent
+            self.object_kind(&format!("{table}__changes"))? == super::ObjectKind::Absent
         ) {
             return Ok(false);
         }
@@ -278,9 +278,9 @@ impl TargetLoader for SnowflakeLoader {
             .context("re-baseline probe ran but PROBE_ was not in the answer")
     }
 
-    fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
+    fn object_kind(&self, table: &str) -> Result<super::ObjectKind> {
         let v = self.run_sql(&self.build_object_kind_sql(table))?;
-        crate::load::ObjectKind::from_probe(
+        super::ObjectKind::from_probe(
             extract_named(&v, "KIND_")
                 .context("object-kind probe ran but KIND_ was not in the answer")?,
         )
@@ -341,11 +341,11 @@ impl TargetLoader for SnowflakeLoader {
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
             #[expect(clippy::wildcard_enum_match_arm)]
-            match crate::load::before_write(self.object_kind(name))? {
-                crate::load::ObjectKind::Absent => {}
-                crate::load::ObjectKind::Table => found[i] = true,
+            match super::before_write(self.object_kind(name))? {
+                super::ObjectKind::Absent => {}
+                super::ObjectKind::Table => found[i] = true,
                 _ => {
-                    return Err(crate::load::refused(
+                    return Err(super::refused(
                         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                         format!(
                             "refusing to compact `{base}`: `{}`, {what}, exists and is not a table. \

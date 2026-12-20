@@ -15,43 +15,43 @@ Measured at `94edbc81`: one offline battery and one live suite under `cargo llvm
 
 The work list for new cells: state, manifest, checkpoint, journal, commit and load.
 
-- `crates/rivet-load-bigquery/src/bigquery/mod.rs:835` `anyhow!` — `.ok_or_else(|| anyhow::anyhow!("`{}` is not a table", self.fqtn(&changes)))?;`
-- `crates/rivet-load-bigquery/src/bigquery/mod.rs:849` `return Err` — `return Err(super::refused(why));`
-- `crates/rivet-load-bigquery/src/bigquery/mod.rs:862` `bail!` — `bail!(`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:344` `anyhow!` — `last = anyhow::anyhow!(`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:391` `bail!` — `bail!("{}", job_failed_message(&job_ref.job_id, &detail))`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:457` `anyhow!` — `last = anyhow::anyhow!(`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:477` `bail!` — `bail!(`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:628` `bail!` — `bail!(`
-- `crates/rivet-load-bigquery/src/bq_rest.rs:635` `bail!` — `bail!("`gcloud auth print-access-token` returned an empty token");`
-- `crates/rivet-load/src/load/cdc.rs:1320` `bail!` — `anyhow::bail!(`
-- `crates/rivet-load-clickhouse/src/clickhouse.rs:211` `anyhow!` — `anyhow::anyhow!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),`
-- `crates/rivet-load-clickhouse/src/clickhouse.rs:363` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/compact.rs:256` `bail!` — `anyhow::bail!(`
-- `crates/rivet-load/src/load/compact.rs:375` `bail!` — `n => anyhow::bail!(`
-- `crates/rivet-load/src/load/mod.rs:150` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/mod.rs:570` `bail!` — `bail!("refusing to overwrite `{fqtn}`: it exists and is neither a table nor a view")`
-- `crates/rivet-load/src/load/mod.rs:673` `bail!` — `bail!("no column specs for `{table}` — nothing to build a schema from");`
-- `crates/rivet-load/src/load/mod.rs:679` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/mod.rs:691` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/mod.rs:866` `bail!` — `bail!("no Parquet URIs to append into `{table}__changes`");`
-- `crates/rivet-load/src/load/mod.rs:1121` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/orchestrate.rs:77` `bail!` — `anyhow::bail!("{why}");`
-- `crates/rivet-load/src/load/orchestrate.rs:131` `bail!` — `anyhow::bail!(`
-- `crates/rivet-load/src/load/orchestrate.rs:636` `bail!` — `anyhow::bail!(`
-- `crates/rivet-load/src/load/orchestrate.rs:688` `bail!` — `anyhow::bail!(why);`
-- `crates/rivet-load/src/load/orchestrate.rs:721` `bail!` — `anyhow::bail!("{}", source_conflict_refusal(target_fqtn, other, &mine));`
-- `crates/rivet-load/src/load/orchestrate.rs:1621` `return Err` — `return Err(load::refused(snapshot_over_full_table_refusal(`
-- `crates/rivet-load/src/load/orchestrate.rs:1650` `return Err` — `return Err(load::refused(rebaseline_refusal(`
-- `crates/rivet-load/src/load/orchestrate.rs:1872` `anyhow!` — `anyhow::anyhow!(`
-- `crates/rivet-load/src/load/partition_budget.rs:205` `bail!` — `bail!("{key} is {size} bytes, too short to be a Parquet file");`
-- `crates/rivet-load/src/load/partition_budget.rs:216` `bail!` — `bail!("{key} declares a {len}-byte footer but is {size} bytes long");`
-- `crates/rivet-load/src/load/pin.rs:132` `bail!` — `anyhow::bail!("{refusal}");`
-- `crates/rivet-load/src/load/plan.rs:416` `bail!` — `bail!("config has no exports");`
-- `crates/rivet-load/src/load/plan.rs:648` `bail!` — `bail!(`
-- `crates/rivet-load/src/load/plan.rs:1468` `bail!` — `SourceType::Oracle => anyhow::bail!("{}", crate::config::load::ORACLE_CDC_NOT_LOADABLE),`
-- `crates/rivet-load-snowflake/src/snowflake.rs:159` `bail!` — `bail!(`
-- `crates/rivet-load-snowflake/src/snowflake.rs:180` `bail!` — `bail!(`
+- `src/load/bigquery/mod.rs:835` `anyhow!` — `.ok_or_else(|| anyhow::anyhow!("`{}` is not a table", self.fqtn(&changes)))?;`
+- `src/load/bigquery/mod.rs:849` `return Err` — `return Err(super::refused(why));`
+- `src/load/bigquery/mod.rs:862` `bail!` — `bail!(`
+- `src/load/bq_rest.rs:344` `anyhow!` — `last = anyhow::anyhow!(`
+- `src/load/bq_rest.rs:391` `bail!` — `bail!("{}", job_failed_message(&job_ref.job_id, &detail))`
+- `src/load/bq_rest.rs:457` `anyhow!` — `last = anyhow::anyhow!(`
+- `src/load/bq_rest.rs:477` `bail!` — `bail!(`
+- `src/load/bq_rest.rs:628` `bail!` — `bail!(`
+- `src/load/bq_rest.rs:635` `bail!` — `bail!("`gcloud auth print-access-token` returned an empty token");`
+- `src/load/cdc.rs:1320` `bail!` — `anyhow::bail!(`
+- `src/load/clickhouse.rs:211` `anyhow!` — `anyhow::anyhow!("ClickHouse (HTTP {status}): {}", trim_ch_error(&text)),`
+- `src/load/clickhouse.rs:363` `bail!` — `bail!(`
+- `src/load/compact.rs:256` `bail!` — `anyhow::bail!(`
+- `src/load/compact.rs:375` `bail!` — `n => anyhow::bail!(`
+- `src/load/mod.rs:150` `bail!` — `bail!(`
+- `src/load/mod.rs:570` `bail!` — `bail!("refusing to overwrite `{fqtn}`: it exists and is neither a table nor a view")`
+- `src/load/mod.rs:673` `bail!` — `bail!("no column specs for `{table}` — nothing to build a schema from");`
+- `src/load/mod.rs:679` `bail!` — `bail!(`
+- `src/load/mod.rs:691` `bail!` — `bail!(`
+- `src/load/mod.rs:866` `bail!` — `bail!("no Parquet URIs to append into `{table}__changes`");`
+- `src/load/mod.rs:1121` `bail!` — `bail!(`
+- `src/load/orchestrate.rs:77` `bail!` — `anyhow::bail!("{why}");`
+- `src/load/orchestrate.rs:131` `bail!` — `anyhow::bail!(`
+- `src/load/orchestrate.rs:636` `bail!` — `anyhow::bail!(`
+- `src/load/orchestrate.rs:688` `bail!` — `anyhow::bail!(why);`
+- `src/load/orchestrate.rs:721` `bail!` — `anyhow::bail!("{}", source_conflict_refusal(target_fqtn, other, &mine));`
+- `src/load/orchestrate.rs:1621` `return Err` — `return Err(load::refused(snapshot_over_full_table_refusal(`
+- `src/load/orchestrate.rs:1650` `return Err` — `return Err(load::refused(rebaseline_refusal(`
+- `src/load/orchestrate.rs:1872` `anyhow!` — `anyhow::anyhow!(`
+- `src/load/partition_budget.rs:205` `bail!` — `bail!("{key} is {size} bytes, too short to be a Parquet file");`
+- `src/load/partition_budget.rs:216` `bail!` — `bail!("{key} declares a {len}-byte footer but is {size} bytes long");`
+- `src/load/pin.rs:132` `bail!` — `anyhow::bail!("{refusal}");`
+- `src/load/plan.rs:416` `bail!` — `bail!("config has no exports");`
+- `src/load/plan.rs:648` `bail!` — `bail!(`
+- `src/load/plan.rs:1468` `bail!` — `SourceType::Oracle => anyhow::bail!("{}", crate::config::load::ORACLE_CDC_NOT_LOADABLE),`
+- `src/load/snowflake.rs:159` `bail!` — `bail!(`
+- `src/load/snowflake.rs:180` `bail!` — `bail!(`
 - `src/pipeline/chunked/parallel_checkpoint.rs:478` `anyhow!` — `anyhow::anyhow!(`
 - `src/pipeline/chunked/resume_m8.rs:755` `bail!` — `anyhow::bail!(`
 - `src/pipeline/chunked/sequential_checkpoint.rs:206` `anyhow!` — `.map_err(|_| anyhow::anyhow!("chunk {}: invalid start_key {:?}", chunk_index, sk))?;`
@@ -381,123 +381,123 @@ The work list for new cells: state, manifest, checkpoint, journal, commit and lo
 
 | site | kind | status |
 |---|---|---|
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:835` | `anyhow!` | never |
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:849` | `return Err` | never |
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:862` | `bail!` | never |
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:922` | `bail!` | offline-only |
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:929` | `bail!` | offline-only |
-| `crates/rivet-load-bigquery/src/bigquery/mod.rs:951` | `bail!` | offline-only |
-| `crates/rivet-load-bigquery/src/bigquery/shape.rs:48` | `bail!` | offline-only |
-| `crates/rivet-load-bigquery/src/bigquery/shape.rs:55` | `bail!` | offline-only |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:288` | `bail!` | live |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:333` | `anyhow!` | live |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:344` | `anyhow!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:391` | `bail!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:394` | `return Err` | offline-only |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:449` | `anyhow!` | live |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:457` | `anyhow!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:477` | `bail!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:628` | `bail!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:635` | `bail!` | never |
-| `crates/rivet-load-bigquery/src/bq_rest.rs:906` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/cdc.rs:1278` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/cdc.rs:1320` | `bail!` | never |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:161` | `return Err` | live |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:211` | `anyhow!` | never |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:363` | `bail!` | never |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:403` | `return Err` | live |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:495` | `return Err` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:606` | `bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:666` | `bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:770` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:782` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:787` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:796` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:804` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:981` | `rivet_bail!` | offline-only |
-| `crates/rivet-load-clickhouse/src/clickhouse.rs:989` | `rivet_bail!` | live |
-| `crates/rivet-load/src/load/compact.rs:256` | `bail!` | never |
-| `crates/rivet-load/src/load/compact.rs:375` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:107` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:150` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:298` | `return Err` | live |
-| `crates/rivet-load/src/load/mod.rs:461` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:472` | `anyhow!` | live |
-| `crates/rivet-load/src/load/mod.rs:494` | `rivet_bail!` | live |
-| `crates/rivet-load/src/load/mod.rs:500` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:554` | `bail!` | live |
-| `crates/rivet-load/src/load/mod.rs:562` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:570` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:656` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:673` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:679` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:691` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:706` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:747` | `rivet_bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:773` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:829` | `rivet_bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:866` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:870` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:884` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:898` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:930` | `return Err` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:943` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:967` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:983` | `rivet_bail!` | live |
-| `crates/rivet-load/src/load/mod.rs:1054` | `rivet_bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:1121` | `bail!` | never |
-| `crates/rivet-load/src/load/mod.rs:1128` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/mod.rs:1155` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/orchestrate.rs:77` | `bail!` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:131` | `bail!` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:436` | `anyhow!` | live |
-| `crates/rivet-load/src/load/orchestrate.rs:455` | `bail!` | live |
-| `crates/rivet-load/src/load/orchestrate.rs:479` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/orchestrate.rs:636` | `bail!` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:688` | `bail!` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:721` | `bail!` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:1143` | `return Err` | live |
-| `crates/rivet-load/src/load/orchestrate.rs:1621` | `return Err` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:1650` | `return Err` | never |
-| `crates/rivet-load/src/load/orchestrate.rs:1872` | `anyhow!` | never |
-| `crates/rivet-load/src/load/partition_budget.rs:142` | `bail!` | live |
-| `crates/rivet-load/src/load/partition_budget.rs:205` | `bail!` | never |
-| `crates/rivet-load/src/load/partition_budget.rs:216` | `bail!` | never |
-| `crates/rivet-load/src/load/pin.rs:132` | `bail!` | never |
-| `crates/rivet-load/src/load/plan.rs:277` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:345` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:360` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:416` | `bail!` | never |
-| `crates/rivet-load/src/load/plan.rs:628` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:641` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:648` | `bail!` | never |
-| `crates/rivet-load/src/load/plan.rs:720` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:757` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:960` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:976` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1084` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1214` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1223` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1231` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1232` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1288` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1438` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/plan.rs:1468` | `bail!` | never |
-| `crates/rivet-load/src/load/reconcile.rs:89` | `anyhow!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:137` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:571` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:649` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:679` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:693` | `bail!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:704` | `anyhow!` | offline-only |
-| `crates/rivet-load/src/load/reconcile.rs:746` | `bail!` | offline-only |
-| `crates/rivet-load-snowflake/src/snowflake.rs:159` | `bail!` | never |
-| `crates/rivet-load-snowflake/src/snowflake.rs:180` | `bail!` | never |
-| `crates/rivet-load-snowflake/src/snowflake.rs:481` | `bail!` | offline-only |
-| `crates/rivet-load-snowflake/src/snowflake.rs:491` | `bail!` | offline-only |
-| `crates/rivet-load-snowflake/src/snowflake.rs:501` | `bail!` | offline-only |
-| `crates/rivet-load-snowflake/src/snowflake.rs:589` | `bail!` | offline-only |
-| `crates/rivet-load-snowflake/src/snowflake.rs:595` | `bail!` | offline-only |
+| `src/load/bigquery/mod.rs:835` | `anyhow!` | never |
+| `src/load/bigquery/mod.rs:849` | `return Err` | never |
+| `src/load/bigquery/mod.rs:862` | `bail!` | never |
+| `src/load/bigquery/mod.rs:922` | `bail!` | offline-only |
+| `src/load/bigquery/mod.rs:929` | `bail!` | offline-only |
+| `src/load/bigquery/mod.rs:951` | `bail!` | offline-only |
+| `src/load/bigquery/shape.rs:48` | `bail!` | offline-only |
+| `src/load/bigquery/shape.rs:55` | `bail!` | offline-only |
+| `src/load/bq_rest.rs:288` | `bail!` | live |
+| `src/load/bq_rest.rs:333` | `anyhow!` | live |
+| `src/load/bq_rest.rs:344` | `anyhow!` | never |
+| `src/load/bq_rest.rs:391` | `bail!` | never |
+| `src/load/bq_rest.rs:394` | `return Err` | offline-only |
+| `src/load/bq_rest.rs:449` | `anyhow!` | live |
+| `src/load/bq_rest.rs:457` | `anyhow!` | never |
+| `src/load/bq_rest.rs:477` | `bail!` | never |
+| `src/load/bq_rest.rs:628` | `bail!` | never |
+| `src/load/bq_rest.rs:635` | `bail!` | never |
+| `src/load/bq_rest.rs:906` | `bail!` | offline-only |
+| `src/load/cdc.rs:1278` | `bail!` | offline-only |
+| `src/load/cdc.rs:1320` | `bail!` | never |
+| `src/load/clickhouse.rs:161` | `return Err` | live |
+| `src/load/clickhouse.rs:211` | `anyhow!` | never |
+| `src/load/clickhouse.rs:363` | `bail!` | never |
+| `src/load/clickhouse.rs:403` | `return Err` | live |
+| `src/load/clickhouse.rs:495` | `return Err` | offline-only |
+| `src/load/clickhouse.rs:606` | `bail!` | offline-only |
+| `src/load/clickhouse.rs:666` | `bail!` | offline-only |
+| `src/load/clickhouse.rs:770` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:782` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:787` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:796` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:804` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:981` | `rivet_bail!` | offline-only |
+| `src/load/clickhouse.rs:989` | `rivet_bail!` | live |
+| `src/load/compact.rs:256` | `bail!` | never |
+| `src/load/compact.rs:375` | `bail!` | never |
+| `src/load/mod.rs:107` | `bail!` | offline-only |
+| `src/load/mod.rs:150` | `bail!` | never |
+| `src/load/mod.rs:298` | `return Err` | live |
+| `src/load/mod.rs:461` | `bail!` | offline-only |
+| `src/load/mod.rs:472` | `anyhow!` | live |
+| `src/load/mod.rs:494` | `rivet_bail!` | live |
+| `src/load/mod.rs:500` | `bail!` | offline-only |
+| `src/load/mod.rs:554` | `bail!` | live |
+| `src/load/mod.rs:562` | `bail!` | offline-only |
+| `src/load/mod.rs:570` | `bail!` | never |
+| `src/load/mod.rs:656` | `bail!` | offline-only |
+| `src/load/mod.rs:673` | `bail!` | never |
+| `src/load/mod.rs:679` | `bail!` | never |
+| `src/load/mod.rs:691` | `bail!` | never |
+| `src/load/mod.rs:706` | `bail!` | offline-only |
+| `src/load/mod.rs:747` | `rivet_bail!` | offline-only |
+| `src/load/mod.rs:773` | `bail!` | offline-only |
+| `src/load/mod.rs:829` | `rivet_bail!` | offline-only |
+| `src/load/mod.rs:866` | `bail!` | never |
+| `src/load/mod.rs:870` | `bail!` | offline-only |
+| `src/load/mod.rs:884` | `bail!` | offline-only |
+| `src/load/mod.rs:898` | `bail!` | offline-only |
+| `src/load/mod.rs:930` | `return Err` | offline-only |
+| `src/load/mod.rs:943` | `bail!` | offline-only |
+| `src/load/mod.rs:967` | `bail!` | offline-only |
+| `src/load/mod.rs:983` | `rivet_bail!` | live |
+| `src/load/mod.rs:1054` | `rivet_bail!` | offline-only |
+| `src/load/mod.rs:1121` | `bail!` | never |
+| `src/load/mod.rs:1128` | `bail!` | offline-only |
+| `src/load/mod.rs:1155` | `bail!` | offline-only |
+| `src/load/orchestrate.rs:77` | `bail!` | never |
+| `src/load/orchestrate.rs:131` | `bail!` | never |
+| `src/load/orchestrate.rs:436` | `anyhow!` | live |
+| `src/load/orchestrate.rs:455` | `bail!` | live |
+| `src/load/orchestrate.rs:479` | `bail!` | offline-only |
+| `src/load/orchestrate.rs:636` | `bail!` | never |
+| `src/load/orchestrate.rs:688` | `bail!` | never |
+| `src/load/orchestrate.rs:721` | `bail!` | never |
+| `src/load/orchestrate.rs:1143` | `return Err` | live |
+| `src/load/orchestrate.rs:1621` | `return Err` | never |
+| `src/load/orchestrate.rs:1650` | `return Err` | never |
+| `src/load/orchestrate.rs:1872` | `anyhow!` | never |
+| `src/load/partition_budget.rs:142` | `bail!` | live |
+| `src/load/partition_budget.rs:205` | `bail!` | never |
+| `src/load/partition_budget.rs:216` | `bail!` | never |
+| `src/load/pin.rs:132` | `bail!` | never |
+| `src/load/plan.rs:277` | `bail!` | offline-only |
+| `src/load/plan.rs:345` | `bail!` | offline-only |
+| `src/load/plan.rs:360` | `bail!` | offline-only |
+| `src/load/plan.rs:416` | `bail!` | never |
+| `src/load/plan.rs:628` | `bail!` | offline-only |
+| `src/load/plan.rs:641` | `bail!` | offline-only |
+| `src/load/plan.rs:648` | `bail!` | never |
+| `src/load/plan.rs:720` | `bail!` | offline-only |
+| `src/load/plan.rs:757` | `bail!` | offline-only |
+| `src/load/plan.rs:960` | `bail!` | offline-only |
+| `src/load/plan.rs:976` | `bail!` | offline-only |
+| `src/load/plan.rs:1084` | `bail!` | offline-only |
+| `src/load/plan.rs:1214` | `bail!` | offline-only |
+| `src/load/plan.rs:1223` | `bail!` | offline-only |
+| `src/load/plan.rs:1231` | `bail!` | offline-only |
+| `src/load/plan.rs:1232` | `bail!` | offline-only |
+| `src/load/plan.rs:1288` | `bail!` | offline-only |
+| `src/load/plan.rs:1438` | `bail!` | offline-only |
+| `src/load/plan.rs:1468` | `bail!` | never |
+| `src/load/reconcile.rs:89` | `anyhow!` | offline-only |
+| `src/load/reconcile.rs:137` | `bail!` | offline-only |
+| `src/load/reconcile.rs:571` | `bail!` | offline-only |
+| `src/load/reconcile.rs:649` | `bail!` | offline-only |
+| `src/load/reconcile.rs:679` | `bail!` | offline-only |
+| `src/load/reconcile.rs:693` | `bail!` | offline-only |
+| `src/load/reconcile.rs:704` | `anyhow!` | offline-only |
+| `src/load/reconcile.rs:746` | `bail!` | offline-only |
+| `src/load/snowflake.rs:159` | `bail!` | never |
+| `src/load/snowflake.rs:180` | `bail!` | never |
+| `src/load/snowflake.rs:481` | `bail!` | offline-only |
+| `src/load/snowflake.rs:491` | `bail!` | offline-only |
+| `src/load/snowflake.rs:501` | `bail!` | offline-only |
+| `src/load/snowflake.rs:589` | `bail!` | offline-only |
+| `src/load/snowflake.rs:595` | `bail!` | offline-only |
 
 ### manifest
 

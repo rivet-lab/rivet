@@ -482,7 +482,7 @@ fn statement_error(status: u16, body: &str) -> anyhow::Error {
     } else {
         format!("Snowflake rejected the request: {detail}")
     };
-    crate::load::warehouse_http_error(status, message)
+    super::warehouse_http_error(status, message)
 }
 
 /// `HTTP 422: 002003 (42S02): <message>` from the API's error envelope, else the bounded body.

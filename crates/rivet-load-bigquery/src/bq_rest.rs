@@ -1014,18 +1014,18 @@ fn is_table(meta: &Value) -> bool {
 }
 
 /// The kind a `tables.get` resource names; a clone is a `TABLE`, and no resource is a free name.
-pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::ObjectKind> {
+pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<super::ObjectKind> {
     let Some(meta) = meta else {
-        return Ok(crate::load::ObjectKind::Absent);
+        return Ok(super::ObjectKind::Absent);
     };
     let kind = meta
         .get("type")
         .and_then(Value::as_str)
         .context("BigQuery tables.get returned no type")?;
     Ok(match kind {
-        "TABLE" => crate::load::ObjectKind::Table,
-        "VIEW" => crate::load::ObjectKind::View,
-        _ => crate::load::ObjectKind::Other,
+        "TABLE" => super::ObjectKind::Table,
+        "VIEW" => super::ObjectKind::View,
+        _ => super::ObjectKind::Other,
     })
 }
 

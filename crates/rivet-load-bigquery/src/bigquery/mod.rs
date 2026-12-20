@@ -324,7 +324,7 @@ impl TargetLoader for BigQueryLoader {
         format!("{}.{}.{}", self.project, self.dataset, table)
     }
 
-    fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
+    fn object_kind(&self, table: &str) -> Result<super::ObjectKind> {
         self.api()?.object_kind(&self.dataset, table)
     }
 
@@ -370,7 +370,7 @@ impl TargetLoader for BigQueryLoader {
         Ok(())
     }
 
-    fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
+    fn shape(&self) -> Option<&dyn super::ShapeControl> {
         Some(self)
     }
 
@@ -728,7 +728,7 @@ impl TargetLoader for BigQueryLoader {
 
 impl BigQueryLoader {
     /// How `object` differs from the declared partition/clustering, or `None`.
-    fn drift_of(&self, object: &str) -> Result<Option<crate::load::ChangelogDrift>> {
+    fn drift_of(&self, object: &str) -> Result<Option<super::ChangelogDrift>> {
         let declared_cluster = self.clustering.is_written().then_some(self.cluster_by());
         Ok(self.existing_shape(object)?.and_then(|shape| {
             classify_drift(
@@ -740,7 +740,7 @@ impl BigQueryLoader {
     }
 }
 
-impl crate::load::ShapeControl for BigQueryLoader {
+impl super::ShapeControl for BigQueryLoader {
     fn table_shape_conflict(&self, table: &str) -> Result<Option<String>> {
         let want = self.partition.as_ref().map(|p| &p.key);
         let written = self.clustering.is_written().then_some(self.cluster_by());
@@ -749,11 +749,11 @@ impl crate::load::ShapeControl for BigQueryLoader {
             .and_then(|shape| shape_conflict(&shape, want, written)))
     }
 
-    fn changelog_drift(&self, table: &str) -> Result<Option<crate::load::ChangelogDrift>> {
+    fn changelog_drift(&self, table: &str) -> Result<Option<super::ChangelogDrift>> {
         self.drift_of(&format!("{table}__changes"))
     }
 
-    fn adoption_drift(&self, table: &str) -> Result<Option<crate::load::ChangelogDrift>> {
+    fn adoption_drift(&self, table: &str) -> Result<Option<super::ChangelogDrift>> {
         self.drift_of(table)
     }
 
@@ -793,7 +793,7 @@ impl crate::load::ShapeControl for BigQueryLoader {
             }
         };
         if let Some(why) = rebuild_policy_refusal(&self.fqtn(&changes), &props, row_policies) {
-            return Err(crate::load::refused(
+            return Err(super::refused(
                 crate::error::codes::LOAD_CHANGELOG_PARTITION_CHANGED,
                 why,
             ));
