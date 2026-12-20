@@ -117,6 +117,7 @@ fn render_cursor_value(
     last_row: usize,
     source: SourceType,
 ) -> Option<String> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match array.data_type() {
         DataType::Int16 => Some(
             array
@@ -190,6 +191,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampMicrosecondArray>()?
                 .value(last_row);
             let secs = micros.div_euclid(1_000_000);
+            #[expect(clippy::as_conversions)]
             let nsecs = (micros.rem_euclid(1_000_000) * 1_000) as u32;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 6))
@@ -200,6 +202,7 @@ fn render_cursor_value(
                 .downcast_ref::<TimestampNanosecondArray>()?
                 .value(last_row);
             let secs = nanos.div_euclid(1_000_000_000);
+            #[expect(clippy::as_conversions)]
             let nsecs = nanos.rem_euclid(1_000_000_000) as u32;
             let dt = chrono::DateTime::from_timestamp(secs, nsecs)?;
             Some(instant_text(source, dt.naive_utc(), 9))
@@ -209,6 +212,7 @@ fn render_cursor_value(
                 .as_any()
                 .downcast_ref::<Date32Array>()?
                 .value(last_row);
+            #[expect(clippy::as_conversions)]
             let date =
                 chrono::NaiveDate::from_ymd_opt(1970, 1, 1)? + chrono::Duration::days(days as i64);
             Some(
@@ -556,11 +560,16 @@ mod tests {
     /// Days since 1970-01-01 of the proleptic Gregorian date `y-m-d`.
     fn days_of(y: i32, m: u32, d: u32) -> i32 {
         let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-        (chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap() - epoch).num_days() as i32
+        i32::try_from((chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap() - epoch).num_days())
+            .unwrap()
     }
 
     fn render_date(source: SourceType, days: i32) -> Option<String> {
-        render_cursor_value(&(Arc::new(Date32Array::from(vec![days])) as _), 0, source)
+        render_cursor_value(
+            &crate::test_arrow::array_ref(Date32Array::from(vec![days])),
+            0,
+            source,
+        )
     }
 
     fn render_micros(source: SourceType, y: i32, m: u32, d: u32, us: u32) -> Option<String> {
@@ -570,7 +579,7 @@ mod tests {
             .unwrap();
         let micros = dt.and_utc().timestamp_micros();
         render_cursor_value(
-            &(Arc::new(TimestampMicrosecondArray::from(vec![micros])) as _),
+            &crate::test_arrow::array_ref(TimestampMicrosecondArray::from(vec![micros])),
             0,
             source,
         )
@@ -583,7 +592,7 @@ mod tests {
             .unwrap();
         let nanos = dt.and_utc().timestamp_nanos_opt().unwrap();
         render_cursor_value(
-            &(Arc::new(TimestampNanosecondArray::from(vec![nanos])) as _),
+            &crate::test_arrow::array_ref(TimestampNanosecondArray::from(vec![nanos])),
             0,
             source,
         )
@@ -822,16 +831,26 @@ mod tests {
     fn a_key_the_seam_admits_is_a_key_the_cursor_renders() {
         use crate::source::keyset_key::{KeyShape, keyset_key_refusal};
         use crate::types::RivetType;
-        let renderable_but_refused = |source: SourceType, t: &RivetType| match t {
-            RivetType::Json => source != SourceType::Postgres,
-            RivetType::Interval => true,
-            RivetType::Decimal { scale, .. } => source != SourceType::Oracle || *scale != 0,
-            RivetType::Float32 | RivetType::Float64 => source == SourceType::Oracle,
-            RivetType::Timestamp {
+        let renderable_but_refused = |source: SourceType, t: &RivetType| {
+            let matched = t;
+            if let RivetType::Json = matched {
+                source != SourceType::Postgres
+            } else if let RivetType::Interval = matched {
+                true
+            } else if let RivetType::Decimal { scale, .. } = matched {
+                source != SourceType::Oracle || *scale != 0
+            } else if let RivetType::Float32 | RivetType::Float64 = matched {
+                source == SourceType::Oracle
+            } else if let RivetType::Timestamp {
                 timezone: Some(_), ..
-            } => source == SourceType::Oracle,
-            RivetType::Enum => source == SourceType::Mysql,
-            _ => false,
+            } = matched
+            {
+                source == SourceType::Oracle
+            } else if let RivetType::Enum = matched {
+                source == SourceType::Mysql
+            } else {
+                false
+            }
         };
         for source in [
             SourceType::Postgres,

@@ -718,9 +718,7 @@ mod tests {
     /// A staging file that is already gone is removed without a warning; one that cannot be removed warns, naming it.
     #[test]
     fn remove_staging_is_silent_for_an_absent_file_and_warns_for_one_it_cannot_remove() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let dir = tempfile::tempdir().unwrap();
         let absent = dir.path().join(".gone.4242-1a2b.0.lk.tmp");

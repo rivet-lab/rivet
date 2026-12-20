@@ -8,7 +8,7 @@ use mysql::prelude::Queryable as _;
 const SECRET: &str = "SECRET-";
 
 fn root_url() -> String {
-    MYSQL_CDC_URL.replace("rivet:rivet@", "root:rivet@")
+    mysql_cdc_url().replace("rivet:rivet@", "root:rivet@")
 }
 
 fn root() -> mysql::Conn {
@@ -103,7 +103,7 @@ impl GrantUser {
     }
 
     fn url(&self) -> String {
-        MYSQL_CDC_URL.replace("rivet:rivet@", &format!("{}:pw@", self.0))
+        mysql_cdc_url().replace("rivet:rivet@", &format!("{}:pw@", self.0))
     }
 }
 
@@ -533,9 +533,9 @@ fn an_open_run_through<'a>(
     rig.replace_cdc_line("until_current", "until_current: false");
     let during: Vec<Box<dyn FnOnce() + '_>> = acts
         .into_iter()
-        .map(|act| {
+        .map(|act| -> Box<dyn FnOnce() + '_> {
             let (table, user) = (&table, &user);
-            Box::new(move || act(table, user)) as Box<dyn FnOnce() + '_>
+            Box::new(move || act(table, user))
         })
         .collect();
     let out = run_parked_through(&rig, "cdc_after_parts_before_ack", 8000, during);
@@ -1215,7 +1215,7 @@ fn a_stopped_backlog_is_got_past_by_the_remedy(
 ) {
     let mut rig = rig.a_failed_run_may_leave(
         &[Leftover::ResumePoint],
-        "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+        "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
     );
     let mut c = root();
     for sql in steps {
@@ -2263,7 +2263,7 @@ fn ddl_in_the_backlog(policy: bool, ddl: &str) -> String {
     if policy && ddl.contains("RENAME COLUMN") {
         rig = rig.a_failed_run_may_leave(
             &[Leftover::ResumePoint],
-            "the run observes the readable columns at its start, and a rename leaves the old column ungranted: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+            "the run observes the readable columns at its start, and a rename leaves the old column ungranted: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
         );
     }
     rig.run_ok();
@@ -2503,7 +2503,7 @@ fn statements_in_the_backlog_spelled(
         .cdc("initial: snapshot")
         .a_failed_run_may_leave(
             &[Leftover::ResumePoint],
-            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: src/state/schema.rs stores the baseline of a failed run)",
+            "the run observes the readable columns at its start: that observed schema is stored before the refusal at the statement (known: crates/rivet-state/src/state/schema.rs stores the baseline of a failed run)",
         )
         .no_oracle("the cell grades the changes the run delivered against the statements it committed, not the final table");
     if policy {

@@ -184,7 +184,7 @@ mod tests {
                 &format!("giant{n}"),
                 4,
                 CostClass::High,
-                400.0 - n as f64,
+                400.0 - crate::test_num::f64_of(n),
             ));
         }
         let waves = pack(&items, i64::MAX);
@@ -231,7 +231,7 @@ mod tests {
             let mut s = seed;
             for i in (1..shuffled.len()).rev() {
                 s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                shuffled.swap(i, (s as usize) % (i + 1));
+                shuffled.swap(i, usize::try_from(s % u64::try_from(i + 1).unwrap()).unwrap());
             }
             let theirs: f64 = shuffled
                 .chunks(3)

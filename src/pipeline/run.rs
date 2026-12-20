@@ -751,6 +751,7 @@ fn fold_failures(mut failures: Vec<anyhow::Error>, context: &str) -> crate::erro
     if failures.is_empty() {
         return Ok(());
     }
+    #[expect(clippy::unwrap_used)]
     let primary_idx = representative_failure_idx(&failures).unwrap();
     let primary = failures.remove(primary_idx);
     if failures.is_empty() {
@@ -965,6 +966,7 @@ pub(super) fn run_mode_label(peak: usize, processes: bool) -> &'static str {
 }
 
 /// Does this export DOMINATE the pool floor (more than its fair share of the predicted total across `m` slots) while being heavy (not `parallel_safe`)?
+#[expect(clippy::as_conversions)]
 fn dominates_as_heavy(predicted_secs: f64, total: f64, m: usize, parallel_safe: bool) -> bool {
     predicted_secs > total / (m.max(1) as f64) && !parallel_safe
 }
@@ -976,6 +978,7 @@ fn wave_header(label: &str, total: usize, pending: usize) -> Option<String> {
 
 /// The pool's closing line: the actual makespan (`actual_ms`) against the predicted one, in minutes.
 fn makespan_graded(actual_ms: i64, predicted_secs: f64) -> String {
+    #[expect(clippy::as_conversions)]
     let actual_secs = actual_ms as f64 / 1000.0;
     format!(
         "  Pool: actual makespan {:.1} min vs predicted {:.1} min ({:+.0}%) — the model grades itself every run",
@@ -1191,6 +1194,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
     } = *w;
     loop {
         let export = {
+            #[expect(clippy::unwrap_used)]
             let mut q = queue.lock().unwrap();
             if q.is_empty() {
                 break;
@@ -1198,6 +1202,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             let flags: Vec<bool> = q.iter().map(|e| is_parallel_safe(e)).collect();
             match next_eligible(&flags, heavy_running.load(AtomicOrdering::SeqCst)) {
                 Some(i) => {
+                    #[expect(clippy::unwrap_used)]
                     let e = q.remove(i).unwrap();
                     if !is_parallel_safe(e) {
                         heavy_running.store(true, AtomicOrdering::SeqCst);
@@ -1245,6 +1250,7 @@ fn pool_worker(w: &PoolWorker<'_>) {
             (chrono::Utc::now() - started_at).num_milliseconds(),
         );
         let (res, summary) = pair;
+        #[expect(clippy::unwrap_used)]
         collected.lock().unwrap().push((res, summary, window));
     }
 }
@@ -1487,6 +1493,7 @@ pub(crate) fn run_pool(
         )
     );
 
+    #[expect(clippy::unwrap_used)]
     let PoolTally {
         summaries,
         failures,
@@ -2305,6 +2312,7 @@ pub(crate) mod run_tail_tests {
         reports_run_aggregate, self_check_throughput_as, snapshot_then_stamp, tail_plan,
     };
     use crate::config::ExportConfig;
+    use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
 
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig {
@@ -2403,34 +2411,6 @@ pub(crate) mod run_tail_tests {
         assert_eq!(classify_exit(&fold_failures(retryable, "").unwrap_err()), 2);
     }
 
-    /// Captures WARN records, because the run-over-run self-check has no other observable.
-    struct WarnCapture;
-    static WARN_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    static WARN_CAPTURE: WarnCapture = WarnCapture;
-
-    impl log::Log for WarnCapture {
-        fn enabled(&self, m: &log::Metadata) -> bool {
-            m.level() <= log::Level::Warn
-        }
-        fn log(&self, r: &log::Record) {
-            if r.level() <= log::Level::Warn {
-                WARN_LINES
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(r.args().to_string());
-            }
-        }
-        fn flush(&self) {}
-    }
-
-    pub(crate) fn install_warn_capture() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let _ = log::set_logger(&WARN_CAPTURE);
-            log::set_max_level(log::LevelFilter::Warn);
-        });
-    }
-
     /// The aggregate a run of `n` exports leaves its tail, built by the REAL producer (`aggregate::build`) over the per-export entries.
     fn aggregate_of(n: usize) -> crate::state::RunAggregate {
         let entries: Vec<crate::state::RunAggregateEntry> = (0..n)
@@ -2458,16 +2438,6 @@ pub(crate) mod run_tail_tests {
             Some("cfg.yaml"),
             super::run_mode_label(n, false),
         )
-    }
-
-    pub(crate) fn captured_warnings_mentioning(needle: &str) -> Vec<String> {
-        WARN_LINES
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|l| l.contains(needle))
-            .cloned()
-            .collect()
     }
 
     /// `--json` / `--summary-output` must emit a document on EVERY run, including one that exports nothing.

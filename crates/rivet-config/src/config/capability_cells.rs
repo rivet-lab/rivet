@@ -1,0 +1,129 @@
+//! The engine x capability cells every consumer of the capability seam reads: the config probe that exercises a capability and the seam's answer for it.
+
+use super::ExportMode;
+use super::capability::Capability;
+use super::capability::EngineCapabilities as _;
+use crate::engine::SourceType;
+
+/// One engine x capability cell: the probe config and the seam's refusal, or `None` for a supported capability.
+#[derive(Debug, Clone)]
+pub struct CapabilityCell {
+    pub engine: &'static str,
+    pub capability: String,
+    pub probe: Option<String>,
+    pub refusal: Option<CellRefusal>,
+}
+
+/// The seam's refusal for a cell: its stable code and the engine's reason.
+#[derive(Debug, Clone)]
+pub struct CellRefusal {
+    pub code: &'static str,
+    pub why: String,
+}
+
+/// The export setting a supported mode requires; a refused mode gets none, so its probe asks the mode refusal before any missing-column check.
+fn mode_setting(engine: SourceType, mode: ExportMode) -> &'static str {
+    if engine.refusal(Capability::Mode(mode)).is_some() {
+        return "";
+    }
+    match mode {
+        ExportMode::Full | ExportMode::Cdc => "",
+        ExportMode::Incremental => "    cursor_column: id\n",
+        ExportMode::Chunked => "    chunk_column: id\n",
+        ExportMode::TimeWindow => "    time_column: ts\n    days_window: 1\n",
+    }
+}
+
+/// The config yaml that exercises `capability` on `engine`, or `None` for a capability no config reaches.
+pub(crate) fn probe(engine: SourceType, capability: Capability) -> Option<String> {
+    let label = engine.label();
+    let build = |mode: &str, cdc: &str, load: &str| {
+        format!(
+            "source: {{ type: {label}, host: 127.0.0.1, port: 1, user: u, password: p, database: db }}\n{load}exports:\n  \
+             - name: t\n    table: t\n    mode: {mode}\n    format: parquet\n{cdc}    \
+             destination: {{ type: gcs, bucket: b, prefix: \"p/\" }}\n"
+        )
+    };
+    let checkpointed = "    cdc: { checkpoint: ./t.ckpt }\n";
+    match capability {
+        Capability::Mode(ExportMode::Cdc) => Some(build("cdc", checkpointed, "")),
+        Capability::Mode(mode) => Some(build(mode.as_str(), mode_setting(engine, mode), "")),
+        Capability::RangeSplit => None,
+        Capability::CdcLoad => Some(build(
+            "cdc",
+            checkpointed,
+            "load: { target: bigquery, project: p, dataset: d }\n",
+        )),
+        Capability::ContinuousCdc => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, until_current: false }\n",
+            "",
+        )),
+        Capability::CdcResumeWithoutCheckpoint => Some(build("cdc", "", "")),
+        Capability::BaselineWithoutCheckpoint => {
+            Some(build("cdc", "    cdc: { initial: snapshot }\n", ""))
+        }
+        Capability::CdcPublication => Some(build(
+            "cdc",
+            "    cdc: { checkpoint: ./t.ckpt, publication: pub }\n",
+            "",
+        )),
+        Capability::CdcMultiTable => {
+            Some(build("cdc", checkpointed, "").replace("    table: t\n", "    tables: [a, b]\n"))
+        }
+    }
+}
+
+/// The cell of one engine and capability: its probe and the seam's answer.
+pub fn cell(engine: SourceType, capability: Capability) -> CapabilityCell {
+    CapabilityCell {
+        engine: engine.label(),
+        capability: capability.id(),
+        probe: probe(engine, capability),
+        refusal: engine.refusal(capability).map(|r| CellRefusal {
+            code: r.code.id,
+            why: r.why,
+        }),
+    }
+}
+
+/// Every engine x capability cell, generated from `SourceType::ALL` and `Capability::every()`.
+pub fn capability_cells() -> Vec<CapabilityCell> {
+    SourceType::ALL
+        .into_iter()
+        .flat_map(|engine| {
+            Capability::every()
+                .into_iter()
+                .map(move |capability| cell(engine, capability))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every engine x capability pair has exactly one cell, carrying its engine's label, the capability's id and the seam's refusal.
+    #[test]
+    fn every_engine_capability_pair_has_exactly_one_cell() {
+        let cells = capability_cells();
+        assert_eq!(
+            cells.len(),
+            SourceType::ALL.len() * Capability::every().len()
+        );
+        for engine in SourceType::ALL {
+            for capability in Capability::every() {
+                let hits: Vec<&CapabilityCell> = cells
+                    .iter()
+                    .filter(|c| c.engine == engine.label() && c.capability == capability.id())
+                    .collect();
+                assert_eq!(hits.len(), 1, "{engine:?} x {capability:?}");
+                assert_eq!(
+                    hits[0].refusal.as_ref().map(|r| r.code),
+                    engine.refusal(capability).map(|r| r.code.id),
+                    "{engine:?} x {capability:?}"
+                );
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::journal::RunEvent;
 use crate::plan::ResolvedRunPlan;
 use crate::resource::Semaphore;
-use crate::source::{self, Source};
+use crate::source::Source;
 use crate::tuning::{BlindSignal, DecisionCause, Governor};
 
 use super::summary::RunSummary;
@@ -121,7 +121,7 @@ impl GovernorHarness {
             .unwrap_or(1)
             .clamp(1, parallel.max(1));
         let monitor: Option<Box<dyn Source>> = if should_arm(plan.tuning.adaptive, parallel) {
-            match source::create_source(&plan.source) {
+            match crate::engines::create_source(&plan.source) {
                 Ok(s) => {
                     log::info!(
                         "export '{}': adaptive concurrency governor active (parallel {floor}..{parallel})",
@@ -475,39 +475,25 @@ mod tests {
         );
     }
 
+    /// Sets its flag when the monitoring connection holding it is dropped.
+    struct ExitFlag(Arc<AtomicBool>);
+
+    impl Drop for ExitFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// A monitoring connection stand-in for the governor THREAD.
-    struct ThreadProbe {
+    fn thread_probe(
         samples: Arc<AtomicUsize>,
         exited: Arc<AtomicBool>,
-    }
-
-    impl Drop for ThreadProbe {
-        fn drop(&mut self) {
-            self.exited.store(true, Ordering::Relaxed);
-        }
-    }
-
-    impl crate::source::Source for ThreadProbe {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            unreachable!("the governor's monitoring connection never exports")
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            unreachable!("the governor's monitoring connection never runs scalars")
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _column_overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            unreachable!("the governor's monitoring connection never maps types")
-        }
-        fn sample_governor_pressure(&mut self) -> Option<u64> {
-            Some(self.samples.fetch_add(1, Ordering::Relaxed) as u64)
-        }
+    ) -> crate::source::catalog::scripted::ScriptedSource {
+        let flag = ExitFlag(exited);
+        crate::source::catalog::scripted::ScriptedSource::default().pressure_with(move || {
+            let _held = &flag;
+            u64::try_from(samples.fetch_add(1, Ordering::Relaxed)).ok()
+        })
     }
 
     /// The two halves of [`GovernorHarness::spawn_into`] that no offline test reached.
@@ -521,10 +507,10 @@ mod tests {
         let harness = GovernorHarness {
             floor: 1,
             ceiling: 4,
-            monitor: Mutex::new(Some(Box::new(ThreadProbe {
-                samples: Arc::clone(&samples),
-                exited: Arc::clone(&exited),
-            }))),
+            monitor: Mutex::new(Some(Box::new(thread_probe(
+                Arc::clone(&samples),
+                Arc::clone(&exited),
+            )))),
             log: Mutex::new(Vec::new()),
         };
         let semaphore = Semaphore::new(4);

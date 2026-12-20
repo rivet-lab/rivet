@@ -9,7 +9,7 @@ use arrow::datatypes::{Field, Schema, SchemaRef};
 use arrow::record_batch::RecordBatch;
 use tempfile::NamedTempFile;
 
-use crate::config::{CompressionType, FormatType};
+use crate::config::{CompressionType, FormatType, SourceType};
 use crate::destination::Destination;
 use crate::error::Result;
 use crate::manifest::{
@@ -17,12 +17,12 @@ use crate::manifest::{
     PartStatus, RunManifest, file_token,
 };
 use crate::pipeline::commit::{PartRecord, write_part_file};
-use crate::pipeline::manifest_writer::{write_manifest, write_manifest_without_success_marker};
+use crate::pipeline::manifest_writer::{Commit, write_manifest, write_manifest_as};
 use crate::source::cdc::identity::table_matches;
 use crate::source::cdc::value::{self, RivetValue};
 use crate::source::cdc::{
-    CdcEngine, ChangeEvent, ChangeStream, Position, ResidentBytes, TxnSeq,
-    named_image_arity_mismatch, partition_guard,
+    ChangeEvent, ChangeStream, Position, ResidentBytes, TxnSeq, named_image_arity_mismatch,
+    partition_guard,
 };
 use crate::types::{TypeMapping, build_arrow_field};
 
@@ -50,7 +50,7 @@ pub(crate) struct SinkConfig<'a> {
     /// The rivet EXPORT these tables belong to (`exports[].name`).
     pub export_name: String,
     pub outputs: Vec<TableOutput<'a>>,
-    pub engine: CdcEngine,
+    pub engine: SourceType,
     pub format: FormatType,
     pub checkpoint: Option<PathBuf>,
     pub max_events: Option<usize>,
@@ -150,7 +150,7 @@ struct TableSink<'a> {
 
 /// The facts one sink run shares across every table and every roll: who it is, how it writes, where it records.
 struct SinkRun<'a> {
-    engine: CdcEngine,
+    engine: SourceType,
     format: FormatType,
     export_name: &'a str,
     run_token: &'a str,
@@ -197,7 +197,7 @@ impl TableSink<'_> {
                 status: ManifestStatus::Failed,
                 ..marker
             };
-            return write_manifest_without_success_marker(self.out.dest, &failed).map(|_| ());
+            return write_manifest_as(self.out.dest, &failed, Commit::RunCopyOnly).map(|_| ());
         }
         if !self
             .out
@@ -242,10 +242,11 @@ impl TableSink<'_> {
     /// Encode + upload this table's buffered changes as one part per partition-budget slice.
     fn encode_and_upload(
         &self,
-        engine: CdcEngine,
+        engine: SourceType,
         format: FormatType,
         run_token: &str,
     ) -> FlushedParts {
+        #[expect(clippy::expect_used)]
         let sch = self
             .schema
             .as_ref()
@@ -291,6 +292,7 @@ impl TableSink<'_> {
             *self.nulled.entry(name).or_insert(0) += n;
         }
         let ledger_name = ledger_part_name(&self.out.table, &part.file_name);
+        #[expect(clippy::as_conversions)]
         if let Some((state, export_name, run_id)) = ledger
             && let Err(e) = state.record_durable_part(crate::state::DurablePart {
                 run_id,
@@ -345,7 +347,7 @@ fn roll_all(
         .map(|&i| (sinks[i].out.dest, sinks[i].running_marker(run)))
         .collect();
     crate::workers::run_each(&markers, |(dest, marker)| {
-        write_manifest_without_success_marker(*dest, marker).map(|_| ())
+        write_manifest_as(*dest, marker, Commit::RunCopyOnly).map(|_| ())
     })
     .into_iter()
     .collect::<Result<()>>()?;
@@ -396,7 +398,7 @@ fn roll_all(
             .map(|&i| (sinks[i].out.dest, sinks[i].manifest(run)))
             .collect();
         crate::workers::run_each(&pending, |(dest, manifest)| {
-            write_manifest_without_success_marker(*dest, manifest).map(|_| ())
+            write_manifest_as(*dest, manifest, Commit::RunCopyOnly).map(|_| ())
         })
         .into_iter()
         .collect::<Result<()>>()?;
@@ -524,6 +526,7 @@ pub(crate) fn run_to_files(
                         }
                     }
                     let sink = &mut sinks[at];
+                    #[expect(clippy::as_conversions)]
                     read_bytes.fetch_add(
                         ev.payload_bytes() as u64,
                         std::sync::atomic::Ordering::Relaxed,
@@ -667,6 +670,7 @@ fn ensure_schema(
         }
         *schema = Some(Arc::new(Schema::new(fields)));
     }
+    #[expect(clippy::unwrap_used)]
     Ok(schema.clone().unwrap())
 }
 
@@ -676,6 +680,7 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
         let Some(DataType::Decimal128(p, 0)) = m.arrow_type else {
             continue;
         };
+        #[expect(clippy::wildcard_enum_match_arm)]
         let scale = events
             .iter()
             .filter_map(|e| {
@@ -693,6 +698,7 @@ fn refine_decimal_scales(columns: &mut [TypeMapping], events: &[ChangeEvent]) {
                 _ => None,
             })
             .max();
+        #[expect(clippy::as_conversions)]
         if let Some(s) = scale {
             m.arrow_type = Some(DataType::Decimal128(p, s as i8));
         }
@@ -761,6 +767,7 @@ type NameMemo<'a> = Option<(&'a Arc<[String]>, Option<usize>)>;
 
 /// A time of day under a declared microsecond `time` drops its 100 ns digit, as the batch reader does.
 fn cut_to_micros(v: RivetValue) -> RivetValue {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match v {
         RivetValue::TimeNanos(ns) => RivetValue::TimeMicros(ns.div_euclid(1_000)),
         other => other,
@@ -771,7 +778,7 @@ fn cut_to_micros(v: RivetValue) -> RivetValue {
 fn column_cells(
     events: &[ChangeEvent],
     (i, m): (usize, &TypeMapping),
-    (engine, dt, declared): (CdcEngine, &DataType, bool),
+    (engine, dt, declared): (SourceType, &DataType, bool),
     fix: Option<&value::MysqlCellFix>,
     (schema_names, memo): (&[&str], NameMemo),
 ) -> std::result::Result<Option<Vec<Option<RivetValue>>>, value::CellRefusal> {
@@ -795,9 +802,9 @@ fn column_cells(
             image_cell(e, i, &m.column_name, schema_names, memo)
                 .map(|v| {
                     let fixed = match fix {
-                        Some(fix) => fix
-                            .apply_with(v, wire_labels(e, &m.column_name), &e.table)
-                            .map_err(|r| value::CellRefusal::refused(row, v, r))?,
+                        Some(fix) => {
+                            fix.apply_cell(row, v, wire_labels(e, &m.column_name), &e.table)?
+                        }
                         None => v.clone(),
                     };
                     Ok(match iso {
@@ -817,7 +824,7 @@ fn flush(
     events: &[ChangeEvent],
     schema: &SchemaRef,
     columns: &[TypeMapping],
-    engine: CdcEngine,
+    engine: SourceType,
     row_hash: &crate::config::RowHash,
     partition: Option<&crate::plan::rollover::PartitionRollover>,
     overridden: &std::collections::HashSet<String>,
@@ -834,6 +841,7 @@ fn flush(
             .map(|e| Some(e.position.json().to_string()))
             .collect::<StringArray>(),
     );
+    #[expect(clippy::as_conversions)]
     let seqs: ArrayRef = Arc::new(events.iter().map(|e| e.seq as i64).collect::<Int64Array>());
     for ev in events {
         if ev.image_names.is_none() {
@@ -888,8 +896,10 @@ fn flush(
                 })
                 .count();
             if nulled > 0 {
+                #[expect(clippy::as_conversions)]
                 nulled_cells.push((m.column_name.clone(), nulled as u64));
             }
+            #[expect(clippy::as_conversions)]
             if nulled > 0 && seeded!("mysql-zero-date-null-without-warn", false, true) {
                 log::warn!(
                     "{}",
@@ -982,6 +992,7 @@ fn upload_slices(
             w.finish()?;
             let file_name = format!("cdc-{run_token}-{:06}.{}", seq + k, format.label());
             let landed = std::sync::atomic::AtomicU64::new(0);
+            #[expect(clippy::as_conversions)]
             let part = write_part_file(dest, tmp.path(), rows.len() as i64, file_name, &landed)?;
             Ok((part, slice_column_sums(&data, columns)))
         };
@@ -1076,7 +1087,7 @@ pub(crate) fn part_compression(format: FormatType) -> CompressionType {
 /// Assemble one table's `RunManifest` from its committed parts (hand-built.
 #[allow(clippy::too_many_arguments)]
 fn build_manifest(
-    engine: CdcEngine,
+    engine: SourceType,
     column_sums: &std::collections::BTreeMap<String, u64>,
     nulled: &std::collections::BTreeMap<String, u64>,
     out: &TableOutput<'_>,
@@ -1118,11 +1129,13 @@ fn build_manifest(
         compression: part_compression(format).label().to_string(),
         schema_fingerprint: String::new(),
         row_count: parts.iter().map(|p| p.rows).sum(),
+        #[expect(clippy::as_conversions)]
         part_count: parts.len() as u32,
         parts: parts
             .iter()
             .enumerate()
             .map(|(i, p)| ManifestPart {
+                #[expect(clippy::as_conversions)]
                 part_id: (i + 1) as u32,
                 path: p.file_name.clone(),
                 rows: p.rows,
@@ -1170,9 +1183,7 @@ mod partition_budget_tests {
             refusal: None,
         };
         let arrays: Vec<ArrayRef> = (0..5i64)
-            .map(|k| {
-                std::sync::Arc::new(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])) as ArrayRef
-            })
+            .map(|k| crate::test_arrow::array_ref(Int64Array::from(vec![k * 10 + 1, k * 10 + 2])))
             .collect();
         let batch = arrow::record_batch::RecordBatch::try_from_iter(
             ["m0", "m1", "m2", "a", "b"].into_iter().zip(arrays.clone()),
@@ -1244,7 +1255,7 @@ mod partition_budget_tests {
 
 #[cfg(test)]
 mod tests {
-    use crate::source::cdc::CdcEngine;
+    use crate::config::SourceType;
     use std::collections::VecDeque;
 
     use super::*;
@@ -1291,8 +1302,8 @@ mod tests {
     }
 
     impl ChangeStream for FakeStream {
-        fn engine(&self) -> CdcEngine {
-            CdcEngine::Postgres
+        fn engine(&self) -> SourceType {
+            SourceType::Postgres
         }
 
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -1315,8 +1326,8 @@ mod tests {
     struct FrontierStream(FakeStream, Position);
 
     impl ChangeStream for FrontierStream {
-        fn engine(&self) -> CdcEngine {
-            CdcEngine::Mssql
+        fn engine(&self) -> SourceType {
+            SourceType::Mssql
         }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0.next_change()
@@ -1522,8 +1533,8 @@ mod tests {
         ack_count: usize,
     }
     impl ChangeStream for ManifestBeforeAckStream {
-        fn engine(&self) -> CdcEngine {
-            CdcEngine::Postgres
+        fn engine(&self) -> SourceType {
+            SourceType::Postgres
         }
 
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -1594,8 +1605,8 @@ mod tests {
             acked: Vec<Position>,
         }
         impl ChangeStream for FailAfter {
-            fn engine(&self) -> CdcEngine {
-                CdcEngine::Postgres
+            fn engine(&self) -> SourceType {
+                SourceType::Postgres
             }
 
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
@@ -1629,7 +1640,10 @@ mod tests {
             "fixture is inert — nothing was acked, so there is no durable work to forget"
         );
         let rows: i64 = manifests.iter().map(|m| m.row_count).sum();
-        let parts: usize = manifests.iter().map(|m| m.part_count as usize).sum();
+        let parts: usize = manifests
+            .iter()
+            .map(|m| usize::try_from(m.part_count).unwrap())
+            .sum();
         assert!(
             rows > 0 && parts > 0,
             "a failed drain reported {rows} rows / {parts} parts — the durable work was \
@@ -1711,7 +1725,7 @@ mod tests {
             let cells = column_cells(
                 &events,
                 (0, &col(native)),
-                (CdcEngine::Oracle, &DataType::Utf8, false),
+                (SourceType::Oracle, &DataType::Utf8, false),
                 None,
                 (&["v"], None),
             )
@@ -1750,7 +1764,7 @@ mod tests {
             column_cells(
                 &events,
                 (0, &col),
-                (CdcEngine::Mssql, &DataType::Time64(dt), declared),
+                (SourceType::Mssql, &DataType::Time64(dt), declared),
                 None,
                 (&["v"], None),
             )
@@ -1800,25 +1814,25 @@ mod tests {
             .expect("no refusal")
         };
         assert_eq!(
-            cells(CdcEngine::Oracle, "TIMESTAMP(9)", &DataType::Utf8),
+            cells(SourceType::Oracle, "TIMESTAMP(9)", &DataType::Utf8),
             Some(vec![Some(RivetValue::Bytes(
                 b"2000-01-01T12:00:00.000000001".to_vec()
             ))]),
             "an Oracle timestamp in a text column"
         );
         assert_eq!(
-            cells(CdcEngine::Postgres, "timestamp", &DataType::Utf8),
+            cells(SourceType::Postgres, "timestamp", &DataType::Utf8),
             None,
             "another engine"
         );
         assert_eq!(
-            cells(CdcEngine::Oracle, "VARCHAR2", &DataType::Utf8),
+            cells(SourceType::Oracle, "VARCHAR2", &DataType::Utf8),
             None,
             "a non-date native type"
         );
         assert_eq!(
             cells(
-                CdcEngine::Oracle,
+                SourceType::Oracle,
                 "TIMESTAMP(9)",
                 &DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None)
             ),
@@ -2084,7 +2098,7 @@ mod tests {
                 std::slice::from_ref(&ev),
                 &sch,
                 &cols,
-                crate::source::cdc::CdcEngine::Postgres,
+                crate::config::SourceType::Postgres,
                 &crate::config::RowHash::default(),
                 None,
                 &set,
@@ -2228,9 +2242,7 @@ mod tests {
     /// `flush` warns once per column with the count of MySQL zero dates it wrote as NULL, and stays silent when it nulled none.
     #[test]
     fn flush_warns_with_the_count_of_zero_dates_it_nulled_and_is_silent_otherwise() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let names =
             |col: &str| -> std::sync::Arc<[String]> { std::sync::Arc::from(vec![col.to_string()]) };
@@ -2262,7 +2274,7 @@ mod tests {
                 &events,
                 &sch,
                 &cols,
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 &crate::config::RowHash::default(),
                 None,
                 &Default::default(),
@@ -2320,7 +2332,7 @@ mod tests {
                 std::slice::from_ref(&ev),
                 &sch,
                 &cols,
-                crate::source::cdc::CdcEngine::Mysql,
+                crate::config::SourceType::Mysql,
                 &crate::config::RowHash::default(),
                 None,
                 &Default::default(),
@@ -2375,7 +2387,7 @@ mod tests {
             &events,
             &sch,
             &cols,
-            crate::source::cdc::CdcEngine::Mysql,
+            crate::config::SourceType::Mysql,
             &crate::config::RowHash::default(),
             None,
             &Default::default(),
@@ -2457,15 +2469,15 @@ mod tests {
         assert_eq!(main, vec![Some("?".to_string())]);
     }
 
-    const BOOL_ENGINES: [(CdcEngine, &str); 4] = [
-        (CdcEngine::Mysql, "int"),
-        (CdcEngine::Postgres, "integer"),
-        (CdcEngine::Mssql, "int"),
-        (CdcEngine::Oracle, "NUMBER"),
+    const BOOL_ENGINES: [(SourceType, &str); 4] = [
+        (SourceType::Mysql, "int"),
+        (SourceType::Postgres, "integer"),
+        (SourceType::Mssql, "int"),
+        (SourceType::Oracle, "NUMBER"),
     ];
 
     fn bool_flush(
-        engine: CdcEngine,
+        engine: SourceType,
         native: &str,
         cells: Vec<RivetValue>,
     ) -> Result<Vec<Option<bool>>> {
@@ -2546,7 +2558,7 @@ mod tests {
     #[test]
     fn the_flag_refusal_keeps_the_wording_mysql_gave_and_names_the_value_the_column_holds() {
         let err = bool_flush(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             "int",
             vec![RivetValue::Int(1), RivetValue::Int(2)],
         )
@@ -2560,7 +2572,7 @@ mod tests {
         );
         assert_eq!(format!("{err:#}"), want);
         let err = bool_flush(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             "mediumint",
             vec![RivetValue::UInt(16_777_215)],
         )
@@ -2569,14 +2581,18 @@ mod tests {
             format!("{err:#}").contains("captured value \"-1\" (row 0)"),
             "{err:#}"
         );
-        let err =
-            bool_flush(CdcEngine::Mysql, "bit(8)", vec![RivetValue::Bytes(vec![5])]).unwrap_err();
+        let err = bool_flush(
+            SourceType::Mysql,
+            "bit(8)",
+            vec![RivetValue::Bytes(vec![5])],
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err),
             Some(crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE)
         );
         let bits = bool_flush(
-            CdcEngine::Mysql,
+            SourceType::Mysql,
             "bit(1)",
             vec![RivetValue::Bytes(vec![1]), RivetValue::Bytes(vec![0])],
         )
@@ -2618,7 +2634,7 @@ mod tests {
         }
     }
 
-    fn json_flush(engine: CdcEngine, text: &str, overridden: &[&str]) -> Result<()> {
+    fn json_flush(engine: SourceType, text: &str, overridden: &[&str]) -> Result<()> {
         let events: Vec<ChangeEvent> = [Some(text), None]
             .into_iter()
             .map(|t| ChangeEvent {
@@ -3285,7 +3301,7 @@ mod tests {
                 key: Vec::new(),
                 overridden: Default::default(),
             }],
-            engine: crate::source::cdc::CdcEngine::Mysql,
+            engine: crate::config::SourceType::Mysql,
             format,
             checkpoint: None,
             max_events: None,
@@ -4046,8 +4062,14 @@ mod tests {
         let dest = local_dest(&d);
         let cols = int_col();
         let events: Vec<ChangeEvent> = (1..=4).map(insert).collect();
-        let payload: u64 = events.iter().map(|e| e.payload_bytes() as u64).sum();
-        let resident: u64 = events.iter().map(|e| e.estimated_bytes() as u64).sum();
+        let payload: u64 = events
+            .iter()
+            .map(|e| u64::try_from(e.payload_bytes()).unwrap())
+            .sum();
+        let resident: u64 = events
+            .iter()
+            .map(|e| u64::try_from(e.estimated_bytes()).unwrap())
+            .sum();
         assert!(
             resident > payload * 2,
             "the fixture is inert unless the two units DIFFER visibly — if they \
@@ -4340,7 +4362,7 @@ mod tests {
                     overridden: Default::default(),
                 },
             ],
-            engine: crate::source::cdc::CdcEngine::Mysql,
+            engine: crate::config::SourceType::Mysql,
             format,
             checkpoint: None,
             max_events: None,
@@ -4585,8 +4607,8 @@ mod tests {
     /// A stream that fails once its events are spent: the run stopped right after what it read.
     struct StopStream(FakeStream);
     impl ChangeStream for StopStream {
-        fn engine(&self) -> CdcEngine {
-            CdcEngine::Postgres
+        fn engine(&self) -> SourceType {
+            SourceType::Postgres
         }
         fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
             self.0
@@ -4631,7 +4653,15 @@ mod tests {
             .iter()
             .map(|e| match &e.after.as_ref().unwrap()[0] {
                 RivetValue::Int(i) => *i,
-                other => panic!("{other:?}"),
+                other @ (RivetValue::Null
+                | RivetValue::Bool(_)
+                | RivetValue::UInt(_)
+                | RivetValue::Float(_)
+                | RivetValue::DateTime(_)
+                | RivetValue::TimeMicros(_)
+                | RivetValue::TimeNanos(_)
+                | RivetValue::Bytes(_)
+                | RivetValue::Array(_)) => panic!("{other:?}"),
             })
             .collect();
         let mut config = cfg(dest.as_ref(), &cols, FormatType::Parquet, rollover);

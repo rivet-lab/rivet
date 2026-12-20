@@ -153,7 +153,7 @@ treat it as a security bug (see Reporting below).
 - **Shapes outside `scheme://user:password@host`** — AWS access keys
   and Azure account keys are pulled from env vars at runtime and never
   flow through our string formatters.  If a leak vector is discovered,
-  add a pattern to `src/redact.rs`, pin it in
+  add a pattern to `crates/rivet-core/src/redact.rs`, pin it in
   `tests/offline/redaction_invariant.rs`, and ship a patch release.
 
 ---

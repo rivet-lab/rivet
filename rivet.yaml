@@ -436,38 +436,16 @@ exports:
   - name: rivet_type_matrix
     wave: 2
     parallel_safe: true
-    query: >
-      SELECT id, label, amount, fee, created_at_dt, created_at_ts, raw_bytes, uid, extras
-      FROM rivet_type_matrix
-    # auto: ~4 rows below 100K chunked threshold
+    table: rivet_type_matrix
     mode: full
     format: parquet
-    meta_columns:  # adds 2 columns to the output (drop this block to omit them)
-      exported_at: true  # _rivet_exported_at: when the row was exported
-      row_hash: true  # _rivet_row_hash: per-row hash for change detection
+    meta_columns:
+      exported_at: true
+      row_hash: true
     destination:
       type: gcs
       bucket: rivet_data_test
       prefix: exports/rivet_type_matrix/
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
-  - name: rivet_type_matrix_full
-    wave: 2
-    parallel_safe: true
-    query: >
-      SELECT id, flag, bit1_col, bit8_col, tiny_col, date_col, time_col, year_col, enum_col, varbinary_col, blob_col
-      FROM rivet_type_matrix_full
-    # auto: ~3 rows below 100K chunked threshold
-    mode: full
-    format: parquet
-    meta_columns:  # adds 2 columns to the output (drop this block to omit them)
-      exported_at: true  # _rivet_exported_at: when the row was exported
-      row_hash: true  # _rivet_row_hash: per-row hash for change detection
-    destination:
-      type: gcs
-      bucket: rivet_data_test
-      prefix: exports/rivet_type_matrix_full/
   - name: users
     wave: 2
     parallel_safe: true

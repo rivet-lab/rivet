@@ -1,6 +1,7 @@
 //! `rivet load` into Snowflake, graded by the rig's DuckDB reader: the loader talks to the SQL API, the reader is an ADBC driver.
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// `rivet load` must succeed.
 fn load_ok(rig: &Rig) {
@@ -221,7 +222,10 @@ fn every_type_loads_with_its_value(e: SqlEngine, columns: &str, rows: &[&str]) {
     load_ok(&rig);
     assert_eq!(
         sf.counts(&table, "id"),
-        (rows.len() as i64, rows.len() as i64)
+        (
+            i64::try_from(rows.len()).unwrap(),
+            i64::try_from(rows.len()).unwrap()
+        )
     );
 }
 
@@ -269,18 +273,6 @@ fn snowflake_full_load_lands_and_the_next_cycle_follows_the_source_postgres() {
 #[ignore = "live: requires docker compose up -d mysql + Snowflake creds"]
 fn snowflake_full_load_lands_and_the_next_cycle_follows_the_source_mysql() {
     a_full_load_lands_and_the_next_cycle_follows_the_source(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d postgres + Snowflake creds"]
-fn snowflake_full_load_that_fails_keeps_the_last_table_postgres() {
-    a_full_load_that_fails_keeps_the_last_table(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql + Snowflake creds"]
-fn snowflake_full_load_that_fails_keeps_the_last_table_mysql() {
-    a_full_load_that_fails_keeps_the_last_table(SqlEngine::Mysql);
 }
 
 #[test]
@@ -342,3 +334,21 @@ fn snowflake_load_refuses_a_table_it_did_not_load_on_every_attempt_postgres() {
 fn snowflake_load_refuses_a_table_it_did_not_load_on_every_attempt_mysql() {
     a_load_refuses_a_table_it_did_not_load_on_every_attempt(SqlEngine::Mysql);
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn snowflake_full_load_that_fails_keeps_the_last_table_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_full_load_that_fails_keeps_the_last_table(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn snowflake_full_load_that_fails_keeps_the_last_table_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_full_load_that_fails_keeps_the_last_table(sql(SourceType::Mysql))
+}
+
+// @generated end

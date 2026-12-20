@@ -306,7 +306,7 @@ fn admitted_config(
                 overrides,
                 path,
                 || {
-                    let mut src = crate::source::create_source(&plan.source)?;
+                    let mut src = crate::engines::create_source(&plan.source)?;
                     crate::preflight::type_report::probe_mappings(
                         src.as_mut(),
                         false,
@@ -349,7 +349,9 @@ fn already_applied_entry(
         answered_by_run: Some(run_id.into()),
         rows: metric.map_or(0, |m| m.total_rows),
         files: metric.map_or(0, |m| m.files_produced),
+        #[expect(clippy::as_conversions)]
         bytes: metric.map_or(0, |m| m.bytes_written.max(0) as u64),
+        #[expect(clippy::as_conversions)]
         bytes_read: metric.map_or(0, |m| m.bytes_read.max(0) as u64),
         duration_ms: metric.map_or(0, |m| m.duration_ms),
         mode: metric.and_then(|m| m.mode.clone()).unwrap_or_default(),

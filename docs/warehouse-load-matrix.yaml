@@ -1,10 +1,10 @@
 # Warehouse-load coverage matrix — the OTHER axis from type-fidelity: not
 # "does the type survive source→Parquet" but "does it survive Parquet→WAREHOUSE
-# AUTOLOAD". Columns are the four ExportTarget variants (src/types/target.rs), not
+# AUTOLOAD". Columns are the four ExportTarget variants (crates/rivet-core/src/types/target.rs), not
 # source engines. Cell = { test } | { gap } | { na }.
 #
 # SCOPE, stated because the file name invites the wrong reading: this grades the
-# type resolver's claims (offline, src/types/target.rs tests) and each warehouse's OWN
+# type resolver's claims (offline, crates/rivet-core/src/types/target.rs tests) and each warehouse's OWN
 # autoload (the cited live tests drive `bq load`, the `snow` CLI, ClickHouse `file()`
 # and DuckDB `read_parquet` directly). It does NOT grade `rivet load`, which declares
 # the schema from `target_type` instead of autoloading (src/load/bigquery/ddl.rs).
@@ -27,6 +27,7 @@
 # real Parquet write today) are pinned by offline unit tests so a future arm edit can't
 # silently drop them.
 
+axis: ExportTarget
 engines: [duckdb, bigquery, snowflake, clickhouse]
 
 scenarios:

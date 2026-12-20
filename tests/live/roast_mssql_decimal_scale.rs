@@ -1,16 +1,4 @@
-//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze
-//! at 0 when the first streamed batch is all NULL.
-//!
-//! tiberius drops a decimal column's declared precision/scale, so the MSSQL
-//! source defaults `Decimaln`/`Numericn` to `Decimal{38,0}` and recovers the
-//! real scale via `decimal_scale_from_rows` over the FIRST emitted batch only
-//! (the `PROBE_BATCH_SIZE = 500` probe). When those rows are all NULL the
-//! schema freezes at scale 0 and every later non-null value goes through
-//! `rescale_i128`'s silent integer division: 123.45 exports as 123 — cents
-//! gone, no error (`src/source/mssql/arrow_convert.rs`, `mod.rs`).
-//!
-//! This test seeds 600 leading-NULL rows (> the 500-row probe) followed by one
-//! `123.45` and asserts the exported Parquet still carries exactly 123.45.
+//! ROAST-RED live-mssql-scale-freeze: SQL Server decimal scale must not freeze at 0 when the first streamed batch is all NULL.
 
 use crate::common::*;
 use arrow::array::types::Decimal128Type;
@@ -91,9 +79,13 @@ fn roast_mssql_decimal_scale_survives_all_null_first_batch() {
     assert_eq!(files.len(), 1, "full export must emit one parquet");
     let (schema, batches) = read_parquet_batches(&files[0]);
 
-    let scale = match schema.field_with_name("amount").unwrap().data_type() {
-        DataType::Decimal128(_, s) => *s,
-        dt => panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}"),
+    let scale = {
+        let dt = schema.field_with_name("amount").unwrap().data_type();
+        if let DataType::Decimal128(_, s) = dt {
+            *s
+        } else {
+            panic!("amount DECIMAL(10,2) must stay Decimal128, got {dt:?}")
+        }
     };
 
     // Exactly one non-null amount was seeded; locate it across all batches.

@@ -742,7 +742,7 @@ def phase_4_pg_options(ctx: Ctx) -> None:
     assert_file_exists(t, f"{OUT}/pg_users_zstd_*.parquet", "PG zstd file")
 
     # csv + compression is a silent no-op the manifest would lie about, so the
-    # config loader rejects it (src/config/mod.rs::check_csv_compression). Assert
+    # config loader rejects it (crates/rivet-config/src/config/mod.rs::check_csv_compression). Assert
     # the loud rejection on a standalone bad config — it can't live in
     # pg_e2e.yaml or the whole config would fail to parse and poison every other
     # PG export.
@@ -989,7 +989,7 @@ def phase_13_config_validation(ctx: Ctx) -> None:
     with inline_config(MISPLACED_FIELD_YAML, "misplaced_field") as cfg_path:
         out = ctx.run("run", "--config", cfg_path).out
     # `grep -q "source.tuning"` — the `.` was an unescaped wildcard; the real
-    # message (src/config/mod.rs:343) contains the literal `'source.tuning:'`, so
+    # message (crates/rivet-config/src/config/mod.rs:343) contains the literal `'source.tuning:'`, so
     # a substring test is the same verdict, strictly stricter.
     if "source.tuning" in out:
         ctx.t.ok("misplaced field detection")

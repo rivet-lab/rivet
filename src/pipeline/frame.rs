@@ -48,15 +48,17 @@ impl RunnerFrame {
     /// A destination + extension for a PER-ITERATION writer (each chunk / each worker), where the cross-shape guard has ALREADY fired at run start.
     pub(crate) fn open_unguarded(plan: &ResolvedRunPlan) -> Result<Self> {
         let dest = destination::create_destination(&plan.destination)?;
-        let ext = crate::format::create_format(
-            plan.format,
-            plan.compression,
-            plan.compression_level,
-            None,
-        )
-        .file_extension()
-        .to_string();
-        Ok(Self { dest, ext })
+        Ok(Self {
+            dest,
+            ext: Self::extension(plan),
+        })
+    }
+
+    /// The file extension the plan's format writes.
+    pub(crate) fn extension(plan: &ResolvedRunPlan) -> String {
+        crate::format::create_format(plan.format, plan.compression, plan.compression_level, None)
+            .file_extension()
+            .to_string()
     }
 }
 

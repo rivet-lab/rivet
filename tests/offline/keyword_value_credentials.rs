@@ -204,39 +204,62 @@ fn leaks_of(engine: &str, form: &str, url: &str) -> (Vec<String>, Vec<String>) {
 
 /// Every command of `leaks_of` on each engine and form: the sinks that held the secret, after checking each cell wrote the sinks it grades.
 fn leaks_on_every_engine(forms_of: impl Fn(&str) -> Vec<(&'static str, String)>) -> Vec<String> {
+    let cells: Vec<(&str, &str, String)> = ["postgres", "mysql", "mssql", "mongo", "oracle"]
+        .into_iter()
+        .flat_map(|engine| {
+            forms_of(engine)
+                .into_iter()
+                .map(move |(form, url)| (engine, form, url))
+        })
+        .filter(|(engine, _, url)| {
+            rivet::config::SourceType::from_url_scheme(url).is_none_or(|n| n.label() == *engine)
+        })
+        .collect();
+    let results = all_at_once(&cells, |(engine, form, url)| leaks_of(engine, form, url));
     let mut leaked = Vec::new();
-    for engine in ["postgres", "mysql", "mssql", "mongo", "oracle"] {
-        for (form, url) in forms_of(engine) {
-            let named = rivet::config::SourceType::from_url_scheme(&url);
-            if named.is_some_and(|n| n.label() != engine) {
-                continue;
-            }
-            let (cell_leaks, populated) = leaks_of(engine, form, &url);
-            for sink in [
-                "run: stderr",
-                "doctor: stdout",
-                "doctor --json: stdout",
-                "run --json-errors: stderr",
-                "plan: stderr",
-                ".rivet_state.db:export_metrics",
-                ".rivet_state.db:run_journal",
-            ] {
-                assert!(
-                    populated.iter().any(|p| p == sink),
-                    "{engine}/{form}: the sink `{sink}` was never written, so the cell graded nothing; \
-                     populated: {populated:?}"
-                );
-            }
+    for ((engine, form, _), (cell_leaks, populated)) in cells.iter().zip(results) {
+        for sink in [
+            "run: stderr",
+            "doctor: stdout",
+            "doctor --json: stdout",
+            "run --json-errors: stderr",
+            "plan: stderr",
+            ".rivet_state.db:export_metrics",
+            ".rivet_state.db:run_journal",
+        ] {
             assert!(
-                populated
-                    .iter()
-                    .any(|p| p.starts_with(".rivet/runs/") && p.ends_with("summary.json")),
-                "{engine}/{form}: no run report was written; populated: {populated:?}"
+                populated.iter().any(|p| p == sink),
+                "{engine}/{form}: the sink `{sink}` was never written, so the cell graded nothing; \
+                 populated: {populated:?}"
             );
-            leaked.extend(cell_leaks);
         }
+        assert!(
+            populated
+                .iter()
+                .any(|p| p.starts_with(".rivet/runs/") && p.ends_with("summary.json")),
+            "{engine}/{form}: no run report was written; populated: {populated:?}"
+        );
+        leaked.extend(cell_leaks);
     }
     leaked
+}
+
+/// `f` of every cell, the cells run side by side since each mostly waits on a refused connection, in the order of `cells`.
+fn all_at_once<T: Sync, U: Send>(cells: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    let lanes = std::thread::available_parallelism()
+        .map_or(4, |n| n.get() * 4)
+        .min(16);
+    let size = cells.len().div_ceil(lanes).max(1);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = cells
+            .chunks(size)
+            .map(|chunk| s.spawn(|| chunk.iter().map(&f).collect::<Vec<U>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
 }
 
 /// The URL of `engine` at a closed port, with no password in its userinfo.

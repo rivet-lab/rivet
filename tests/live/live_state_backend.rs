@@ -91,7 +91,7 @@ fn a_state_ledger_lost_mid_run_fails_loudly_and_the_next_run_delivers_every_row_
     let ids = dir_manifest_copy_id_set(&rig.out_dir());
     let declared_rows = duckdb_declared_dir_scalar(&rig.out_dir(), "count(*)");
     assert_eq!(
-        (ids.len() as i64, declared_rows),
+        (i64::try_from(ids.len()).unwrap(), declared_rows),
         (ROWS, ROWS),
         "every row delivered, each once"
     );

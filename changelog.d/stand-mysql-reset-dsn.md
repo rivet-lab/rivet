@@ -1,0 +1,1 @@
+- **The mysql-reset stand entry names its database.** Its DSN now ends in `/rivet`, so the seed of `mysql-reset` runs against the `rivet` database instead of failing with ERROR 1046 No database selected. **What to do:** nothing; a recreated mysql-reset service holds its seed.

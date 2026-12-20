@@ -145,7 +145,8 @@ fn cloud_multipart_s3_rotation_distinct_keys_and_all_rows() {
         total += parquet_rows_from_bytes(cat.stdout);
     }
     assert_eq!(
-        total, N as usize,
+        total,
+        usize::try_from(N).unwrap(),
         "s3: total rows across all downloaded objects must equal {N} (a lost/overwritten part \
          would under-count); got {total}"
     );
@@ -221,7 +222,8 @@ fn cloud_multipart_gcs_rotation_distinct_keys_and_all_rows() {
         total += parquet_rows_from_bytes(bytes);
     }
     assert_eq!(
-        total, N as usize,
+        total,
+        usize::try_from(N).unwrap(),
         "gcs: total rows across all downloaded objects must equal {N} (a lost/overwritten part \
          would under-count); got {total}"
     );

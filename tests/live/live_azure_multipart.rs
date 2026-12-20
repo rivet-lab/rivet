@@ -118,7 +118,8 @@ fn cloud_multipart_azure_rotation_distinct_keys_and_all_rows() {
         total += parquet_rows_from_bytes(bytes);
     }
     assert_eq!(
-        total, N as usize,
+        total,
+        usize::try_from(N).unwrap(),
         "azure: total rows across all downloaded blobs must equal {N} (a lost/overwritten part \
          under-counts); got {total}"
     );

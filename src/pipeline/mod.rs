@@ -53,10 +53,13 @@ mod sink;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
+pub use unit_driver::{BatchRunner, UnitPhase, runner_cells};
 pub(crate) mod validate;
 mod validate_cmd;
 pub(crate) mod validate_manifest;
+mod validate_positions;
 pub(crate) mod validate_source;
+mod value_readback;
 
 pub use apply_cmd::run_apply_command;
 pub use cli::{
@@ -80,7 +83,9 @@ pub(crate) use single::attach_connect_hint;
 #[doc(hidden)]
 pub mod for_tests {
     pub use super::chunked::generate_chunks;
-    pub use super::manifest_writer::{ManifestBuilder, WriteOutcome, write_manifest};
+    pub use super::manifest_writer::{
+        Commit, Delivery, ManifestBuilder, Marker, write_manifest, write_manifest_as,
+    };
     pub use super::prefix_verdict::{
         Foreign, GonePart, ModeClass, PartRange, PrefixEvidence, PrefixInspection, PrefixVerdict,
         Read, ReadStep, Refusal, ResumeAction, StateView, VerdictKind, inspect, resume_action,

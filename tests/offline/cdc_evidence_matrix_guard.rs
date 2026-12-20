@@ -1,16 +1,4 @@
-//! Drift guard over `docs/cdc-evidence-matrix.yaml` — the ledger that grades whether
-//! CDC coverage would BITE, not whether it exists.
-//!
-//! The engine columns are DERIVED, from the presence of `src/source/<engine>/cdc.rs`,
-//! never from a list typed into the YAML. The 2026-08 CDC audit found the conformance
-//! gate's four engine columns were tied to nothing, so a fifth CDC engine would have
-//! arrived with no row asking about it — the same shape as a coverage ledger whose
-//! dimension is hand-written. Adding a CDC engine now forces a cell in every shape.
-//!
-//! What this guard cannot do, said plainly: it cannot tell a `sound` cell from a
-//! `vacuous` one. Only applying the mutant can, which is why every shape must NAME its
-//! mutant and why the ratchet below is shrink-only — a cell is promoted by someone
-//! running the mutant, not by editing a word.
+//! Drift guard over `docs/cdc-evidence-matrix.yaml`, the ledger that grades whether CDC coverage would bite; its engine columns come from `crates/rivet-source/src/source/<engine>/cdc.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -21,11 +9,11 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The CDC engine set, derived: every `src/source/<engine>/cdc.rs` in the tree.
+/// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
-    let dir = repo_root().join("src/source");
+    let dir = repo_root().join("crates/rivet-source/src/source");
     let mut out = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).expect("read src/source") {
+    for entry in std::fs::read_dir(&dir).expect("read crates/rivet-source/src/source") {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -35,7 +23,7 @@ fn cdc_engines() -> BTreeSet<String> {
     }
     assert!(
         out.len() >= 4,
-        "derived only {out:?} CDC engines from src/source/*/cdc.rs — the derivation is \
+        "derived only {out:?} CDC engines from crates/rivet-source/src/source/*/cdc.rs — the derivation is \
          broken, and a broken derivation grades nothing while looking green"
     );
     out
@@ -75,15 +63,20 @@ fn shape_id(s: &Value) -> String {
         .to_string()
 }
 
-/// `(state, note)` for one engine's cell — the cell is a one-key map.
-fn cell<'a>(shape: &'a Value, engine: &str) -> (&'a str, String) {
-    let c = shape
-        .get(engine)
-        .unwrap_or_else(|| panic!("shape `{}` has no cell for `{engine}`", shape_id(shape)));
+/// `(state, note)` for one engine's cell (a one-key map), or `None` for a column a `needs:` shape leaves to `capability_matrix_guard`.
+fn cell<'a>(shape: &'a Value, engine: &str) -> Option<(&'a str, String)> {
+    let Some(c) = shape.get(engine) else {
+        assert!(
+            shape.get("needs").is_some(),
+            "shape `{}` has no cell for `{engine}`",
+            shape_id(shape)
+        );
+        return None;
+    };
     let map = c.as_mapping().expect("a cell is a mapping");
     for key in ["sound", "vacuous", "absent", "gap", "na"] {
         if let Some(v) = map.get(Value::from(key)) {
-            return (key, v.as_str().unwrap_or("").to_string());
+            return Some((key, v.as_str().unwrap_or("").to_string()));
         }
     }
     panic!(
@@ -106,12 +99,14 @@ fn every_cdc_engine_has_a_cell_in_every_shape() {
     assert_eq!(
         declared, engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
+         crates/rivet-source/src/source/*/cdc.rs. A ledger whose columns are typed in cannot notice a new \
          engine — that is the defect this derivation exists to remove."
     );
     for s in shapes(&m) {
         for e in &engines {
-            let (state, _) = cell(s, e);
+            let Some((state, _)) = cell(s, e) else {
+                continue;
+            };
             assert!(
                 !state.is_empty(),
                 "shape `{}` / engine `{e}`: empty state",
@@ -127,7 +122,9 @@ fn every_na_states_why_not_merely_that_it_does_not_apply() {
     let m = matrix();
     for s in shapes(&m) {
         for e in &engines {
-            let (state, note) = cell(s, e);
+            let Some((state, note)) = cell(s, e) else {
+                continue;
+            };
             if state != "na" {
                 continue;
             }
@@ -174,7 +171,11 @@ fn a_sound_cell_cites_where_the_evidence_lives() {
     // name is the defect this file exists to refuse, and checking only for a `.rs`
     // substring could not see it.
     let mut defined: BTreeSet<String> = BTreeSet::new();
-    let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
+    let mut stack = vec![
+        repo_root().join("src"),
+        repo_root().join("crates"),
+        repo_root().join("tests"),
+    ];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
@@ -209,7 +210,9 @@ fn a_sound_cell_cites_where_the_evidence_lives() {
 
     for s in shapes(&m) {
         for e in &engines {
-            let (state, note) = cell(s, e);
+            let Some((state, note)) = cell(s, e) else {
+                continue;
+            };
             if state != "sound" {
                 continue;
             }
@@ -287,7 +290,9 @@ fn every_cell_is_sound_or_a_justified_na() {
     let mut unsound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in shapes(&m) {
         for e in &engines {
-            let (state, _) = cell(s, e);
+            let Some((state, _)) = cell(s, e) else {
+                continue;
+            };
             if state != "sound" && state != "na" {
                 unsound.entry(shape_id(s)).or_default().push(e.clone());
             }

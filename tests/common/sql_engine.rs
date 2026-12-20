@@ -11,11 +11,11 @@ use super::{
 use super::{ORACLE_URL, OracleTable, ora_exec, ora_text_rows};
 use ::mysql::prelude::Queryable;
 use arrow::array::{Array, Int32Array, Int64Array};
+use rivet::config::SourceType;
 use std::path::Path;
 
-/// `(SqlEngine variant, compose service, URL accessor)` of each engine whose second database is a service no CI stack starts; the skip-policy guard reads it.
-pub const SECOND_DATABASE_SERVICES: &[(&str, &str, &str)] =
-    &[("Oracle", "oracle-latin1", "oracle_latin1_url")];
+/// The compose service of a second database and the accessor of its URL.
+type SecondService = (&'static str, fn() -> String);
 
 #[derive(Clone, Copy, Debug)]
 pub enum SqlEngine {
@@ -26,9 +26,162 @@ pub enum SqlEngine {
     Oracle,
 }
 
+/// The live driver of a source engine: a SQL engine, or MongoDB.
+#[derive(Clone, Copy, Debug)]
+pub enum LiveSource {
+    Sql(SqlEngine),
+    Mongo,
+}
+
+impl LiveSource {
+    /// The driver of `kind`; a build without the `oracle` feature has none for Oracle.
+    pub fn of(kind: SourceType) -> LiveSource {
+        super::drove(kind);
+        match kind {
+            SourceType::Postgres => LiveSource::Sql(SqlEngine::Pg),
+            SourceType::Mysql => LiveSource::Sql(SqlEngine::Mysql),
+            SourceType::Mssql => LiveSource::Sql(SqlEngine::Mssql),
+            #[cfg(feature = "oracle")]
+            SourceType::Oracle => LiveSource::Sql(SqlEngine::Oracle),
+            #[cfg(not(feature = "oracle"))]
+            SourceType::Oracle => stop(format!("{kind:?}: this build has no Oracle source")),
+            SourceType::Mongo => LiveSource::Mongo,
+        }
+    }
+}
+
+/// The SQL engine of `kind`, for a body whose matrix row grades no MongoDB cell.
+pub fn sql(kind: SourceType) -> SqlEngine {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => engine,
+        LiveSource::Mongo => stop(format!("{kind:?} has no SQL engine")),
+    }
+}
+
+/// The URL of MongoDB database `db` for a body run for `kind`; stops when `kind` drives a SQL engine.
+pub fn mongo_url(kind: SourceType, db: &str) -> String {
+    match LiveSource::of(kind) {
+        LiveSource::Mongo => super::MongoTest::url(27017, db),
+        LiveSource::Sql(_) => stop(format!("{kind:?} is not a MongoDB source")),
+    }
+}
+
+/// The arm of a body for an engine its matrix row grades `na` or `gap`: no generated cell calls it.
+pub fn no_cell(kind: SourceType) -> ! {
+    stop(format!(
+        "{kind:?} has no generated cell in this row: the matrix grades it na or gap"
+    ))
+}
+
+/// Stop a body called for an engine it has no cell for; a wiring fault, not a check of the property.
+fn stop(why: String) -> ! {
+    std::panic::panic_any(why)
+}
+
+/// The statement that makes table `name` from `shape`, a column list or an engine's copy form.
+fn create_sql(name: &str, shape: &str) -> String {
+    format!("CREATE TABLE {name} {shape}")
+}
+
+/// The statement that adds `rows`, a VALUES list or a query, to `table`.
+fn add_rows_sql(table: &str, rows: &str) -> String {
+    format!("INSERT INTO {table} {rows}")
+}
+
+/// A seeded template copied with its rows under a name `unique_name` minted, the one object a mutating cell writes; dropped with the guard.
+pub struct SeedClone {
+    name: String,
+    _drop: Box<dyn std::any::Any>,
+}
+
+impl SeedClone {
+    /// The clone's table (MongoDB: collection) name on the batch stand.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A MongoDB collection of the stand's `rivet` database, dropped on scope exit.
+struct MongoCollection {
+    db: super::MongoTest,
+    name: String,
+}
+
+impl Drop for MongoCollection {
+    fn drop(&mut self) {
+        self.db.drop_collection(&self.name);
+    }
+}
+
+/// Copy the seeded `template` of `kind`'s batch stand, rows, keys and defaults as the engine's copy form keeps them, under a fresh S4 name.
+pub fn clone_template(kind: SourceType, template: &str) -> SeedClone {
+    super::drove(kind);
+    let minted = unique_name(&format!("{template}_clone"));
+    let fill = add_rows_sql(&minted, &format!("SELECT * FROM {template}"));
+    let (name, _drop): (String, Box<dyn std::any::Any>) = match kind {
+        SourceType::Postgres => {
+            let copy = create_sql(&minted, &format!("(LIKE {template} INCLUDING ALL)"));
+            SqlEngine::Pg.exec(&format!("{copy}; {fill}"));
+            (minted.clone(), Box::new(PgTable::adopt(minted)))
+        }
+        SourceType::Mysql => {
+            SqlEngine::Mysql.exec(&create_sql(&minted, &format!("LIKE {template}")));
+            SqlEngine::Mysql.exec(&fill);
+            (minted.clone(), Box::new(MysqlTable::adopt(minted)))
+        }
+        SourceType::Mssql => {
+            SqlEngine::Mssql.exec(&format!("SELECT * INTO {minted} FROM {template}"));
+            (minted.clone(), Box::new(MssqlTable::adopt(minted)))
+        }
+        #[cfg(feature = "oracle")]
+        SourceType::Oracle => {
+            let upper = minted.to_uppercase();
+            SqlEngine::Oracle.exec(&create_sql(&upper, &format!("AS SELECT * FROM {template}")));
+            (upper.clone(), Box::new(OracleTable::adopt(upper)))
+        }
+        #[cfg(not(feature = "oracle"))]
+        SourceType::Oracle => stop(format!("{kind:?}: this build has no Oracle source")),
+        SourceType::Mongo => {
+            let db = super::MongoTest::connect_url(&mongo_url(kind, "rivet"), "rivet");
+            db.run_command_on(
+                "rivet",
+                mongodb::bson::doc! {
+                    "aggregate": template,
+                    "pipeline": [{ "$out": minted.as_str() }],
+                    "cursor": {},
+                },
+            )
+            .unwrap_or_else(|e| panic!("mongo: clone {template} into {minted}: {e}"));
+            let guard = MongoCollection {
+                db,
+                name: minted.clone(),
+            };
+            (minted, Box::new(guard))
+        }
+    };
+    SeedClone { name, _drop }
+}
+
 impl SqlEngine {
+    /// The source engine this driver opens.
+    fn source_type(self) -> SourceType {
+        match self {
+            SqlEngine::Mysql => SourceType::Mysql,
+            SqlEngine::Pg => SourceType::Postgres,
+            SqlEngine::Mssql => SourceType::Mssql,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => SourceType::Oracle,
+        }
+    }
+
+    /// Record that the running generated cell opened this engine.
+    fn drove(self) {
+        super::drove(self.source_type());
+    }
+
     /// Skip unless this engine's live service is up.
     pub fn alive(self) {
+        self.drove();
         require_alive(match self {
             SqlEngine::Mysql => LiveService::Mysql,
             SqlEngine::Pg => LiveService::Postgres,
@@ -49,6 +202,7 @@ impl SqlEngine {
 
     /// The batch stand's source URL.
     pub fn url(self) -> &'static str {
+        self.drove();
         match self {
             SqlEngine::Mysql => MYSQL_URL,
             SqlEngine::Pg => POSTGRES_URL,
@@ -60,6 +214,7 @@ impl SqlEngine {
 
     /// Run setup SQL, panicking on error.
     pub fn exec(self, sql: &str) {
+        self.drove();
         match self {
             SqlEngine::Mysql => mysql_connect().query_drop(sql).expect("mysql exec"),
             SqlEngine::Pg => pg_connect().batch_execute(sql).expect("pg exec"),
@@ -99,6 +254,7 @@ impl SqlEngine {
 
     /// The `(id, v)` integer pairs of `table` (columns made with [`SqlEngine::col`]), ordered by id.
     pub fn id_v_pairs(self, table: &str) -> Vec<(i64, i64)> {
+        self.drove();
         let text = |rows: Vec<(String, String)>| -> Vec<(i64, i64)> {
             rows.into_iter()
                 .map(|(a, b)| (a.parse().expect("id"), b.parse().expect("v")))
@@ -243,22 +399,28 @@ impl SqlEngine {
 
     /// Create `table` again as [`SqlEngine::range_table`] made it, after a cell dropped it (the first guard still drops it).
     pub fn range_table_again(self, table: &str) {
-        self.exec(&format!(
-            "CREATE TABLE {table} ({})",
-            self.standard_columns(self.range_int())
+        self.exec(&create_sql(
+            table,
+            &format!("({})", self.standard_columns(self.range_int())),
         ));
     }
 
-    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service named in [`SECOND_DATABASE_SERVICES`].
+    /// The compose service and URL of this engine's second database when its server cannot create one, else None; the skip-policy guard and the cell generator read the arms.
+    fn second_service(self) -> Option<SecondService> {
+        match self {
+            SqlEngine::Mysql => None,
+            SqlEngine::Pg => None,
+            SqlEngine::Mssql => None,
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => Some(("oracle-latin1", super::oracle_latin1_url)),
+        }
+    }
+
+    /// A second database of this engine (another source key): a scratch one on the stand server, or the compose service [`SqlEngine::second_service`] names.
     pub fn second_database(self, tag: &str) -> SecondDatabase {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self {
-            let service = SECOND_DATABASE_SERVICES
-                .iter()
-                .find(|r| r.0 == "Oracle")
-                .unwrap()
-                .1;
-            super::require_url_reachable(&super::oracle_latin1_url(), service);
+        self.drove();
+        if let Some((service, url)) = self.second_service() {
+            super::require_url_reachable(&url(), service);
             return SecondDatabase {
                 engine: self,
                 name: String::new(),
@@ -272,7 +434,9 @@ impl SqlEngine {
                     "CREATE DATABASE {name}; GRANT ALL ON {name}.* TO 'rivet'@'%'"
                 ))
                 .expect("mysql create database as root"),
-            _ => self.exec(&format!("CREATE DATABASE {name}")),
+            SqlEngine::Pg | SqlEngine::Mssql => self.exec(&format!("CREATE DATABASE {name}")),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.exec(&format!("CREATE DATABASE {name}")),
         }
         SecondDatabase {
             engine: self,
@@ -283,13 +447,14 @@ impl SqlEngine {
 
     /// A fresh table with the given column definitions and its drop guard.
     pub fn create(self, prefix: &str, columns: &str) -> (String, Box<dyn std::any::Any>) {
+        self.drove();
         #[cfg(feature = "oracle")]
         if let SqlEngine::Oracle = self {
             let t = OracleTable::create(prefix, columns);
             return (t.name().to_string(), Box::new(t));
         }
         let name = unique_name(prefix);
-        self.exec(&format!("CREATE TABLE {name} ({columns})"));
+        self.exec(&create_sql(&name, &format!("({columns})")));
         let guard: Box<dyn std::any::Any> = match self {
             SqlEngine::Mysql => Box::new(MysqlTable::adopt(name.clone())),
             SqlEngine::Pg => Box::new(PgTable::adopt(name.clone())),
@@ -319,9 +484,12 @@ impl SqlEngine {
                 )
             })
             .collect();
-        format!(
-            "INSERT INTO {table} (id, ext_id, server_time, time_spent, label) VALUES {}",
-            rows.join(", ")
+        add_rows_sql(
+            table,
+            &format!(
+                "(id, ext_id, server_time, time_spent, label) VALUES {}",
+                rows.join(", ")
+            ),
         )
     }
 
@@ -373,6 +541,7 @@ impl SqlEngine {
 
     /// A login of this engine that may only read `table`, dropped with the guard; its sessions can be killed and its SELECT revoked and granted back. Oracle: the stand's own user, its sessions told apart by the statement that names `table`.
     pub fn reader(self, table: &str) -> Reader {
+        self.drove();
         let name = unique_name("sab_reader");
         let (name, url) = match self {
             SqlEngine::Pg => {
@@ -412,6 +581,7 @@ impl SqlEngine {
 
     /// A batch rig for this engine.
     pub fn rig(self, export: &str) -> Rig {
+        self.drove();
         match self {
             SqlEngine::Mysql => Rig::mysql_batch(export),
             SqlEngine::Pg => Rig::pg_batch(export),
@@ -611,9 +781,8 @@ pub struct SecondDatabase {
 impl SecondDatabase {
     /// The source URL of this database: the stand URL with another database path.
     pub fn url(&self) -> String {
-        #[cfg(feature = "oracle")]
-        if let SqlEngine::Oracle = self.engine {
-            return super::oracle_latin1_url();
+        if let Some((_, url)) = self.engine.second_service() {
+            return url();
         }
         let (server, _) = self.engine.url().rsplit_once('/').expect("a database path");
         format!("{server}/{}", self.name)
@@ -646,9 +815,9 @@ impl SecondDatabase {
     /// Create `table` here with the columns of [`SqlEngine::table`] and insert `ids`.
     pub fn table_with(&self, table: &str, ids: std::ops::RangeInclusive<i64>) {
         let (e, t) = (self.engine, self.qualified(table));
-        self.exec(&format!(
-            "CREATE TABLE {t} ({})",
-            e.standard_columns(e.range_int())
+        self.exec(&create_sql(
+            &t,
+            &format!("({})", e.standard_columns(e.range_int())),
         ));
         self.tables.borrow_mut().push(t.clone());
         self.exec(&e.insert_sql(&t, ids, 180, Some(10)));
@@ -674,11 +843,19 @@ impl Drop for SecondDatabase {
                 "ALTER DATABASE {0} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {0}",
                 self.name
             ),
-            _ => format!("DROP DATABASE IF EXISTS {}", self.name),
+            SqlEngine::Mysql => {
+                format!("DROP DATABASE IF EXISTS {}", self.name)
+            }
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => {
+                format!("DROP DATABASE IF EXISTS {}", self.name)
+            }
         };
         let run = || match self.engine {
             SqlEngine::Mysql => mysql_root_connect().query_drop(&drop).expect("mysql drop"),
-            _ => self.engine.exec(&drop),
+            SqlEngine::Pg | SqlEngine::Mssql => self.engine.exec(&drop),
+            #[cfg(feature = "oracle")]
+            SqlEngine::Oracle => self.engine.exec(&drop),
         };
         if std::panic::catch_unwind(run).is_err() {
             eprintln!("could not drop scratch database {}", self.name);

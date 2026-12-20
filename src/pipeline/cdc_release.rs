@@ -1,9 +1,9 @@
 //! What a stream's first CDC run created is released when that run ends in a stop.
 
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
 use crate::source::Source;
-use crate::source::cdc::{CdcEngine, Position};
+use crate::source::cdc::Position;
 use crate::state::{ProgressKey, StateStore};
 
 /// How to ask a server whether a slot exists.
@@ -63,8 +63,8 @@ impl FirstRun {
         config_path: &str,
         meta: Option<&mut (dyn Source + '_)>,
     ) -> Option<Self> {
-        match CdcEngine::from(config.source.source_type) {
-            CdcEngine::Postgres => {
+        match config.source.source_type {
+            SourceType::Postgres => {
                 let held = HeldConnection(std::cell::RefCell::new(meta?));
                 seeded!(
                     "cdc-first-run-probe-opens-its-own-connection",
@@ -78,7 +78,9 @@ impl FirstRun {
                     Self::proven(config, export, state, config_path, Some(&held))
                 )
             }
-            _ => Self::proven(config, export, state, config_path, None),
+            SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+                Self::proven(config, export, state, config_path, None)
+            }
         }
     }
 
@@ -139,13 +141,27 @@ impl FirstRun {
 
     /// When `outcome` is a stop and the run delivered nothing, drop the slot, delete the checkpoint and forget the capture this run created.
     pub(super) fn release_after(self, config: &Config, state: &StateStore, outcome: &Result<()>) {
-        let server = match (&self.slot, CdcEngine::from(config.source.source_type)) {
-            (Some(_), CdcEngine::Postgres) => config.source.resolve_url().ok().map(|url| PgSlots {
-                url,
-                tls: config.source.tls.as_ref(),
-            }),
-            _ => None,
+        let server = match (&self.slot, config.source.source_type) {
+            (Some(_), SourceType::Postgres) => {
+                config.source.resolve_url().ok().map(|url| PgSlots {
+                    url,
+                    tls: config.source.tls.as_ref(),
+                })
+            }
+            (
+                None,
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle
+                | SourceType::Mongo,
+            )
+            | (
+                Some(_),
+                SourceType::Mysql | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo,
+            ) => None,
         };
+        #[expect(clippy::as_conversions)]
         self.release(
             state,
             outcome,
@@ -501,51 +517,26 @@ mod tests {
         assert!(FirstRun::of(&config, &export, &state, &path, None).is_none());
     }
 
-    /// A source holding `slots` that counts how often it is asked about one.
-    struct HeldSource {
-        slots: Vec<String>,
-        asked: usize,
+    /// A source holding `slots` that counts how often it is asked about one, and fails when `broken`.
+    fn held(
+        slots: &[&str],
         broken: bool,
-    }
-
-    impl HeldSource {
-        fn holding(slots: &[&str]) -> Self {
-            Self {
-                slots: slots.iter().map(|s| s.to_string()).collect(),
-                asked: 0,
-                broken: false,
-            }
-        }
-    }
-
-    impl Source for HeldSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("a first-run proof exports nothing")
-        }
-
-        fn query_scalar(&mut self, _sql: &str) -> Result<Option<String>> {
-            unreachable!("a first-run proof reads no scalar")
-        }
-
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            unreachable!("a first-run proof reads no types")
-        }
-
-        fn replication_slot_exists(&mut self, slot: &str) -> Result<bool> {
-            self.asked += 1;
-            match self.broken {
-                true => Err(anyhow::anyhow!("connection lost")),
-                false => Ok(self.slots.iter().any(|s| s == slot)),
-            }
-        }
+    ) -> (
+        crate::source::catalog::scripted::ScriptedSource,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&asked);
+        let slots: Vec<String> = slots.iter().map(|s| s.to_string()).collect();
+        let source =
+            crate::source::catalog::scripted::ScriptedSource::default().slot_with(move |slot| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match broken {
+                    true => Err(anyhow::anyhow!("connection lost")),
+                    false => Ok(slots.iter().any(|s| s == slot)),
+                }
+            });
+        (source, asked)
     }
 
     /// The proof asks the connection the run holds, once, and a slot there or a broken connection withholds it.
@@ -554,17 +545,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, config, export) = config_in(dir.path());
         let state = StateStore::open_in_memory().unwrap();
-        let mut held = HeldSource::holding(&["another"]);
-        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut held)).unwrap();
+        let (mut source, asked) = held(&["another"], false);
+        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut source)).unwrap();
         assert_eq!(first.slot.as_deref(), Some("s_o"));
-        assert_eq!(held.asked, 1);
-        let mut there = HeldSource::holding(&["s_o"]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (mut there, there_asked) = held(&["s_o"], false);
         assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut there)).is_none());
-        assert_eq!(there.asked, 1);
-        let mut broken = HeldSource {
-            broken: true,
-            ..HeldSource::holding(&[])
-        };
+        assert_eq!(there_asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let (mut broken, _) = held(&[], true);
         assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut broken)).is_none());
     }
 
@@ -577,16 +565,16 @@ mod tests {
         state
             .record_captured_tables(&key_of(&config, &export), &export.destination.state_key())
             .unwrap();
-        let mut held = HeldSource::holding(&[]);
-        assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut held)).is_none());
-        assert_eq!(held.asked, 0);
+        let (mut source, asked) = held(&[], false);
+        assert!(FirstRun::of(&config, &export, &state, &path, Some(&mut source)).is_none());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
         let other = tempfile::tempdir().unwrap();
         let (path, config, export) = config_with(other.path(), "o", MYSQL_SOURCE);
         let state = StateStore::open_in_memory().unwrap();
-        let mut held = HeldSource::holding(&[]);
-        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut held)).unwrap();
+        let (mut source, asked) = held(&[], false);
+        let first = FirstRun::of(&config, &export, &state, &path, Some(&mut source)).unwrap();
         assert_eq!(first.slot, None);
-        assert_eq!(held.asked, 0);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// A PostgreSQL source whose server cannot be asked is not proven a first run.
@@ -632,9 +620,7 @@ mod tests {
     /// A slot the real server handle cannot reach is warned with its code and remedy, and the rest is still released.
     #[test]
     fn the_real_release_warns_for_a_slot_it_cannot_reach_and_releases_the_rest() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let dir = tempfile::tempdir().unwrap();
         let (_, config, export) = config_with(dir.path(), "anchor_release_warn", PG_DOWN_SOURCE);

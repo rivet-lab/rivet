@@ -10,6 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rivet::types::target::ExportTarget;
+
 use crate::common::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +55,34 @@ struct Ledger {
     rows: Vec<Row>,
 }
 
+/// A row's render: each key it names, a `null` included, overrides what its delivery determines (`renders:`), as the rig oracle merges them.
+fn render(r: &serde_yaml_ng::Value, base: &serde_yaml_ng::Value) -> Render {
+    let s = |v: &serde_yaml_ng::Value| v.as_str().map(str::to_string);
+    let k = |key: &str| r.get(key).map_or_else(|| s(&base[key]), s);
+    Render {
+        source: k("source"),
+        duck: k("duck"),
+        server: k("server"),
+        canon: k("canon"),
+    }
+}
+
+#[test]
+fn a_render_key_set_to_null_drops_the_delivery_render() {
+    let yaml = |t: &str| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(t).unwrap();
+    let base = yaml("{source: 'RAWTOHEX({c})', duck: 'upper(hex({c}))'}");
+    let long_raw = render(&yaml("{source: null}"), &base);
+    assert_eq!(
+        long_raw.source, None,
+        "LONG RAW cannot take RAWTOHEX (ORA-00997)"
+    );
+    assert_eq!(long_raw.duck.as_deref(), Some("upper(hex({c}))"));
+    assert_eq!(
+        render(&serde_yaml_ng::Value::Null, &base).source.as_deref(),
+        Some("RAWTOHEX({c})")
+    );
+}
+
 /// The ledger's rows for `engine` whose `cdc:` verdict is `exact`, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
 fn ledger(engine: &str) -> Ledger {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -64,16 +94,6 @@ fn ledger(engine: &str) -> Ledger {
         v.as_sequence()
             .map(|l| l.iter().map(|x| s(x).expect("string")).collect())
             .unwrap_or_default()
-    };
-    // A row's own render keys override what its delivery determines (`renders:`).
-    let render = |r: &serde_yaml_ng::Value, base: &serde_yaml_ng::Value| {
-        let k = |key: &str| s(&r[key]).or_else(|| s(&base[key]));
-        Render {
-            source: k("source"),
-            duck: k("duck"),
-            server: k("server"),
-            canon: k("canon"),
-        }
     };
     let rows = e["rows"]
         .as_sequence()
@@ -89,9 +109,11 @@ fn ledger(engine: &str) -> Ledger {
             ),
         })
         .map(|r| {
-            let ch = &r["clickhouse"];
+            let native = s(&r["native_type"]).expect("native_type");
+            let ch = type_legs::leg_defect(engine, &native, ExportTarget::ClickHouse);
+            let derived = type_legs::row_leg(r, ExportTarget::ClickHouse).map(|(_, t)| t);
             Row {
-                native: s(&r["native_type"]).expect("native_type"),
+                native,
                 sample: r["sample"]
                     .as_sequence()
                     .expect("sample")
@@ -111,10 +133,13 @@ fn ledger(engine: &str) -> Ledger {
                 known_defect: s(&r["known_defect"]),
                 today_delivery: s(&r["today_delivery"]),
                 defect_samples: list(&r["defect_samples"]),
-                clickhouse: s(&ch["type"]),
-                today_clickhouse: s(&ch["today"]),
-                clickhouse_defect: s(&ch["defect"]),
-                clickhouse_defect_samples: list(&ch["defect_samples"]),
+                clickhouse: ch.as_ref().map(|d| d.ideal.clone()).or(derived.clone()),
+                today_clickhouse: match ch {
+                    Some(_) => derived,
+                    None => type_legs::row_leg_today(r, ExportTarget::ClickHouse),
+                },
+                clickhouse_defect: ch.as_ref().map(|d| format!("{}: {}", d.since, d.reason)),
+                clickhouse_defect_samples: ch.map(|d| d.defect_samples).unwrap_or_default(),
                 refuses: r["refuses"].is_string(),
             }
         })
@@ -372,7 +397,9 @@ fn clickhouse_relation(sql: &str) -> String {
     let q: String = format!("{sql} FORMAT Parquet")
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(b).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect();
@@ -593,9 +620,13 @@ fn delivered(schema: &arrow::datatypes::Schema, col: &str) -> String {
     };
     let md = f.metadata();
     if let Some(form) = md.get("rivet.text_form") {
-        return match f.data_type() {
-            arrow::datatypes::DataType::Utf8 => form.clone(),
-            other => format!("{form} on {other}"),
+        return {
+            let other = f.data_type();
+            if let arrow::datatypes::DataType::Utf8 = other {
+                form.clone()
+            } else {
+                format!("{form} on {other}")
+            }
         };
     }
     if let Some(ext) = md.get("ARROW:extension:name") {
@@ -636,25 +667,26 @@ fn duck_narrows(schema: &arrow::datatypes::Schema, col: &str) -> bool {
 fn ns_text(a: &dyn arrow::array::Array, r: usize) -> Option<String> {
     use arrow::array::AsArray;
     use arrow::datatypes::{DataType, Time64NanosecondType, TimeUnit, TimestampNanosecondType};
-    match a.data_type() {
-        DataType::Time64(TimeUnit::Nanosecond) => {
+    {
+        let matched = a.data_type();
+        if let DataType::Time64(TimeUnit::Nanosecond) = matched {
             let v = a.as_primitive::<Time64NanosecondType>().value(r);
             let t = chrono::NaiveTime::from_num_seconds_from_midnight_opt(
-                (v / 1_000_000_000) as u32,
-                (v % 1_000_000_000) as u32,
+                u32::try_from(v / 1_000_000_000).unwrap(),
+                u32::try_from(v % 1_000_000_000).unwrap(),
             )
             .expect("time of day");
             Some(t.format("%H:%M:%S%.9f").to_string())
-        }
-        DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) => {
+        } else if let DataType::Timestamp(TimeUnit::Nanosecond, Some(_)) = matched {
             let v = a.as_primitive::<TimestampNanosecondType>().value(r);
             Some(
                 chrono::DateTime::from_timestamp_nanos(v)
                     .format("%Y-%m-%d %H:%M:%S%.9f+00")
                     .to_string(),
             )
+        } else {
+            None
         }
-        _ => None,
     }
 }
 
@@ -829,8 +861,8 @@ fn seed(lg: &Ledger, st: &Stand) -> i64 {
         st.engine
     );
     let (cols, t) = (columns(&lg.rows), &st.table);
-    let n = lg.rows.iter().map(|r| r.sample.len()).max().unwrap() as i64;
-    for i in 0..n as usize {
+    let n = i64::try_from(lg.rows.iter().map(|r| r.sample.len()).max().unwrap()).unwrap();
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "INSERT INTO {t} (id, {}) VALUES ({}, {})",
             cols.join(", "),
@@ -855,20 +887,20 @@ fn rewrite(lg: &Ledger, st: &Stand, n: i64) {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    for i in 0..n as usize {
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "UPDATE {t} SET {} WHERE id = {}",
             set(&values(&lg.rows, i)),
-            n + 1 + i as i64
+            n + 1 + i64::try_from(i).unwrap()
         ));
     }
     let nulls = vec!["NULL".to_string(); cols.len()];
     (st.exec)(&format!("UPDATE {t} SET {} WHERE id = 1", set(&nulls)));
-    for i in 0..n as usize {
+    for i in 0..usize::try_from(n).unwrap() {
         (st.exec)(&format!(
             "INSERT INTO {t} (id, {}) VALUES ({}, {})",
             cols.join(", "),
-            2 * n + 1 + i as i64,
+            2 * n + 1 + i64::try_from(i).unwrap(),
             values(&lg.rows, i).join(", ")
         ));
     }
@@ -932,12 +964,12 @@ fn state_attach(rig: &Rig, alias: &str) -> String {
 
 /// `COUNT(*)`, then `COUNT(col)` and `COUNT(DISTINCT col)` per column, over `leg`'s rows.
 fn counts_of(rows: &Cells, canons: &[Option<String>]) -> Vec<i64> {
-    let mut out = vec![rows.len() as i64];
+    let mut out = vec![i64::try_from(rows.len()).unwrap()];
     for (k, how) in canons.iter().enumerate() {
         let vals: Vec<String> = rows.values().filter_map(|r| canon(&r[k], how)).collect();
         let distinct: std::collections::BTreeSet<&String> = vals.iter().collect();
-        out.push(vals.len() as i64);
-        out.push(distinct.len() as i64);
+        out.push(i64::try_from(vals.len()).unwrap());
+        out.push(i64::try_from(distinct.len()).unwrap());
     }
     out
 }
@@ -1240,6 +1272,7 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
         ("float64", "2.25"),
         ("interval", "P1Y2M3DT4H5M6.5S"),
         ("round_micros", "2026-01-15 13:45:30.1266667"),
+        ("tagged_number", "\u{1f}1E+2"),
     ];
     assert_eq!(
         samples.map(|(c, _)| c),
@@ -1249,6 +1282,27 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
     for (how, v) in samples {
         assert!(canon(&s(v), &s(how)).is_some(), "{how}");
     }
+    let tagged = |v: &str| canon(&s(v), &s("tagged_number"));
+    assert_ne!(
+        tagged("007"),
+        tagged("7"),
+        "a varchar variant compares as its exact text"
+    );
+    assert_ne!(
+        tagged("1e2"),
+        tagged("100"),
+        "a varchar variant compares as its exact text"
+    );
+    assert_eq!(
+        tagged("\u{1f}1E+2"),
+        tagged("100"),
+        "a float variant compares by value"
+    );
+    assert_eq!(
+        tagged("\u{1f}1E-07"),
+        tagged("0.0000001"),
+        "a float variant compares by value"
+    );
 }
 
 /// Every stage of one engine, read by one DuckDB session (the source by its client when DuckDB cannot attach it), against the ledger and each other; returns every violation.
@@ -1532,7 +1586,11 @@ fn duckdb_ledger_verdict(lg: &Ledger, st: &Stand, n: i64) -> Vec<String> {
     // The sample literal source id `id` holds: `NULL` for id 1 (the rewrite nulls it) and past a row's samples.
     let literal = |r: &Row, id: i64| -> String {
         (id != 1)
-            .then(|| r.sample.get(((id - 1) % n) as usize).cloned())
+            .then(|| {
+                r.sample
+                    .get(usize::try_from((id - 1) % n).unwrap())
+                    .cloned()
+            })
             .flatten()
             .unwrap_or_else(|| "NULL".into())
     };
@@ -1768,7 +1826,7 @@ fn seed_refused(rows: &[Row], st: &Stand) -> usize {
             vals.join(", ")
         ));
     }
-    (st.settle)(n as i64);
+    (st.settle)(i64::try_from(n).unwrap());
     n
 }
 
@@ -1959,7 +2017,8 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         !lists.is_empty(),
         "the postgres ledger must hold list rows ClickHouse refuses a NULL of"
     );
-    let connect = || postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let connect =
+        || postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     for s in &lg.setup {
         connect().batch_execute(s).unwrap();
     }
@@ -1977,7 +2036,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         ));
         let wslot = unique_name(&format!("{label}_ch_slot"));
         let guards = (
-            PgTable::adopt_on(POSTGRES_CDC_URL, table.clone()),
+            PgTable::adopt_on(postgres_cdc_url(), table.clone()),
             Slot::new(slot.clone()),
             Slot::new(wslot.clone()),
         );
@@ -1985,7 +2044,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         if snapshot {
             cdc = cdc.cdc_line("initial: snapshot");
         }
-        let batch = batch_named(Rig::pg_batch(&table), &table).source_url(POSTGRES_CDC_URL);
+        let batch = batch_named(Rig::pg_batch(&table), &table).source_url(postgres_cdc_url());
         let wh = snapshot.then(|| warehouse(Rig::pg_cdc(&table, &wslot), &table));
         let st = Stand {
             engine: "postgres",
@@ -2052,7 +2111,7 @@ fn postgres_batch_and_cdc_deliver_every_ledger_row_alike() {
         let bad = duckdb_refused_verdict(&refused, &st, n, &|col| {
             Rig::pg_batch(&t)
                 .export_named(&format!("{t}_{col}"))
-                .source_url(POSTGRES_CDC_URL)
+                .source_url(postgres_cdc_url())
                 .query(&format!("SELECT id, {col} FROM {t}"))
         });
         assert!(
@@ -2083,7 +2142,7 @@ fn mysql_batch_and_cdc_deliver_every_ledger_row_alike() {
             .unwrap_or_else(|e| panic!("{q}: {e}"))
     };
     let cdc = Rig::mysql_cdc(&table).cdc_line("initial: snapshot");
-    let batch = batch_named(Rig::mysql_batch(&table), &table).source_url(MYSQL_CDC_URL);
+    let batch = batch_named(Rig::mysql_batch(&table), &table).source_url(mysql_cdc_url());
     let st = Stand {
         engine: "mysql",
         bare: table.clone(),
@@ -2131,7 +2190,7 @@ fn mssql_batch_and_cdc_deliver_every_ledger_row_alike() {
     };
     enable_cdc(&table, &ci);
     let cdc = Rig::mssql_cdc(&table, &ci).cdc_line("initial: snapshot");
-    let batch = batch_named(Rig::mssql_batch(&table), &table).source_url(MSSQL_CDC_URL);
+    let batch = batch_named(Rig::mssql_batch(&table), &table).source_url(mssql_cdc_url());
     let st = Stand {
         engine: "mssql",
         bare: table.clone(),

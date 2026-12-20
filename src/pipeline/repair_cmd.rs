@@ -10,7 +10,6 @@ use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
 };
-use crate::source;
 use crate::state::StateStore;
 
 use super::RunSummary;
@@ -178,7 +177,7 @@ fn execute_repair(
     let dest = crate::destination::create_destination(&plan.destination)?;
     require_finished_export(plan, state, config_path, &*dest)?;
 
-    let mut src = source::create_source(&plan.source)?;
+    let mut src = crate::engines::create_source(&plan.source)?;
     let mut summary = RunSummary::new(plan);
 
     let mut repaired: Vec<(i64, Vec<ManifestPart>)> = Vec::new();
@@ -365,7 +364,9 @@ fn record_repair_parts_in_manifest(
     }
 
     manifest.row_count = manifest.committed_rows();
-    manifest.part_count = manifest.committed_part_count() as u32;
+    #[expect(clippy::as_conversions)]
+    let part_count = manifest.committed_part_count() as u32;
+    manifest.part_count = part_count;
     manifest.finished_at = chrono::Utc::now().to_rfc3339();
     fold_repair_checksums(
         &mut manifest,
@@ -401,7 +402,7 @@ fn superseded_parts(
     let chunk_of = |path: &str| -> Option<i64> {
         let base = path.rsplit('/').next().unwrap_or(path);
         base.strip_prefix(&own_prefix)?;
-        super::chunked::chunk_index_of(base)?.parse().ok()
+        super::commit::chunk_index_of(base)?.parse().ok()
     };
     let committed = || {
         manifest
@@ -903,7 +904,7 @@ mod tests {
         assert_eq!(read(MANIFEST_FILENAME.to_string()).parts.len(), 3);
     }
 
-    use crate::pipeline::chunked::chunk_part_filename;
+    use crate::pipeline::commit::chunk_part_filename;
 
     /// Write an `(id BIGINT, v TEXT)` parquet part at `dir/name` and return its write-side keyed checksums.
     fn write_part(
@@ -1077,7 +1078,7 @@ mod tests {
         );
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         assert!(
-            crate::source::value_checksum::validate_manifest_checksums(&*dest, "")
+            crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "")
                 .unwrap()
                 .is_none()
         );

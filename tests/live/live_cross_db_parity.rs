@@ -125,7 +125,7 @@ fn pg_and_mysql_full_exports_agree_on_row_count_and_id_set() {
         pg_rows, my_rows,
         "Postgres vs MySQL row count mismatch: pg={pg_rows}, mysql={my_rows}"
     );
-    assert_eq!(pg_rows, ROWS as usize);
+    assert_eq!(pg_rows, usize::try_from(ROWS).unwrap());
 
     // 2. Same id set.
     let pg_ids = read_id_set(&pg_path);
@@ -259,7 +259,7 @@ fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
 
     assert_eq!(
         sum(pg_out.path()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "pg chunked total row count mismatch (net duplication or loss)"
     );
     assert_eq!(
@@ -269,7 +269,7 @@ fn pg_and_mysql_chunked_exports_agree_on_row_count_and_id_set() {
     );
     assert_eq!(
         sum(my_out.path()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "mysql chunked total row count mismatch (net duplication or loss)"
     );
     assert_eq!(

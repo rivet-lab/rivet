@@ -123,6 +123,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
                 )));
             }
         };
+        #[expect(clippy::as_conversions)]
         for batch in reader {
             let batch = match batch {
                 Ok(b) => b,
@@ -136,6 +137,7 @@ pub(crate) fn file_counts(paths: &[PathBuf]) -> Result<std::result::Result<Count
             out.rows += batch.num_rows() as u64;
             for (i, f) in batch.schema().fields().iter().enumerate() {
                 let col = batch.column(i);
+                #[expect(clippy::as_conversions)]
                 let n = (col.len() - col.null_count()) as u64;
                 *out.non_null.entry(f.name().clone()).or_insert(0) += n;
             }
@@ -214,7 +216,7 @@ pub(crate) fn grade_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<Vec<Failure>> {
     use crate::manifest::{MANIFEST_FILENAME, join_key};
-    use crate::source::value_checksum::{
+    use crate::pipeline::value_readback::{
         latest_split_generation, materialize_committed_parts, split_unit_manifests,
     };
 
@@ -231,7 +233,7 @@ pub(crate) fn grade_export(
         Err(detail) => return Ok(vec![Failure::SourceReadbackMismatch { detail }]),
     };
 
-    let mut src = crate::source::create_source(source)
+    let mut src = crate::engines::create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
     let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
     let base_query = projected
@@ -364,7 +366,7 @@ mod tests {
         let mut next = 0u64;
         let got = source_counts(
             &mut |sql| {
-                let n = sql.matches("COUNT(").count() as u64;
+                let n = u64::try_from(sql.matches("COUNT(").count()).unwrap();
                 asked.push(n);
                 let answer: Vec<String> = (next..next + n).map(|v| v.to_string()).collect();
                 next += n;
@@ -375,7 +377,7 @@ mod tests {
             &columns,
         )
         .unwrap();
-        assert_eq!(asked, [COUNTS_PER_STATEMENT as u64, 1]);
+        assert_eq!(asked, [u64::try_from(COUNTS_PER_STATEMENT).unwrap(), 1]);
         assert_eq!(got.rows, 0);
         assert_eq!(got.non_null.len(), columns.len());
         assert_eq!(got.non_null["c000"], 1);

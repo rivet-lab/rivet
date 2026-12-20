@@ -12,10 +12,12 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// Connect to a SQL Server instance on `port` — `:1433` is the shared `mssql`
 /// service, `:1434` is the CDC-configured `mssql-cdc` (cdc profile).
 async fn try_connect_at(port: u16) -> Result<Client<Compat<TcpStream>>, String> {
+    super::drove(SourceType::Mssql);
     let mut config = Config::new();
     config.host("127.0.0.1");
     config.port(port);
@@ -277,7 +279,8 @@ pub fn wait_for_quiet_mssql_governor_log() {
         "the governor instance's log never went quiet within {}s (Log Flush Waits still \
          advancing, last={last}) — an idle-source assertion taken now would grade the \
          fixture's own seed, not the run",
-        (MAX_ATTEMPTS as u64 * INTERVAL.as_millis() as u64) / 1000
+        (u64::try_from(MAX_ATTEMPTS).unwrap() * u64::try_from(INTERVAL.as_millis()).unwrap())
+            / 1000
     );
 }
 
@@ -427,7 +430,7 @@ fn seed_mssql_numeric_table_at(port: u16, row_count: i64) -> MssqlTable {
                 }
                 sql.push_str(&format!(
                     "({i}, 'row_{i}', {:.2}, DATEADD(SECOND, -{}, SYSUTCDATETIME()))",
-                    (i as f64) * 1.5,
+                    super::f64_of(i) * 1.5,
                     row_count - i
                 ));
             }

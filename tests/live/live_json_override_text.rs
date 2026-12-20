@@ -53,7 +53,7 @@ impl Eng {
     fn col(self) -> &'static str {
         match self {
             Eng::Oracle => "V",
-            _ => "v",
+            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
         }
     }
 
@@ -108,7 +108,7 @@ impl Eng {
                 c.batch_execute(&dml).unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec(&ddl);
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec(&dml);
@@ -362,7 +362,7 @@ fn server_json_text(eng: Eng, table: &str) -> Vec<Option<String>> {
             .iter()
             .map(|r| r.get(0))
             .collect(),
-        _ => {
+        Eng::Mysql | Eng::Mssql | Eng::Oracle => {
             use mysql::prelude::Queryable;
             let rows: Vec<mysql::Row> = mysql_connect()
                 .query(format!("SELECT CAST(v AS CHAR) FROM {table} ORDER BY id"))
@@ -396,7 +396,7 @@ fn native_json(eng: Eng, ty: &str, values: &[String]) {
                     .unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mysql | Eng::Mssql | Eng::Oracle => {
                 use mysql::prelude::Queryable;
                 let mut c = mysql_connect();
                 c.query_drop(&ddl).unwrap();

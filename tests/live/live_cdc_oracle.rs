@@ -17,7 +17,7 @@ use mysql::prelude::Queryable;
 #[test]
 #[ignore = "live+loaders: requires mysql-cdc + duckdb + clickhouse; reads the CDC parquet through both"]
 fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -105,14 +105,7 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     // seconds locally); validate it when the server is reachable — which it always
     // is on nightly's Linux runner. The DuckDB oracle above already covers the core
     // "an external engine reads the CDC parquet correctly" claim.
-    let reachable = std::net::TcpStream::connect_timeout(
-        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
-            .expect("clickhouse address")
-            .next()
-            .expect("clickhouse address"),
-        std::time::Duration::from_secs(1),
-    )
-    .is_ok();
+    let reachable = tcp_open(clickhouse_http_addr());
     if reachable {
         let rel = container.trim_start_matches("/work/");
         let cj = clickhouse_run_sql_json(&format!(
@@ -154,7 +147,7 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
 #[test]
 #[ignore = "live+loaders: cdc + loaders profiles (nightly); full-surface via_duckdb + clickhouse"]
 fn cdc_full_surface_cross_oracle_matches_literals() {
-    let mut c = mysql::Pool::new(MYSQL_CDC_URL)
+    let mut c = mysql::Pool::new(mysql_cdc_url())
         .expect("mysql-cdc pool")
         .get_conn()
         .expect("conn");
@@ -206,7 +199,7 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
     let batch_rig = Rig::mysql_batch(&format!("{table}_batch"))
         .no_oracle("query export over YEAR/BIT: a query exposes no catalog type, and the scanner reads YEAR as INTEGER and BIT as BLOB")
         .query(&format!("SELECT * FROM {table}"))
-        .source_url(MYSQL_CDC_URL)
+        .source_url(mysql_cdc_url())
         .dest_path(batch_dir.clone());
     let res = batch_rig.run_args(&[]);
     assert!(
@@ -288,14 +281,7 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
         ),
     ];
 
-    let ch_alive = std::net::TcpStream::connect_timeout(
-        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
-            .expect("clickhouse address")
-            .next()
-            .expect("clickhouse address"),
-        std::time::Duration::from_secs(1),
-    )
-    .is_ok();
+    let ch_alive = tcp_open(clickhouse_http_addr());
     for (name, duck, ch, want) in metrics {
         for (side, dir_host, dir_cont) in [
             ("cdc", &cdc_dir, format!("{container}/cdc")),

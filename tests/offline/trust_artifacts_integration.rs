@@ -19,41 +19,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The same `RIVET-SKIP` marker the live suite uses, defined locally because this
-/// suite is deliberately self-contained (no shared `mod common` — see the module
-/// doc on tests/offline_suite.rs).
-///
-/// These skips fire when the binary is not built, which is exactly the vacuous
-/// pass this marker exists to make visible: `cargo test` prints `ok` either way.
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
+use crate::skip::skip_live;
 use rivet::config::{DestinationConfig, DestinationType};
 use rivet::journal::PlanSnapshot;
 use rivet::manifest::{
@@ -62,8 +28,8 @@ use rivet::manifest::{
     success_marker_body,
 };
 use rivet::pipeline::for_tests::{
-    ManifestBuilder, ManifestVerification, ManifestVerificationFailure, QuarantineReason,
-    ResumeDecision, RunReport, UntrackedDecision, WriteOutcome, build_resume_plan, report_dir,
+    Delivery, ManifestBuilder, ManifestVerification, ManifestVerificationFailure, Marker,
+    QuarantineReason, ResumeDecision, RunReport, UntrackedDecision, build_resume_plan, report_dir,
     verify_at_destination, write_manifest, write_run_report,
 };
 use rivet::pipeline::{RunSummary, ValidateDepth};
@@ -187,10 +153,13 @@ fn build_manifest(run_id: &str, status: ManifestStatus, parts: Vec<ManifestPart>
         .filter(|p| p.status == PartStatus::Committed)
         .map(|p| p.rows)
         .sum();
-    let part_count = parts
-        .iter()
-        .filter(|p| p.status == PartStatus::Committed)
-        .count() as u32;
+    let part_count = u32::try_from(
+        parts
+            .iter()
+            .filter(|p| p.status == PartStatus::Committed)
+            .count(),
+    )
+    .unwrap();
     RunManifest {
         split_window: None,
         checksum_render: None,
@@ -373,8 +342,8 @@ fn success_manifest_writes_both_artifacts() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: true
+        Delivery::Delivered {
+            marker: Marker::Written
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -450,8 +419,8 @@ fn failed_status_writes_manifest_audit_trail_but_not_success() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -466,8 +435,8 @@ fn interrupted_status_writes_manifest_audit_trail_but_not_success() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -490,7 +459,13 @@ fn streaming_destination_writes_nothing_and_does_not_error() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::SkippedStreaming));
+    assert_eq!(
+        outcome,
+        Delivery::Delivered {
+            marker: Marker::Streaming
+        }
+    );
+    assert_ne!(outcome, Delivery::nothing_owed());
 }
 
 // ─── Section 6: M4 — overwrite semantics ─────────────────────────────────────
@@ -927,8 +902,8 @@ fn builder_finalize_failed_status_skips_success_marker_through_full_writer() {
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
     assert!(matches!(
         outcome,
-        WriteOutcome::Written {
-            success_marker: false
+        Delivery::Delivered {
+            marker: Marker::NotOwed
         }
     ));
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
@@ -1349,7 +1324,7 @@ fn writer_does_not_enforce_self_consistency_on_input() {
     m.row_count = 9999;
 
     let outcome = write_manifest(dest_proxy.as_writer(), &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::Written { .. }));
+    assert!(outcome.delivered());
     assert!(dir.path().join(MANIFEST_FILENAME).exists());
 
     let parsed: RunManifest =
@@ -1726,7 +1701,13 @@ fn streaming_destination_never_writes_success_marker_even_on_success_status() {
         vec![part(1, 100, 4096, "xxh3:1111111111111111")],
     );
     let outcome = write_manifest(&*dest, &m).unwrap();
-    assert!(matches!(outcome, WriteOutcome::SkippedStreaming));
+    assert_eq!(
+        outcome,
+        Delivery::Delivered {
+            marker: Marker::Streaming
+        }
+    );
+    assert_ne!(outcome, Delivery::nothing_owed());
 
     // Confirm via local FS too — there is no prefix, so nothing should
     // have been touched.
@@ -1753,10 +1734,10 @@ fn parts_with_payloads(payloads: &[&[u8]]) -> Vec<ManifestPart> {
         .iter()
         .enumerate()
         .map(|(i, b)| ManifestPart {
-            part_id: (i + 1) as u32,
+            part_id: u32::try_from(i + 1).unwrap(),
             path: format!("part-{:06}.parquet", i + 1),
-            rows: 10 * (i as i64 + 1),
-            size_bytes: b.len() as u64,
+            rows: 10 * (i64::try_from(i).unwrap() + 1),
+            size_bytes: u64::try_from(b.len()).unwrap(),
             content_fingerprint: format!("xxh3:{:016x}", xxhash_rust::xxh3::xxh3_64(b)),
             content_md5: String::new(),
             status: PartStatus::Committed,
@@ -1845,11 +1826,13 @@ fn verify_at_destination_flags_missing_part_with_part_id() {
     assert!(!v.passed);
     assert_eq!(v.parts_verified, 1);
     assert_eq!(v.parts_failed, 1);
-    let missing = v.failures.iter().find_map(|f| match f {
-        ManifestVerificationFailure::PartMissing { part_id, path } => {
+    let missing = v.failures.iter().find_map(|f| {
+        let matched = f;
+        if let ManifestVerificationFailure::PartMissing { part_id, path } = matched {
             Some((*part_id, path.clone()))
+        } else {
+            None
         }
-        _ => None,
     });
     assert_eq!(missing, Some((2, parts[1].path.clone())));
 }
@@ -1866,18 +1849,27 @@ fn verify_at_destination_flags_size_drift_with_expected_and_actual() {
 
     let v = verify_at_destination(dest.as_writer(), "", ValidateDepth::Full).unwrap();
     assert!(!v.passed);
-    let mismatch = v.failures.iter().find_map(|f| match f {
-        ManifestVerificationFailure::PartSizeMismatch {
+    let mismatch = v.failures.iter().find_map(|f| {
+        let matched = f;
+        if let ManifestVerificationFailure::PartSizeMismatch {
             part_id,
             expected,
             actual,
             ..
-        } => Some((*part_id, *expected, *actual)),
-        _ => None,
+        } = matched
+        {
+            Some((*part_id, *expected, *actual))
+        } else {
+            None
+        }
     });
     assert_eq!(
         mismatch,
-        Some((1, payloads[0].len() as u64, b"shorter".len() as u64))
+        Some((
+            1,
+            u64::try_from(payloads[0].len()).unwrap(),
+            u64::try_from(b"shorter".len()).unwrap()
+        ))
     );
 }
 
@@ -2279,7 +2271,11 @@ fn rivet_validate_subcommand_exits_nonzero_on_missing_part() {
         part(2, 200, 8192, "xxh3:2222222222222222"),
     ];
     for p in &parts {
-        std::fs::write(dest_dir.join(&p.path), vec![0u8; p.size_bytes as usize]).unwrap();
+        std::fs::write(
+            dest_dir.join(&p.path),
+            vec![0u8; usize::try_from(p.size_bytes).unwrap()],
+        )
+        .unwrap();
     }
     let m = build_manifest(
         "rivet_validate_fail",

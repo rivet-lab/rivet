@@ -8,7 +8,7 @@
 //! about adding one prompts a look at the sweep.
 //!
 //! So neither enumeration is typed in here. The field names are parsed out of
-//! `src/config/cdc.rs`; the hook names out of the `maybe_panic_at("cdc_…")`
+//! `crates/rivet-config/src/config/cdc.rs`; the hook names out of the `maybe_panic_at("cdc_…")`
 //! call sites. Adding a knob or a fault point fails this test until the ledger
 //! says how it is swept — or says `na`, with a reason, which is also an answer.
 //!
@@ -25,10 +25,10 @@ use std::fs;
 use serde_yaml_ng::Value;
 
 const MATRIX: &str = "docs/cdc-axis-matrix.yaml";
-const CONFIG: &str = "src/config/cdc.rs";
+const CONFIG: &str = "crates/rivet-config/src/config/cdc.rs";
 const SINK: &str = "src/pipeline/cdc/sink.rs";
 const CAPTURE: &str = "src/pipeline/cdc/mod.rs";
-const CDC_MOD: &str = "src/source/cdc/mod.rs";
+const CDC_MOD: &str = "crates/rivet-source/src/source/cdc/mod.rs";
 const SWEEP: &str = "dev/pytools/cdc_sweep.py";
 
 /// Rows with `coverage: gap`. LOWER when one gets covered; never raise without
@@ -256,11 +256,13 @@ fn uncovered_axes_do_not_grow() {
         .iter()
         .filter(|r| field(r, "coverage").as_deref() == Some("gap"))
         .count();
-    let declared = matrix()
-        .get("gap_ratchet")
-        .and_then(|v| v.as_u64())
-        .unwrap_or_else(|| panic!("{MATRIX} must declare `gap_ratchet:`"))
-        as usize;
+    let declared = usize::try_from(
+        matrix()
+            .get("gap_ratchet")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| panic!("{MATRIX} must declare `gap_ratchet:`")),
+    )
+    .unwrap();
     assert_eq!(
         declared, GAP_RATCHET,
         "{MATRIX}'s `gap_ratchet` and this test's constant disagree — they are one number in two \

@@ -63,7 +63,7 @@ fn rig_for(table: &str, ovr: &str) -> Rig {
 /// A value past 1677-09-21..2262-04-11 under the override is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
 #[ignore = "live: requires docker compose mssql"]
-fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null() {
+fn a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql() {
     require_alive(LiveService::Mssql);
     for case in CASES {
         for past in case.past {

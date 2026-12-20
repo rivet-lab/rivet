@@ -1,7 +1,7 @@
 //! The Rust seeder is gone: fixtures are native files under `seeds/` applied by `dev/pytools/seed_fixture.py`.
 
+use super::stand::tracked_paths;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const GONE: &[&str] = &[
     "src/bin/seed",
@@ -19,20 +19,6 @@ const HISTORY: &[&str] = &[
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn tracked() -> Vec<String> {
-    let out = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(root())
-        .output()
-        .expect("git is a prerequisite of this repo's offline guards");
-    assert!(out.status.success(), "git ls-files failed");
-    String::from_utf8_lossy(&out.stdout)
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// `path: needle` for every file whose text still names a removed seeder part, history files excepted.
@@ -64,7 +50,7 @@ fn the_seeder_directory_is_not_there() {
 
 #[test]
 fn no_tracked_file_names_the_rust_seeder() {
-    let files: Vec<(String, String)> = tracked()
+    let files: Vec<(String, String)> = tracked_paths(&root())
         .into_iter()
         .filter_map(|p| {
             std::fs::read_to_string(root().join(&p))
