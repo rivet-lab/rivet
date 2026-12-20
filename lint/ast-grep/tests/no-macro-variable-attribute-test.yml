@@ -8,6 +8,10 @@ valid:
   - 'macro_rules! m { () => { #[error("costs $5")] fn f() {} } }'
   - '#[allow(clippy::unwrap_used)] fn f() {}'
   - 'fn f() { let x = [$a]; }'
+  - 'macro_rules! m { ($d:literal) => { #[doc /* c */ = $d] fn f() {} } }'
+  - "macro_rules! m { ($d:literal) => { # // c\n [ /* c */ doc // c\n = $d] fn f() {} } }"
+  - 'macro_rules! m { ($($g:tt)*) => { #[/* c */ cfg /* c */ ($($g)*)] fn f() {} } }'
+  - 'macro_rules! m { ($(#[ /* c */ $m:meta /* c */ ])* $i:item) => { $i } }'
 invalid:
   - 'macro_rules! m { ($m:meta) => { #[$m] fn f() {} } }'
   - 'macro_rules! m { ($l:path) => { #[allow($l)] fn f() {} } }'
@@ -19,3 +23,10 @@ invalid:
   - 'macro_rules! m { ($($m:meta),*) => { #[allow($($m),*)] fn f() {} } }'
   - 'macro_rules! m { (#[allow($l:ident)] $i:item) => { $i } }'
   - 'macro_rules! m { ($x:ident) => { #[expect(clippy::$x)] fn f() {} } }'
+  - 'macro_rules! m { ($m:meta) => { # /* c */ [$m] fn f() {} } }'
+  - "macro_rules! m { ($m:meta) => { # // c\n [$m] fn f() {} } }"
+  - 'macro_rules! m { ($m:meta) => { # /* c */ ! /* c */ [$m] } }'
+  - 'macro_rules! m { ($m:meta) => { #[/* c */ $m] fn f() {} } }'
+  - 'macro_rules! m { ($x:expr) => { #[allow /* c */ = $x] fn f() {} } }'
+  - 'macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr(/* c */ $c, /* c */ $m)] fn f() {} } }'
+  - 'macro_rules! m { ($x:tt) => { #[cfg /* c */ :: x($x)] fn f() {} } }'

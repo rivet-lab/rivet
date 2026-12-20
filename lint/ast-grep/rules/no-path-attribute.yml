@@ -11,6 +11,10 @@ ignores:
   - "examples/**"
   - "fuzz/**"
 utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
   tree:
     any:
       - kind: token_tree
@@ -20,11 +24,17 @@ utils:
     regex: '^\['
     follows:
       regex: '^#$'
+      stopBy:
+        not:
+          matches: trivia
 rule:
   kind: identifier
   regex: '^path$'
   precedes:
     regex: '^=$'
+    stopBy:
+      not:
+        matches: trivia
   any:
     - inside:
         kind: attribute
@@ -33,17 +43,26 @@ rule:
           kind: attribute_item
     - follows:
         regex: '^\[$'
+        stopBy:
+          not:
+            matches: trivia
       inside:
         matches: outer-attribute-tree
         stopBy: neighbor
     - follows:
         regex: '^,$'
+        stopBy:
+          not:
+            matches: trivia
       inside:
         matches: tree
         stopBy: neighbor
         follows:
           kind: identifier
           regex: '^cfg_attr$'
+          stopBy:
+            not:
+              matches: trivia
         inside:
           stopBy: end
           any:

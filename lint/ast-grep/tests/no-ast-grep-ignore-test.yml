@@ -1,4 +1,4 @@
-id: no-ast-grep-ignore
+id: no-ast-grep-ignore,unnameable
 valid:
   - '// ast grep is a linter'
   - 'fn f() { let s = "ast-grep-ignore"; }'

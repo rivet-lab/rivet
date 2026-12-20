@@ -1150,7 +1150,7 @@ def named_cells_verdict() -> tuple[str, str]:
 def lint_ast() -> tuple[str, str]:
     """(verdict, line) of `make lint-ast`, read from its exit code only."""
     if shutil.which("ast-grep") is None:
-        return "NOT RUN", "ast-grep is not on PATH (cargo install ast-grep --locked --version 0.40.5)"
+        return "NOT RUN", "ast-grep is not on PATH (cargo install ast-grep --locked --version 0.51.3)"
     rc = subprocess.run(["make", "-s", "lint-ast"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
 

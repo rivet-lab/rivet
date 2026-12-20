@@ -1,4 +1,4 @@
-id: no-ast-grep-ignore
+id: no-ast-grep-ignore,unnameable
 language: rust
 severity: error
 message: "an ast-grep suppression comment: fix the site, or change the rule in lint/ast-grep/rules/"
@@ -9,16 +9,8 @@ files:
   - "benches/**"
   - "examples/**"
   - "fuzz/**"
-utils:
-  suppression:
-    any:
-      - kind: line_comment
-      - kind: block_comment
-    regex: 'ast-grep-ignore'
 rule:
   any:
-    - matches: suppression
-    - kind: source_file
-      has:
-        stopBy: end
-        matches: suppression
+    - kind: line_comment
+    - kind: block_comment
+  regex: 'ast-grep-ignore'

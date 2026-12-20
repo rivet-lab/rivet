@@ -152,7 +152,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: ast-grep rules (make lint-ast)
         run: |
-          cargo install ast-grep --locked --version 0.40.5
+          cargo install ast-grep --locked --version 0.51.3
           make lint-ast
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver

@@ -10,6 +10,10 @@ files:
   - "examples/**"
   - "fuzz/**"
 utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
   attribute-body:
     regex: '^\['
     all:
@@ -19,10 +23,97 @@ utils:
       - any:
           - follows:
               regex: '^#$'
+              stopBy:
+                not:
+                  matches: trivia
           - follows:
               regex: '^!$'
+              stopBy:
+                not:
+                  matches: trivia
               follows:
                 regex: '^#$'
+                stopBy:
+                  not:
+                    matches: trivia
+  word:
+    regex: '^[A-Za-z_][A-Za-z0-9_]*$'
+  head-token:
+    any:
+      - matches: word
+      - regex: '^::$'
+  cfg-body:
+    has:
+      regex: '^cfg$'
+      follows:
+        regex: '^\[$'
+        stopBy:
+          not:
+            matches: trivia
+      not:
+        precedes:
+          regex: '^::$'
+          stopBy:
+            not:
+              matches: trivia
+  lone-capture:
+    any:
+      - has:
+          kind: token_binding_pattern
+          follows:
+            regex: '^\[$'
+            stopBy:
+              not:
+                matches: trivia
+          precedes:
+            regex: '^\]$'
+            stopBy:
+              not:
+                matches: trivia
+      - has:
+          kind: metavariable
+          follows:
+            regex: '^\[$'
+            stopBy:
+              not:
+                matches: trivia
+          precedes:
+            regex: '^:$'
+            stopBy:
+              not:
+                matches: trivia
+            precedes:
+              matches: word
+              stopBy:
+                not:
+                  matches: trivia
+              precedes:
+                regex: '^\]$'
+                stopBy:
+                  not:
+                    matches: trivia
+  name-value:
+    has:
+      regex: '^=$'
+      follows:
+        matches: head-token
+        stopBy:
+          not:
+            matches: trivia
+      not:
+        any:
+          - follows:
+              stopBy: end
+              not:
+                any:
+                  - matches: head-token
+                  - matches: trivia
+                  - regex: '^\[$'
+          - follows:
+              regex: '^(?:allow|warn|expect|deny|forbid|cfg_attr)$'
+              stopBy:
+                not:
+                  matches: trivia
 rule:
   matches: attribute-body
   has:
@@ -33,12 +124,6 @@ rule:
       - kind: token_repetition_pattern
   not:
     any:
-      - all:
-          - regex: '^\[\s*cfg\b'
-          - not:
-              regex: '^\[\s*cfg\s*:\s*:'
-      - regex: '^\[\s*\$[A-Za-z_][A-Za-z0-9_]*\s*:\s*[A-Za-z_][A-Za-z0-9_]*\s*\]$'
-      - all:
-          - regex: '^\[(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*|:\s*:))+\s*='
-          - not:
-              regex: '^\[(?:\s*(?:[A-Za-z_][A-Za-z0-9_]*|:\s*:))*?\s*\b(?:allow|warn|expect|deny|forbid|cfg_attr)\s*='
+      - matches: cfg-body
+      - matches: lone-capture
+      - matches: name-value

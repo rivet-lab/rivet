@@ -7,6 +7,8 @@ valid:
   - 'macro_rules! m { () => { #![path = "a.rs"] } }'
   - 'fn f(path: &str) { let path = path; }'
   - '#[serde(rename = "path")] struct S { path: String }'
+  - 'macro_rules! m { () => { # /* c */ ! [path = "a.rs"] } }'
+  - '#[doc /* path = "a.rs" */ = "x"] mod a;'
 invalid:
   - '#[path = "a.rs"] mod a;'
   - '#[path = concat!("a", ".rs")] mod a;'
@@ -18,3 +20,10 @@ invalid:
   - 'macro_rules! m { (#[path = $p:literal] $i:item) => { $i } }'
   - 'macro_rules! m { ($p:literal) => { #[path = $p] mod a; } }'
   - "# [path = \"a.rs\"]\nmod a;"
+  - '#[cfg_attr(unix, /* c */ path = "a.rs")] mod a;'
+  - '#[path /* c */ = "a.rs"] mod a;'
+  - "#[cfg_attr(unix, // c\n    path = \"a.rs\")]\nmod a;"
+  - '#[cfg_attr(unix, /* c */ cfg_attr(test, /* c */ path = "a.rs"))] mod a;'
+  - '#[cfg_attr /* c */ (unix, path = "a.rs")] mod a;'
+  - 'macro_rules! m { () => { # /* c */ [ /* c */ path /* c */ = "a.rs"] mod a; } }'
+  - "macro_rules! m { () => { #[cfg_attr(unix, /* c */ cfg_attr(test, // c\n    path = \"a.rs\"))] mod a; } }"

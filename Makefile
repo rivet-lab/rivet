@@ -21,7 +21,7 @@ pr-ready:  ## Everything a PR must pass before it is opened; paste the summary b
 .PHONY: lint-ast
 lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's valid/invalid tests, then a scan where any match fails.
 	ast-grep test --skip-snapshot-tests
-	ast-grep scan --error
+	ast-grep scan --error --error=no-suppress-all
 
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
