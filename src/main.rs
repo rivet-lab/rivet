@@ -32,7 +32,7 @@ mod tests {
     /// The installed process logger sends an error line through the route it was given, its password redacted.
     #[test]
     fn the_installed_logger_sends_a_redacted_line_through_its_route() {
-        rivet::redact::install_logger(keep);
+        rivet_core::facade::redact::install_logger(keep);
         log::error!("dial postgresql://u:hunter2@h/db failed");
         let routed = ROUTED.lock().unwrap();
         assert_eq!(routed.len(), 1, "one line through the route: {routed:?}");

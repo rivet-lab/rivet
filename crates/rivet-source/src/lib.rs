@@ -43,27 +43,27 @@ pub mod source;
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::enrich;
 pub(crate) use rivet_config::tuning;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::host_env;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::host_env;
 #[cfg(test)]
-pub(crate) use rivet_core::object_name;
+pub(crate) use rivet_core::facade::object_name;
 #[cfg(test)]
-pub(crate) use rivet_core::redact;
-pub(crate) use rivet_core::secret;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
-pub(crate) use rivet_core::skip_log;
-pub(crate) use rivet_core::sql;
+pub(crate) use rivet_core::facade::skip_log;
+pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
-pub(crate) use rivet_core::test_arrow;
+pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
-pub(crate) use rivet_core::test_hook;
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
-pub(crate) use rivet_core::test_num;
+pub(crate) use rivet_core::facade::test_num;
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::types;
-pub(crate) use rivet_core::unreachable;
-pub(crate) use rivet_core::url_text;
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_core::facade::url_text;

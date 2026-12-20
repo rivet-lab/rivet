@@ -1232,8 +1232,25 @@ fn chained(a: &[String], b: &[String]) -> Vec<String> {
     a.iter().chain(b).cloned().collect()
 }
 
-/// The path from the library root that `p` names, when it resolves inside the library.
+/// The file name of a crate's facade: its re-export window, no module of its own.
+const FACADE_FILE: &str = "facade.rs";
+
+/// The path from the library root that `p` names, a leading `facade` window looked through.
 fn resolve_path(
+    p: &PathRef,
+    root: &str,
+    aliases: &BTreeMap<String, Vec<String>>,
+    modules: &BTreeSet<Vec<String>>,
+) -> Option<Vec<String>> {
+    let mut path = resolve_through(p, root, aliases, modules)?;
+    if path.len() > 1 && path[0] == FACADE_FILE.trim_end_matches(".rs") {
+        path.remove(0);
+    }
+    Some(path)
+}
+
+/// The path from the library root that `p` names, when it resolves inside the library.
+fn resolve_through(
     p: &PathRef,
     root: &str,
     aliases: &BTreeMap<String, Vec<String>>,
@@ -1968,6 +1985,20 @@ pub(crate) fn src_files() -> Vec<(String, String)> {
     files
 }
 
+/// `src_files()` without the facade files: a facade is a re-export window, not a module with a layer.
+fn module_files() -> Vec<(String, String)> {
+    let mut files = src_files();
+    files.retain(|(rel, _)| !is_facade(rel));
+    files
+}
+
+/// Whether the repo-relative `rel` is the facade file of an extracted crate.
+fn is_facade(rel: &str) -> bool {
+    rel.strip_prefix("crates/")
+        .and_then(|r| r.split_once("/src/"))
+        .is_some_and(|(_, inner)| inner == FACADE_FILE)
+}
+
 /// The path of a repo-relative source file inside its crate's `src/`: one module tree, since the `rivet` root re-exports each `rivet-core` module under its own name.
 fn module_rel(rel: &str) -> &str {
     rel.strip_prefix("src/")
@@ -2001,7 +2032,7 @@ fn found_in(files: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn src_references_only_point_down_except_the_listed_ones() {
-    let files = src_files();
+    let files = module_files();
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     assert!(
         LAYERS.iter().all(|(_, what)| !what.trim().is_empty()),
@@ -2053,7 +2084,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
 
 #[test]
 fn module_cycles_are_the_pinned_ones() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let found = cycles_in(&refs);
     for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
@@ -2069,7 +2100,7 @@ fn module_cycles_are_the_pinned_ones() {
 
 #[test]
 fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     let placements = tree_placements();
@@ -2128,7 +2159,7 @@ fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
 
 #[test]
 fn no_shared_source_code_or_other_engine_names_an_engine_module() {
-    let files = src_files();
+    let files = module_files();
     let engines = super::engine_interface_ratchets::engine_module_names(&files);
     super::nonvacuity::require_enumerated(
         engines.len(),
@@ -2215,7 +2246,7 @@ fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<
 #[test]
 fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
-    let files = src_files();
+    let files = module_files();
     let crates = extracted_crates();
     super::nonvacuity::require_enumerated(
         crates.len(),
@@ -2268,7 +2299,7 @@ fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
 
 #[test]
 fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_gate() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
     let mut errors = Vec::new();
@@ -2760,6 +2791,22 @@ use std::collections::{BTreeMap, BTreeSet};
 }
 
 #[test]
+fn a_path_through_a_facade_names_the_module_behind_it_and_the_facade_is_no_module() {
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "fn f() { crate::facade::high::made(); }\nuse crate::facade::high::Kind;\n",
+        ),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(found, vec!["low -> high::Kind", "low -> high::made"]);
+    assert!(is_facade("crates/rivet-core/src/facade.rs"));
+    assert!(!is_facade("crates/rivet-core/src/types/facade.rs"));
+    assert!(!is_facade("src/facade.rs"));
+}
+
+#[test]
 fn a_name_bound_to_a_module_carries_its_later_paths() {
     let low = "\
 use crate::high;
@@ -3034,7 +3081,7 @@ fn verdict_lines((refs, unread): (Vec<Reference>, Vec<String>)) -> Vec<String> {
 
 #[test]
 fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
-    let files = src_files();
+    let files = module_files();
     let plain = verdict_lines(all_references_with(&files, lex_for_modules));
     let raw = verdict_lines(all_references_with(&files, spelled_raw));
     super::nonvacuity::require_enumerated(
