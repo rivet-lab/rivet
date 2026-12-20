@@ -1,17 +1,14 @@
 //! The warehouse-neutral load driver over the fake loader and each warehouse dialect.
 
 use crate::destination::gcs::GcsStore;
-use crate::types::target::{TargetColumnSpec, TargetStatus};
-use anyhow::{Context, Result};
-use staging::{Cleanup, maybe_cleanup};
-use std::sync::Arc;
-use rivet_load::load_settings::LoadMode;
-use crate::error::{JobWaitTimeout, Refused};
-use crate::types::ident::{is_safe_load_ident, latin_fold};
-use crate::load;
-use crate::load::{bigquery, bq_rest, clickhouse, snowflake, snowflake_rest};
-use rivet_load::load::*;
+use crate::error::Refused;
 use crate::load::bq_rest::stand::StandApi as _;
+use crate::load::{bigquery, snowflake};
+use crate::types::target::{TargetColumnSpec, TargetStatus};
+use anyhow::Result;
+use rivet_load::load::*;
+use staging::Cleanup;
+use std::sync::Arc;
 
 /// The four login env vars win over the config when set and not blank; the config holds otherwise.
 #[test]
@@ -955,8 +952,8 @@ fn a_rename_that_loses_rows_is_reported() {
         }
     }
     let f = ShortCopy(full_load_left(5));
-    let e = adopt_full_load_table(&f, "t", &spec(TargetStatus::Ok), Ownership::Own, false)
-        .unwrap_err();
+    let e =
+        adopt_full_load_table(&f, "t", &spec(TargetStatus::Ok), Ownership::Own, false).unwrap_err();
     assert_eq!(
         (
             crate::error::error_code(&e),
@@ -1223,8 +1220,8 @@ fn a_whole_table_pass_over_a_buffered_base_is_refused_until_the_buffer_is_dealt_
     };
     refuse_stale_buffer(&buffered, "t", false)
         .expect("a changelog + view layout has no base to replace");
-    let stop = refuse_stale_buffer(&buffered, "t", true)
-        .expect_err("a buffered base refuses the pass");
+    let stop =
+        refuse_stale_buffer(&buffered, "t", true).expect_err("a buffered base refuses the pass");
     assert!(stop.is::<Refused>(), "the stop is typed where it is raised");
     assert!(
         refuse_stale_buffer(&FakeLoader::probe_fails("503"), "t", true)
@@ -2212,7 +2209,13 @@ fn probed_with(
             "d",
         ))
     });
-    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, crate::load::targets().as_ref(), ask);
+    let out = probe_with(
+        cfg,
+        &cfg.exports,
+        TEST_BUDGET,
+        crate::load::targets().as_ref(),
+        ask,
+    );
     (out, stand.asked("/datasets/d"))
 }
 
@@ -2227,7 +2230,13 @@ fn counted(
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         answer()
     });
-    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, crate::load::targets().as_ref(), ask);
+    let out = probe_with(
+        cfg,
+        &cfg.exports,
+        TEST_BUDGET,
+        crate::load::targets().as_ref(),
+        ask,
+    );
     (out, count.load(std::sync::atomic::Ordering::SeqCst))
 }
 
@@ -2269,11 +2278,12 @@ fn a_held_dataset_passes_and_an_answer_that_cannot_say_is_not_a_refusal() {
 fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy() {
     let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
     let e = out.unwrap_err();
-    let loaded =
-        crate::load::bq_rest::stand::Stand::start(|_, _| crate::load::bq_rest::stand::json(403, ACCESS_DENIED_BODY))
-            .api()
-            .table_metadata("d", "t")
-            .unwrap_err();
+    let loaded = crate::load::bq_rest::stand::Stand::start(|_, _| {
+        crate::load::bq_rest::stand::json(403, ACCESS_DENIED_BODY)
+    })
+    .api()
+    .table_metadata("d", "t")
+    .unwrap_err();
     assert_eq!(
         crate::error::error_code(&e),
         crate::error::error_code(&loaded),
@@ -2414,8 +2424,7 @@ fn the_budget_is_shared_by_every_question_of_the_check() {
 const COUNT: &str = "SELECT count() FROM system.databases WHERE name = 'd'";
 const SHOW: &str = "SHOW TABLES FROM `d`";
 const EXISTS: &str = "EXISTS DATABASE `d`";
-const UNKNOWN_DB: &str =
-    "Code: 81. DB::Exception: Database d does not exist. (UNKNOWN_DATABASE)";
+const UNKNOWN_DB: &str = "Code: 81. DB::Exception: Database d does not exist. (UNKNOWN_DATABASE)";
 const NO_GRANT: &str = "Code: 497. DB::Exception: u: Not enough privileges. (ACCESS_DENIED)";
 
 /// A ClickHouse database that is not there is refused with the code the load's `UNKNOWN_DATABASE` answer gets.

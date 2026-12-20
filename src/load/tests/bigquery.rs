@@ -1,9 +1,9 @@
 //! The BigQuery loader built the way the target choice builds it, graded against a loopback API stand.
 
-use rivet_load_bigquery::bigquery::*;
-use rivet_load_bigquery::bq_rest::stand::{Stand, StandApi as _, json};
 use crate::load::*;
 use anyhow::Result;
+use rivet_load_bigquery::bigquery::*;
+use rivet_load_bigquery::bq_rest::stand::{Stand, StandApi as _, json};
 
 /// A re-baseline buffers one tombstone per live base row its buffer does not hold, over the source columns only, and reports the rows the buffer gained.
 #[test]

@@ -16,33 +16,26 @@ anyhow = "1"
 arrow = { version = "=59.0.0", features = ["canonical_extension_types", "chrono-tz"] }
 base64 = "0.22"
 bytes = "1"
-chrono = { version = "0.4", features = ["serde"] }
 log = "0.4"
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rivet-config = { path = "../rivet-config", version = "=0.34.0" }
 rivet-core = { path = "../rivet-core", version = "=0.34.0" }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0" }
 rivet-load = { path = "../rivet-load", version = "=0.34.0" }
 rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false }
-rivet-state = { path = "../rivet-state", version = "=0.34.0" }
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
 tempfile = "3"
 url = "2"
 
 [dev-dependencies]
 rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
 rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
-rivet-delivery = { path = "../rivet-delivery", version = "=0.34.0", features = ["testkit"] }
 rivet-load = { path = "../rivet-load", version = "=0.34.0", features = ["testkit"] }
 rivet-source = { path = "../rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
-rivet-state = { path = "../rivet-state", version = "=0.34.0", features = ["testkit"] }
 serde_yaml_ng = "0.10"
 
 [features]
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-source/seeded", "rivet-state/seeded"]
-testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-delivery/testkit", "rivet-load/testkit", "rivet-source/testkit", "rivet-state/testkit"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-load/seeded", "rivet-source/seeded"]
+testkit = ["rivet-config/testkit", "rivet-core/testkit", "rivet-load/testkit", "rivet-source/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

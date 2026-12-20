@@ -94,11 +94,7 @@ impl ChunkReader for Chunks {
 }
 
 /// The non-null `__pos` values at the head of the part at `key`, whose footer is `meta`.
-pub fn head_positions(
-    store: &GcsStore,
-    key: &str,
-    meta: &ParquetMetaData,
-) -> Result<Vec<String>> {
+pub fn head_positions(store: &GcsStore, key: &str, meta: &ParquetMetaData) -> Result<Vec<String>> {
     let schema = meta.file_metadata().schema_descr();
     let Some(leaf) = (0..schema.num_columns()).find(|&i| schema.column(i).name() == "__pos") else {
         return Ok(Vec::new());

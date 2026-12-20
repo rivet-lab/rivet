@@ -1,7 +1,7 @@
 //! Config-driven load planning — derive a BigQuery load (native schema, table, partition, source URIs) from a rivet export config, so a client never hand-types column types.
 
-use crate::types::target::{TargetColumnSpec, TargetType};
 use super::target::Targets;
+use crate::types::target::{TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
 
 use crate::config::load::HOURLY_LIFETIME_DAYS;
@@ -660,8 +660,7 @@ pub fn build_plans_keyed(
         let recorded_pk: Option<Vec<String>> = keys
             .get(&(export.name.clone(), unit))
             .map(|k| k.iter().map(|c| folded(c)).collect());
-        let (pk, mut cluster_by) =
-            resolve_keys(
+        let (pk, mut cluster_by) = resolve_keys(
             &export.name,
             &eff_load,
             recorded_pk.as_deref(),
@@ -679,7 +678,8 @@ pub fn build_plans_keyed(
                 ));
             }
         }
-        let partition = resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
+        let partition =
+            resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
         refusal = refusal.or_else(|| {
             refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by)
                 .err()
@@ -953,13 +953,17 @@ pub fn retype_plan(
         SpecFit::Strict,
         &plan.targets,
     )?
-        .pop()
-        .context("one report yields one plan")
+    .pop()
+    .context("one report yields one plan")
 }
 
 /// [`build_plans_keyed`] with no recorded keys.
 #[cfg(any(test, feature = "testkit"))]
-pub fn test_plan(mode: LoadMode, gcs_prefix: &str, targets: std::sync::Arc<dyn Targets>) -> LoadPlan {
+pub fn test_plan(
+    mode: LoadMode,
+    gcs_prefix: &str,
+    targets: std::sync::Arc<dyn Targets>,
+) -> LoadPlan {
     LoadPlan {
         deleted_flag: false,
         renames: Vec::new(),
@@ -1006,7 +1010,14 @@ pub fn build_plans(
     reports: Vec<crate::type_report::ExportTypeReport>,
     targets: &std::sync::Arc<dyn Targets>,
 ) -> Result<Vec<LoadPlan>> {
-    build_plans_keyed(cfg, load, reports, &RecordedKeys::new(), SpecFit::Strict, targets)
+    build_plans_keyed(
+        cfg,
+        load,
+        reports,
+        &RecordedKeys::new(),
+        SpecFit::Strict,
+        targets,
+    )
 }
 
 /// Resolve `pk` and `cluster_by` for one export from its `load:` block, the key `rivet run` recorded, and the warehouse column types.

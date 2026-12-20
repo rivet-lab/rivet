@@ -93,7 +93,6 @@ tikv-jemallocator = { version = "0.7", optional = true }
 # Only to choose rustls' process-wide crypto provider before the Oracle driver
 # builds its TLS config: the driver brings aws-lc-rs, reqwest brings ring.
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-jsonwebtoken = "9"
 # Single reqwest version (0.12) shared with the one reqsign 0.16 / opendal pull
 # in. Keeping one HTTP+TLS stack avoids duplicating rustls / hyper / h2 in the
 # release binary. `rustls-tls` is selected explicitly so it matches the TLS
@@ -106,8 +105,6 @@ console = "0.16"
 # Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
-rsa = { version = "0.9", features = ["pem"] }
-sha2 = { version = "0.10", features = ["oid"] }
 
 [workspace]
 members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]

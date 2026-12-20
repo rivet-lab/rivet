@@ -9,19 +9,16 @@ pub mod snowflake;
 pub mod snowflake_rest;
 
 pub(crate) use rivet_config::config;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::host_env;
-pub(crate) use rivet_core::types;
-pub(crate) use rivet_load::load;
-pub(crate) use rivet_core::gcp_auth;
-pub(crate) use rivet_core::secret;
-pub(crate) use rivet_delivery::destination;
-pub(crate) use rivet_source::source;
-pub(crate) use rivet_core::test_hook;
-pub(crate) use rivet_core::unreachable;
 #[cfg(test)]
 pub(crate) use rivet_config::enrich;
+pub(crate) use rivet_core::error;
+#[cfg(test)]
+pub(crate) use rivet_core::gcp_auth;
+pub(crate) use rivet_core::secret;
 #[cfg(test)]
 pub(crate) use rivet_core::skip_log;
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(test)]
 pub(crate) use rivet_core::test_stub;
+pub(crate) use rivet_core::types;
+pub(crate) use rivet_load::load;
+pub(crate) use rivet_source::source;

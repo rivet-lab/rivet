@@ -25,7 +25,6 @@ pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::engine;
 pub use rivet_core::error;
 pub mod engines;
 pub(crate) use rivet_core::gcp_auth;
@@ -127,6 +126,7 @@ pub(crate) use rivet_core::test_hook;
 pub(crate) use rivet_core::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::test_stub;
+#[cfg(test)]
 pub(crate) use rivet_core::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal

@@ -12,6 +12,9 @@ mod target_range;
 pub(crate) use driver::*;
 
 /// A plan for `mode` under the target choice the bin assembles.
-pub(crate) fn test_plan(mode: crate::load::plan::LoadMode, gcs_prefix: &str) -> crate::load::plan::LoadPlan {
+pub(crate) fn test_plan(
+    mode: crate::load::plan::LoadMode,
+    gcs_prefix: &str,
+) -> crate::load::plan::LoadPlan {
     rivet_load::load::plan::test_plan(mode, gcs_prefix, crate::load::targets())
 }

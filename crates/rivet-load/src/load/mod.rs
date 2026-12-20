@@ -511,15 +511,17 @@ pub fn probe_with(
         {
             continue;
         }
-        let credential =
-            if targets.warehouse_of(&section.target).asks_with_the_destination_credential() {
-                crate::config::DestinationCredential::choose(
-                    &export.destination,
-                    &format!("export '{}'", export.name),
-                )?
-            } else {
-                crate::config::DestinationCredential::Ambient
-            };
+        let credential = if targets
+            .warehouse_of(&section.target)
+            .asks_with_the_destination_credential()
+        {
+            crate::config::DestinationCredential::choose(
+                &export.destination,
+                &format!("export '{}'", export.name),
+            )?
+        } else {
+            crate::config::DestinationCredential::Ambient
+        };
         if asked.contains(&credential) {
             continue;
         }

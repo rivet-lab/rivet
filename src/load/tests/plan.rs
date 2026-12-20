@@ -15,7 +15,14 @@ fn build_plans_keyed(
     keys: &rivet_load::load_settings::RecordedKeys,
     fit: rivet_load::load::plan::SpecFit,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::build_plans_keyed(cfg, load, reports, keys, fit, &crate::load::targets())
+    rivet_load::load::plan::build_plans_keyed(
+        cfg,
+        load,
+        reports,
+        keys,
+        fit,
+        &crate::load::targets(),
+    )
 }
 
 fn resolve_keys(
@@ -25,7 +32,14 @@ fn resolve_keys(
     specs: &[crate::types::target::TargetColumnSpec],
     fit: rivet_load::load::plan::SpecFit,
 ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    rivet_load::load::plan::resolve_keys(export, load, recorded, specs, fit, crate::load::targets().as_ref())
+    rivet_load::load::plan::resolve_keys(
+        export,
+        load,
+        recorded,
+        specs,
+        fit,
+        crate::load::targets().as_ref(),
+    )
 }
 
 fn resolve_partition(
@@ -35,7 +49,14 @@ fn resolve_partition(
     specs: &[crate::types::target::TargetColumnSpec],
     fit: rivet_load::load::plan::SpecFit,
 ) -> anyhow::Result<Option<rivet_load::load::plan::TablePartition>> {
-    rivet_load::load::plan::resolve_partition(export, load, mode, specs, fit, crate::load::targets().as_ref())
+    rivet_load::load::plan::resolve_partition(
+        export,
+        load,
+        mode,
+        specs,
+        fit,
+        crate::load::targets().as_ref(),
+    )
 }
 
 fn plan_loads(
@@ -45,20 +66,12 @@ fn plan_loads(
     rivet_load::load::plan::plan_loads(config_path, selection, &crate::load::targets())
 }
 
-use crate::types::target::{TargetColumnSpec, TargetType};
-use anyhow::{Context, Result};
 use crate::config::load::HOURLY_LIFETIME_DAYS;
-use crate::config::load::MAX_TABLE_PARTITIONS;
-use crate::config::load::{
-    Granularity, KeyColumns, LoadSection, LoadTarget, PartitionForm, PartitionSpec,
-};
-use rivet_load::load_settings::{
-    CdcLayout, LoadMode, RecordedKeys, effective_load, load_mode_of, resolved_deleted_flag,
-    resolved_layout, resolved_partition,
-};
-use rivet_load::load_settings::{cdc_layout, overlay};
-use crate::load;
+use crate::config::load::{Granularity, LoadSection, LoadTarget};
+use crate::types::target::{TargetColumnSpec, TargetType};
+use anyhow::Result;
 use rivet_load::load::plan::*;
+use rivet_load::load_settings::{LoadMode, RecordedKeys, resolved_deleted_flag};
 
 mod tests {
     use super::resolved_deleted_flag;
@@ -203,9 +216,9 @@ mod tests {
         );
     }
 
-    use rivet_load::type_report::{ExportTypeReport, TypeReportRow};
     use crate::types::TypeFidelity;
     use crate::types::target::{BqType, ChType, ExportTarget, SfType, TargetInput};
+    use rivet_load::type_report::{ExportTypeReport, TypeReportRow};
 
     /// A report row as `type_report::collect_report` builds one.
     fn row_from_spec(spec: &TargetColumnSpec) -> TypeReportRow {
@@ -2049,12 +2062,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     /// Only a ClickHouse CDC log partitioned by something other than a creation stamp warns.
     #[test]
     fn a_clickhouse_change_log_warns_when_its_partition_column_can_move() {
-        let ch = crate::load::targets().warehouse_of(
-            &load_with("clickhouse", serde_json::json!({})).target,
-        );
-        let bq = crate::load::targets().warehouse_of(
-            &load_with("bigquery", serde_json::json!({})).target,
-        );
+        let ch = crate::load::targets()
+            .warehouse_of(&load_with("clickhouse", serde_json::json!({})).target);
+        let bq = crate::load::targets()
+            .warehouse_of(&load_with("bigquery", serde_json::json!({})).target);
         let key = |c: &str| PartitionKey::Time {
             column: Some(c.into()),
             granularity: Granularity::Month,
@@ -2141,9 +2152,8 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
 
     #[test]
     fn hourly_partitions_outlive_the_table_without_a_short_expiry() {
-        let bq = crate::load::targets().warehouse_of(
-            &load_with("bigquery", serde_json::json!({})).target,
-        );
+        let bq = crate::load::targets()
+            .warehouse_of(&load_with("bigquery", serde_json::json!({})).target);
         let hourly = |column: Option<&str>| PartitionKey::Time {
             column: column.map(String::from),
             granularity: Granularity::Hour,
@@ -2170,9 +2180,8 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(!hourly_partitions_outlive_the_table(bq, &daily, None));
         assert_eq!(HOURLY_LIFETIME_DAYS, 416);
         for other in ["snowflake", "clickhouse"] {
-            let target = crate::load::targets().warehouse_of(
-                &load_with(other, serde_json::json!({})).target,
-            );
+            let target = crate::load::targets()
+                .warehouse_of(&load_with(other, serde_json::json!({})).target);
             assert!(
                 !hourly_partitions_outlive_the_table(target, &hourly(Some("ts")), None),
                 "the cap is BigQuery's: {other}"
@@ -2477,4 +2486,3 @@ load:
         assert_eq!(units_of(&cfg.exports[0]), vec![None]);
     }
 }
-

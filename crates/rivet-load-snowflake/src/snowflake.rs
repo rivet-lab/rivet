@@ -1,7 +1,7 @@
 //! Snowflake loader.
 
-use crate::load::TargetLoader;
 use super::snowflake_rest::SnowflakeApi;
+use crate::load::TargetLoader;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
 
@@ -231,7 +231,8 @@ impl TargetLoader for SnowflakeLoader {
             ));
         }
         let staging = staging_table(table);
-        let sql = crate::load::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
+        let sql =
+            crate::load::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
         let landed = self.run_sql(&sql).and_then(|result| {
             let rows = extract_count(&result)
                 .context("COPY ran but the row count could not be read from the answer")?;

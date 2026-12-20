@@ -583,7 +583,7 @@ impl TargetLoader for BigQueryLoader {
         pk: &[String],
         order: crate::load::cdc::CompactOrder,
     ) -> Result<crate::load::CompactReport> {
-        use crate::load::cdc::{
+        use crate::compaction::{
             CompactArm, CompactProbe, compact_arm, compact_probe_sql, compact_script_sql,
             plan_compact_merges,
         };
@@ -620,7 +620,6 @@ impl TargetLoader for BigQueryLoader {
                  before this run's buffer"
             );
             let script = compact_script_sql(
-                &BigQuery,
                 &base,
                 &merging_fqtn,
                 None,
@@ -657,10 +656,9 @@ impl TargetLoader for BigQueryLoader {
         crate::test_hook::maybe_panic_at("compact_before_merge");
         if let CompactArm::Scripted { day_column } = arm {
             let script = compact_script_sql(
-                &BigQuery,
                 &base,
                 &merging_fqtn,
-                Some(crate::load::cdc::CompactRename {
+                Some(crate::compaction::CompactRename {
                     from_fqtn: &changes_fqtn,
                     to_bare: &merging,
                 }),
@@ -683,17 +681,16 @@ impl TargetLoader for BigQueryLoader {
         let part_col = key.and_then(PartitionKey::column);
         let time_type = matches!(key, Some(PartitionKey::Time { .. })).then(|| {
             part_col.map_or(BqType::Timestamp.into(), |c| {
-                crate::load::cdc::column_type_of(specs, c)
+                crate::compaction::column_type_of(specs, c)
             })
         });
         let probe = compact_probe_sql(
-            &BigQuery,
             &changes_fqtn,
             &base,
             pk,
             part_col,
             time_type.as_ref(),
-            crate::load::cdc::trusts_buffer_days(&order),
+            crate::compaction::trusts_buffer_days(&order),
         );
         let row = self
             .api()?
@@ -708,16 +705,7 @@ impl TargetLoader for BigQueryLoader {
             in_hi: cell(5),
         };
         let changes_rows = probe.rows;
-        let merges = plan_compact_merges(
-            &BigQuery,
-            &base,
-            &changes_fqtn,
-            specs,
-            pk,
-            order,
-            key,
-            &probe,
-        )?;
+        let merges = plan_compact_merges(&base, &changes_fqtn, specs, pk, order, key, &probe)?;
         for sql in &merges {
             self.run_sql(sql, "merge", table)?;
         }

@@ -2,8 +2,8 @@
 
 use crate::error::Result;
 use crate::load_settings::LoadMode;
-use crate::type_report::TypeReportRow;
 use crate::source::key_landing::KeyLanding;
+use crate::type_report::TypeReportRow;
 use crate::types::TypeMapping;
 
 /// One column's landing with the source type it came from.

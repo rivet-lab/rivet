@@ -11,11 +11,7 @@ pub const FOOTER_READERS: usize = 8;
 pub type Ranges = [(TemporalKind, ValueRange)];
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
-pub fn refuse_outside_ranges(
-    meta: &ParquetMetaData,
-    uri: &str,
-    ranges: &Ranges,
-) -> Result<()> {
+pub fn refuse_outside_ranges(meta: &ParquetMetaData, uri: &str, ranges: &Ranges) -> Result<()> {
     let Some(out) = super::partition_budget::temporal_outside(meta, ranges) else {
         return Ok(());
     };

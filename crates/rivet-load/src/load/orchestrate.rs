@@ -1392,7 +1392,10 @@ pub fn cdc_done_line(
 }
 
 /// The full-load sibling of [`cdc_done_line`] — the whole chain, now that the warehouse leg is known.
-pub fn full_done_line(integrity: &load::reconcile::LoadIntegrity, report: &load::LoadReport) -> String {
+pub fn full_done_line(
+    integrity: &load::reconcile::LoadIntegrity,
+    report: &load::LoadReport,
+) -> String {
     format!(
         "  integrity ✓ {} → warehouse {} rows in {}{}",
         integrity.chain_prefix(),
@@ -1484,7 +1487,10 @@ pub fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> R
 }
 
 /// The RE-baseline REFUSAL (round-7 refuter, HIGH).
-pub fn rebaseline_refusal(target_fqtn: &str, warehouse: &dyn crate::load::target::Warehouse) -> String {
+pub fn rebaseline_refusal(
+    target_fqtn: &str,
+    warehouse: &dyn crate::load::target::Warehouse,
+) -> String {
     let quoted = warehouse.quote_fqtn(&format!("{target_fqtn}__changes"));
     rebaseline_refusal_text(&quoted)
 }
@@ -2329,9 +2335,21 @@ mod overwritten_delta_tests {
             target: target.into(),
             buffer: buffer.map(str::to_string),
         };
-        let full = test_plan(LoadMode::Full, "gs://b/p/", std::sync::Arc::new(crate::load::target::NoTargets));
-        let log = test_plan(LoadMode::Cdc, "gs://b/p/", std::sync::Arc::new(crate::load::target::NoTargets));
-        let mut base = test_plan(LoadMode::Incremental, "gs://b/p/", std::sync::Arc::new(crate::load::target::NoTargets));
+        let full = test_plan(
+            LoadMode::Full,
+            "gs://b/p/",
+            std::sync::Arc::new(crate::load::target::NoTargets),
+        );
+        let log = test_plan(
+            LoadMode::Cdc,
+            "gs://b/p/",
+            std::sync::Arc::new(crate::load::target::NoTargets),
+        );
+        let mut base = test_plan(
+            LoadMode::Incremental,
+            "gs://b/p/",
+            std::sync::Arc::new(crate::load::target::NoTargets),
+        );
         base.layout = CdcLayout::BaseAndBuffer;
         let address = crate::load::orchestrate::address_of;
         assert_eq!(address(&full, "r", "loaded"), at("p.d.orders", None));
@@ -2345,7 +2363,11 @@ mod overwritten_delta_tests {
         );
         assert_eq!(address(&full, "r", "compacted"), at("p.d.orders", None));
         assert_eq!(address(&log, "r", "compacted"), at("p.d.orders", None));
-        let mut snowflake = test_plan(LoadMode::Full, "gs://b/p/", std::sync::Arc::new(crate::load::target::NoTargets));
+        let mut snowflake = test_plan(
+            LoadMode::Full,
+            "gs://b/p/",
+            std::sync::Arc::new(crate::load::target::NoTargets),
+        );
         snowflake.load.target = crate::load::plan::LoadTarget::Snowflake {
             account: "a".into(),
             user: "u".into(),
@@ -2406,7 +2428,11 @@ mod mixed_mongo_ids_tests {
     }
 
     fn plan(export: &str, unit: Option<&str>) -> load::plan::LoadPlan {
-        let mut plan = load::plan::test_plan(load::plan::LoadMode::Cdc, "gs://b/p/", std::sync::Arc::new(crate::load::target::NoTargets));
+        let mut plan = load::plan::test_plan(
+            load::plan::LoadMode::Cdc,
+            "gs://b/p/",
+            std::sync::Arc::new(crate::load::target::NoTargets),
+        );
         plan.export_name = export.into();
         plan.unit = unit.map(str::to_string);
         plan

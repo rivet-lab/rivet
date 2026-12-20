@@ -146,7 +146,10 @@ pub fn cdc_layout(
 }
 
 /// The key a clean re-run continues past (SQL `keyset_incremental`, Mongo `source.mongo.resume`), or `None` when every run reads the whole range.
-pub fn continued_key<'a>(config: &'a crate::config::Config, export: &'a crate::config::ExportConfig) -> Option<&'a str> {
+pub fn continued_key<'a>(
+    config: &'a crate::config::Config,
+    export: &'a crate::config::ExportConfig,
+) -> Option<&'a str> {
     match export.mode {
         crate::config::ExportMode::Chunked => keyset_continued_key(export),
         crate::config::ExportMode::Full
@@ -159,9 +162,10 @@ pub fn continued_key<'a>(config: &'a crate::config::Config, export: &'a crate::c
         {
             Some("_id")
         }
-        crate::config::ExportMode::Full | crate::config::ExportMode::Incremental | crate::config::ExportMode::TimeWindow | crate::config::ExportMode::Cdc => {
-            None
-        }
+        crate::config::ExportMode::Full
+        | crate::config::ExportMode::Incremental
+        | crate::config::ExportMode::TimeWindow
+        | crate::config::ExportMode::Cdc => None,
     }
 }
 

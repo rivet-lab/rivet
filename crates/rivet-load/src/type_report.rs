@@ -365,17 +365,13 @@ fn rivet_type_label(t: &crate::types::RivetType) -> String {
     }
 }
 
-
 /// One type report per export unit against `target`, typed from the load spec `rivet run` recorded in the state DB, so `rivet load` never reads the source.
 pub fn load_type_reports(
     config: &crate::config::Config,
     state: &crate::state::StateStore,
     target: ExportTarget,
     keep: &dyn Fn(&crate::config::ExportConfig, Option<&str>) -> bool,
-) -> crate::error::Result<(
-    Vec<ExportTypeReport>,
-    crate::load_settings::RecordedKeys,
-)> {
+) -> crate::error::Result<(Vec<ExportTypeReport>, crate::load_settings::RecordedKeys)> {
     let policy = TypePolicy::warn_only();
     let declared = crate::config::declared_exports(config, None)?;
     let mut out = Vec::with_capacity(config.exports.len());

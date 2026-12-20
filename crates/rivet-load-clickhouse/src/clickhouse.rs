@@ -295,9 +295,9 @@ impl ClickhouseLoader {
         }
         let db = ClickHouse.quote_ident(&self.database);
         let refused = |r: ServerRefusal| match r.exception {
-            Some(UNKNOWN_DATABASE) => {
-                Ok(DatabaseState::Missing(crate::load::warehouse_http_code(r.status)))
-            }
+            Some(UNKNOWN_DATABASE) => Ok(DatabaseState::Missing(crate::load::warehouse_http_code(
+                r.status,
+            ))),
             Some(ACCESS_DENIED) => {
                 let code = crate::load::warehouse_http_code(r.status);
                 Ok(seeded!(
@@ -387,7 +387,13 @@ impl ClickhouseLoader {
                 match read {
                     Some(r) => r.insert_sql(
                         target,
-                        &pull_source(nc, crate::load::scheme_of(uri), bucket, key, Some(&r.structure)),
+                        &pull_source(
+                            nc,
+                            crate::load::scheme_of(uri),
+                            bucket,
+                            key,
+                            Some(&r.structure),
+                        ),
                     ),
                     None => format!(
                         "INSERT INTO {target} SELECT * FROM {}",

@@ -10,10 +10,10 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::load::{no_attempt_made, truncate};
 use crate::config::snowflake_account::Account;
 use crate::error::codes;
 use crate::error::retry::{is_transient_status, should_back_off, wait_before};
+use crate::load::{no_attempt_made, truncate};
 
 #[cfg(not(test))]
 const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -582,8 +582,8 @@ fn typed_cell(kind: &CellKind, cell: &Value) -> Value {
 }
 
 /// A loopback Snowflake that answers from a script, for the tests of every layer above it.
-#[cfg(any(test, feature = "testkit"))]
-pub mod stand {
+#[cfg(test)]
+pub(crate) mod stand {
     use super::{Account, Context, KeyPairSigner, SnowflakeApi};
     use crate::secret::Secret;
     use std::io::{BufRead, BufReader, Read, Write};

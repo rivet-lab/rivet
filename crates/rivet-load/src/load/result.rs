@@ -160,7 +160,7 @@ pub(crate) struct Address {
 
 /// One `per_table[]` entry.
 #[derive(Debug, Serialize)]
-pub(crate) struct TableResult {
+pub struct TableResult {
     pub export: String,
     pub table: String,
     pub target: String,
@@ -183,7 +183,7 @@ pub(crate) struct TableResult {
 
 /// The document one `rivet load` or `rivet compact` prints.
 #[derive(Debug, Serialize)]
-pub(crate) struct CommandResult {
+pub struct CommandResult {
     pub run_id: String,
     pub per_table: Vec<TableResult>,
 }
