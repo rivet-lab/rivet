@@ -123,7 +123,6 @@ SEAMS = (
     ("crates/rivet-load-bigquery/src/", "a write leg"),
     ("crates/rivet-load-clickhouse/src/", "a write leg"),
     ("crates/rivet-load-snowflake/src/", "a write leg"),
-    ("src/load/", "a write leg"),
 )
 
 
