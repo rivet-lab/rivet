@@ -56,7 +56,7 @@ highlight = "all"
 deny = [
     { crate = "rivet-core", wrappers = ["rivet-cli", "rivet-config", "rivet-delivery", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake", "rivet-source", "rivet-state"] },
     { crate = "rivet-config", wrappers = ["rivet-cli", "rivet-delivery", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake", "rivet-source", "rivet-state"] },
-    { crate = "rivet-state", wrappers = ["rivet-cli", "rivet-delivery", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake"] },
+    { crate = "rivet-state", wrappers = ["rivet-cli", "rivet-delivery", "rivet-load"] },
     { crate = "rivet-delivery", wrappers = ["rivet-cli", "rivet-load"] },
     { crate = "rivet-source", wrappers = ["rivet-cli", "rivet-load", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake"] },
     { crate = "rivet-load", wrappers = ["rivet-cli", "rivet-load-bigquery", "rivet-load-clickhouse", "rivet-load-snowflake"] },
