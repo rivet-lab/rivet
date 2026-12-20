@@ -285,7 +285,7 @@ impl Rig {
 
     /// Oracle CDC (LogMiner) as the common capture user, over `RIVET.<table>` (the export is named `table`).
     pub fn oracle_cdc(table: &str) -> Self {
-        let mut r = Self::new("oracle", super::env::ORACLE_CDC_URL, table);
+        let mut r = Self::new("oracle", super::env::oracle_cdc_url(), table);
         r.tables = vec![format!("RIVET.{table}")];
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());

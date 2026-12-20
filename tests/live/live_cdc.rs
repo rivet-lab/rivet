@@ -5121,12 +5121,7 @@ fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-standby on :5436)"]
 fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
     let standby_url = PG_STANDBY_URL;
-    if std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:5436".parse().unwrap(),
-        std::time::Duration::from_millis(500),
-    )
-    .is_err()
-    {
+    if !tcp_open("127.0.0.1:5436") {
         skip_live(
             "roast_pg_cdc_bounded_on_a_standby_fails_loud: cdc-standby not up on :5436 \
              (bring it up with `python3 -m dev.pytools.cdc_stand standby`)",
@@ -5168,15 +5163,8 @@ fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let (primary_url, standby_url) = (PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL);
-    for port in ["5436", "5437"] {
-        if std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_err()
-        {
-            panic!("fixture: the cdc-standby pair is not up on :{port}");
-        }
+    for port in [5436, 5437] {
+        require_open(port, "the cdc-standby pair");
     }
     let mut p = postgres::Client::connect(primary_url, postgres::NoTls).expect("connect primary");
     let mut sb = postgres::Client::connect(standby_url, postgres::NoTls).expect("connect standby");
@@ -5265,15 +5253,8 @@ fn run_on(rig: &Rig, url: &str) -> std::process::Output {
 
 /// The capture before the switch, and the rows the standby holds after it.
 fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) -> PgFailover {
-    for port in ["5436", "5437"] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the cdc-standby pair is not up on :{port}"
-        );
+    for port in [5436, 5437] {
+        require_open(port, "the cdc-standby pair");
     }
     let mut p = postgres::Client::connect(PG_FAILOVER_PRIMARY, postgres::NoTls).unwrap();
     let mut sb = postgres::Client::connect(PG_FAILOVER_STANDBY, postgres::NoTls).unwrap();

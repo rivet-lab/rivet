@@ -15,6 +15,7 @@ pub mod load;
 mod notifications;
 pub mod quantity;
 pub mod resolve;
+pub mod rule;
 pub mod schema;
 pub mod snowflake_account;
 mod source;
@@ -31,11 +32,13 @@ pub use notifications::*;
 pub use resolve::{literal_parts, resolve_vars, unset_vars};
 #[allow(unused_imports)]
 pub(crate) use resolve::{parse_file_size, resolve_env_vars};
+pub use rule::ConfigRule;
 pub use schema::generate_config_schema_pretty;
 pub use source::*;
 
 use capability::Capability;
 use quantity::Knob;
+use rule::RaisedBy;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -251,11 +254,12 @@ impl Config {
         Self::check_csv_compression(yaml)?;
         Self::check_tls_mode_downgrade(yaml)?;
         Self::check_snowflake_connection(yaml)?;
-        let config: Config = serde_yaml_ng::from_str(yaml).map_err(|e| {
+        let (parsed, noted) = ConfigRule::noted(|| serde_yaml_ng::from_str::<Config>(yaml));
+        let config = parsed.map_err(|e| {
             if let Some(hint) = Self::unquoted_template_brace_hint(yaml, &e.to_string()) {
-                lints::yaml_invalid(format!("{e}\n  {hint}"))
+                lints::yaml_invalid_by(noted, format!("{e}\n  {hint}"))
             } else {
-                lints::enhance_parse_error(e)
+                lints::enhance_parse_error(e, noted)
             }
         })?;
         config.validate()?;
@@ -415,8 +419,8 @@ impl Config {
             .as_str()
             .map(|c| format!(" (here `{}`)", c.escape_default()))
             .unwrap_or_default();
-        crate::config_bail!(
-            crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+        rule::rule_bail!(
+            ConfigRule::SnowflakeConnectionNamesACliLogin,
             "`load.connection`{was} named a `snow` CLI connection, and rivet no longer reads \
              it: it talks to Snowflake itself and signs in with a key pair. Replace the line \
              with these under `load:`:\n\n    \
@@ -567,8 +571,8 @@ impl Config {
             })
         };
         if let Some(site) = written {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+            rule::rule_bail!(
+                ConfigRule::LayoutBaseBufferNeedsACompactingWarehouse,
                 "{site}: `base_buffer` needs `target: bigquery` or `target: snowflake` — \
                  `rivet compact` does not run on ClickHouse, so the base would never take its \
                  buffer. Drop the key to keep the changelog and its dedup view"
@@ -602,8 +606,8 @@ impl Config {
                     Some(t) => format!("export '{}' (table '{t}')", e.name),
                     None => format!("export '{}'", e.name),
                 };
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+                rule::rule_bail!(
+                    ConfigRule::SnowflakeCdcBaseNeedsABaseline,
                     "{site}: on `target: {}` a `mode: cdc` export keeps a base table and a buffer, \
                      and this stream names nothing to build the base from — neither \
                      `cdc.backfill:` nor `cdc.initial: snapshot` — so the base would start empty \
@@ -626,8 +630,8 @@ impl Config {
                 continue;
             }
             let Some(captured) = e.multiplex_tables() else {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+                rule::rule_bail!(
+                    ConfigRule::LoadTablesNamesCapturedTables,
                     "export '{}': `load.tables:` is for a `mode: cdc` export with `tables:` — \
                      this export has one unit, so its `load:` block already IS the table's",
                     e.name
@@ -635,8 +639,8 @@ impl Config {
             };
             for (t, sub) in &o.tables {
                 if !captured.iter().any(|c| c == t) {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+                    rule::rule_bail!(
+                        ConfigRule::LoadTablesNamesCapturedTables,
                         "export '{}': `load.tables.{t}` names a table this export does not \
                          capture (tables: [{}])",
                         e.name,
@@ -644,8 +648,8 @@ impl Config {
                     );
                 }
                 if !sub.tables.is_empty() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_LOAD_BLOCK_INVALID,
+                    rule::rule_bail!(
+                        ConfigRule::LoadTablesNamesCapturedTables,
                         "export '{}': `load.tables.{t}.tables` — a per-table block takes no \
                          `tables:` of its own",
                         e.name
@@ -711,8 +715,8 @@ impl Config {
             && m.resume
             && m.page_size.is_none()
         {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            rule::rule_bail!(
+                ConfigRule::SourceResumeWithoutPageSize,
                 "`source.mongo.resume: true` requires `source.mongo.page_size` (keyset paging) — \
                  the full-scan path (no `page_size`) reads no checkpoint, so resume is silently \
                  ignored and the whole collection re-reads every run. Set `page_size:` to enable \
@@ -878,8 +882,8 @@ impl Config {
 
         for t in export.tables.iter().flatten() {
             if !is_filename_safe_name(t) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_PATH_UNSAFE,
+                rule::rule_bail!(
+                    ConfigRule::CdcTablesUnsafeEntry,
                     "export '{}': tables entry '{}' is not filename-safe: it must not contain \
                      '/', '\\', '..', a NUL, or start with '.' (each table becomes a destination \
                      path segment).",
@@ -949,8 +953,8 @@ impl Config {
                 );
             }
             if !is_filename_safe_name(col) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_PATH_UNSAFE,
+                rule::rule_bail!(
+                    ConfigRule::PartitionByUnsafeColumn,
                     "export '{}': partition_by column '{}' is not filename-safe: it must not \
                      contain '/', '\\', '..', a NUL, or start with '.' (it becomes a `col=value` \
                      destination path segment).",
@@ -959,8 +963,8 @@ impl Config {
                 );
             }
             if matches!(export.mode, ExportMode::TimeWindow | ExportMode::Cdc) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                rule::rule_bail!(
+                    ConfigRule::PartitionByIncompatibleMode,
                     "export '{}': partition_by is not compatible with `mode: {:?}` — it is a batch \
                      output-layout feature; partition a full/chunked/incremental export instead.",
                     export.name,
@@ -968,8 +972,8 @@ impl Config {
                 );
             }
             if export.load.is_some() || self.load.is_some() {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                rule::rule_bail!(
+                    ConfigRule::PartitionByTopLevelLoad,
                     "export '{}': partition_by is not compatible with a `load:` block — a \
                      partitioned export writes one manifest per partition sub-prefix, but the \
                      warehouse loader would load only a single partition (and `cleanup_source` \
@@ -1000,8 +1004,8 @@ impl Config {
                     .as_deref()
                     .is_some_and(|s| s.contains("{partition}"));
             if !has_token {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                rule::rule_bail!(
+                    ConfigRule::PartitionByMissingToken,
                     "export '{}': partition_by requires a '{{partition}}' token in destination.path \
                      or destination.prefix (otherwise every partition would overwrite the same prefix).",
                     export.name
@@ -1014,8 +1018,8 @@ impl Config {
     /// Chunk-size and memory-budget knobs do not contradict each other.
     fn validate_export_sizing(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if export.chunk_size_memory_mb.is_some() && export.chunk_size != default_chunk_size() {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+            rule::rule_bail!(
+                ConfigRule::ChunkSizeVsMemoryMbConflict,
                 "export '{}': chunk_size and chunk_size_memory_mb are mutually exclusive — \
                  chunk_size_memory_mb derives the window size from a memory budget, so an explicit \
                  chunk_size would be silently ignored. Set one or the other.",
@@ -1138,13 +1142,10 @@ impl Config {
     fn validate_export_output(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if let Some(ref size_str) = export.max_file_size {
             parse_file_size(size_str).map_err(|_| {
-                crate::error::coded(
-                    crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-                    format!(
-                        "export '{}': invalid max_file_size '{}'",
-                        export.name, size_str
-                    ),
-                )
+                ConfigRule::MaxFileSizeInvalid.refuse(format!(
+                    "export '{}': invalid max_file_size '{}'",
+                    export.name, size_str
+                ))
             })?;
         }
 
@@ -1163,8 +1164,8 @@ impl Config {
                 }
                 CompressionType::Gzip => {
                     if level > 9 {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
+                        rule::rule_bail!(
+                            ConfigRule::GzipLevelAbove9,
                             "export '{}': gzip compression_level must be 0..9, got {}",
                             export.name,
                             level
@@ -1186,8 +1187,8 @@ impl Config {
     /// Each mode's own requirements (and `settle`, an incremental-only knob).
     fn validate_export_mode(&self, export: &ExportConfig) -> crate::error::Result<()> {
         if export.settle.is_some() && export.mode != ExportMode::Incremental {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            rule::rule_bail!(
+                ConfigRule::SettleOutsideIncremental,
                 "export '{}': `settle` requires `mode: incremental` — it bounds the incremental \
                  cursor query and is silently ignored in `mode: {:?}`.\n  \
                  Hint: set `mode: incremental` with a `cursor_column`, or remove `settle`.",
@@ -1207,10 +1208,8 @@ impl Config {
                 }
                 if let Some(settle) = &export.settle {
                     settle.after_secs().map_err(|e| {
-                        crate::error::coded(
-                            crate::error::codes::CONFIG_VALUE_OUT_OF_RANGE,
-                            format!("export '{}': {e:#}", export.name),
-                        )
+                        ConfigRule::SettleAfterMalformed
+                            .refuse(format!("export '{}': {e:#}", export.name))
                     })?;
                     if settle
                         .column
@@ -1252,8 +1251,8 @@ impl Config {
                     || export.chunk_count.is_some()
                     || export.chunk_by_days.is_some();
                 if !has_strategy && export.table.is_none() {
-                    crate::config_bail!(
-                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                    rule::rule_bail!(
+                        ConfigRule::ChunkedNeedsAStrategy,
                         "export '{}': chunked mode needs a chunking strategy. Pick one:\n  \
                          chunk_column: <int col>    range chunks on an integer column (most common)\n  \
                          chunk_by_key: <unique col>  keyset pagination when there's no integer PK\n  \
@@ -1319,28 +1318,38 @@ impl Config {
         }
 
         if export.mode != ExportMode::Chunked {
+            let mode_setting = RaisedBy::Code(crate::error::codes::CONFIG_MODE_SETTING_INVALID);
             let offending = if export.chunk_column.is_some() {
-                Some("chunk_column")
+                Some((
+                    "chunk_column",
+                    RaisedBy::Rule(ConfigRule::ChunkColumnOutsideChunked),
+                ))
             } else if export.chunk_by_key.is_some() {
-                Some("chunk_by_key")
+                Some(("chunk_by_key", mode_setting))
             } else if export.chunk_count.is_some() {
-                Some("chunk_count")
+                Some(("chunk_count", mode_setting))
             } else if export.chunk_size_memory_mb.is_some() {
-                Some("chunk_size_memory_mb")
+                Some(("chunk_size_memory_mb", mode_setting))
             } else if export.chunk_max_attempts.is_some() {
-                Some("chunk_max_attempts")
+                Some(("chunk_max_attempts", mode_setting))
             } else if export.chunk_checkpoint {
-                Some("chunk_checkpoint")
+                Some(("chunk_checkpoint", mode_setting))
             } else if export.keyset_incremental {
-                Some("keyset_incremental")
+                Some((
+                    "keyset_incremental",
+                    RaisedBy::Rule(ConfigRule::KeysetIncrementalOutsideChunked),
+                ))
             } else if export.chunk_size != default_chunk_size() {
-                Some("chunk_size")
+                Some((
+                    "chunk_size",
+                    RaisedBy::Rule(ConfigRule::NondefaultChunkSizeOutsideChunked),
+                ))
             } else {
                 None
             };
-            if let Some(knob) = offending {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            if let Some((knob, raised_by)) = offending {
+                rule::rule_bail!(
+                    raised_by,
                     "export '{}': `{}` requires `mode: chunked` — it is silently ignored in \
                      `mode: {:?}`, which runs a single unbounded snapshot over the whole table \
                      instead of chunking (the source-pressure footgun chunked mode prevents).\n  \
@@ -1354,8 +1363,8 @@ impl Config {
         }
 
         if export.keyset_incremental && export.chunk_by_key.is_none() {
-            crate::config_bail!(
-                crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+            rule::rule_bail!(
+                ConfigRule::KeysetIncrementalNeedsKey,
                 "export '{}': `keyset_incremental: true` requires `chunk_by_key:` (it continues \
                  from the last exported key) — it has no effect on a range `chunk_column` export.\n  \
                  Hint: set `chunk_by_key: <indexed unique key>`, or remove `keyset_incremental`.",
