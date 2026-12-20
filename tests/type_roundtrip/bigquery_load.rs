@@ -39,39 +39,6 @@ struct BqConfig {
     location: String,
 }
 
-/// Read BigQuery configuration from env. Returns `None` if any required piece
-/// is missing — tests skip in that case rather than fail.
-/// The `RIVET-SKIP` marker, local to this suite (see tests/common/mod.rs for why
-/// one token: a lane cannot grep for four different spellings).
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 /// The warehouse the environment names when a credential and the `bq` CLI are at hand, else `None` after a skip naming what is missing.
 fn bq_config() -> Option<BqConfig> {
     // `bq --version` is the cheapest reachable probe.
@@ -599,7 +566,7 @@ struct OracleLeg {
     declared_timestamp: bool,
 }
 
-/// The delivering rows of the Oracle ledger with their BigQuery leg (`today` beside a marker).
+/// The delivering rows of the Oracle ledger with the BigQuery type `rivet load` builds today, derived from the product.
 #[cfg(feature = "oracle")]
 fn oracle_ledger_legs() -> Vec<OracleLeg> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -612,18 +579,30 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
         .iter()
         .filter(|r| !r["delivery"].is_null())
         .map(|r| {
-            let leg = &r["bigquery"];
+            let native = s(&r["native_type"]).expect("native_type");
+            let defect = type_legs::leg_defect(
+                "oracle",
+                &native,
+                rivet::types::target::ExportTarget::BigQuery,
+            );
+            let derived =
+                type_legs::row_leg(r, rivet::types::target::ExportTarget::BigQuery).map(|(_, t)| t);
             OracleLeg {
-                native: s(&r["native_type"]).expect("native_type"),
+                native,
                 sample: r["sample"]
                     .as_sequence()
                     .expect("sample")
                     .iter()
                     .map(|v| s(v).expect("sample literal"))
                     .collect(),
-                want: s(&leg["today"])
-                    .or_else(|| s(&leg["type"]))
-                    .expect("a delivering Oracle row names its bigquery type"),
+                want: match defect {
+                    Some(_) => derived,
+                    None => {
+                        type_legs::row_leg_today(r, rivet::types::target::ExportTarget::BigQuery)
+                            .or(derived)
+                    }
+                }
+                .expect("a delivering Oracle row derives its bigquery type"),
                 declared_timestamp: r["refuses"].is_string(),
             }
         })

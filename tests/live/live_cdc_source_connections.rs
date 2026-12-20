@@ -48,7 +48,7 @@ fn a_postgres_cdc_run_opens_at_most_two_source_connections() {
     if not_exclusive() {
         return;
     }
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
     let tbl = unique_name("rivet_cdc_conns");
     let slot = unique_name("rivet_conns_slot");
     let _slot = Slot::new(slot.clone());
@@ -56,7 +56,7 @@ fn a_postgres_cdc_run_opens_at_most_two_source_connections() {
         "CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT); ALTER TABLE {tbl} REPLICA IDENTITY FULL"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let rig = Rig::pg_cdc(&tbl, &slot).no_oracle(COUNTED);
     rig.run_ok();
     c.execute(&format!("INSERT INTO {tbl} VALUES (1, 10)"), &[])
@@ -89,7 +89,7 @@ fn a_mysql_cdc_run_opens_at_most_two_source_connections() {
         return;
     }
     use mysql::prelude::Queryable;
-    let mut c = mysql::Conn::new(mysql::Opts::from_url(MYSQL_CDC_URL).unwrap()).unwrap();
+    let mut c = mysql::Conn::new(mysql::Opts::from_url(mysql_cdc_url()).unwrap()).unwrap();
     let connections = |c: &mut mysql::Conn| -> i64 {
         let row: (String, String) = c
             .query_first("SHOW GLOBAL STATUS LIKE 'Connections'")

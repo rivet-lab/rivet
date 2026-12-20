@@ -78,7 +78,11 @@ impl Wh {
         let to_i64 = |v: &serde_json::Value| -> i64 {
             match v {
                 serde_json::Value::String(s) => s.parse().expect("a number"),
-                other => other.as_i64().expect("a number"),
+                other @ (serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_)) => other.as_i64().expect("a number"),
             }
         };
         let mut rows: Vec<(i64, i64)> = match self {
@@ -237,7 +241,7 @@ fn craft(wh: &Wh, changes: &str) {
         .join(", ");
     assert_eq!(
         wh.count(&format!("__pos IN ({crafted})"), changes),
-        log.len() as i64,
+        i64::try_from(log.len()).unwrap(),
         "every crafted position landed on exactly one change row"
     );
 }

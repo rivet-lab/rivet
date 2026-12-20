@@ -1,6 +1,6 @@
 //! Live Parquet validation via Snowflake (ADR-0014 §4 + §6 — Snowflake resolver row).
 //!
-//! The CI guardian for `ExportTarget::Snowflake` in `src/types/target.rs`. The
+//! The CI guardian for `ExportTarget::Snowflake` in `crates/rivet-core/src/types/target.rs`. The
 //! unit tests there assert the *shape* of the autoload/cast claims; this harness
 //! asserts they are *true* against a real Snowflake — the same role
 //! [`bigquery_load`] plays for BigQuery. The Parquet is the contract; Snowflake
@@ -47,37 +47,6 @@ struct SfConfig {
 
 /// Read Snowflake configuration from env. Returns `None` if the connection name
 /// is missing or `snow` is not on PATH — tests skip rather than fail.
-/// The `RIVET-SKIP` marker, local to this suite (see tests/common/mod.rs for why
-/// one token: a lane cannot grep for four different spellings).
-fn skip_live(why: &str) {
-    let who = std::thread::current()
-        .name()
-        .unwrap_or("<unnamed test>")
-        .to_string();
-    let line = format!("RIVET-SKIP {who} — {why}");
-    eprintln!("{line}");
-    // To a FILE as well: libtest captures and discards a PASSING test's stderr, and
-    // a skip IS a pass — so the eprintln alone is invisible without `--nocapture`,
-    // which no workflow passes. See tests/common/mod.rs for the measurement.
-    let path = std::env::var("RIVET_SKIP_LOG").unwrap_or_else(|_| {
-        format!(
-            "{}/rivet-skips.log",
-            std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "target".into())
-        )
-    });
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    use std::io::Write as _;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
 fn sf_config() -> Option<SfConfig> {
     let connection = std::env::var("SNOWFLAKE_TEST_CONNECTION").ok()?;
     if Command::new("snow").arg("--version").output().is_err() {

@@ -81,7 +81,7 @@ cargo test -- --ignored
 | `live_check_warehouse_target.rs` | `rivet check` over a `load:` block: a BigQuery dataset against a loopback warehouse (404 refuses `RIVET_LOAD_WAREHOUSE_REJECTED`, 200 passes, 403 warns and exits 0, no `load:` block asks nothing); a ClickHouse database and a Snowflake database or schema on the stand (missing refuses with the code `rivet load` stops with, held passes, unreachable warns); a ClickHouse database a created user holds no grant on refuses with the code the server's answer to a load statement gets and a grant remedy, and the grant it prints, run verbatim, makes `check` pass and a `rivet load` deliver the rows and sum read back (the cell needs `access_management` from `dev/clickhouse/rivet_user.xml`) | – |
 | `live_schema_drift.rs` | Added column / removed column / stable schema — detection flag in `export_metrics.schema_changed` | Task 7.1, 7.2 |
 | `live_performance_smoke.rs` | 5 000-row + 200B payload finishes within 30 s; split-by-size produces multiple files with no row loss; parallel-4 chunked export materialises every id exactly once | Task 9.1, 9.2 |
-| `live_crash_recovery.rs` | Four fault points (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) × expected post-crash state × recovery run | Task 1.1 |
+| `resilience_batch_crash.rs` | Every `UnitPhase` fault point (`after_source_read`, `after_file_write`, `after_manifest_update`, `after_cursor_commit`) × every runner (single, chunked sequential, chunked parallel, per engine) × expected post-crash state × recovery run | Task 1.1 |
 | `live_mongo*.rs` | MongoDB batch (JSON-blob `_id` + `document`): distinct-`_id` set vs source, verbatim document round-trip, crash recovery, retry/faults, permission-harm | – |
 | `live_mssql_*.rs` | SQL Server batch: chunked (range + keyset), resume, crash recovery, reconcile/repair — twins of the Postgres/MySQL suites | – |
 | `live_cdc*.rs` | CDC capture/resume for all five engines (`live_cdc.rs`, `live_cdc_mongo.rs`, `live_cdc_mssql.rs`, `live_cdc_oracledb.rs`, plus golden/oracle/property/MBT) — at-least-once, no gap/dup | – |
@@ -111,7 +111,7 @@ cargo test --test live_type_golden -- --ignored
 
 ## Test-only fault injection
 
-A small env-var-driven hook in `src/test_hook.rs` lets the crash-matrix tests
+A small env-var-driven hook in `crates/rivet-core/src/test_hook.rs` lets the crash-matrix tests
 panic at precise pipeline boundaries without any cargo feature flag:
 
 ```bash
@@ -235,11 +235,11 @@ enters review with its interaction tests or not at all.
 
 ## Module layers (offline guard)
 
-`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` in one
+`tests/offline/module_layer_guard.rs` holds the top-level modules of `src/` and of every `crates/*/src/` (one module tree: the `rivet` root re-exports each module of `rivet-core`, `rivet-config`, `rivet-state` and `rivet-source` under its own name) in one
 bottom-to-top order (`LAYERS`, one line per module saying what the layer is for). A
 module may reference only the modules below it:
 
-`error < test_hook < seeded < test_budget < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < connect < format < sql < enrich < quality < journal < destination < manifest < state < plan < source < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
+`engine < error < test_hook < skip_log < object_name < seeded < test_num < test_budget < host_env < test_arrow < test_stub < scalar < resource < workers < url_text < unreachable < redact < secret < tuning < types < gcp_auth < config < enrich < quality < journal < state < connect < sql < source < engines < format < destination < manifest < plan < preflight < init < load < notify < pipeline < cli < mcp < fuzz < lib < main < bin`
 
 A reference is a path written in product code that resolves to another top-level
 module: `crate::m::…` anywhere (a type, a call, an attribute argument, a serde
@@ -257,11 +257,77 @@ fails on an upward reference that is not listed, on a listed one that is gone, o
 top-level module that `LAYERS` does not place, and on a `use` tree or a `cfg` shape it
 cannot read.
 
+Inside `crates/rivet-source/src/`, the same scan grades the engine modules
+(`source::<engine>`, one per `SourceType` variant): a path, code or test, from shared
+source code into an engine module, or from one engine module into another, fails
+`no_shared_source_code_or_other_engine_names_an_engine_module`, with no pin list.
+Shared code asks the engine through `source::engine_interface::EngineInterface`, which
+the engine assembly `src/engines.rs` hands out; a path written with a leading `::`
+names an external crate, not a module of the tree.
+
 To remove an exception, move the item below its user or pass it in from above, then
 delete its line: the stale-entry check makes both one change. A new module goes into
 `LAYERS` above everything it references. `LAYERS` may be reordered only when the
 exception list does not grow; the test prints the reference count of every module
 pair (`--no-capture`) for that.
+
+### The rivet-core boundary
+
+`module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
+crate from the ADR-0044 placement table, which must place every module of `LAYERS`
+exactly once. A reference from a `rivet-core` module to a module outside it fails,
+from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
+name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
+reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
+fails until it is deleted. A module outside a crate (`rivet-core` and every crate above it)
+that names a test-gated item or module of it fails unless that item is gated
+`#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
+list pins it. The names read are the item's own path, the path a `pub use` (named or
+glob) of it gives, and a method that takes `self` (a `.name(` call, unless the crate
+also declares a function of that name outside a gate). A method gated on its own inside
+a testkit-gated `impl` counts as `#[cfg(test)]`. That gate is the only shape read:
+a `cfg` that names `testkit` in any other form (`all(test, feature = "testkit")`,
+`feature = "testkit"` alone) is an unread shape and fails. No `testkit` feature is on
+in any build of a product dependency (see *The release build never turns `testkit` on*
+below).
+
+### The crates above rivet-core
+
+Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
+in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
+`rivet-source` may reference only its own crate's modules and those of the crates its
+manifest's `[dependencies]` name, directly or through another extracted crate (code and
+test alike). `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
+a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
+pins it with a dated reason.
+
+### The release build never turns `testkit` on
+
+The `testkit` feature of a crate gates the `#[cfg(test)]` items that tests of a crate above it use. It is
+enabled only through `features = ["testkit"]` on a `[dev-dependencies]` line and through
+`"<crate>/testkit"` in another crate's own `testkit` feature. `tests/offline/testkit_release_guard.rs`
+reads `cargo tree --offline --locked -e no-dev` (the whole workspace, and the `rivet-cli` package with
+`--all-features`) and fails, with the chain of packages and the `file:line` of each manifest line
+that names `testkit` outside a `[dev-dependencies]` table and outside the crate's own `testkit`
+feature, when any `rivet-*` package has `testkit` among its resolved features. Another test reads
+the manifests alone and fails on any such line, even one no resolved build reaches. A test reads the
+same listing with dev-dependencies and fails when it shows no `testkit`, so the reader cannot go blind.
+
+### Module cycles
+
+Two top-level modules that reference each other form a cycle. The same scan finds them,
+and `CYCLES` in that file pins the exact set under the shrink-only pin `module-cycles` (three strings a row):
+one row per pair (`a` sorts before `b`) with its kind and a dated reason. A `Code` pair
+has a reference in each direction from product code; a `TestOnly` pair needs a
+reference from `#[cfg(test)]` code to close it, and the verdict marks that reference
+`(test)`. The guard fails on a pair that is not pinned (naming one `file:line` per
+direction), on a pinned pair that is gone, and on a pair whose kind changed: a `Code`
+pair that became `TestOnly` is lowered in the same diff, and a `TestOnly` pair that
+became `Code` is a new product cycle. The count of cyclic pairs is the measure
+ADR-0044 sizes its steps with. A macro defined in a `#[macro_use] mod` belongs to that module, like an
+`#[macro_export]` one; a `#[path]` on a `mod`, a `cfg`, `cfg_attr`, `macro_use` or `macro_export` inside `cfg_attr`, an inline `#[macro_use] mod`, an attribute inside a generic parameter list (read whole, over balanced `<>`, `()`, `[]` and `{}`) and any attribute not in the `KNOWN_ATTRIBUTES` list of `module_layer_guard.rs` are shapes the scan cannot place, so each is an error. A raw identifier (`r#let`) is a name, never a keyword, and an attribute name reads the same raw or plain; `spelling_every_name_raw_changes_no_verdict_on_the_tree` re-reads `src/` with every name written raw and requires the same verdict.
+
+Trust boundary. The guard reads Rust text with its own lexer and scanner, not the compiler, so it reads only the positions it can bound and refuses the rest. A `#![cfg(test)]` counts as the first thing in a file; a `#[cfg(test)]` counts directly before an item, statement, field or variant that follows `{`, `;`, `}` or the start of the tokens, and the decision is the token before the first attribute of the chain. Anywhere else (inside a macro call or a `macro_rules!` body, after `,`, `(` or `|` as on a field, variant, element or parameter that is not first, after an expression, an inner `#![cfg(test)]` that is not first) it is an error, as is an attribute that is a macro variable (`#[$m]`) and a `$` path segment after `crate::`, `super::` or `self::`. The guard never decides what a `|` means. Paths are followed through `use`, `use crate as x` and `extern crate self as x`, through any length of `use a as b` chain, and a name bound to two different modules in one file is an error. Every string value in an attribute other than `doc` is lexed as Rust and every path in it is read like a path in code (`default = "super::f"`, `with = "Option<crate::t::T>"`, `bound = "T: crate::t::Tr"`); a `doc` string is prose and names no path, but prose in another attribute string (`note = "see crate::a::b"`) reads as a path and can show an edge that is not there, which fails loud and is fixed by rewording. `include!` is an error, also through a `use` that names the std macro (`use std::include as inc;`): the guard does not follow it; a name `include` that is not called as a macro is no error. The guard is for honest code: it stops a path or a gate that an honest change leaves in a shape the scan misreads, and does not claim to stop code written to fool it (a path rebuilt in a macro that the scan cannot expand, a module placed by a build script, a string path that a derive macro builds from pieces).
 
 ## CDC gremlins (real faults)
 
@@ -276,7 +342,7 @@ compose stack; each case is a row in the conformance matrix.
 
 ### Known-equivalent mutants (decimal canon)
 
-The six surviving mutants in `src/types/decimal.rs` are all `<` → `<=` on
+The six surviving mutants in `crates/rivet-core/src/types/decimal.rs` are all `<` → `<=` on
 branch guards where BOTH branches compute identical values at the boundary
 (e.g. `scale < 0` vs `scale <= 0`: at scale 0 the negative-scale arm divides
 by 10⁰ = 1 — the same result as the plain path; `frac.len() < scale` vs `<=`:

@@ -27,8 +27,8 @@ pub fn config_from_yaml(data: &[u8]) {
 pub fn pg_test_decoding(data: &[u8]) {
     if let Ok(s) = std::str::from_utf8(data) {
         // A fixed valid LSN — all the parsing under test lives in `data`.
-        let _ =
-            crate::source::postgres::cdc::parse_test_decoding("0/16B2D48", s, &Default::default());
+        let domains = crate::source::postgres::cdc::Domains::default();
+        let _ = crate::source::postgres::cdc::parse_test_decoding("0/16B2D48", s, &domains);
     }
 }
 
@@ -61,7 +61,7 @@ pub fn sql_query_text(data: &[u8]) {
     let _ = crate::sql::single_relation(query, true);
     let _ = crate::sql::single_relation(query, false);
     let _ = crate::preflight::table_from_simple_query(query);
-    for engine in crate::sql::dialect::SqlEngine::all() {
+    for engine in crate::sql::dialect::SqlEngine::ALL {
         let _ = crate::sql::aggregate_sql(engine, "min", "id", query);
         let _ = crate::sql::null_key_probe_sql(engine, "id", query);
         let _ = crate::sql::select_over(engine, "COUNT(*)", query, "r");

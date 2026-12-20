@@ -11,19 +11,11 @@ mod resume_m8;
 pub(crate) use resume_m8::tests::m8_plan;
 mod sequential_checkpoint;
 
-/// One checkpointed chunk's result: rows, part records, the chunk's Form-B checksums and its shape bytes.
-type ChunkOutcome = (
-    usize,
-    Vec<super::commit::PartRecord>,
-    super::commit::UnitChecksums,
-    super::commit::Observations,
-);
-
 pub(crate) use detect::detect_and_generate_chunks;
 pub(in crate::pipeline) use exec::run_chunked_parallel;
 pub(crate) use exec::run_chunked_sequential;
+pub(crate) use math::chunk_plan_fingerprint;
 pub use math::generate_chunks;
-pub(crate) use math::{build_chunk_query_sql, chunk_plan_fingerprint, strip_select_star_from};
 pub(in crate::pipeline) use parallel_checkpoint::run_chunked_parallel_checkpoint;
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -34,39 +26,9 @@ pub(crate) use resume_m8::rehydrate_manifest_parts_probed;
 pub(crate) use resume_m8::{Listed, listing_basenames};
 pub(crate) use sequential_checkpoint::run_chunked_sequential_checkpoint;
 
-/// Build a chunk output filename that is **collision-proof**.
-pub(crate) fn chunk_part_filename(
-    export_name: &str,
-    chunk_index: impl std::fmt::Display,
-    ext: &str,
-) -> String {
-    use rand::RngExt;
-    format!(
-        "{}_{}_chunk{}_{:016x}.{}",
-        export_name,
-        chrono::Utc::now().format("%Y%m%d_%H%M%S"),
-        chunk_index,
-        rand::rng().random::<u64>(),
-        ext,
-    )
-}
-
-/// The chunk index encoded in a part produced by [`chunk_part_filename`].
-pub(crate) fn chunk_index_of(file_name: &str) -> Option<&str> {
-    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
-    let stem = match stem.rsplit_once("_p") {
-        Some((h, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => h,
-        _ => stem,
-    };
-    let (head, nonce) = stem.rsplit_once('_')?;
-    if nonce.len() != 16 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let idx = head
-        .rsplit_once('_')
-        .map_or(head, |(_, f)| f)
-        .strip_prefix("chunk")?;
-    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some(idx)
+/// Fire the `chunk_write` transient test hook once before a chunk's parts are written.
+pub(super) fn arm_chunk_write_fault() -> Result<()> {
+    crate::test_hook::maybe_transient_once("chunk_write")
 }
 
 /// Determines how chunk ranges are obtained at execution time.
@@ -236,7 +198,7 @@ impl IdleSources {
         let idle = self.0.lock().unwrap_or_else(|p| p.into_inner()).pop();
         match idle {
             Some(src) => Ok(src),
-            None => crate::source::create_source(cfg),
+            None => crate::engines::create_source(cfg),
         }
     }
 
@@ -248,6 +210,7 @@ impl IdleSources {
 
 /// Extract the `ChunkedPlan` from a `ResolvedRunPlan`.
 pub(super) fn chunked_plan(plan: &ResolvedRunPlan) -> &ChunkedPlan {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
         _ => unreachable!("chunked runner called with non-chunked plan"),
@@ -501,18 +464,6 @@ pub(super) fn settle_after_reclaims(
     let (pending, tasks) = state.settle_chunk_run(run_id, planned)?;
     let failures = without_completed_chunks(failures, &tasks);
     Ok((pending, tasks, failures))
-}
-
-/// The part kind of a chunked runner's unit.
-pub(super) fn chunk_part_kind(_: usize, unit: super::commit::UnitId) -> super::commit::PartKind {
-    match unit {
-        super::commit::UnitId::Chunk(chunk_index) => super::commit::PartKind::Chunk { chunk_index },
-        other @ (super::commit::UnitId::Run
-        | super::commit::UnitId::Page(_)
-        | super::commit::UnitId::Range(_)) => {
-            unreachable!("chunked parts are recorded under a chunk unit, not {other:?}")
-        }
-    }
 }
 
 /// `failures` without those of a chunk the settled `tasks` show completed: a failed attempt a re-claim in the same run made good.
@@ -831,80 +782,7 @@ mod tests {
         }
     }
 
-    /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
-    #[test]
-    fn the_chunk_index_comes_from_the_writers_suffix_not_the_export_name() {
-        let name = chunk_part_filename("orders_chunk1_daily", 7, "parquet");
-        assert_eq!(
-            chunk_index_of(&name),
-            Some("7"),
-            "the writer wrote chunk 7; the export NAME's `_chunk1_` must not win: {name}"
-        );
-
-        let plain = chunk_part_filename("orders", 12, "parquet");
-        assert_eq!(chunk_index_of(&plain), Some("12"), "{plain}");
-
-        for i in 0..2 {
-            let rotated = crate::pipeline::commit::part_indexed_name(&name, i, 2);
-            assert_eq!(
-                chunk_index_of(&rotated),
-                Some("7"),
-                "a rotation sibling is still a part of chunk 7: {rotated}"
-            );
-        }
-
-        assert_eq!(
-            chunk_index_of("orders_chunk1_daily_20260101_000000_123_keyset3.parquet"),
-            None,
-            "a keyset page is not a chunk part — treating it as chunk 1 drops it on resume"
-        );
-
-        assert_eq!(chunk_index_of("orders_20260101_000000.parquet"), None);
-        assert_eq!(chunk_index_of("orders_20260101_chunkzz_aabb.parquet"), None);
-    }
-
-    /// A name is a chunk part only with BOTH halves of the writer's suffix: a digit index and the 16-hex nonce.
-    #[test]
-    fn a_name_is_a_chunk_part_only_with_a_digit_index_and_the_16_hex_nonce() {
-        const NONCE: &str = "00000000deadbeef";
-        let named = |index: &str, nonce: &str| format!("orders_20260101_000000_{index}_{nonce}");
-        for (stem, index) in [
-            (named("chunk7", NONCE), Some("7")),
-            (named("chunk7", "aabb"), None),
-            (named("chunk7", "00000000deadbeef0"), None),
-            (named("chunk7", "zzzzzzzzzzzzzzzz"), None),
-            (named("chunk7", "0000000-deadbeef"), None),
-            (named("chunkzz", NONCE), None),
-            (named("chunk7a", NONCE), None),
-            (named("chunk", NONCE), None),
-            (named("keyset7", NONCE), None),
-        ] {
-            for name in [format!("{stem}.parquet"), format!("{stem}_p3.parquet")] {
-                assert_eq!(chunk_index_of(&name), index, "{name}");
-            }
-        }
-
-        for export in ["user_profiles", "orders_p", "metrics_p95"] {
-            let name = chunk_part_filename(export, 7, "parquet");
-            assert_eq!(chunk_index_of(&name), Some("7"), "{name}");
-            let rotated = crate::pipeline::commit::part_indexed_name(&name, 1, 2);
-            assert_eq!(chunk_index_of(&rotated), Some("7"), "{rotated}");
-        }
-    }
-
     use super::*;
-
-    #[test]
-    fn chunk_part_filename_is_collision_proof_for_same_chunk() {
-        let a = chunk_part_filename("orders", 0usize, "parquet");
-        let b = chunk_part_filename("orders", 0usize, "parquet");
-        assert_ne!(a, b, "same (export, chunk) must yield distinct filenames");
-        for n in [&a, &b] {
-            assert!(n.starts_with("orders_"), "keeps export prefix: {n}");
-            assert!(n.contains("_chunk0_"), "keeps chunk index: {n}");
-            assert!(n.ends_with(".parquet"), "keeps extension: {n}");
-        }
-    }
 
     use crate::plan::test_support::test_plan;
     use crate::plan::{ChunkedPlan, ExtractionStrategy, ResolvedRunPlan};
@@ -951,7 +829,10 @@ mod tests {
         let plan = make_plan("orders");
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-fresh");
         let chunks = vec![(1, 100), (101, 200), (201, 300)];
@@ -980,7 +861,10 @@ mod tests {
         plan.resume = true;
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-x");
 
@@ -1018,7 +902,10 @@ mod tests {
         plan_resume.resume = true;
         let cp = match &plan_resume.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan_resume, "run-new");
 
@@ -1044,7 +931,10 @@ mod tests {
         let plan = make_plan("orders");
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let expected_hash = chunk_plan_fingerprint(
             &plan.base_query,
@@ -1191,31 +1081,15 @@ mod tests {
     }
 
     /// A source whose key spans 1..=230, with no NULL key and no column to drift.
-    struct KeysTo230;
-
-    impl crate::source::Source for KeysTo230 {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> Result<()> {
-            unreachable!("planning reads no rows")
-        }
-        fn query_scalar(&mut self, sql: &str) -> Result<Option<String>> {
+    fn keys_to_230() -> crate::source::catalog::scripted::ScriptedSource {
+        crate::source::catalog::scripted::ScriptedSource::default().scalar_with(|sql| {
             let sql = sql.to_lowercase();
             let bound = [("min(", "1"), ("max(", "230")];
             let asked = bound.iter().find(|(f, _)| sql.contains(f));
             Ok(asked
                 .filter(|_| !sql.contains("is null"))
                 .map(|(_, v)| v.to_string()))
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> Result<Vec<crate::types::TypeMapping>> {
-            Ok(vec![])
-        }
+        })
     }
 
     #[test]
@@ -1224,7 +1098,7 @@ mod tests {
         let plan = make_plan("orders");
         let mut summary = make_summary(&plan, "run-1");
         let mut planned = |source: &ChunkSource| {
-            resumed_chunk_plan(&mut KeysTo230, &plan, &state, &mut summary, source).unwrap()
+            resumed_chunk_plan(&mut keys_to_230(), &plan, &state, &mut summary, source).unwrap()
         };
         assert_eq!(
             planned(&ChunkSource::Detect),
@@ -1284,7 +1158,10 @@ mod tests {
         let plan = make_plan("orders");
         let cp = match &plan.strategy {
             ExtractionStrategy::Chunked(cp) => cp.clone(),
-            _ => unreachable!(),
+            ExtractionStrategy::Snapshot
+            | ExtractionStrategy::Incremental(_)
+            | ExtractionStrategy::Keyset(_)
+            | ExtractionStrategy::TimeWindow { .. } => unreachable!(),
         };
         let mut summary = make_summary(&plan, "run-new");
 
@@ -1307,9 +1184,7 @@ mod tests {
     /// A resume says how many chunk tasks it put back in the queue, and says nothing when it put back none.
     #[test]
     fn a_resume_reports_the_chunk_tasks_it_requeued_and_is_silent_when_it_requeued_none() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         const RANGES: [(i64, i64); 4] = [(1, 10), (11, 20), (21, 30), (31, 40)];
         let resumed = |export: &str, crashed_mid_chunk: bool| {
@@ -1572,7 +1447,7 @@ mod tests {
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
         let idle = IdleSources::default();
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
-        idle.give(Box::new(KeysTo230));
+        idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");
         assert_eq!(
             reused.query_scalar("SELECT max(id) FROM orders").unwrap(),

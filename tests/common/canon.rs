@@ -1,14 +1,18 @@
 //! Value canonicalisation the ledger's `render.canon` names, shared by the parity driver and the ledger guard.
 
 /// Every `render.canon` value `canon` implements.
-pub const CANONS: [&str; 6] = [
+pub const CANONS: [&str; 7] = [
     "number",
     "timestamp",
     "float32",
     "float64",
     "interval",
     "round_micros",
+    "tagged_number",
 ];
+
+/// The prefix a `tagged_number` server render puts before the text of a value whose base type is a number.
+pub const NUMBER_TAG: char = '\u{1f}';
 
 /// `v` canonicalised as the row's render says.
 pub fn canon(v: &Option<String>, how: &Option<String>) -> Option<String> {
@@ -23,6 +27,9 @@ pub fn canon(v: &Option<String>, how: &Option<String>) -> Option<String> {
             .map_or_else(|e| panic!("{s}: {e}"), |f| f.to_string()),
         Some("interval") => canon_interval(s),
         Some("round_micros") => round_micros(s),
+        Some("tagged_number") => s
+            .strip_prefix(NUMBER_TAG)
+            .map_or_else(|| s.clone(), canon_num),
         Some(other) => panic!("unknown canon `{other}`"),
         None => s.clone(),
     })
@@ -119,23 +126,26 @@ pub fn canon_num(s: &str) -> String {
     let zeros = all.len() - all.trim_start_matches('0').len();
     let digits = &all[zeros..];
     // Position of the decimal point within `digits`.
-    let point = int.len() as i64 + exp - zeros as i64;
+    let point = i64::try_from(int.len()).unwrap() + exp - i64::try_from(zeros).unwrap();
     let (i, f) = if digits.is_empty() {
         ("0".to_string(), String::new())
     } else if point <= 0 {
         (
             "0".to_string(),
-            format!("{}{digits}", "0".repeat((-point) as usize)),
+            format!("{}{digits}", "0".repeat(usize::try_from(-point).unwrap())),
         )
-    } else if point as usize >= digits.len() {
+    } else if usize::try_from(point).unwrap() >= digits.len() {
         (
-            format!("{digits}{}", "0".repeat(point as usize - digits.len())),
+            format!(
+                "{digits}{}",
+                "0".repeat(usize::try_from(point).unwrap() - digits.len())
+            ),
             String::new(),
         )
     } else {
         (
-            digits[..point as usize].to_string(),
-            digits[point as usize..].to_string(),
+            digits[..usize::try_from(point).unwrap()].to_string(),
+            digits[usize::try_from(point).unwrap()..].to_string(),
         )
     };
     let f = f.trim_end_matches('0');

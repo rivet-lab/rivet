@@ -22,6 +22,19 @@ pub enum WarehouseKind {
     Snowflake,
 }
 
+impl From<rivet::types::target::ExportTarget> for WarehouseKind {
+    /// The warehouse handle of an export target, one arm per variant.
+    fn from(target: rivet::types::target::ExportTarget) -> Self {
+        use rivet::types::target::ExportTarget;
+        match target {
+            ExportTarget::DuckDb => WarehouseKind::DuckDb,
+            ExportTarget::ClickHouse => WarehouseKind::ClickHouse,
+            ExportTarget::BigQuery => WarehouseKind::BigQuery,
+            ExportTarget::Snowflake => WarehouseKind::Snowflake,
+        }
+    }
+}
+
 /// Drops the ClickHouse database a cell created.
 struct ChDatabase(String);
 
@@ -48,9 +61,12 @@ fn to_i64(v: &serde_json::Value) -> i64 {
         serde_json::Value::String(s) => s
             .trim()
             .parse::<f64>()
-            .map(|f| f as i64)
+            .map(super::i64_trunc)
             .unwrap_or_else(|_| panic!("not an integer: {s:?}")),
-        other => panic!("not an integer: {other}"),
+        other @ (serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_)) => panic!("not an integer: {other}"),
     }
 }
 
@@ -173,7 +189,9 @@ impl Warehouse {
     pub fn load_envs(&self) -> Vec<(&'static str, &'static str)> {
         match self.kind {
             WarehouseKind::ClickHouse => vec![(CH_PASSWORD_ENV, CLICKHOUSE_PASSWORD.get())],
-            _ => Vec::new(),
+            WarehouseKind::DuckDb | WarehouseKind::BigQuery | WarehouseKind::Snowflake => {
+                Vec::new()
+            }
         }
     }
 
@@ -315,7 +333,10 @@ impl Warehouse {
         let text = |v: &serde_json::Value| match v {
             serde_json::Value::Null => None,
             serde_json::Value::String(s) => Some(s.clone()),
-            other => panic!("not text: {other}"),
+            other @ (serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => panic!("not text: {other}"),
         };
         let mut rows: Vec<(i64, Option<String>)> = match self.kind {
             WarehouseKind::DuckDb => panic!("the local destination has no second client"),
@@ -359,7 +380,10 @@ impl Warehouse {
                 let pairs = super::verify::declared_pairs(&rig.out_dir(), key, key, whole);
                 let distinct: std::collections::BTreeSet<i64> =
                     pairs.iter().map(|(k, _)| *k).collect();
-                return (pairs.len() as i64, distinct.len() as i64);
+                return (
+                    i64::try_from(pairs.len()).unwrap(),
+                    i64::try_from(distinct.len()).unwrap(),
+                );
             }
             WarehouseKind::ClickHouse => {
                 let db = &self.ch.as_ref().expect("ClickHouse").0;
@@ -384,6 +408,9 @@ impl Warehouse {
         let relation = if log { changes.as_str() } else { table };
         let pairs = self.pairs(rig, relation, key, key, false, whole);
         let distinct: std::collections::BTreeSet<i64> = pairs.iter().map(|(k, _)| *k).collect();
-        (pairs.len() as i64, distinct.len() as i64)
+        (
+            i64::try_from(pairs.len()).unwrap(),
+            i64::try_from(distinct.len()).unwrap(),
+        )
     }
 }

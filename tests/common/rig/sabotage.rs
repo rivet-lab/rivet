@@ -254,18 +254,7 @@ impl Rig {
     /// Run one statement on the state database this rig's runs use (`{export}` is the export's name); panics unless it changed exactly `rows` rows.
     pub fn edit_state(&self, sql: &str, rows: u64) {
         let sql = sql.replace("{export}", &self.name);
-        let changed = match self.state_url(&[]) {
-            Some(url) => postgres::Client::connect(&url, postgres::NoTls)
-                .expect("connect to the rig's Postgres state")
-                .execute(sql.as_str(), &[])
-                .unwrap_or_else(|e| panic!("sabotage: `{sql}`: {e}")),
-            None => {
-                rusqlite::Connection::open(self.config_path().with_file_name(".rivet_state.db"))
-                    .expect("open the SQLite state")
-                    .execute(&sql, [])
-                    .unwrap_or_else(|e| panic!("sabotage: `{sql}`: {e}")) as u64
-            }
-        };
+        let changed = self.state_db(&[]).execute(&sql, &[]);
         if let Some(why) = not_the_edit(&sql, changed, rows) {
             panic!("{why}");
         }
@@ -274,19 +263,10 @@ impl Rig {
     /// One count read from the state database this rig's runs use (`{export}` is the export's name).
     pub fn state_count(&self, sql: &str) -> i64 {
         let sql = sql.replace("{export}", &self.name);
-        match self.state_url(&[]) {
-            Some(url) => postgres::Client::connect(&url, postgres::NoTls)
-                .expect("connect to the rig's Postgres state")
-                .query_one(sql.as_str(), &[])
-                .unwrap_or_else(|e| panic!("state read: `{sql}`: {e}"))
-                .get(0),
-            None => {
-                rusqlite::Connection::open(self.config_path().with_file_name(".rivet_state.db"))
-                    .expect("open the SQLite state")
-                    .query_row(&sql, [], |r| r.get(0))
-                    .unwrap_or_else(|e| panic!("state read: `{sql}`: {e}"))
-            }
-        }
+        self.state_db(&[])
+            .row(&sql, &[])
+            .unwrap_or_else(|| panic!("state read: `{sql}` returned no row"))
+            .get(0)
     }
 
     /// Crashes a parallel keyset run with its open-ended last key range committed: a crash at range 0 shows how many ranges the plan holds, and a resume dies as the last of them commits unless the first crash already left it committed; panics unless that last range is left committed.
@@ -327,10 +307,7 @@ impl Rig {
 
     /// The schema version of the state database this rig's runs use.
     pub fn state_schema(&self) -> i64 {
-        match self.state_url(&[]) {
-            Some(_) => self.state_count("SELECT MAX(version) FROM rivet_schema_version"),
-            None => self.state_count("SELECT MAX(version) FROM schema_version"),
-        }
+        self.state_db(&[]).schema_version()
     }
 
     /// `rivet validate` on this rig's export fails twice with exit 3 and names exactly `[finding]`, a full `RIVET_VERIFY_*` code, in its report.

@@ -246,7 +246,7 @@ fn csv_writer_handles_very_wide_schema_without_panic() {
         .collect();
     let schema = Arc::new(Schema::new(fields));
     let columns: Vec<ArrayRef> = (0..256i32)
-        .map(|i| Arc::new(Int32Array::from(vec![i])) as ArrayRef)
+        .map(|i| -> ArrayRef { Arc::new(Int32Array::from(vec![i])) })
         .collect();
     let batch = RecordBatch::try_new(schema.clone(), columns).unwrap();
     let _tmp = try_write_to_tempfile(&CsvFormat, &schema, &batch);

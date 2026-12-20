@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use staging::{Cleanup, maybe_cleanup};
 use std::sync::Arc;
 
+mod assemble;
 mod bigquery;
 pub(crate) mod bq_rest;
 pub mod cdc;
@@ -24,10 +25,11 @@ pub mod result;
 mod snowflake;
 pub(crate) mod snowflake_rest;
 mod staging;
+pub mod target;
 pub(crate) mod target_range;
 
-pub use bigquery::BigQueryLoader;
-pub use snowflake::SnowflakeLoader;
+pub use crate::plan::load_settings::LoadMode;
+pub use assemble::build_loader;
 
 /// Outcome of a successful batch load.
 #[derive(Debug, Clone)]
@@ -160,7 +162,7 @@ pub trait TargetLoader {
     }
 
     /// The warehouse this adapter targets — lets the shared driver build the current-state view SQL (dialect keyword + identifier quoting) in ONE place per mode instead of once per adapter.
-    fn warehouse(&self) -> cdc::Warehouse;
+    fn warehouse(&self) -> &'static dyn target::Warehouse;
 
     /// Run a `CREATE OR REPLACE VIEW` statement its way (e.g.
     fn create_view(&self, table: &str, view_sql: &str) -> Result<()>;
@@ -227,22 +229,6 @@ pub trait ShapeControl {
     fn rebuild_leftovers(&self, table: &str) -> Result<Vec<String>>;
 }
 
-/// The one line a load prints when its warehouse cannot verify a table's shape.
-fn shape_unverified_note(warehouse: cdc::Warehouse, fqtn: &str) -> String {
-    if warehouse == cdc::Warehouse::ClickHouse {
-        return format!(
-            "  note: `{fqtn}` — ClickHouse re-creates a whole-table load in the declared shape and \
-             refuses a change log whose declared partition differs; `cluster_by` is not compared \
-             with an existing change log"
-        );
-    }
-    format!(
-        "  note: `{fqtn}` — {} has no shape control here, so its partitioning and clustering \
-         are not compared with the config",
-        warehouse.label()
-    )
-}
-
 /// How an existing change log differs from what the load declares (ADR-0034 D5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangelogDrift {
@@ -263,7 +249,7 @@ pub enum ChangelogDrift {
 fn settle_changelog_shape(loader: &dyn TargetLoader, table: &str, rebuild: bool) -> Result<()> {
     let changes = loader.fqtn(&format!("{table}__changes"));
     let Some(shape) = loader.shape() else {
-        eprintln!("{}", shape_unverified_note(loader.warehouse(), &changes));
+        eprintln!("{}", loader.warehouse().shape_unverified_note(&changes));
         return Ok(());
     };
     match before_write(shape.changelog_drift(table))? {
@@ -467,9 +453,9 @@ pub(crate) fn warehouse_http_error(status: u16, message: String) -> anyhow::Erro
 const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The place a `load:` block names, found missing or refused, and the code and sentence `rivet load` would stop with.
-struct Missing {
-    code: crate::error::Code,
-    text: String,
+pub(crate) struct Missing {
+    pub(crate) code: crate::error::Code,
+    pub(crate) text: String,
 }
 
 /// What one warehouse answers: the place is missing or refused, held (`None`), or the question could not be answered.
@@ -482,7 +468,12 @@ pub fn probe_load_target(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
 ) -> Result<()> {
-    probe_with(config, exports, PROBE_BUDGET, Arc::new(ask_warehouse))
+    probe_with(
+        config,
+        exports,
+        PROBE_BUDGET,
+        Arc::new(assemble::ask_warehouse),
+    )
 }
 
 /// [`probe_load_target`] over `ask`, every question together given `budget` to answer.
@@ -507,13 +498,15 @@ fn probe_with(
         {
             continue;
         }
-        let credential = match &section.target {
-            plan::LoadTarget::Bigquery { .. } => crate::config::DestinationCredential::choose(
-                &export.destination,
-                &format!("export '{}'", export.name),
-            )?,
-            _ => crate::config::DestinationCredential::Ambient,
-        };
+        let credential =
+            if assemble::warehouse_of(&section.target).asks_with_the_destination_credential() {
+                crate::config::DestinationCredential::choose(
+                    &export.destination,
+                    &format!("export '{}'", export.name),
+                )?
+            } else {
+                crate::config::DestinationCredential::Ambient
+            };
         if asked.contains(&credential) {
             continue;
         }
@@ -564,174 +557,6 @@ fn ask_within(
             ),
         )
     })?
-}
-
-/// The ClickHouse loader the load and the check both build from a `load:` block.
-fn clickhouse_loader(
-    url: &crate::secret::Secret,
-    database: &str,
-    user: &str,
-    password_env: &str,
-    ca_file: &Option<String>,
-    allow_plaintext: bool,
-    destination: crate::config::DestinationConfig,
-) -> clickhouse::ClickhouseLoader {
-    clickhouse::ClickhouseLoader::new(url.expose(), database, user, password_env, destination)
-        .ca_file(ca_file.clone())
-        .allow_plaintext(allow_plaintext)
-}
-
-/// The question `rivet check` puts to the warehouse `target` names, with the login the load uses.
-fn ask_warehouse(
-    target: &plan::LoadTarget,
-    credential: &crate::config::DestinationCredential,
-) -> Result<Option<Missing>> {
-    match target {
-        plan::LoadTarget::Bigquery { project, dataset } => {
-            let api = bq_rest::BigQueryApi::for_dataset(project, dataset, credential)?;
-            Ok(refused_bigquery_dataset(
-                api.dataset_state(dataset)?,
-                project,
-                dataset,
-            ))
-        }
-        plan::LoadTarget::Clickhouse {
-            url,
-            database,
-            user,
-            password_env,
-            named_collection: _,
-            ca_file,
-            allow_plaintext,
-        } => {
-            let loader = clickhouse_loader(
-                url,
-                database,
-                user,
-                password_env,
-                ca_file,
-                *allow_plaintext,
-                Default::default(),
-            );
-            Ok(refused_clickhouse_database(
-                loader.database_state()?,
-                database,
-                user,
-            ))
-        }
-        plan::LoadTarget::Snowflake {
-            account,
-            user,
-            private_key_path,
-            role,
-            database,
-            schema,
-            ..
-        } => {
-            let login = snowflake_login(
-                &|var| std::env::var(var).ok(),
-                account,
-                user,
-                private_key_path,
-                role.as_deref(),
-            );
-            Ok(missing_snowflake_place(
-                login.place(database, schema)?,
-                database,
-                schema,
-            ))
-        }
-    }
-}
-
-/// The refusal of a `dataset` the project does not hold, or holds and refuses the credential.
-fn refused_bigquery_dataset(
-    found: bq_rest::Dataset,
-    project: &str,
-    dataset: &str,
-) -> Option<Missing> {
-    match found {
-        bq_rest::Dataset::Found(_) => None,
-        bq_rest::Dataset::Missing => Some(Missing {
-            code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
-            text: format!(
-                "BigQuery dataset `{project}:{dataset}` does not exist, so `rivet load` would \
-                 fail its first job with `Not found: Dataset`; rivet does not create datasets. \
-                 Create it in the location of the staging bucket (`bq mk -d {project}:{dataset}`), \
-                 then re-run `rivet check`"
-            ),
-        }),
-        bq_rest::Dataset::Denied(_) => Some(Missing {
-            code: warehouse_http_code(403),
-            text: format!(
-                "BigQuery dataset `{project}:{dataset}` refuses this credential (`datasets.get` \
-                 answered `accessDenied`), so `rivet load` would be refused on its first request \
-                 with `Access Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the \
-                 credential's principal `roles/bigquery.dataEditor` on the dataset (it holds \
-                 `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
-                 on the project, then re-run `rivet check`"
-            ),
-        }),
-    }
-}
-
-/// The refusal of a ClickHouse `database` the server does not hold, or holds and hides from the user.
-fn refused_clickhouse_database(
-    state: clickhouse::DatabaseState,
-    database: &str,
-    user: &str,
-) -> Option<Missing> {
-    match state {
-        clickhouse::DatabaseState::Held => None,
-        clickhouse::DatabaseState::Missing(code) => Some(Missing {
-            code,
-            text: format!(
-                "ClickHouse database `{database}` does not exist, so `rivet load` would fail its \
-                 first statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create \
-                 it (`CREATE DATABASE {database}`) and grant user `{user}` the privileges the load \
-                 needs, then re-run `rivet check`"
-            ),
-        }),
-        clickhouse::DatabaseState::Denied(code) => Some(Missing {
-            code,
-            text: format!(
-                "ClickHouse database `{database}` exists but user `{user}` holds no grant on it \
-                 (the server answers `ACCESS_DENIED`), so `rivet load` would fail its first \
-                 statement with the same refusal; the database is not missing and `CREATE \
-                 DATABASE` is not the remedy. Grant the user the privileges the load needs \
-                 (`GRANT SELECT, INSERT, ALTER ADD COLUMN, CREATE TABLE, DROP TABLE, CREATE VIEW, \
-                 DROP VIEW ON {database}.* TO {user}`), then re-run `rivet check`"
-            ),
-        }),
-    }
-}
-
-/// The refusal of a Snowflake database or schema the login cannot see.
-fn missing_snowflake_place(
-    found: snowflake::Place,
-    database: &str,
-    schema: &str,
-) -> Option<Missing> {
-    let (what, create) = match found {
-        snowflake::Place::Held => return None,
-        snowflake::Place::NoDatabase => (
-            format!("database `{database}`"),
-            format!("CREATE DATABASE {database}"),
-        ),
-        snowflake::Place::NoSchema => (
-            format!("schema `{database}.{schema}`"),
-            format!("CREATE SCHEMA {database}.{schema}"),
-        ),
-    };
-    Some(Missing {
-        code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
-        text: format!(
-            "Snowflake {what} is not visible to this login: it does not exist or the role \
-             holds no privilege on it, so `rivet load` would fail its first statement; rivet \
-             does not create databases or schemas. If it does not exist, create it (`{create}`); \
-             if it exists, grant the role usage on it; then re-run `rivet check`"
-        ),
-    })
 }
 
 /// Whether an existing warehouse table is one rivet loaded, per the load ledger.
@@ -807,7 +632,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
         ObjectKind::Table => {
             ensure_own(&fqtn, ownership, "overwrite")?;
             let Some(shape) = loader.shape() else {
-                eprintln!("{}", shape_unverified_note(loader.warehouse(), &fqtn));
+                eprintln!("{}", loader.warehouse().shape_unverified_note(&fqtn));
                 return Ok(());
             };
             if let Some(diff) = shape.table_shape_conflict(table)? {
@@ -1156,6 +981,7 @@ fn adoptable(
         .filter(|c| !cdc::is_meta_column(c))
         .collect();
     let (total, matched) = loader.column_overlap(table, &names)?;
+    #[expect(clippy::as_conversions)]
     if total != matched || matched != names.len() as u64 {
         crate::rivet_bail!(
             crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,
@@ -1324,6 +1150,7 @@ pub(crate) fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
 
 /// The URI scheme the load layer writes for a destination's parts: `gs`, `s3` or `az`.
 pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         crate::config::DestinationType::S3 => "s3",
         crate::config::DestinationType::Azure => "az",
@@ -1342,123 +1169,10 @@ pub fn open_store(dest: &crate::config::DestinationConfig) -> Result<GcsStore> {
     GcsStore::new(dest)
 }
 
-/// The one place a resolved plan's [`LoadTarget`](plan::LoadTarget) maps to a concrete [`TargetLoader`] adapter.
-pub fn build_loader(
-    plan: &plan::LoadPlan,
-    run_id: &str,
-    journal: &result::JobJournal,
-) -> Box<dyn TargetLoader> {
-    use plan::LoadTarget;
-    let load = &plan.load;
-    match &load.target {
-        LoadTarget::Bigquery { project, dataset } => Box::new(
-            build_bigquery_loader(
-                project,
-                dataset,
-                plan.partition.as_ref(),
-                &plan.clustering,
-                run_id,
-            )
-            .staged_under(plan.destination.clone())
-            .layout(plan.layout)
-            .renamed(plan.renames.clone())
-            .journaled(journal.clone()),
-        ),
-        LoadTarget::Snowflake {
-            account,
-            user,
-            private_key_path,
-            role,
-            warehouse,
-            database,
-            schema,
-            storage_integration,
-        } => {
-            let mut l = snowflake_login(
-                &|var| std::env::var(var).ok(),
-                account,
-                user,
-                private_key_path,
-                role.as_deref(),
-            );
-            l.warehouse = warehouse.clone();
-            l.database = database.clone();
-            l.schema = schema.clone();
-            l.storage_integration = storage_integration.clone();
-            l.cluster_by = plan.clustering.columns().to_vec();
-            l.partition_expr = plan.partition.as_ref().map(|p| p.expr.clone());
-            l.run_id = Some(run_id.to_string());
-            l.layout = plan.layout;
-            l.gcs_url = plan.gcs_prefix.replacen("gs://", "gcs://", 1);
-            Box::new(l)
-        }
-        LoadTarget::Clickhouse {
-            url,
-            database,
-            user,
-            password_env,
-            named_collection,
-            ca_file,
-            allow_plaintext,
-        } => Box::new(
-            clickhouse_loader(
-                url,
-                database,
-                user,
-                password_env,
-                ca_file,
-                *allow_plaintext,
-                plan.destination.clone(),
-            )
-            .named_collection(named_collection.clone())
-            .cluster_by(plan.clustering.columns().to_vec())
-            .partition_by(plan.partition.as_ref().map(|p| p.expr.clone()))
-            .cdc(plan.mode == plan::LoadMode::Cdc)
-            .journaled(journal.clone()),
-        ),
-    }
-}
-
-/// A Snowflake loader signed in with the configured login, each of which RIVET_SNOWFLAKE_ACCOUNT, _USER, _KEY and _ROLE overrides when set and not blank.
-fn snowflake_login(
-    from_env: &dyn Fn(&str) -> Option<String>,
-    account: &str,
-    user: &str,
-    private_key_path: &str,
-    role: Option<&str>,
-) -> SnowflakeLoader {
-    let set = |var: &str| from_env(var).filter(|v| !v.trim().is_empty());
-    let pick = |var: &str, configured: &str| set(var).unwrap_or_else(|| configured.to_string());
-    let mut l = SnowflakeLoader::new(
-        &pick("RIVET_SNOWFLAKE_ACCOUNT", account),
-        &pick("RIVET_SNOWFLAKE_USER", user),
-        &pick("RIVET_SNOWFLAKE_KEY", private_key_path),
-    );
-    l.role = set("RIVET_SNOWFLAKE_ROLE").or_else(|| role.map(str::to_string));
-    l
-}
-
-/// Wire a [`BigQueryLoader`] from a resolved plan's fields — `partition` and `cluster_by` applied ONLY when set.
-fn build_bigquery_loader(
-    project: &str,
-    dataset: &str,
-    partition: Option<&plan::TablePartition>,
-    clustering: &plan::Clustering,
-    run_id: &str,
-) -> BigQueryLoader {
-    let mut l = BigQueryLoader::new(project, dataset).run_id(run_id);
-    if let Some(part) = partition {
-        l = l.partition(part.clone());
-    }
-    if !clustering.columns().is_empty() || clustering.is_written() {
-        l.clustering = clustering.clone();
-    }
-    l
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::load::bq_rest::stand::StandApi as _;
 
     /// The four login env vars win over the config when set and not blank; the config holds otherwise.
     #[test]
@@ -1471,7 +1185,7 @@ pub(crate) mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        let seen = |l: &SnowflakeLoader| {
+        let seen = |l: &snowflake::SnowflakeLoader| {
             (
                 l.account.clone(),
                 l.user.clone(),
@@ -1487,7 +1201,13 @@ pub(crate) mod tests {
         );
         let none = env(&[]);
         assert_eq!(
-            seen(&snowflake_login(&none, "acct", "USR", "/k.p8", Some("R"))),
+            seen(&snowflake::snowflake_login(
+                &none,
+                "acct",
+                "USR",
+                "/k.p8",
+                Some("R")
+            )),
             configured
         );
         let blank = env(&[
@@ -1497,7 +1217,13 @@ pub(crate) mod tests {
             ("RIVET_SNOWFLAKE_ROLE", ""),
         ]);
         assert_eq!(
-            seen(&snowflake_login(&blank, "acct", "USR", "/k.p8", Some("R"))),
+            seen(&snowflake::snowflake_login(
+                &blank,
+                "acct",
+                "USR",
+                "/k.p8",
+                Some("R")
+            )),
             configured
         );
         let set = env(&[
@@ -1507,7 +1233,9 @@ pub(crate) mod tests {
             ("RIVET_SNOWFLAKE_ROLE", "ENVROLE"),
         ]);
         assert_eq!(
-            seen(&snowflake_login(&set, "acct", "USR", "/k.p8", None)),
+            seen(&snowflake::snowflake_login(
+                &set, "acct", "USR", "/k.p8", None
+            )),
             (
                 "org-env".into(),
                 "ENVUSR".into(),
@@ -1515,19 +1243,28 @@ pub(crate) mod tests {
                 Some("ENVROLE".into())
             )
         );
-        assert_eq!(snowflake_login(&none, "a", "u", "/k", None).role, None);
+        assert_eq!(
+            snowflake::snowflake_login(&none, "a", "u", "/k", None).role,
+            None
+        );
     }
 
     /// ClickHouse's note says what it does compare (the log's partition); the others say nothing is.
     #[test]
     fn the_shape_note_says_what_each_warehouse_compares() {
-        let ch = shape_unverified_note(cdc::Warehouse::ClickHouse, "d.t__changes");
+        let ch = target::Warehouse::shape_unverified_note(
+            &crate::load::clickhouse::ClickHouse,
+            "d.t__changes",
+        );
         assert!(
             ch.contains("refuses a change log whose declared partition differs")
                 && !ch.contains("no shape control"),
             "{ch}"
         );
-        let sf = shape_unverified_note(cdc::Warehouse::Snowflake, "d.t__changes");
+        let sf = target::Warehouse::shape_unverified_note(
+            &crate::load::snowflake::Snowflake,
+            "d.t__changes",
+        );
         assert!(sf.contains("has no shape control here"), "{sf}");
     }
 
@@ -1591,7 +1328,7 @@ pub(crate) mod tests {
         /// Runs at each call that changes the warehouse: the extract that commits while the jobs run.
         on_write: Option<ProbeHook>,
         /// The dialect the fake speaks; BigQuery when unset.
-        dialect: Option<cdc::Warehouse>,
+        dialect: Option<&'static dyn target::Warehouse>,
     }
 
     impl FakeLoader {
@@ -1615,7 +1352,7 @@ pub(crate) mod tests {
         }
 
         /// Speak `warehouse`'s dialect.
-        pub(crate) fn speaking(mut self, warehouse: cdc::Warehouse) -> Self {
+        pub(crate) fn speaking(mut self, warehouse: &'static dyn target::Warehouse) -> Self {
             self.dialect = Some(warehouse);
             self
         }
@@ -1700,7 +1437,7 @@ pub(crate) mod tests {
         }
         fn column_overlap(&self, _table: &str, names: &[&str]) -> Result<(u64, u64)> {
             self.overlap_asked.borrow_mut().push(names.join(","));
-            let n = names.len() as u64;
+            let n = u64::try_from(names.len()).unwrap();
             Ok(self.overlap.unwrap_or((n, n)))
         }
         fn row_count(&self, table: &str) -> Result<u64> {
@@ -1744,8 +1481,8 @@ pub(crate) mod tests {
             self.appended.borrow_mut().push(table.into());
             Ok(self.rows)
         }
-        fn warehouse(&self) -> cdc::Warehouse {
-            self.dialect.unwrap_or(cdc::Warehouse::BigQuery)
+        fn warehouse(&self) -> &'static dyn target::Warehouse {
+            self.dialect.unwrap_or(&crate::load::bigquery::BigQuery)
         }
         fn flag_absent_from_buffer(
             &self,
@@ -2182,7 +1919,7 @@ pub(crate) mod tests {
     fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
         let f = full_load_left(5);
         let mut specs = spec(TargetStatus::Ok);
-        specs.extend(cdc::meta_column_specs(cdc::Warehouse::BigQuery));
+        specs.extend(cdc::meta_column_specs(&crate::load::bigquery::BigQuery));
         assert!(adoptable(&f, "t", &specs, Ownership::Own).unwrap());
         assert_eq!(*f.overlap_asked.borrow(), ["id"]);
     }
@@ -2218,10 +1955,10 @@ pub(crate) mod tests {
     fn the_bigquery_loader_takes_the_clustering_the_plan_states() {
         use plan::Clustering::{Auto, Written};
         let taken = |c: plan::Clustering| {
-            let built = build_bigquery_loader("p", "d", None, &c, "run").clustering;
+            let built = bigquery::build_bigquery_loader("p", "d", None, &c, "run").clustering;
             (built.columns().to_vec(), built.is_written())
         };
-        let own = BigQueryLoader::new("p", "d").clustering;
+        let own = bigquery::BigQueryLoader::new("p", "d").clustering;
         assert_eq!(
             taken(Auto(vec![])),
             (own.columns().to_vec(), own.is_written())
@@ -2314,8 +2051,8 @@ pub(crate) mod tests {
             ) -> Result<u64> {
                 self.0.append_changelog(t, s, u, p)
             }
-            fn warehouse(&self) -> cdc::Warehouse {
-                cdc::Warehouse::ClickHouse
+            fn warehouse(&self) -> &'static dyn target::Warehouse {
+                &crate::load::clickhouse::ClickHouse
             }
             fn create_view(&self, t: &str, sql: &str) -> Result<()> {
                 self.0.create_view(t, sql)
@@ -2371,7 +2108,7 @@ pub(crate) mod tests {
             ) -> Result<u64> {
                 self.0.append_changelog(t, s, u, p)
             }
-            fn warehouse(&self) -> cdc::Warehouse {
+            fn warehouse(&self) -> &'static dyn target::Warehouse {
                 self.0.warehouse()
             }
             fn create_view(&self, t: &str, v: &str) -> Result<()> {
@@ -2423,7 +2160,7 @@ pub(crate) mod tests {
 
     /// The two append drivers over a fake holding `at_table` and `at_log`, in `dialect`.
     fn appends_over(
-        dialect: cdc::Warehouse,
+        dialect: &'static dyn target::Warehouse,
         at_table: ObjectKind,
         at_log: ObjectKind,
         ownership: Ownership,
@@ -2455,10 +2192,10 @@ pub(crate) mod tests {
         vec![("incremental", inc, inc_out), ("cdc", cdc, cdc_out)]
     }
 
-    const DIALECTS: [cdc::Warehouse; 3] = [
-        cdc::Warehouse::BigQuery,
-        cdc::Warehouse::Snowflake,
-        cdc::Warehouse::ClickHouse,
+    const DIALECTS: [&dyn target::Warehouse; 3] = [
+        &crate::load::bigquery::BigQuery,
+        &crate::load::snowflake::Snowflake,
+        &crate::load::clickhouse::ClickHouse,
     ];
 
     /// An append never writes a view, a log or another object this ledger has no record of.
@@ -3230,13 +2967,13 @@ pub(crate) mod tests {
             require_filter: false,
         };
         let written = plan::Clustering::Written(vec!["customer_id".into(), "region".into()]);
-        let l = build_bigquery_loader("proj", "ds", Some(&daily), &written, "run-1");
+        let l = bigquery::build_bigquery_loader("proj", "ds", Some(&daily), &written, "run-1");
         assert_eq!(l.cluster_by(), ["customer_id", "region"]);
         assert!(l.clustering.is_written());
         assert_eq!(l.partition.as_ref(), Some(&daily));
 
         let auto = plan::Clustering::Auto(vec![]);
-        let bare = build_bigquery_loader("proj", "ds", None, &auto, "run-1");
+        let bare = bigquery::build_bigquery_loader("proj", "ds", None, &auto, "run-1");
         assert!(bare.cluster_by().is_empty());
         assert!(!bare.clustering.is_written());
         assert!(bare.partition.is_none());
@@ -3630,7 +3367,7 @@ pub(crate) mod tests {
         let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
         let api = Arc::clone(&stand);
         let ask: Arc<Ask> = Arc::new(move |_, _| {
-            Ok(refused_bigquery_dataset(
+            Ok(bigquery::refused_bigquery_dataset(
                 api.api().dataset_state("d")?,
                 "p",
                 "d",
@@ -3777,7 +3514,9 @@ pub(crate) mod tests {
                  SCHEMA d.s`); if it exists, grant the role usage on it; then re-run `rivet check`",
             ),
         ] {
-            let (out, asked) = counted(&cfg, move || Ok(missing_snowflake_place(found, "d", "s")));
+            let (out, asked) = counted(&cfg, move || {
+                Ok(snowflake::missing_snowflake_place(found, "d", "s"))
+            });
             let e = out.unwrap_err();
             assert_eq!(
                 crate::error::error_code(&e),
@@ -3786,7 +3525,7 @@ pub(crate) mod tests {
             assert_eq!(e.to_string(), text);
             assert_eq!(asked, 1);
         }
-        assert!(missing_snowflake_place(snowflake::Place::Held, "d", "s").is_none());
+        assert!(snowflake::missing_snowflake_place(snowflake::Place::Held, "d", "s").is_none());
     }
 
     /// A warehouse that does not answer within the budget is a warning, and the check goes on.
@@ -3937,7 +3676,7 @@ pub(crate) mod tests {
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (Result<()>, Vec<String>) {
         use bq_rest::stand::Stand;
-        unsafe { std::env::set_var("RIVET_CH_PROBE_TEST_PASSWORD", "x") };
+        crate::host_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
         let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \
@@ -3975,6 +3714,91 @@ pub(crate) mod tests {
             let e = warehouse_http_error(status, format!("HTTP {status}: no"));
             assert_eq!(crate::error::error_code(&e), Some(code));
             assert_eq!(e.to_string(), format!("HTTP {status}: no"));
+        }
+    }
+
+    /// A stop held by another live rivet process exits retryable (2) with its code, bare and through a load's pre-write seam; no refusal's remedy is to wait.
+    #[test]
+    fn a_stop_held_by_a_live_holder_exits_retryable_with_its_code() {
+        use crate::error::{Code, CodedError, ErrorKind, assert_coded, codes};
+        let busy: Vec<Code> = codes::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.kind == ErrorKind::Busy)
+            .collect();
+        assert_eq!(
+            busy.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [
+                "RIVET_STATE_RUN_IN_PROGRESS",
+                "RIVET_STATE_UPGRADE_BESIDE_LIVE_RUN",
+                "RIVET_STATE_LOCK_TIMEOUT",
+                "RIVET_STATE_LEASE_LOST",
+                "RIVET_STATE_RUN_LEASE_LOST",
+                "RIVET_LOAD_TABLE_BUSY"
+            ]
+        );
+        let waits_refused: Vec<&str> = codes::ALL
+            .iter()
+            .filter(|c| c.kind == ErrorKind::Refusal && c.action.starts_with("wait for"))
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(
+            waits_refused,
+            Vec::<&str>::new(),
+            "a refusal whose remedy is to wait"
+        );
+        for code in busy {
+            let bare = || anyhow::Error::new(CodedError::new(code, "held"));
+            assert_coded(&bare().context("export 'orders'"), code.id, 2);
+            let stop = crate::load::before_write::<()>(Err(bare())).unwrap_err();
+            assert_coded(&stop, code.id, 2);
+        }
+    }
+
+    /// A stop before the warehouse write exits as what stopped it, and names its code.
+    #[test]
+    fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
+        use crate::error::{CodedError, classify_exit, codes, error_code};
+        type Cause = fn() -> anyhow::Error;
+        let causes: Vec<(Cause, i32, Option<&str>)> = vec![
+            (
+                || anyhow::Error::new(CodedError::new(codes::LOAD_TARGET_NOT_RIVETS, "foreign")),
+                5,
+                Some("RIVET_LOAD_TARGET_NOT_RIVETS"),
+            ),
+            (
+                || {
+                    anyhow::Error::new(CodedError::new(
+                        codes::LOAD_ADOPTION_COLUMN_MISMATCH,
+                        "columns",
+                    ))
+                },
+                5,
+                Some("RIVET_LOAD_ADOPTION_COLUMN_MISMATCH"),
+            ),
+            (
+                || crate::manifest::ManifestInconsistency::DuplicatePartId(1).into(),
+                3,
+                None,
+            ),
+            (|| anyhow::anyhow!("connection reset by peer"), 2, None),
+            (|| anyhow::anyhow!("no partition statistics"), 1, None),
+        ];
+        for (cause, exit, code) in causes {
+            let stop = crate::load::before_write::<()>(Err(cause()))
+                .unwrap_err()
+                .context("loading orders");
+            assert!(stop.is::<crate::load::Refused>());
+            assert_eq!(
+                (classify_exit(&stop), error_code(&stop)),
+                (exit, code),
+                "{stop:#}"
+            );
+            assert_eq!(
+                (classify_exit(&cause()), error_code(&cause())),
+                (exit, code),
+                "the bare cause reads the same"
+            );
         }
     }
 }

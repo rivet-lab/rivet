@@ -70,7 +70,7 @@ fn composite_key_pages_every_row_once(e: SqlEngine) {
     );
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination"
     );
 }
@@ -97,7 +97,7 @@ fn composite_key_resume_after_a_crash_is_exact(e: SqlEngine) {
     rig.run_ok();
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination after the resume"
     );
 }
@@ -139,7 +139,7 @@ fn composite_key_parallel_reads_every_row_once(e: SqlEngine) {
     );
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once across the parallel ranges"
     );
 }
@@ -170,7 +170,7 @@ fn composite_key_parallel_resume_after_a_crash_is_exact(e: SqlEngine) {
     rig.run_ok();
     assert_eq!(
         duckdb_declared_dir_scalar(&rig.out_dir(), ROWS_ONCE),
-        rows as i64,
+        i64::try_from(rows).unwrap(),
         "every seeded row once in the destination after the parallel resume"
     );
 }

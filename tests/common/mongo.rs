@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use futures_util::TryStreamExt;
 use mongodb::bson::{Bson, Document, doc};
 use mongodb::{Client, Collection};
+use rivet::config::SourceType;
 
 pub struct MongoTest {
     rt: tokio::runtime::Runtime,
@@ -22,6 +23,7 @@ pub struct MongoTest {
 impl MongoTest {
     /// Connect to a Mongo on `port` (`27017` standalone, `27018` replica set).
     pub fn connect(port: u16, db: &str) -> Self {
+        super::drove(SourceType::Mongo);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -39,6 +41,7 @@ impl MongoTest {
 
     /// Connect through a full `url` (credentials included) to `db`.
     pub fn connect_url(url: &str, db: &str) -> Self {
+        super::drove(SourceType::Mongo);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -66,6 +69,7 @@ impl MongoTest {
 
     /// Test-URL for the rivet binary (matches the connection this helper uses).
     pub fn url(port: u16, db: &str) -> String {
+        super::drove(SourceType::Mongo);
         format!("mongodb://127.0.0.1:{port}/{db}?directConnection=true")
     }
 
@@ -205,6 +209,14 @@ impl MongoTest {
     /// Fresh collection of `n` docs `{_id: first..first+n, v: "row<i>"}` (integer `_id`).
     pub fn seed_int_id_from(&self, name: &str, first: i64, n: i64) {
         self.drop_collection(name);
+        let docs = (first..first + n)
+            .map(|i| doc! { "_id": i, "v": format!("row{i}") })
+            .collect();
+        self.insert_many(name, docs);
+    }
+
+    /// Append `n` docs `{_id: first..first+n, v: "row<i>"}` (integer `_id`) to `name`, keeping what it holds.
+    pub fn append_int_id(&self, name: &str, first: i64, n: i64) {
         let docs = (first..first + n)
             .map(|i| doc! { "_id": i, "v": format!("row{i}") })
             .collect();
@@ -438,7 +450,7 @@ impl MongoTest {
             while let Some(d) = cur.try_next().await.expect("mongo: cursor") {
                 let id = match d.get("_id") {
                     Some(Bson::Int64(i)) => *i,
-                    Some(Bson::Int32(i)) => *i as i64,
+                    Some(Bson::Int32(i)) => i64::from(*i),
                     _ => continue,
                 };
                 let v = match d.get(field) {
@@ -490,7 +502,7 @@ impl MongoTest {
             let docs: Vec<Document> = it
                 .by_ref()
                 .take(PER_BATCH)
-                .map(|i| doc! { "_id": i as i64, "v": i as i64, "pad": padding.clone() })
+                .map(|i| doc! { "_id": i64::try_from(i).unwrap(), "v": i64::try_from(i).unwrap(), "pad": padding.clone() })
                 .collect();
             self.insert_many(name, docs);
         }

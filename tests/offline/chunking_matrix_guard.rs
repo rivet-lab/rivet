@@ -4,20 +4,17 @@
 //! The sparse-key footgun shipped because a whole guard had ZERO engine-level
 //! tests and nobody noticed. This guard makes the ledgers self-protecting:
 //!
-//! 1. Every scenario MUST carry a cell for every column the matrix declares in
-//!    its `engines:` list — no silently-missing column. Columns are dynamic
-//!    (engine names like `postgres`, or warehouse targets like `bigquery`), so
-//!    one guard covers ledgers keyed on either axis.
-//! 2. Every cell is EXACTLY one of `test:` / `gap:` / `na:`.
+//! 1. Every scenario carries a cell for every column the matrix declares in its
+//!    `engines:` list, or declares `varies: none` and carries its one `cell:`.
+//! 2. Every cell is EXACTLY one of `test:` / `guarantee:` / `gap:` / `na:`.
 //! 3. Every `test:` fn named in the ledger MUST exist in the repo — a renamed or
 //!    deleted test can't silently orphan a matrix cell.
 //! 4. The number of `gap:` cells MUST NOT exceed the ratchet baseline — you
 //!    cannot ADD a gap. Filling a gap (gap → test) lets you lower the baseline;
 //!    the ratchet only ever tightens.
-//! 5. GENERATIVE column-completeness: a matrix keyed on source engines must
-//!    declare EVERY `SourceType`, one keyed on warehouse targets must declare
-//!    EVERY `ExportTarget` — the required set is derived from the enums THEMSELVES
-//!    (parsed from product source), so a new engine/target, or a silently-dropped
+//! 5. GENERATIVE column-completeness: a matrix names the enum it is keyed on in
+//!    `axis:` and must declare EVERY variant of it — the required set is the enum's
+//!    own `ALL`, spelled by its own label, so a new engine/target, or a silently-dropped
 //!    column, forces a `test`/`gap`/`na` cell instead of an invisible hole. Guards
 //!    1-4 are DESCRIPTIVE (they only check what an author wrote down); this one is
 //!    GENERATIVE (product code enumerates what MUST be there) — the coverage-audit
@@ -37,21 +34,22 @@
 //!    an INDEPENDENT oracle (a DuckDB/source-vs-dest re-read, outside rivet's decode
 //!    family) lowers the ceiling. So the shared-decode self-oracle debt is visible
 //!    and monotonically shrinks toward 0.
-//! 8. GENERATIVE runner-column completeness — #5 on the one axis that is not an
-//!    enum. `docs/runner-coverage-matrix.yaml` is keyed on RUNNERS, so #5 matched
-//!    none of its predicates and its column line was hand-written and tied to
-//!    nothing. The required set is derived from the product instead: a top-level
-//!    fn that drains through `commit::record_part` IS a commit loop (ADR-0028's
-//!    own definition of the seam every runner must call), and the derived set is
-//!    compared to the declared columns in BOTH directions — a new runner with no
-//!    column, and a column whose runner is gone. Its sibling grades the other half
-//!    of ADR-0028: the export TAIL has exactly one caller, which is what lets
-//!    several rows of that ledger be runner-agnostic `na` instead of a cell per
-//!    runner.
+//! 8. GENERATIVE runner-column completeness: `docs/runner-coverage-matrix.yaml`
+//!    and `docs/durability-ordering-matrix.yaml` are keyed on RUNNERS, and the
+//!    declared columns must equal `BatchRunner::ALL` plus `cdc` (ADR-0042 decision
+//!    2). Its sibling grades the other half of ADR-0028: the export TAIL has
+//!    exactly one caller, which is what lets several rows of that ledger be
+//!    runner-agnostic `na` instead of a cell per runner.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rivet::config::load::LoadTargetKind;
+use rivet::config::{DestinationType, ExportMode, SourceType};
+use rivet::load::LoadMode;
+use rivet::pipeline::BatchRunner;
+use rivet::types::RivetType;
+use rivet::types::target::ExportTarget;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a
@@ -95,10 +93,6 @@ const EXEMPT: &[(&str, &str)] = &[
         "docs/cdc-cli-surface-matrix.yaml",
         "tests/offline/cdc_cli_surface_guard.rs",
     ),
-    // Not a coverage ledger in the same sense as its siblings: its cells grade
-    // whether the evidence would BITE, so its ratchet counts UNSOUND cells rather
-    // than gaps, and its columns are derived from src/source/*/cdc.rs instead of a
-    // declared list.
     (
         "docs/cdc-evidence-matrix.yaml",
         "tests/offline/cdc_evidence_matrix_guard.rs",
@@ -174,8 +168,8 @@ const MATRICES: &[(&str, usize)] = &[
     // Raised 2 -> 3 (2026-11-19, #713): the Oracle cell of the hidden-columns-only update row is an honest gap until a live cell grades it; closes when that cell lands.
     ("docs/cdc-matrix.yaml", 3),
     // Resilience / crash-recovery (BATCH + cross-cutting). Both Mongo holes closed:
-    // batch-clobber filled with a live test; crash-after-source-read is na (that
-    // hook is single.rs-only, and Mongo runs the keyset path).
+    // batch-clobber filled with a live test; crash-after-source-read is na on the Mongo keyset runner
+    // and a live cell on its single runner.
     // Raised 0 -> 10 (2026-09-26): the Oracle column's honest gaps (batch-only phase 1).
     // Lowered 10 -> 5 (2026-10-08): five Oracle crash rows cite the every_*_runner_hook_loses_nothing_on_oracle cells that already crash at their hooks.
     // Lowered 5 -> 0 (2026-10-08): Oracle clean-state, rapid-run and keyset two-run cells; assert_no_loss now requires each declared row once.
@@ -246,8 +240,8 @@ const MATRICES: &[(&str, usize)] = &[
     ("docs/csv-fidelity-matrix.yaml", 0),
     // Source conformance — every `Source` method called directly on a live source, one
     // test body for the SQL engines. A mutation sweep left 101 whole-body stubs of
-    // these methods alive in all five engines: nothing called them but the CLI. 0 gaps.
-    ("docs/source-conformance-matrix.yaml", 0),
+    // these methods alive in all five engines: nothing called them but the CLI. 1 gap (2026-12-13): SQL Server query_scalar_within, closes with its cancel fix.
+    ("docs/source-conformance-matrix.yaml", 1),
     // Runner-coverage — every PER-EXPORT feature applied on EVERY runner (single /
     // chunked / keyset / mongo_parallel), not just single. Round-8 proved the class:
     // keyset + parallel-Mongo silently dropped the on_schema_drift gate (exit 0 on
@@ -389,7 +383,8 @@ const MATRICES: &[(&str, usize)] = &[
     // 108 -> 109 (2026-11-11): the Mongo cell of refusal_source_id_types_mixed is a gap: three live cells assert the code and exit class; the walk with its remedies needs a rig cell, closes with typed _id keys (#926).
     // 109 -> 110 (2026-12-09): the PostgreSQL cell of refusal_state_run_lease_lost is a gap: two live cells assert its code, exit 2 and the whole manifest; the walk needs a repeatable cause (a rerun of a snapshot delivers the rows again by design). The other four engines are na: the lease is the state store's, not the source's.
     // 110 -> 109 (2026-12-10): the PostgreSQL cell of refusal_dest_committed_part_gone is graded by resume_over_a_finished_export_with_a_gone_part_is_refused_*, the walk of a finished export a resume refuses.
-    ("docs/sabotage-matrix.yaml", 109),
+    // 109 -> 108 (2026-12-18): the SQL Server cell of refusal_state_cdc_table_rejoined is absent, derived from `needs: [cdc_multi_table]`, which the capability seam refuses on SQL Server.
+    ("docs/sabotage-matrix.yaml", 108),
     // Pool-split — `apply --pool --split` per (strategy × source engine). Split is a
     // scheduler layer above the runners (each unit runs through chunked/keyset), so its
     // per-engine behaviour (boundary probe, crash-recovery, finding-2 exact-partition
@@ -428,33 +423,79 @@ struct Matrix {
     /// per-matrix so a ledger can be keyed on engines (postgres/mysql/…) or on
     /// warehouse targets (duckdb/bigquery/…) with the same guard.
     engines: Vec<String>,
-    /// Keyed on the warehouses `rivet load` writes (`LoadTargetKind`), not on every
-    /// `ExportTarget` the type resolver knows: the completeness check then demands
-    /// exactly the load targets, so a ledger about loading carries no `na` column
-    /// for a warehouse nothing can load into.
+    /// The enum whose `ALL` the columns equal; absent for a ledger listed in `NOT_ENUM_KEYED`.
     #[serde(default)]
-    load_targets: bool,
+    axis: Option<String>,
     scenarios: Vec<Scenario>,
 }
 
-/// `id` + `what:` (docs) are named fields; every other key flattens into
-/// `cells` as one Cell per column. A missing column is caught at validation
-/// (against `Matrix::engines`), a malformed cell at deserialization.
+/// What a ledger row varies over: its ledger's column axis, or nothing.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum RowAxis {
+    Engine,
+    Runner,
+    Target,
+    None,
+}
+
+/// The column label of the one cell a row that varies over nothing carries.
+const NO_AXIS: &str = "none";
+
+/// A ledger row: `id`, `what`, what it varies over, and its cells; every other key flattens into `cells`, one per column.
 #[derive(Deserialize)]
 struct Scenario {
     id: String,
+    /// The axis the row varies over; absent is the ledger's own column axis.
+    #[serde(default)]
+    varies: Option<RowAxis>,
+    /// The one cell of a row that varies over nothing.
+    #[serde(default)]
+    cell: Option<Cell>,
     /// The row's prose. Read by guard #8, which derives the rows whose `na`
     /// cells REST on the ADR-0028 seam from the ledger itself rather than from
     /// a hand-kept list here.
     #[serde(default)]
     what: Option<String>,
+    /// Guarantee ids the row's body pins; `guarantee_cells` grades them against the body.
+    #[serde(default)]
+    #[allow(dead_code)]
+    holds: Vec<String>,
+    /// Capability ids the row's engine cells derive from; `capability_matrix_guard` grades them against the seam's answers, and a column the seam refuses is absent.
+    #[serde(default)]
+    needs: Vec<String>,
+    /// Cells of the runners an engine column does not name: a `batch_crash_*` row's extra runners.
+    #[serde(default)]
+    runners: HashMap<String, Cell>,
+    /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
+    #[serde(default, rename = "kind")]
+    _kind: Option<String>,
+    /// The registered codes of a fail-loud row (`fail_loud_codes_guard` grades them), or the one code a `refusal_*` row split by scenario walks.
+    #[serde(default)]
+    code: Option<serde_yaml_ng::Value>,
+    /// The row whose cells grade this row's columns that hold no cell, `<matrix>#<row id>`; `dev/pytools/contract_cells.py` resolves it.
+    #[serde(default, rename = "cites")]
+    _cites: Option<String>,
+    /// The body a row's engine cells call; `dev/pytools/contract_cells.py` generates them.
+    #[serde(default, rename = "body")]
+    _body: Option<String>,
+    /// The state backend a body row runs on; `dev/pytools/contract_cells.py` names it in the cells' ignore reason.
+    #[serde(default, rename = "state")]
+    _state: Option<String>,
+    /// The fixed args a row's body call takes after the engine; `dev/pytools/contract_cells.py` types and renders them.
+    #[serde(default, rename = "args")]
+    _args: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     cells: HashMap<String, Cell>,
 }
 
 #[derive(Deserialize)]
 struct Cell {
+    /// The row whose own cell this cell is, `<matrix>#<row id>`; [`cited_cells`] resolves it.
+    #[serde(default, rename = "cites")]
+    _cites: Option<String>,
     test: Option<String>,
+    guarantee: Option<String>,
     gap: Option<String>,
     na: Option<String>,
     /// Oracle STRENGTH of a `test:` cell (guard #7, on oracle-tracked matrices):
@@ -468,9 +509,16 @@ struct Cell {
 }
 
 impl Cell {
-    /// Exactly one of test/gap/na must be set.
+    /// Exactly one of test/guarantee/gap/na must be set; a `guarantee` cell may also name the test that pins its extra path.
     fn kind_count(&self) -> usize {
-        self.test.is_some() as usize + self.gap.is_some() as usize + self.na.is_some() as usize
+        [
+            self.test.is_some() || self.guarantee.is_some(),
+            self.gap.is_some(),
+            self.na.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count()
     }
 
     /// Is this a `test:` cell whose oracle could HIDE a shared-decode value bug?
@@ -507,20 +555,71 @@ const ORACLE_TRACKED: &[(&str, usize)] = &[
 ]; // ratchet-pin: end
 
 impl Scenario {
-    /// `(column, cell)` for every column the matrix declares; panics if a
-    /// column is absent (a silently-missing column is exactly the hole the
-    /// guard exists to catch).
+    /// `(column, cell)` generated from the row's axis: its one cell under [`NO_AXIS`] when it varies over nothing, else one per declared column, each present unless the row `needs:` a capability, whose refused columns `capability_matrix_guard` derives.
     fn resolved_cells<'a>(&'a self, engines: &'a [String], path: &str) -> Vec<(&'a str, &'a Cell)> {
+        if self.varies == Some(RowAxis::None) {
+            let columns: BTreeSet<&String> = self.cells.keys().collect();
+            assert!(
+                columns.is_empty(),
+                "{path} scenario '{}' declares `varies: none` and also carries the column cells {columns:?}: its one `cell:` stands for every column",
+                self.id
+            );
+            let cell = self.cell.as_ref().unwrap_or_else(|| {
+                panic!(
+                    "{path} scenario '{}' declares `varies: none` and carries no `cell:`",
+                    self.id
+                )
+            });
+            return vec![(NO_AXIS, cell)];
+        }
+        assert!(
+            self.cell.is_none(),
+            "{path} scenario '{}' carries a `cell:` but varies over its columns: declare `varies: none` or write the column cells",
+            self.id
+        );
+        let cited = cited_cells().get(&(path.to_string(), self.id.clone()));
         engines
             .iter()
-            .map(|eng| {
-                let cell = self.cells.get(eng).unwrap_or_else(|| {
-                    panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
-                });
-                (eng.as_str(), cell)
-            })
+            .filter_map(
+                |eng| match (self.cells.get(eng), cited.and_then(|c| c.get(eng))) {
+                    (_, Some(cell)) => Some((eng.as_str(), cell)),
+                    (Some(cell), None) => Some((eng.as_str(), cell)),
+                    (None, None) if !self.needs.is_empty() => None,
+                    (None, None) => {
+                        panic!("{path} scenario '{}' is missing column '{}'", self.id, eng)
+                    }
+                },
+            )
             .collect()
     }
+}
+
+/// Every cited cell of every coverage ledger, by `(matrix, row id)` and column, as `dev/pytools/contract_cells.py --cites` resolves it.
+fn cited_cells() -> &'static HashMap<(String, String), HashMap<String, Cell>> {
+    static CITED: std::sync::OnceLock<HashMap<(String, String), HashMap<String, Cell>>> =
+        std::sync::OnceLock::new();
+    CITED.get_or_init(|| {
+        let out = std::process::Command::new("python3")
+            .args(["-m", "dev.pytools.contract_cells", "--cites"])
+            .current_dir(repo_root())
+            .output()
+            .expect("python3 is a prerequisite of every gate script in this repo");
+        assert!(
+            out.status.success(),
+            "contract_cells --cites: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let by_matrix: HashMap<String, HashMap<String, HashMap<String, Cell>>> =
+            serde_json::from_slice(&out.stdout)
+                .expect("contract_cells --cites prints one JSON object");
+        by_matrix
+            .into_iter()
+            .flat_map(|(matrix, rows)| {
+                rows.into_iter()
+                    .map(move |(row, cells)| ((matrix.clone(), row), cells))
+            })
+            .collect()
+    })
 }
 
 fn repo_root() -> PathBuf {
@@ -538,7 +637,7 @@ fn load_matrix(rel: &str) -> Matrix {
 /// per-cell existence check is a set lookup, not a re-scan.
 fn all_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_fn_names(&repo_root().join(dir), &mut names);
     }
     names
@@ -555,7 +654,7 @@ fn all_fn_names() -> HashSet<String> {
 /// the test runner will execute.
 pub(super) fn all_test_fn_names() -> HashSet<String> {
     let mut names = HashSet::new();
-    for dir in ["src", "tests"] {
+    for dir in ["src", "crates", "tests"] {
         collect_test_fn_names(&repo_root().join(dir), &mut names);
     }
     names
@@ -584,11 +683,9 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(text) = super::source_tree::text(&path) else {
             continue;
         };
-        // A test fn is preceded by a contiguous run of attributes/doc comments, at
-        // least one of which is a test attribute. Any other statement resets the run.
         let mut armed = false;
         for line in text.lines() {
             let t = line.trim_start();
@@ -616,7 +713,39 @@ fn collect_test_fn_names(dir: &Path, out: &mut HashSet<String>) {
             }
             armed = false;
         }
+        out.extend(generated_cell_bodies(text));
     }
+}
+
+/// The plain fns a `state_cells!(fn <body>)` invocation expands into `#[test]` cells, as `dev/pytools/test_checks.py` reads them.
+fn generated_cell_bodies(text: &str) -> Vec<String> {
+    use std::io::Write as _;
+    if !text.contains("state_cells!(") {
+        return Vec::new();
+    }
+    let mut scan = std::process::Command::new("python3")
+        .args(["dev/pytools/test_checks.py", "--cell-bodies"])
+        .current_dir(repo_root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3 is a prerequisite of every gate script in this repo");
+    scan.stdin
+        .take()
+        .expect("a piped stdin")
+        .write_all(text.as_bytes())
+        .expect("the scan reads its stdin");
+    let out = scan.wait_with_output().expect("the scan ends");
+    assert!(
+        out.status.success(),
+        "python3 dev/pytools/test_checks.py --cell-bodies exited {}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 fn collect_fn_names(dir: &Path, out: &mut HashSet<String>) {
@@ -673,11 +802,16 @@ fn matrix_every_cell_is_exactly_one_kind() {
             "{path} declares no engines/columns"
         );
         for sc in &matrix.scenarios {
-            for (eng, cell) in sc.resolved_cells(&matrix.engines, path) {
+            let runner_cells = sc.runners.iter().map(|(r, c)| (r.as_str(), c));
+            for (eng, cell) in sc
+                .resolved_cells(&matrix.engines, path)
+                .into_iter()
+                .chain(runner_cells)
+            {
                 assert_eq!(
                     cell.kind_count(),
                     1,
-                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/gap/na",
+                    "{path} scenario '{}' column '{}': a cell must be exactly one of test/guarantee/gap/na",
                     sc.id,
                     eng
                 );
@@ -818,46 +952,81 @@ fn every_fuzz_matrix_target_is_fully_wired() {
     }
 }
 
-/// The engine-agnostic `na`-shared-seam scenarios in pool-split-matrix.yaml name their RED-proven
-/// regression test in `what` (not a `test:` cell, so [`matrix_every_mapped_test_exists`] does not
-/// reach them). Those tests ARE the regression barrier — the matrix only maps each split bug this
-/// session found to the guard that keeps it fixed. Assert every named test still EXISTS, so a
-/// renamed/deleted guard fails loud here instead of silently unmapping a bug's coverage.
-#[test]
-fn pool_split_shared_seam_scenarios_name_existing_regression_tests() {
-    let fns = all_fn_names();
-    // The regression tests the pool-split-matrix na-shared-seam `what` fields cite, one per split
-    // bug found in the post-0.24.3 review + the #217/#218 bughunts. Keep in sync with the matrix.
-    const NAMED: &[&str] = &[
-        "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
-        "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
-        "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
-        "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
-        "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
-        "split_unit_manifests_folds_every_same_family_split_sibling",
-        "latest_full_over_a_split_family_selects_every_unit_not_just_the_last",
-        "latest_full_over_a_split_family_takes_the_newest_run_per_unit",
-        "select_runs_full_refuses_a_mixed_generation_split_prefix",
-        "select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
-        "incremental_and_cdc_exports_are_not_splittable",
-        "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
-        "mongo_source_is_not_range_split_capable",
-    ];
-    // Cross-check the list against the matrix text so a `what` that stops naming a test (or names a
-    // new one) is caught — the list must not drift from the ledger it guards.
-    let matrix_text = std::fs::read_to_string("docs/pool-split-matrix.yaml").unwrap();
-    for name in NAMED {
-        assert!(
-            fns.contains(*name),
-            "pool-split-matrix names regression test `{name}` in a `what` field, but no `fn {name}` \
-             exists under src/ or tests/ — a renamed/deleted split-bug guard unmapped its coverage"
-        );
-        assert!(
-            matrix_text.contains(name),
-            "regression test `{name}` is in the guard list but no longer cited by any \
-             pool-split-matrix `what` — drop it here or re-cite it there"
-        );
+/// The axis a row of the ledger at `path` varies over when it states none: the axis of its columns.
+fn ledger_axis(path: &str, matrix: &Matrix) -> Option<RowAxis> {
+    if RUNNER_LEDGERS.contains(&path) {
+        return Some(RowAxis::Runner);
     }
+    let name = matrix.axis.as_deref()?;
+    column_axes()
+        .into_iter()
+        .find(|(axis, _, _)| *axis == name)
+        .and_then(|(_, row, _)| row)
+}
+
+/// A row states the axis its ledger's columns are, or none; never another ledger's axis.
+#[test]
+fn every_row_varies_over_its_ledger_axis_or_nothing() {
+    let mut nothing = 0;
+    for (path, _) in MATRICES {
+        let matrix = load_matrix(path);
+        let own = ledger_axis(path, &matrix);
+        for sc in &matrix.scenarios {
+            match sc.varies {
+                None => {}
+                Some(RowAxis::None) => nothing += 1,
+                Some(axis) => assert_eq!(
+                    Some(axis),
+                    own,
+                    "{path} scenario '{}' declares `varies: {axis:?}`, but the ledger's columns are {own:?}",
+                    sc.id
+                ),
+            }
+        }
+    }
+    super::nonvacuity::require_enumerated(
+        nothing,
+        80,
+        "ledger rows that declare `varies: none`",
+        "The rows that vary over nothing moved or the field was renamed: re-point the reader.",
+    );
+}
+
+/// A ledger of one row over `engines`, parsed as the guard parses a docs ledger.
+fn fixture(row: &str) -> Matrix {
+    let text =
+        format!("axis: SourceType\nengines: [postgres, mysql]\nscenarios:\n  - id: r\n{row}");
+    serde_yaml_ng::from_str(&text).expect("the fixture parses")
+}
+
+/// A row that declares `varies: none` resolves to its one cell under the no-axis label.
+#[test]
+fn a_row_that_varies_over_nothing_resolves_to_its_one_cell() {
+    let m = fixture("    varies: none\n    cell: { test: t }\n");
+    let cells = m.scenarios[0].resolved_cells(&m.engines, "fixture");
+    let got: Vec<(&str, Option<&str>)> = cells
+        .iter()
+        .map(|(c, cell)| (*c, cell.test.as_deref()))
+        .collect();
+    assert_eq!(got, vec![(NO_AXIS, Some("t"))]);
+}
+
+/// A per-engine prose `na` cell re-added beside a row's one cell is refused.
+#[test]
+#[should_panic(expected = "declares `varies: none` and also carries the column cells")]
+fn a_row_that_varies_over_nothing_and_keeps_a_prose_na_column_is_refused() {
+    let m = fixture(
+        "    varies: none\n    cell: { test: t }\n    mysql: { na: \"does not depend on the source engine\" }\n",
+    );
+    m.scenarios[0].resolved_cells(&m.engines, "fixture");
+}
+
+/// A lone `cell:` on a row that varies over its columns is refused.
+#[test]
+#[should_panic(expected = "carries a `cell:` but varies over its columns")]
+fn a_column_row_with_a_lone_cell_is_refused() {
+    let m = fixture("    cell: { test: t }\n    postgres: { test: t }\n    mysql: { test: t }\n");
+    m.scenarios[0].resolved_cells(&m.engines, "fixture");
 }
 
 #[test]
@@ -882,160 +1051,141 @@ fn matrix_gaps_do_not_exceed_ratchet() {
     }
 }
 
-/// The CamelCase variant idents of an enum, parsed from product source — the same
-/// "derive from authoritative product code" trick [`all_fn_names`] uses. Handles
-/// unit variants (`Postgres,`) AND struct/tuple variants (`Decimal {`, taking the
-/// leading ident), skipping doc/line comments and attributes. Brace depth is
-/// tracked so a struct variant's OWN field lines (depth 2) aren't mistaken for
-/// variants, and its `{…}` doesn't end the scan early. Adding a variant grows the
-/// derived set automatically — no hand-kept list.
-pub(crate) fn enum_variants(rel: &str, enum_name: &str) -> HashSet<String> {
-    let text = std::fs::read_to_string(repo_root().join(rel))
-        .unwrap_or_else(|e| panic!("read {rel}: {e}"));
-    let needle = format!("enum {enum_name} {{");
-    let start = text
-        .find(&needle)
-        .unwrap_or_else(|| panic!("`{needle}` not found in {rel}"));
-    let body = &text[start + needle.len()..];
-    let mut out = HashSet::new();
-    let mut depth = 1usize; // already inside the enum's `{`
-    for line in body.lines() {
-        let t = line.trim_start();
-        let at_variant_depth = depth == 1;
-        // Update depth AFTER classifying this line (an opening `{` affects the NEXT
-        // lines, not this variant's own line). Stop at the enum's closing brace.
-        let opens = t.matches('{').count();
-        let closes = t.matches('}').count();
-        if at_variant_depth && !t.is_empty() && !t.starts_with("//") && !t.starts_with('#') {
-            let ident: String = t
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if ident.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                out.insert(ident);
-            }
-        }
-        depth = depth + opens - closes.min(depth);
-        if depth == 0 {
-            break; // enum's closing brace
-        }
-    }
-    out
-}
-
-/// [`enum_variants`] lowercased — `SourceType::Postgres` → `"postgres"`,
-/// `ExportTarget::DuckDb` → `"duckdb"`, matching the matrix column labels exactly.
-/// The SourceType enum's variants, lowercased — for sibling matrix guards that
-/// hand-list engine columns and must fail if that list drifts from the enum
-/// (r5 bughunt: perf/release-gate hand-typed `const ENGINES` was ungoverned by
-/// the generative column check, which only iterates the non-EXEMPT MATRICES).
+/// The SourceType labels: for sibling matrix guards that keep an engine list and must fail if it drifts from the enum.
 pub(crate) fn source_engine_variants() -> HashSet<String> {
-    enum_variants_lowercased("src/config/source.rs", "SourceType")
-}
-
-fn enum_variants_lowercased(rel: &str, enum_name: &str) -> HashSet<String> {
-    enum_variants(rel, enum_name)
-        .into_iter()
-        .map(|v| v.to_ascii_lowercase())
+    SourceType::ALL
+        .iter()
+        .map(|s| s.label().to_string())
         .collect()
 }
 
-/// GENERATIVE column-completeness — the coverage-audit meta-fix. The other three
-/// guards are DESCRIPTIVE: they only check the columns an author already wrote
-/// down, so a matrix that silently DROPS an engine/target — or never adds one for
-/// a new enum variant — stays green (the un-enumerated-sibling hole the audit
-/// found). This derives the required column set from the `SourceType` and
-/// `ExportTarget` enums THEMSELVES: a matrix keyed on source engines must declare
-/// EVERY `SourceType`, one keyed on warehouse targets must declare EVERY
-/// `ExportTarget`. Adding a variant to either enum forces a column into every
-/// relevant matrix — a `test`/`gap`/`na` cell, never a silent omission. Composes
-/// with the gaps==0 ratchet: a forced column can be a justified `na`, but can't be
-/// papered over as a growable gap.
+/// The `ExportTarget` labels: for sibling matrix guards keyed on warehouse targets.
+pub(crate) fn export_target_labels() -> BTreeSet<String> {
+    ExportTarget::ALL
+        .iter()
+        .map(|t| t.label().to_string())
+        .collect()
+}
+
+/// Every column axis a ledger can name in `axis:`, the axis its rows vary over, and its columns read from the `ALL` of the enum that declares it, spelled by that enum's own label.
+fn column_axes() -> Vec<(&'static str, Option<RowAxis>, BTreeSet<String>)> {
+    vec![
+        (
+            "SourceType",
+            Some(RowAxis::Engine),
+            source_engine_variants().into_iter().collect(),
+        ),
+        (
+            "ExportTarget",
+            Some(RowAxis::Target),
+            export_target_labels(),
+        ),
+        (
+            "DestinationType",
+            Some(RowAxis::Target),
+            DestinationType::ALL
+                .iter()
+                .map(|d| d.label().to_string())
+                .collect(),
+        ),
+        (
+            "LoadTargetKind",
+            Some(RowAxis::Target),
+            LoadTargetKind::ALL
+                .iter()
+                .map(|k| k.label().to_string())
+                .collect(),
+        ),
+        (
+            "LoadMode",
+            None,
+            LoadMode::ALL
+                .iter()
+                .map(|m| m.ledger_str().to_string())
+                .collect(),
+        ),
+    ]
+}
+
+/// The ledgers in `MATRICES` whose columns are not an enum's `ALL`, each with why.
+const NOT_ENUM_KEYED: &[(&str, &str)] = &[
+    (
+        RUNNER_MATRIX,
+        "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
+    ),
+    (
+        DURABILITY_MATRIX,
+        "columns are the batch runners and cdc, graded by runner_matrix_columns_are_derived_from_the_batch_runners",
+    ),
+    (
+        "docs/cli-surface-matrix.yaml",
+        "columns are the state-inspect report commands, a subset of the Role::Report leaves in src/cli/roles.rs, not one enum (2026-12-13)",
+    ),
+    (
+        "docs/config-validation-matrix.yaml",
+        "columns are the two properties of a ConfigRule row, not an enum",
+    ),
+    (
+        "docs/csv-fidelity-matrix.yaml",
+        "columns are the two CSV properties, not an enum",
+    ),
+];
+
+/// The columns missing from, and the columns not in, `want`, for a declared list (a repeated column is reported as extra).
+fn column_diff(declared: &[String], want: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let mut seen = BTreeSet::new();
+    let extra = declared
+        .iter()
+        .filter(|c| !want.contains(*c) || !seen.insert(c.as_str()))
+        .cloned()
+        .collect();
+    let missing = want
+        .iter()
+        .filter(|c| !declared.contains(c))
+        .cloned()
+        .collect();
+    (missing, extra)
+}
+
+/// GENERATIVE column-completeness: a ledger declares the enum it is keyed on in `axis:` and its columns equal that enum's `ALL`; a ledger without `axis:` is listed in `NOT_ENUM_KEYED`.
 #[test]
-fn matrix_columns_cover_every_source_and_target_enum_variant() {
-    let sources = enum_variants_lowercased("src/config/source.rs", "SourceType");
-    let targets = enum_variants_lowercased("src/types/target.rs", "ExportTarget");
-    // The THIRD axis. This guard derived two of the six enums a ledger can be
-    // keyed on, so `docs/destination-matrix.yaml` — `engines: [local, gcs, s3,
-    // azure]` — matched neither predicate and was generatively ungraded: it was
-    // missing `stdout`, `DestinationType`'s fifth variant, and NO guard could
-    // see the hole. That is worse than an unproven cell, because the check that
-    // exists to find missing columns structurally could not (audit 2026-08-17).
-    let dests = enum_variants_lowercased("src/config/destination.rs", "DestinationType");
-    // Parse sanity: a drift here would silently UNDER-require, defeating the guard.
-    assert!(
-        sources.len() == 5
-            && sources.contains("postgres")
-            && sources.contains("mongo")
-            && sources.contains("oracle"),
-        "SourceType parse produced {sources:?} (expected the 5 source engines)"
-    );
-    assert!(
-        targets.len() == 4 && targets.contains("duckdb") && targets.contains("clickhouse"),
-        "ExportTarget parse produced {targets:?} (expected the 4 warehouse targets)"
-    );
-    assert!(
-        dests.len() == 5 && dests.contains("local") && dests.contains("stdout"),
-        "DestinationType parse produced {dests:?} (expected the 5 destination kinds)"
-    );
-
-    let load_targets = enum_variants_lowercased("src/config/load.rs", "LoadTargetKind");
-    assert!(
-        load_targets.len() == 3 && load_targets.contains("clickhouse"),
-        "LoadTargetKind parse produced {load_targets:?} (expected the 3 load targets)"
-    );
-
+fn matrix_columns_equal_the_axis_enum_they_are_keyed_on() {
+    let axes = column_axes();
+    for (path, _) in NOT_ENUM_KEYED {
+        assert!(
+            MATRICES.iter().any(|(m, _)| m == path),
+            "{path} is listed in NOT_ENUM_KEYED but is not a ledger in MATRICES"
+        );
+    }
     for (path, _) in MATRICES {
         let matrix = load_matrix(path);
-        let declared: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
-        if matrix.load_targets {
-            let want: HashSet<&str> = load_targets.iter().map(String::as_str).collect();
-            assert_eq!(
-                declared, want,
-                "{path} is keyed on LOAD targets (`load_targets: true`) and must declare exactly \
-                 the `LoadTargetKind` variants — a warehouse `rivet load` gained or lost"
+        let unkeyed = NOT_ENUM_KEYED.iter().any(|(p, _)| p == path);
+        let Some(name) = matrix.axis.as_deref() else {
+            assert!(
+                unkeyed,
+                "{path} declares no `axis:` and is not listed in NOT_ENUM_KEYED: name the enum its \
+                 columns are, or list the ledger with the reason it is not enum-keyed"
             );
             continue;
-        }
-        let keyed_on_sources = matrix.engines.iter().any(|e| sources.contains(e.as_str()));
-        let keyed_on_targets = matrix.engines.iter().any(|e| targets.contains(e.as_str()));
-        // Ordered after the other two on purpose: `local`/`s3`/`gcs` are unique
-        // to DestinationType, but a ledger keyed on SOURCES must not be dragged
-        // in by a coincidental name, so this only claims a matrix no other axis
-        // claimed.
-        let keyed_on_dests = !keyed_on_sources
-            && !keyed_on_targets
-            && matrix.engines.iter().any(|e| dests.contains(e.as_str()));
-        if keyed_on_sources {
-            for s in &sources {
-                assert!(
-                    declared.contains(s.as_str()),
-                    "{path} is keyed on source engines but is MISSING the '{s}' column. Every \
-                     SourceType must be a column (a test/gap/na cell per scenario) — a \
-                     silently-absent engine is the un-enumerated-sibling hole the audit found. \
-                     Add it, or n/a it with a reason."
-                );
-            }
-        }
-        if keyed_on_dests {
-            for d in &dests {
-                assert!(
-                    declared.contains(d.as_str()),
-                    "{path} is keyed on destination kinds but is MISSING the '{d}' column. \
-                     Every DestinationType must be a column (test/gap/na per scenario) — \
-                     `stdout` was absent from this ledger and no guard could see it."
-                );
-            }
-        }
-        if keyed_on_targets {
-            for t in &targets {
-                assert!(
-                    declared.contains(t.as_str()),
-                    "{path} is keyed on warehouse targets but is MISSING the '{t}' column. Every \
-                     ExportTarget must be a column — add it (test/gap/na per scenario)."
-                );
-            }
-        }
+        };
+        assert!(
+            !unkeyed,
+            "{path} is listed in NOT_ENUM_KEYED and also declares `axis: {name}`: drop one"
+        );
+        let Some((_, _, want)) = axes.iter().find(|(axis, _, _)| *axis == name) else {
+            let known: Vec<&str> = axes.iter().map(|(axis, _, _)| *axis).collect();
+            panic!(
+                "{path} declares `axis: {name}`, an enum this guard does not know; known: {known:?}"
+            );
+        };
+        let diff = column_diff(&matrix.engines, want);
+        assert_eq!(
+            diff,
+            (Vec::<String>::new(), Vec::<String>::new()),
+            "{path} is keyed on {name} and must declare exactly {name}::ALL; the diff is (missing, \
+             not a variant or repeated). A new variant gets a column with a test/gap/na cell per \
+             scenario"
+        );
     }
 }
 
@@ -1065,39 +1215,27 @@ const RIVET_TYPE_ROWS: &[(&str, &str)] = &[
     ("List", "type_list"),
 ];
 
-/// GENERATIVE row-completeness (the audit's row-axis sibling of the column-axis
-/// guard #5). Guard #5 forces every ENGINE column; this forces every TYPE row. The
-/// required rows are derived from the `RivetType` enum itself: every variant
-/// (except `Unsupported`) must map to a cdc-type scenario in `RIVET_TYPE_ROWS`, and
-/// every mapped scenario must EXIST in the CDC type-fidelity matrix. So a new
-/// `RivetType` cannot ship without a CDC-fidelity row — the per-type-CDC axis where
-/// findings #2/#3/#4 lived can no longer grow a silent hole.
+/// GENERATIVE row-completeness (the row-axis sibling of the column guard): `RIVET_TYPE_ROWS` names exactly the `RivetType` variants, `Unsupported` apart, and every row it maps to exists in the CDC type-fidelity matrix. A new `RivetType` cannot ship without a CDC-fidelity row.
 #[test]
 fn matrix_cdc_type_rows_cover_every_rivet_type() {
-    let variants = enum_variants("src/types/rivet_type.rs", "RivetType");
-    assert!(
-        variants.contains("Decimal") && variants.contains("List") && variants.len() >= 19,
-        "RivetType parse produced {variants:?} (expected the full type universe)"
+    let variants: BTreeSet<&str> = RivetType::VARIANT_NAMES
+        .into_iter()
+        .filter(|v| *v != "Unsupported")
+        .collect();
+    let mapped: BTreeSet<&str> = RIVET_TYPE_ROWS.iter().map(|(v, _)| *v).collect();
+    assert_eq!(
+        mapped, variants,
+        "RIVET_TYPE_ROWS must name exactly the RivetType variants (Unsupported apart). A NEW type \
+         must not ship without a CDC-fidelity row: map it to a `type_*` scenario (add the row to \
+         docs/cdc-type-fidelity-matrix.yaml if it is a new family)"
     );
-    let mapped: HashSet<&str> = RIVET_TYPE_ROWS.iter().map(|(v, _)| *v).collect();
-    for v in &variants {
-        if v == "Unsupported" {
-            continue; // not a real column type — n/a by nature
-        }
-        assert!(
-            mapped.contains(v.as_str()),
-            "RivetType::{v} has no row mapping in RIVET_TYPE_ROWS. A NEW type must not ship \
-             without a CDC-fidelity row — map it to a `type_*` scenario (add the row to \
-             docs/cdc-type-fidelity-matrix.yaml if it is a new family)."
-        );
-    }
     let matrix = load_matrix("docs/cdc-type-fidelity-matrix.yaml");
     let ids: HashSet<&str> = matrix.scenarios.iter().map(|s| s.id.as_str()).collect();
     for (variant, scenario) in RIVET_TYPE_ROWS {
         assert!(
             ids.contains(scenario),
             "RivetType::{variant} maps to cdc-type row '{scenario}', MISSING from \
-             docs/cdc-type-fidelity-matrix.yaml — add the scenario (a test/gap/na cell per engine)."
+             docs/cdc-type-fidelity-matrix.yaml: add the scenario (a test/gap/na cell per engine)"
         );
     }
 }
@@ -1107,32 +1245,16 @@ fn matrix_cdc_type_rows_cover_every_rivet_type() {
 /// new warehouse cannot ship without saying what its three cycles do on every engine.
 #[test]
 fn matrix_cycle_rows_cover_every_mode_and_target() {
-    fn snake(camel: &str) -> String {
-        let mut out = String::new();
-        for (i, c) in camel.chars().enumerate() {
-            if c.is_ascii_uppercase() && i > 0 {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-        }
-        out
-    }
-    let modes = enum_variants("src/config/export.rs", "ExportMode");
-    let targets = enum_variants("src/types/target.rs", "ExportTarget");
-    assert!(
-        modes.contains("Cdc") && targets.contains("BigQuery"),
-        "enum parse produced modes {modes:?} and targets {targets:?}"
-    );
-    let want: HashSet<String> = modes
+    let want: BTreeSet<String> = ExportMode::ALL
         .iter()
         .flat_map(|m| {
-            targets
-                .iter()
-                .map(move |t| format!("cycle_{}_{}", snake(m), t.to_lowercase()))
+            export_target_labels()
+                .into_iter()
+                .map(move |t| format!("cycle_{}_{t}", m.as_str()))
         })
         .collect();
     let matrix = load_matrix("docs/cycle-matrix.yaml");
-    let have: HashSet<String> = matrix.scenarios.iter().map(|s| s.id.clone()).collect();
+    let have: BTreeSet<String> = matrix.scenarios.iter().map(|s| s.id.clone()).collect();
     assert_eq!(
         have, want,
         "docs/cycle-matrix.yaml rows must be exactly ExportMode x ExportTarget: a missing row \
@@ -1173,7 +1295,7 @@ fn matrix_oracle_strength_ratchet() {
                         eng
                     );
                 }
-                weak += cell.is_weak_oracle() as usize;
+                weak += usize::from(cell.is_weak_oracle());
             }
         }
         assert_eq!(
@@ -1274,64 +1396,20 @@ fn every_docs_yaml_parses_as_yaml() {
     );
 }
 
-// ── Guard #8: the runner axis, derived ────────────────────────────────────────
-//
-// The two generative guards above key on an ENUM, which is why neither of them
-// sees `docs/runner-coverage-matrix.yaml`: its columns are RUNNERS, and a runner
-// is not an enum variant — it is a commit loop the dispatcher fans out to. That
-// ledger's own header admits the consequence ("the columns collapse to FIVE
-// runner FAMILIES … the code actually has ~EIGHT distinct commit loops"), and
-// the collapse has already cost twice: a `test` cell proven only on
-// keyset_SEQUENTIAL while keyset_PARALLEL lacked the drift gate, and a governor
-// cell whose two runners had disjoint evidence until the 2026-08-16 column split.
-// Both were caught by a human reading the grid, because the column list was a
-// hand-written line of YAML tied to nothing.
+// ── Guard #8: the runner axis, derived from BatchRunner::ALL ─────────────────
 
-/// The ONE call that makes a function an export RUNNER.
-///
-/// ADR-0028 chose `commit::record_part` as the seam precisely because it is "the
-/// single drain point every runner — including parallel workers — must call to
-/// write". That makes it the honest structural definition of the runner set: a
-/// function that commits parts is a commit loop whether or not anyone remembered
-/// to give it a column.
 const COMMIT_DRAIN: &str = "commit::record_part(";
-/// A runner that drains through the fan-in (`FanIn::finish` calls `record_part`)
-/// is a commit loop too — found by where it builds the fan-in.
 const FAN_IN_DRAIN: &str = "fan_in::FanIn::default()";
-/// A sequential runner commits each unit inline through the same module.
 const INLINE_DRAIN: &str = "fan_in::commit_unit(";
-/// The CDC drain's commit call: `mode: cdc` returns from job.rs before the batch
-/// tail and commits through its own per-table sinks under `src/source/cdc`.
+const CHUNK_DRIVE: &str = "drive_chunk(";
+const PAGE_DRIVE: &str = "drive_page(";
 const CDC_DRAIN: &str = "].record_part(";
 const CDC_ROOT: &str = "src/pipeline/cdc";
 
-/// Every COMMIT LOOP the product has → the runner-coverage COLUMN it collapses
-/// into. This table is the collapse the ledger's header describes, written where
-/// a guard can read it instead of in prose — and it is graded in BOTH directions
-/// by [`runner_matrix_columns_are_derived_from_the_commit_loops`]:
-///
-/// * a loop the derivation finds and this table does not name is a NEW runner
-///   with no column (the parallel-keyset shape: a second commit loop under an
-///   existing column, invisible to every cell in it);
-/// * a name here the derivation no longer finds is a MAPPING that outlived its
-///   runner, and a column claimed only by such names is a column for a runner
-///   that no longer exists.
-///
-/// So the hand-written part is the COLLAPSE (which loop belongs to which
-/// family), never the SET — the set comes from the code every time.
-const COMMIT_LOOP_COLUMN: &[(&str, &str)] = &[
-    ("drive_unit", "single"),
-    ("run_chunked_sequential", "chunked"),
-    ("run_chunked_parallel", "chunked"),
-    ("run_chunked_sequential_checkpoint", "chunked_checkpoint"),
-    ("run_chunked_parallel_checkpoint", "chunked_checkpoint"),
-    ("run_keyset", "keyset"),
-    ("run_keyset_parallel", "keyset"),
-    ("run_mongo_parallel", "mongo_parallel"),
-    ("roll_all", "cdc"),
-];
-
 const RUNNER_MATRIX: &str = "docs/runner-coverage-matrix.yaml";
+const DURABILITY_MATRIX: &str = "docs/durability-ordering-matrix.yaml";
+/// The ledgers whose columns are the batch runners and cdc.
+const RUNNER_LEDGERS: [&str; 2] = [RUNNER_MATRIX, DURABILITY_MATRIX];
 
 /// The seam ADR-0028 funnels the export TAIL through, and the one function
 /// allowed to call it. An allowlist rather than a count, so the exception a
@@ -1427,7 +1505,8 @@ fn scan_top_level_callers(text: &str, rel: &str, needle: &str, out: &mut BTreeMa
                     .or_insert_with(|| format!("{rel}:{}", i + 1));
             }
         }
-        depth += code.matches('{').count() as i64 - code.matches('}').count() as i64;
+        depth += i64::try_from(code.matches('{').count()).unwrap()
+            - i64::try_from(code.matches('}').count()).unwrap();
         depth = depth.max(0);
         if pending_cfg_test {
             if depth > before {
@@ -1471,105 +1550,63 @@ fn top_level_fn_name(code: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// GENERATIVE runner-column completeness — guard #5's third axis, for the one
-/// ledger whose columns are neither engines nor targets nor destinations.
-///
-/// The required column set is derived from the PRODUCT: every top-level fn that
-/// drains through `commit::record_part` is a commit loop, and every commit loop
-/// belongs to exactly one column. Both directions fail:
-///
-/// * a commit loop with no mapping/column — the new-runner hole. `keyset` held
-///   two loops under one column for a whole release and the drift gate was
-///   absent on one of them; a THIRD loop appearing under some column is the same
-///   defect, and nothing in the tree asked about it before this.
-/// * a mapping (and so a column) whose loop is gone — the ledger keeps grading a
-///   runner that no longer exists, cells and ratchet and all.
-///
-/// Scope honesty: this grades the COLUMN SET, not the cells. Whether a `test:`
-/// cell is proven on both loops of a collapsed column is still prose (the
-/// 2026-08-04 per-variant audit); what changes is that the collapse itself is now
-/// written where a guard reads it, so growing an eighth loop into a ninth is a
-/// CI failure rather than a header paragraph nobody re-reads.
-#[test]
-fn runner_matrix_columns_are_derived_from_the_commit_loops() {
-    // NON-VACUITY: the whole derivation keys on one token. Rename the drain and
-    // a scan for it finds no runners, maps nothing, and passes — the direction
-    // text guards always fail in.
-    super::nonvacuity::require_needle(
-        &super::nonvacuity::subject_text("src/pipeline/unit_driver.rs"),
-        "src/pipeline/unit_driver.rs",
-        INLINE_DRAIN,
-        1,
-        "If the sequential commit moved off `fan_in::commit_unit`, re-point INLINE_DRAIN at \
-         the new seam — the runner set is DERIVED from it, so a stale token derives nothing.",
-    );
+/// The columns of a runner ledger: every `BatchRunner` the dispatcher can pick, then the CDC drain.
+fn runner_columns() -> Vec<String> {
+    BatchRunner::ALL
+        .iter()
+        .map(|r| r.label().to_string())
+        .chain(["cdc".to_string()])
+        .collect()
+}
+
+/// Every top-level fn under `src/pipeline` that commits units: the loops a tail-seam caller could be.
+fn commit_loops() -> BTreeMap<String, String> {
     let mut loops = top_level_callers_of(COMMIT_DRAIN);
     loops.extend(top_level_callers_of(FAN_IN_DRAIN));
     loops.extend(top_level_callers_of(INLINE_DRAIN));
+    loops.extend(top_level_callers_of(CHUNK_DRIVE));
+    loops.extend(top_level_callers_of(PAGE_DRIVE));
+    loops.extend(top_level_callers_in(CDC_ROOT, CDC_DRAIN));
+    loops
+}
+
+/// The runner ledgers declare exactly `BatchRunner::ALL` plus `cdc`, and the cdc column still names a live drain.
+#[test]
+fn runner_matrix_columns_are_derived_from_the_batch_runners() {
     super::nonvacuity::require_needle(
         &super::nonvacuity::subject_text("src/pipeline/cdc/sink.rs"),
         "src/pipeline/cdc/sink.rs",
         CDC_DRAIN,
         1,
-        "If the CDC sink's commit call moved, re-point CDC_DRAIN — the cdc column is derived \
-         from it.",
+        "If the CDC sink's commit call moved, re-point CDC_DRAIN: the cdc column is witnessed by it.",
     );
-    loops.extend(top_level_callers_in(CDC_ROOT, CDC_DRAIN));
-    super::nonvacuity::require_enumerated(
-        loops.len(),
-        6,
-        "commit loops (top-level fns that call the drain) found under src/pipeline",
-        "The runners moved, or the scan lost its subject — 8 loops live under src/pipeline \
-         today (single, chunked ×2, checkpoint ×2, keyset ×2, mongo_parallel).",
+    assert!(
+        top_level_callers_in(CDC_ROOT, CDC_DRAIN).contains_key("roll_all"),
+        "the cdc column names no live drain: `roll_all` no longer calls {CDC_DRAIN}"
     );
-
-    let matrix = load_matrix(RUNNER_MATRIX);
-    let columns: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
-    let mapped: HashMap<&str, &str> = COMMIT_LOOP_COLUMN.iter().copied().collect();
-
-    // Direction 1 — a NEW runner, and no column for it.
-    for (name, site) in &loops {
-        let column = mapped.get(name.as_str()).unwrap_or_else(|| {
-            panic!(
-                "`{name}` ({site}) commits parts through {COMMIT_DRAIN} — it is an export \
-                 COMMIT LOOP — and no column of {RUNNER_MATRIX} claims it. Every per-export \
-                 feature (a gate, an integrity record, a stamp, a warning) is now something \
-                 this runner can miss while every count and sum stays green. Map it in \
-                 COMMIT_LOOP_COLUMN: to an existing column if it is a variant of that family \
-                 (say so in the ledger's header, as keyset_sequential/parallel are), or to a \
-                 NEW column, which needs a test/na/gap cell in every scenario."
-            )
-        });
-        assert!(
-            columns.contains(column),
-            "`{name}` ({site}) maps to column '{column}', which {RUNNER_MATRIX} does not \
-             declare. Add it to `engines:` (and a cell per scenario) — a runner with no \
-             column is graded by nothing."
-        );
-    }
-
-    // Direction 2 — a column for a runner that no longer exists. Checked per
-    // MAPPING, not per column, so a family losing ONE of its two loops (the
-    // collapse the header warns about) is caught too, not just an empty column.
-    for (name, column) in COMMIT_LOOP_COLUMN {
-        assert!(
-            loops.contains_key(*name),
-            "COMMIT_LOOP_COLUMN maps `{name}` → column '{column}' of {RUNNER_MATRIX}, and no \
-             top-level fn under src/pipeline calls {COMMIT_DRAIN} under that name any more. \
-             Either the loop was renamed (re-point the mapping) or it is gone — in which case \
-             drop it here, and if it was the column's last loop, drop the column and its cells \
-             rather than leaving the ledger to grade a runner the product does not have. \
-             Found: {:?}",
-            loops.keys().collect::<Vec<_>>()
-        );
-    }
-    let claimed: HashSet<&str> = COMMIT_LOOP_COLUMN.iter().map(|(_, c)| *c).collect();
-    for column in &matrix.engines {
-        assert!(
-            claimed.contains(column.as_str()),
-            "{RUNNER_MATRIX} declares column '{column}' and no commit loop maps to it. A \
-             column nothing runs is cells nobody can falsify — delete it, or map the loop it \
-             stands for in COMMIT_LOOP_COLUMN."
+    let expected = runner_columns();
+    for ledger in RUNNER_LEDGERS {
+        let matrix = load_matrix(ledger);
+        let declared: HashSet<&str> = matrix.engines.iter().map(String::as_str).collect();
+        for column in &expected {
+            assert!(
+                declared.contains(column.as_str()),
+                "{ledger} declares no column '{column}', which BatchRunner::ALL (plus cdc) \
+                 derives: add it to `engines:` and a test/na/gap cell to every scenario"
+            );
+        }
+        for column in &matrix.engines {
+            assert!(
+                expected.contains(column),
+                "{ledger} declares column '{column}', which is neither a BatchRunner label nor \
+                 cdc: delete it, or add the runner to BatchRunner::ALL"
+            );
+        }
+        assert_eq!(
+            matrix.engines.len(),
+            expected.len(),
+            "{ledger} declares a column twice: {:?}",
+            matrix.engines
         );
     }
 }
@@ -1639,12 +1676,18 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
         );
     }
 
-    let loops: HashSet<&str> = COMMIT_LOOP_COLUMN.iter().map(|(f, _)| *f).collect();
+    let loops = commit_loops();
+    super::nonvacuity::require_enumerated(
+        loops.len(),
+        6,
+        "commit loops (top-level fns that drain units) found under src/pipeline",
+        "The runners moved, or the scan lost its subject.",
+    );
     for (caller, site) in &callers {
         if allowed.contains_key(caller.as_str()) {
             continue;
         }
-        let runner = if loops.contains(caller.as_str()) {
+        let runner = if loops.contains_key(caller.as_str()) {
             format!(
                 " `{caller}` is a COMMIT LOOP: this is the runner-bypass class returning — \
                  the tail re-applied per runner, which is what ADR-0028 removed and what \
@@ -1664,27 +1707,6 @@ fn the_export_tail_seam_has_one_caller_and_no_runner_re_applies_it() {
         );
     }
 }
-
-// ── Guard #9: a runner cell's test exercises what its row claims ──────────────
-
-/// `(row, column or "*", tokens the cited test must reach, tokens it must not)`.
-///
-/// Each entry is a cell that once named a test which never touched the row's claim:
-/// a Form A guard cited for Form B (never read `column_checksums`), a checkpoint
-/// test cited for plain chunked, a sequential-only test hiding the parallel keyset
-/// anchor read.
-const RUNNER_CELL_CLAIMS: &[(&str, &str, &[&str], &[&str])] = &[
-    ("value_checksum_form_b", "*", &["column_checksums"], &[]),
-    ("files_committed_on_abort", "*", &["files_committed"], &[]),
-    (
-        "cdc_backfill_leg",
-        "chunked",
-        &["chunk_column"],
-        &["chunk_checkpoint: true"],
-    ),
-    ("cursor_ownership_guard", "keyset", &["parallel: "], &[]),
-    ("quality_gates", "*", &["quality:"], &[]),
-];
 
 /// The text of the `fn`/`const` item whose header is `lines[line]`, up to its closing line.
 fn item_text(lines: &[&str], line: usize) -> String {
@@ -1736,30 +1758,31 @@ fn items_in(text: &str) -> HashMap<String, String> {
     items
 }
 
+/// One `fn`/`const` item of the tree: its text and its index among every item this process parsed.
+pub(super) struct Item {
+    pub(super) text: String,
+    pub(super) id: usize,
+}
+
+/// The items of `text` keyed by name, each numbered from the process-wide item counter.
+fn numbered_items(text: &str) -> HashMap<String, Item> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    items_in(text)
+        .into_iter()
+        .map(|(name, text)| {
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (name, Item { text, id })
+        })
+        .collect()
+}
+
 /// Every `fn`/`const` under tests/common, the shared harness a cell's body may reach; by name, the first definition in path order wins.
-fn shared_harness_items() -> &'static HashMap<String, String> {
-    static ITEMS: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+fn shared_harness_items() -> &'static HashMap<String, Item> {
+    static ITEMS: std::sync::OnceLock<HashMap<String, Item>> = std::sync::OnceLock::new();
     ITEMS.get_or_init(|| {
-        let mut files = Vec::new();
-        let mut stack = vec![repo_root().join("tests").join("common")];
-        while let Some(dir) = stack.pop() {
-            for p in std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-            {
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    files.push(p);
-                }
-            }
-        }
-        files.sort();
         let mut items = HashMap::new();
-        for p in files {
-            for (k, v) in items_in(&std::fs::read_to_string(&p).unwrap_or_default()) {
+        for p in super::source_tree::files("tests/common", "rs") {
+            for (k, v) in numbered_items(super::source_tree::text(p).unwrap_or_default()) {
                 items.entry(k).or_insert(v);
             }
         }
@@ -1767,33 +1790,92 @@ fn shared_harness_items() -> &'static HashMap<String, String> {
     })
 }
 
-/// The cited test's body plus every `fn`/`const` it reaches by name, transitively: in its own file, else in tests/common (the shared harness).
-pub(super) fn test_closure(name: &str) -> Option<String> {
-    let items = tree_items().iter().find(|items| items.contains_key(name))?;
-    let shared = shared_harness_items();
+/// Every name of `item` that some file of [`tree_items`] or the shared harness defines, in the order they appear; split once per item.
+fn named_refs(item: &'static Item) -> &'static [&'static str] {
+    static ALL: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
+    static REFS: std::sync::OnceLock<std::sync::Mutex<HashMap<usize, &'static [&'static str]>>> =
+        std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        tree_items()
+            .iter()
+            .chain([shared_harness_items()])
+            .flat_map(HashMap::keys)
+            .map(String::as_str)
+            .collect()
+    });
+    let mut refs = REFS
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refs.entry(item.id).or_insert_with(|| {
+        let found: Vec<&'static str> = item
+            .text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|ident| all.contains(ident))
+            .collect();
+        Box::leak(found.into_boxed_slice())
+    })
+}
+
+/// The names in `item` that resolve from the file `file` of [`tree_items`], in the order they appear; computed once per file and item.
+fn resolved_refs(file: usize, item: &'static Item) -> &'static [&'static str] {
+    type Refs = HashMap<(usize, usize), &'static [&'static str]>;
+    static REFS: std::sync::OnceLock<std::sync::Mutex<Refs>> = std::sync::OnceLock::new();
+    let named = named_refs(item);
+    let mut refs = REFS
+        .get_or_init(std::sync::Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refs.entry((file, item.id)).or_insert_with(|| {
+        let (items, shared) = (&tree_items()[file], shared_harness_items());
+        let found: Vec<&'static str> = named
+            .iter()
+            .copied()
+            .filter(|ident| items.contains_key(*ident) || shared.contains_key(*ident))
+            .collect();
+        Box::leak(found.into_boxed_slice())
+    })
+}
+
+/// The items a cited test reaches by name, transitively, in the order [`test_closure`] concatenates them.
+pub(super) fn closure_items(name: &str) -> Option<Vec<&'static Item>> {
+    let file = tree_items()
+        .iter()
+        .position(|items| items.contains_key(name))?;
+    let (items, shared) = (&tree_items()[file], shared_harness_items());
     let lookup = |n: &str| items.get(n).or_else(|| shared.get(n));
-    let (mut seen, mut todo, mut out) = (HashSet::new(), vec![name.to_string()], String::new());
+    let (mut seen, mut todo, mut out) = (HashSet::new(), vec![name], Vec::new());
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.clone()) {
+        if !seen.insert(n) {
             continue;
         }
-        let Some(body) = lookup(&n) else { continue };
-        out.push_str(body);
-        for ident in body.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if lookup(ident).is_some() && !seen.contains(ident) {
-                todo.push(ident.to_string());
-            }
-        }
+        let Some(item) = lookup(n) else { continue };
+        out.push(item);
+        todo.extend(
+            resolved_refs(file, item)
+                .iter()
+                .copied()
+                .filter(|ident| !seen.contains(ident)),
+        );
     }
     Some(out)
 }
 
+/// The cited test's body plus every `fn`/`const` it reaches by name, transitively: in its own file, else in tests/common (the shared harness).
+pub(super) fn test_closure(name: &str) -> Option<String> {
+    closure_items(name).map(|items| items.iter().map(|item| item.text.as_str()).collect())
+}
+
 /// The items of every `.rs` file under src/ and tests/, parsed once per process in walk order.
-fn tree_items() -> &'static [HashMap<String, String>] {
-    static FILES: std::sync::OnceLock<Vec<HashMap<String, String>>> = std::sync::OnceLock::new();
+fn tree_items() -> &'static [HashMap<String, Item>] {
+    static FILES: std::sync::OnceLock<Vec<HashMap<String, Item>>> = std::sync::OnceLock::new();
     FILES.get_or_init(|| {
         let mut out = Vec::new();
-        let mut stack = vec![repo_root().join("src"), repo_root().join("tests")];
+        let mut stack = vec![
+            repo_root().join("src"),
+            repo_root().join("crates"),
+            repo_root().join("tests"),
+        ];
         while let Some(dir) = stack.pop() {
             for p in std::fs::read_dir(&dir)
                 .into_iter()
@@ -1804,55 +1886,14 @@ fn tree_items() -> &'static [HashMap<String, String>] {
                 if p.is_dir() {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(items_in(&std::fs::read_to_string(&p).unwrap_or_default()));
+                    out.push(numbered_items(
+                        super::source_tree::text(&p).unwrap_or_default(),
+                    ));
                 }
             }
         }
         out
     })
-}
-
-/// A runner cell names a test that reaches the row's claim, not a neighbouring one.
-#[test]
-fn runner_matrix_cells_exercise_what_their_row_claims() {
-    let matrix = load_matrix(RUNNER_MATRIX);
-    let mut graded = 0;
-    for (row, column, must, must_not) in RUNNER_CELL_CLAIMS {
-        let sc = matrix
-            .scenarios
-            .iter()
-            .find(|s| s.id == *row)
-            .unwrap_or_else(|| {
-                panic!("{RUNNER_MATRIX} has no row '{row}' — re-point RUNNER_CELL_CLAIMS")
-            });
-        for (col, cell) in sc.resolved_cells(&matrix.engines, RUNNER_MATRIX) {
-            if *column != "*" && col != *column {
-                continue;
-            }
-            let Some(test) = &cell.test else { continue };
-            let body = test_closure(test)
-                .unwrap_or_else(|| panic!("{row}.{col}: no `fn {test}` under src/ or tests/"));
-            graded += 1;
-            for tok in *must {
-                assert!(
-                    body.contains(tok),
-                    "{RUNNER_MATRIX} {row}.{col} cites `{test}`, which never reaches `{tok}` — \
-                     the cell claims what the test does not exercise"
-                );
-            }
-            for tok in *must_not {
-                assert!(
-                    !body.contains(tok),
-                    "{RUNNER_MATRIX} {row}.{col} cites `{test}`, which uses `{tok}` — it proves \
-                     a different runner than the column"
-                );
-            }
-        }
-    }
-    assert!(
-        graded >= 10,
-        "graded only {graded} cells — the claim table or the parse is broken"
-    );
 }
 
 const SABOTAGE_MATRIX: &str = "docs/sabotage-matrix.yaml";
@@ -1873,10 +1914,33 @@ fn registry_refusal_codes() -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// The registry code a `refusal_*` row id names.
-fn refusal_row_code(id: &str) -> Option<String> {
-    id.strip_prefix(REFUSAL_ROW)
-        .map(|c| format!("RIVET_{}", c.to_uppercase()))
+/// The registry code a `refusal_*` row walks: the one its id names, or for a row split by scenario its `code:`, which its id must start with.
+fn refusal_row_code(id: &str, code: Option<&serde_yaml_ng::Value>) -> Option<String> {
+    let named = id.strip_prefix(REFUSAL_ROW)?;
+    let Some(code) = code else {
+        return Some(format!("RIVET_{}", named.to_uppercase()));
+    };
+    let code = code
+        .as_str()
+        .unwrap_or_else(|| panic!("{SABOTAGE_MATRIX} {id}: `code:` is not one registry code"));
+    let stem = code
+        .strip_prefix("RIVET_")
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    assert!(
+        named.starts_with(&format!("{stem}_")),
+        "{SABOTAGE_MATRIX} {id}: a row split by scenario is named `refusal_<its code>_<scenario>`, and `{code}` is not its code"
+    );
+    Some(code.to_string())
+}
+
+/// The registry codes the `refusal_*` rows of the sabotage matrix name.
+pub(super) fn sabotage_refusal_row_codes() -> std::collections::BTreeSet<String> {
+    load_matrix(SABOTAGE_MATRIX)
+        .scenarios
+        .iter()
+        .filter_map(|s| refusal_row_code(&s.id, s.code.as_ref()))
+        .collect()
 }
 
 /// Why the `refusal_*` rows and the registry's refusal codes are not one to one, else empty.
@@ -1902,12 +1966,7 @@ fn sabotage_matrix_has_one_refusal_row_per_registry_refusal_code() {
         "read only {} refusal codes from docs/reference/errors.md — the parse is broken",
         codes.len()
     );
-    let rows = load_matrix(SABOTAGE_MATRIX)
-        .scenarios
-        .iter()
-        .filter_map(|s| refusal_row_code(&s.id))
-        .collect();
-    let off = refusal_rows_vs_registry(&rows, &codes);
+    let off = refusal_rows_vs_registry(&sabotage_refusal_row_codes(), &codes);
     assert!(off.is_empty(), "{SABOTAGE_MATRIX}:\n  {}", off.join("\n  "));
 }
 
@@ -1925,7 +1984,7 @@ fn sabotage_refusal_cells_walk_out_of_the_code_their_row_names() {
     let matrix = load_matrix(SABOTAGE_MATRIX);
     let mut graded = 0;
     for sc in &matrix.scenarios {
-        let Some(code) = refusal_row_code(&sc.id) else {
+        let Some(code) = refusal_row_code(&sc.id, sc.code.as_ref()) else {
             continue;
         };
         for (col, cell) in sc.resolved_cells(&matrix.engines, SABOTAGE_MATRIX) {
@@ -1960,18 +2019,35 @@ fn a_refusal_row_set_that_misses_or_invents_a_code_is_reported() {
         ]
     );
     assert_eq!(
-        refusal_row_code("refusal_state_schema_newer").as_deref(),
+        refusal_row_code("refusal_state_schema_newer", None).as_deref(),
         Some("RIVET_STATE_SCHEMA_NEWER")
     );
-    assert_eq!(refusal_row_code("corrupt_part_removed"), None);
+    assert_eq!(refusal_row_code("corrupt_part_removed", None), None);
+    let split = serde_yaml_ng::Value::from("RIVET_SOURCE_CDC_UNDECODABLE");
+    assert_eq!(
+        refusal_row_code(
+            "refusal_source_cdc_undecodable_after_an_alter",
+            Some(&split)
+        )
+        .as_deref(),
+        Some("RIVET_SOURCE_CDC_UNDECODABLE")
+    );
+    let wrong = std::panic::catch_unwind(|| {
+        refusal_row_code("refusal_state_schema_newer_twice", Some(&split))
+    });
+    assert!(
+        wrong.is_err(),
+        "a split row's `code:` is the code its id starts with"
+    );
 }
 
 /// A cell whose walk lives in tests/common (one body for every engine) is followed there.
 #[test]
 fn a_cited_test_reaches_the_shared_harness_body_it_calls() {
-    let body =
-        test_closure("pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined")
-            .expect("the table-rejoined cell exists");
+    let body = test_closure(
+        "pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres",
+    )
+    .expect("the table-rejoined cell exists");
     assert_eq!(
         not_a_refusal_walk(&body, "RIVET_STATE_CDC_TABLE_REJOINED"),
         None

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::cdc::{self, Warehouse};
+use super::cdc;
+use super::target::Warehouse;
 use super::{GcsStore, ObjectKind, TargetLoader};
 use crate::types::target::{ChType, TargetColumnSpec, TargetType};
 
@@ -155,7 +156,7 @@ impl ClickhouseLoader {
     }
 
     fn quoted(&self, table: &str) -> String {
-        Warehouse::ClickHouse.quote_fqtn(&TargetLoader::fqtn(self, table))
+        ClickHouse.quote_fqtn(&TargetLoader::fqtn(self, table))
     }
 
     fn store(&self) -> Result<&GcsStore> {
@@ -177,7 +178,7 @@ impl ClickhouseLoader {
 
     /// The password `password_env` names.
     fn password(&self) -> Result<crate::secret::Secret> {
-        std::env::var(&self.password_env)
+        crate::host_env::var(&self.password_env)
             .map(crate::secret::Secret::new)
             .with_context(|| {
                 format!(
@@ -292,7 +293,7 @@ impl ClickhouseLoader {
         if held > 0 {
             return Ok(DatabaseState::Held);
         }
-        let db = Warehouse::ClickHouse.quote_ident(&self.database);
+        let db = ClickHouse.quote_ident(&self.database);
         let refused = |r: ServerRefusal| match r.exception {
             Some(UNKNOWN_DATABASE) => {
                 Ok(DatabaseState::Missing(super::warehouse_http_code(r.status)))
@@ -360,6 +361,7 @@ impl ClickhouseLoader {
             .enumerate()
             .map(|(i, (uri, rows))| {
                 let rows = self.insert_one(target, uri, *rows, repeat, read)?;
+                #[expect(clippy::as_conversions)]
                 crate::test_hook::maybe_panic_at_chunk("clickhouse_after_part", i as i64);
                 Ok(rows)
             })
@@ -578,8 +580,8 @@ impl TargetLoader for ClickhouseLoader {
         )
     }
 
-    fn warehouse(&self) -> Warehouse {
-        Warehouse::ClickHouse
+    fn warehouse(&self) -> &'static dyn Warehouse {
+        &crate::load::clickhouse::ClickHouse
     }
 
     fn create_view(&self, _table: &str, view_sql: &str) -> Result<()> {
@@ -593,12 +595,12 @@ impl TargetLoader for ClickhouseLoader {
         order: &cdc::CompactOrder,
     ) -> Result<()> {
         let sql = match order {
-            cdc::CompactOrder::Cdc(_) => cdc::clickhouse_final_view(
+            cdc::CompactOrder::Cdc(_) => clickhouse_final_view(
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
             ),
             cdc::CompactOrder::Cursor(column) => cdc::inc_dedup_view_sql(
-                Warehouse::ClickHouse,
+                &crate::load::clickhouse::ClickHouse,
                 &TargetLoader::fqtn(self, table),
                 &TargetLoader::fqtn(self, &format!("{table}__changes")),
                 pk,
@@ -714,6 +716,7 @@ fn swap_in(
     swap: &str,
     target: &str,
 ) -> Vec<(String, Repeat, Option<&'static str>)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match existing {
         ObjectKind::Absent => vec![(
             format!("RENAME TABLE {swap} TO {target}"),
@@ -800,7 +803,7 @@ fn unsafe_column(cols: &[String]) -> Option<&String> {
 
 /// A change log's columns: rivet's meta columns, then the data columns.
 fn changelog_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
-    let mut full = cdc::meta_column_specs(Warehouse::ClickHouse);
+    let mut full = cdc::meta_column_specs(&crate::load::clickhouse::ClickHouse);
     full.extend(
         specs
             .iter()
@@ -1045,7 +1048,7 @@ pub(crate) fn partition_expr(
              a Date32 or DateTime64 column by time"
         );
     };
-    let c = Warehouse::ClickHouse.quote_ident(column);
+    let c = ClickHouse.quote_ident(column);
     let expr = match granularity {
         Granularity::Hour if !matches!(ch, ChType::DateTime64(..)) => crate::rivet_bail!(
             crate::error::codes::CONFIG_LOAD_PARTITION_UNSUPPORTED,
@@ -1109,6 +1112,7 @@ fn file_column_type(spec: &TargetColumnSpec, not_null: bool) -> String {
 
 /// A spec's declared type through `land`, wrapped as `column_type` documents.
 fn typed(spec: &TargetColumnSpec, not_null: bool, land: fn(&ChType) -> ChType) -> String {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let t = match &spec.target_type {
         TargetType::ClickHouse(t) => TargetType::ClickHouse(land(t)),
         other => other.clone(),
@@ -1122,6 +1126,7 @@ fn typed(spec: &TargetColumnSpec, not_null: bool, land: fn(&ChType) -> ChType) -
 
 /// A resolved type with JSON, also as an Array element, replaced by what it lands as.
 fn landed_type(t: &ChType) -> ChType {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         ChType::Json => ChType::String,
         ChType::Uuid => seeded!(
@@ -1136,6 +1141,7 @@ fn landed_type(t: &ChType) -> ChType {
 
 /// `landed_type` with a UUID, also as an Array element, as the 16 bytes a Parquet reader sees.
 fn file_type(t: &ChType) -> ChType {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         ChType::Uuid => ChType::FixedString16,
         ChType::Array(inner) => ChType::Array(Box::new(file_type(inner))),
@@ -1145,6 +1151,7 @@ fn file_type(t: &ChType) -> ChType {
 
 /// How many `Array`s wrap the UUID of a resolved type, or `None` when it holds no UUID.
 fn uuid_depth(t: &ChType) -> Option<usize> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         ChType::Uuid => Some(0),
         ChType::Array(inner) => uuid_depth(inner).map(|d| d + 1),
@@ -1174,6 +1181,7 @@ struct PartRead {
 impl PartRead {
     /// The read for `specs`, or `None` when none holds a UUID (the part is inserted as it is).
     fn of(specs: &[TargetColumnSpec], not_null: &[String]) -> Option<Self> {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let depth = |s: &TargetColumnSpec| match &s.target_type {
             TargetType::ClickHouse(t) => uuid_depth(t),
             _ => None,
@@ -1184,7 +1192,7 @@ impl PartRead {
             .then(|| {
                 let quoted: Vec<String> = specs
                     .iter()
-                    .map(|s| Warehouse::ClickHouse.quote_ident(&s.column_name))
+                    .map(|s| ClickHouse.quote_ident(&s.column_name))
                     .collect();
                 let select = specs
                     .iter()
@@ -1249,10 +1257,7 @@ fn order_by(cols: &[String]) -> String {
     if cols.is_empty() {
         return "tuple()".to_string();
     }
-    let quoted: Vec<String> = cols
-        .iter()
-        .map(|c| Warehouse::ClickHouse.quote_ident(c))
-        .collect();
+    let quoted: Vec<String> = cols.iter().map(|c| ClickHouse.quote_ident(c)).collect();
     format!("({})", quoted.join(", "))
 }
 
@@ -1401,6 +1406,162 @@ fn trim_ch_error(text: &str) -> String {
         .chars()
         .take(4000)
         .collect()
+}
+
+/// The ClickHouse target.
+#[derive(Debug)]
+pub(crate) struct ClickHouse;
+
+impl Warehouse for ClickHouse {
+    fn label(&self) -> &'static str {
+        "ClickHouse"
+    }
+
+    fn except_keyword(&self) -> &'static str {
+        "EXCEPT"
+    }
+
+    fn quote_fqtn(&self, fqtn: &str) -> String {
+        fqtn.split('.')
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    fn quote_ident(&self, col: &str) -> String {
+        format!("`{col}`")
+    }
+
+    fn position_order(&self, _engine: cdc::SourceEngine) -> Vec<String> {
+        vec!["__ver".into()]
+    }
+
+    fn sorts_null_first_descending(&self) -> bool {
+        false
+    }
+
+    fn meta_types(&self) -> (TargetType, TargetType) {
+        (ChType::String.into(), ChType::Int64.into())
+    }
+
+    fn flag_type(&self) -> TargetType {
+        ChType::Bool.into()
+    }
+
+    fn shape_unverified_note(&self, fqtn: &str) -> String {
+        format!(
+            "  note: `{fqtn}` — ClickHouse re-creates a whole-table load in the declared shape and \
+             refuses a change log whose declared partition differs; `cluster_by` is not compared \
+             with an existing change log"
+        )
+    }
+
+    fn keeps_a_full_table_as_baseline(&self) -> bool {
+        false
+    }
+
+    fn partition_expr(
+        &self,
+        export: &str,
+        spec: &crate::config::load::PartitionSpec,
+        column_type: &dyn Fn(&str) -> Result<TargetType>,
+    ) -> Result<(crate::load::plan::PartitionKey, String)> {
+        partition_expr(export, spec, column_type)
+    }
+
+    fn cluster_limit(&self) -> Option<usize> {
+        None
+    }
+
+    fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
+        None
+    }
+
+    fn dedups_within_a_partition_only(&self) -> bool {
+        true
+    }
+
+    fn caps_partitions_per_table(&self) -> bool {
+        false
+    }
+
+    fn orchestrated_ranges(
+        &self,
+    ) -> &'static [(
+        crate::types::target::TemporalKind,
+        crate::types::target::ValueRange,
+    )] {
+        &[]
+    }
+
+    fn refuses_null_lists(&self) -> bool {
+        false
+    }
+
+    fn asks_with_the_destination_credential(&self) -> bool {
+        false
+    }
+}
+
+/// The ClickHouse loader the load and the check both build from a `load:` block.
+pub(crate) fn clickhouse_loader(
+    url: &crate::secret::Secret,
+    database: &str,
+    user: &str,
+    password_env: &str,
+    ca_file: &Option<String>,
+    allow_plaintext: bool,
+    destination: crate::config::DestinationConfig,
+) -> ClickhouseLoader {
+    ClickhouseLoader::new(url.expose(), database, user, password_env, destination)
+        .ca_file(ca_file.clone())
+        .allow_plaintext(allow_plaintext)
+}
+
+/// The refusal of a ClickHouse `database` the server does not hold, or holds and hides from the user.
+pub(crate) fn refused_clickhouse_database(
+    state: DatabaseState,
+    database: &str,
+    user: &str,
+) -> Option<crate::load::Missing> {
+    match state {
+        DatabaseState::Held => None,
+        DatabaseState::Missing(code) => Some(crate::load::Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` does not exist, so `rivet load` would fail its \
+                 first statement with `UNKNOWN_DATABASE`; rivet does not create databases. Create \
+                 it (`CREATE DATABASE {database}`) and grant user `{user}` the privileges the load \
+                 needs, then re-run `rivet check`"
+            ),
+        }),
+        DatabaseState::Denied(code) => Some(crate::load::Missing {
+            code,
+            text: format!(
+                "ClickHouse database `{database}` exists but user `{user}` holds no grant on it \
+                 (the server answers `ACCESS_DENIED`), so `rivet load` would fail its first \
+                 statement with the same refusal; the database is not missing and `CREATE \
+                 DATABASE` is not the remedy. Grant the user the privileges the load needs \
+                 (`GRANT SELECT, INSERT, ALTER ADD COLUMN, CREATE TABLE, DROP TABLE, CREATE VIEW, \
+                 DROP VIEW ON {database}.* TO {user}`), then re-run `rivet check`"
+            ),
+        }),
+    }
+}
+
+/// The ClickHouse current-state view: `FINAL` across partitions, pinned against a profile (ADR-0035 CH5, CH8).
+pub(crate) fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
+    let wh = ClickHouse;
+    format!(
+        "CREATE OR REPLACE VIEW {view} AS\n\
+         SELECT * EXCEPT (__op, __pos, __seq, __ver),\n\
+         \x20      ifNull(__op = 'delete', false) AS {flag}\n\
+         FROM {changes} FINAL\n\
+         SETTINGS do_not_merge_across_partitions_select_final = 0",
+        view = wh.quote_fqtn(view_fqtn),
+        changes = wh.quote_fqtn(changes_fqtn),
+        flag = cdc::DELETE_FLAG_COLUMN,
+    )
 }
 
 #[cfg(test)]
@@ -1860,14 +2021,13 @@ mod tests {
     /// The pre-write check returns every part's rows in order, reads more parts than one wave holds, and reports the FIRST out-of-range part.
     #[test]
     fn the_pre_write_check_counts_every_part_and_names_the_first_one_out_of_range() {
-        use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let write = |name: &str, secs: &[i64]| {
             let micros: Vec<i64> = secs.iter().map(|s| s * 1_000_000).collect();
             let col = arrow::array::TimestampMicrosecondArray::from(micros).with_timezone("UTC");
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "ts",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -1884,7 +2044,7 @@ mod tests {
             .collect();
         assert_eq!(
             checked_part_rows(|| Ok(&store), &good, PartRole::Batch).unwrap(),
-            (1..=good.len() as u64).collect::<Vec<_>>(),
+            (1..=u64::try_from(good.len()).unwrap()).collect::<Vec<_>>(),
             "one count per part, in the order given"
         );
         assert_eq!(
@@ -1923,13 +2083,12 @@ mod tests {
     const LEGACY_POS: &str = r#"{"_data":"826A4E","rt":"826A4E"}"#;
 
     fn part_of_positions(dir: &std::path::Path, name: &str, pos: &[Option<&str>]) -> String {
-        use std::sync::Arc;
-        let ids = arrow::array::Int64Array::from_iter_values(0..pos.len() as i64);
+        let ids = arrow::array::Int64Array::from_iter_values(0..i64::try_from(pos.len()).unwrap());
         let batch = arrow::record_batch::RecordBatch::try_from_iter([
-            ("id", Arc::new(ids) as arrow::array::ArrayRef),
+            ("id", crate::test_arrow::array_ref(ids)),
             (
                 "__pos",
-                Arc::new(arrow::array::StringArray::from(pos.to_vec())) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(arrow::array::StringArray::from(pos.to_vec())),
             ),
         ])
         .unwrap();
@@ -1988,7 +2147,7 @@ mod tests {
     /// A NULL list is refused before any write with its column and both remedies; an empty list and a NULL element pass.
     #[test]
     fn a_null_list_is_refused_before_any_write_and_an_empty_list_or_null_element_passes() {
-        use arrow::array::{ArrayRef, ListArray};
+        use arrow::array::ListArray;
         use arrow::datatypes::Int32Type;
         let dir = tempfile::tempdir().unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
@@ -1996,7 +2155,7 @@ mod tests {
             let col = ListArray::from_iter_primitive::<Int32Type, _, _>(rows);
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "tags",
-                std::sync::Arc::new(col) as ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2053,9 +2212,9 @@ mod tests {
     /// A NULL list in a change-log delete row passes only for the change-log role; every other role refuses it.
     #[test]
     fn a_null_list_in_a_delete_row_passes_only_for_the_change_log_role() {
-        use arrow::array::{ArrayRef, ListArray, StringArray};
+        use arrow::array::{ListArray, StringArray};
         use arrow::datatypes::Int32Type;
-        use std::sync::Arc;
+
         let dir = tempfile::tempdir().unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let tags =
@@ -2065,8 +2224,8 @@ mod tests {
             crate::source::cdc::ChangeOp::Delete.as_str(),
         ]);
         let batch = arrow::record_batch::RecordBatch::try_from_iter([
-            ("tags", Arc::new(tags) as ArrayRef),
-            ("__op", Arc::new(ops) as ArrayRef),
+            ("tags", crate::test_arrow::array_ref(tags)),
+            ("__op", crate::test_arrow::array_ref(ops)),
         ])
         .unwrap();
         let mut buf = Vec::new();
@@ -2091,13 +2250,12 @@ mod tests {
 
     #[test]
     fn a_part_is_refused_only_past_either_end_of_datetime64() {
-        use std::sync::Arc;
         let part = |secs: i64| {
             let col = arrow::array::TimestampMicrosecondArray::from(vec![secs * 1_000_000])
                 .with_timezone("UTC");
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "ts",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2125,12 +2283,11 @@ mod tests {
     /// A Date32 part is refused only past either end of the range ClickHouse holds.
     #[test]
     fn a_date_part_is_refused_only_past_either_end_of_date32() {
-        use std::sync::Arc;
         let part = |days: i32| {
             let col = arrow::array::Date32Array::from(vec![days]);
             let batch = arrow::record_batch::RecordBatch::try_from_iter([(
                 "d",
-                Arc::new(col) as arrow::array::ArrayRef,
+                crate::test_arrow::array_ref(col),
             )])
             .unwrap();
             let mut buf = Vec::new();
@@ -2168,7 +2325,7 @@ mod tests {
     #[test]
     fn a_part_the_footer_cannot_clear_is_refused() {
         use parquet::file::properties::{EnabledStatistics, WriterProperties};
-        use std::sync::Arc;
+
         let part = |groups: &[Vec<Option<i64>>], stats: EnabledStatistics| {
             let props = WriterProperties::builder()
                 .set_statistics_enabled(stats)
@@ -2182,7 +2339,7 @@ mod tests {
                         arrow::array::TimestampMicrosecondArray::from(secs).with_timezone("UTC");
                     arrow::record_batch::RecordBatch::try_from_iter([(
                         "ts",
-                        Arc::new(col) as arrow::array::ArrayRef,
+                        crate::test_arrow::array_ref(col),
                     )])
                     .unwrap()
                 })
@@ -2226,7 +2383,7 @@ mod tests {
 
     #[test]
     fn a_failed_request_does_not_print_the_urls_password() {
-        unsafe { std::env::set_var("RIVET_CH_REDACT_TEST_PASSWORD", "x") };
+        crate::host_env::set("RIVET_CH_REDACT_TEST_PASSWORD", "x");
         let loader = ClickhouseLoader::new(
             "http://u:hunter2@127.0.0.1:1",
             "d",
@@ -2275,7 +2432,7 @@ mod tests {
             .unwrap();
         });
         let password = "Cq3a9e1f07b2c4d85@:/?#&\u{c9}zZk6b1d0c7e9a2f4";
-        unsafe { std::env::set_var("RIVET_CH_ECHO_TEST_PASSWORD", password) };
+        crate::host_env::set("RIVET_CH_ECHO_TEST_PASSWORD", password);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
             "d",
@@ -2342,7 +2499,7 @@ mod tests {
                 .unwrap();
             }
         });
-        unsafe { std::env::set_var("RIVET_CH_JOURNAL_TEST_PASSWORD", "x") };
+        crate::host_env::set("RIVET_CH_JOURNAL_TEST_PASSWORD", "x");
         let journal = crate::load::result::JobJournal::new(true);
         let loader = ClickhouseLoader::new(
             &format!("http://{addr}"),
@@ -2360,10 +2517,9 @@ mod tests {
 
     #[test]
     fn the_row_count_is_the_parquet_footers() {
-        use std::sync::Arc;
         let batch = arrow::record_batch::RecordBatch::try_from_iter([(
             "id",
-            Arc::new(arrow::array::Int64Array::from(vec![1, 2, 3])) as arrow::array::ArrayRef,
+            crate::test_arrow::array_ref(arrow::array::Int64Array::from(vec![1, 2, 3])),
         )])
         .unwrap();
         let mut buf = Vec::new();
@@ -2381,7 +2537,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn the_change_log_keeps_the_latest_source_position_whatever_the_insert_order() {
-        unsafe { std::env::set_var("RIVET_CH_VERSION_TEST_PASSWORD", "rivet") };
+        crate::host_env::set("RIVET_CH_VERSION_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chver_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2444,7 +2600,7 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse"]
     fn an_unknown_position_shape_fails_the_insert() {
-        unsafe { std::env::set_var("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet") };
+        crate::host_env::set("RIVET_CH_SHAPE_TEST_PASSWORD", "rivet");
         let db = format!("rivet_chshape_{}", std::process::id());
         let loader = ClickhouseLoader::new(
             "http://127.0.0.1:8123",
@@ -2496,10 +2652,8 @@ mod tests {
     #[test]
     #[ignore = "live: requires docker compose clickhouse (with dev/clickhouse/named_collections.xml) + minio"]
     fn a_pulled_part_lands_by_column_name_and_a_null_key_refuses() {
-        unsafe {
-            std::env::set_var("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
-            std::env::set_var("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
-        }
+        crate::host_env::set("RIVET_CH_PULL_TEST_PASSWORD", "rivet");
+        crate::host_env::set("RIVET_CH_PULL_TEST_MINIO_KEY", "minioadmin");
         let db = format!("rivet_chpull_{}", std::process::id());
         let store: crate::config::DestinationConfig = serde_yaml_ng::from_str(
             "{ type: s3, bucket: rivet-qa-ch-pull, region: us-east-1, \
@@ -2677,7 +2831,7 @@ mod tests {
     /// build_loader marks a CDC plan's loader as CDC.
     #[test]
     fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
-        unsafe { std::env::set_var("RIVET_CH_WIRE_TEST_PASSWORD", "x") };
+        crate::host_env::set("RIVET_CH_WIRE_TEST_PASSWORD", "x");
         let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
         plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
             url: "http://127.0.0.1:1".into(),

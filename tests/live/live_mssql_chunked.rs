@@ -145,16 +145,6 @@ fn mssql_keyset_on_non_pk_unique_index() {
 fn roast_mssql_chunk_by_key_on_a_nullable_unique_key_bails_loud() {
     require_alive(LiveService::Mssql);
     mssql_drop_table("a2_keyset_nullable");
-    // The REFUSE side of the keyset-key guard, missing until now. A UNIQUE index
-    // on a NULLABLE column passes `is_unique = 1` but MUST be rejected by the
-    // `c.is_nullable = 0` filter in the MSSQL keyset-key introspection
-    // (src/source/mssql/mod.rs:1068) — otherwise keyset `col > cursor` silently
-    // DROPS the NULL rows (NULL comparisons are UNKNOWN). Only the ACCEPT side
-    // (mssql_keyset_on_non_pk_unique_index, NOT NULL unique) was tested, so a
-    // mutant dropping `AND c.is_nullable = 0` survived the whole suite. Through
-    // the canonical Rig (a standby of the batch stack, chunked mode + chunk_by_key
-    // via export_line). RED-proof: drop the nullable filter → the key is accepted
-    // → run succeeds → run_expect_fail's non-zero-exit assert goes RED.
     mssql_exec(
         "CREATE TABLE a2_keyset_nullable (\
            id INT NOT NULL PRIMARY KEY, \

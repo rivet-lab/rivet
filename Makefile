@@ -18,9 +18,14 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
-.PHONY: rust-rules
-rust-rules:  ## The Rust rules census (dev/pytools/rust_rules.py): clippy violations per lint and file against the shrink-only ledger. ARGS=bless lowers pins, ARGS=report prints the counts.
-	python3 dev/pytools/rust_rules.py $(or $(ARGS),check)
+AST_GREP ?= ast-grep
+AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | grep -zE '\.rs$$|^(tests|benches|examples|fuzz)/|(^|/)src/'
+
+.PHONY: lint-ast
+lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's tests, then a scan of every graded file git lists, read as Rust whatever its extension (no ignore file hides one; a symlink fails, ast-grep does not read through it).
+	$(AST_GREP) test --skip-snapshot-tests
+	$(AST_GREP_FILES) | xargs -0 sh -c 'for f; do if [ -L "$$f" ]; then echo "$$f: a symlink to Rust code, which ast-grep does not read: commit the file itself" >&2; exit 1; fi; done' sh
+	$(AST_GREP_FILES) | xargs -0 sh -c 'for f; do [ -f "$$f" ] && printf "%s\0" "$$f"; done; exit 0' sh | xargs -0 $(AST_GREP) scan --error --error=no-suppress-all
 
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 
@@ -45,10 +50,18 @@ error-sites:  ## Regenerate docs/error-sites.md: the offline battery and the liv
 	python3 dev/pytools/error_sites.py measure
 	python3 dev/pytools/error_sites.py report
 
+.PHONY: crate-timing
+crate-timing:  ## Incremental cargo check and cargo test --no-run after a code edit in src/load, median of N runs (ADR-0044 step 1). ARGS="--runs 7 --edit PATH".
+	python3 -m dev.pytools.crate_timing $(ARGS)
+
+.PHONY: affected-crates
+affected-crates:  ## The workspace packages the diff from the merge base with BASE (default origin/main) affects, as CI selects them (ADR-0044 step 8). ARGS="--format nextest --explain".
+	python3 -m dev.pytools.affected_crates --base $(or $(BASE),origin/main) $(ARGS)
+
 STMT_ENGINE ?= mysql
 .PHONY: statement-truth-up statement-truth-down statement-truth-generate statement-truth-check
-statement-truth-up:  ## Start the statement-truth stand of STMT_ENGINE and wait until it is healthy (docs/statement-truth.md).
-	python3 dev/pytools/statement_truth.py $(STMT_ENGINE) up
+statement-truth-up:  ## Start the `mysql-stmt` stack of the stand and wait until it is healthy (docs/statement-truth.md).
+	python3 -m dev.release_oracle.stand_stacks up mysql-stmt
 
 statement-truth-down:  ## Remove the statement-truth stand containers (the stand services only).
 	python3 dev/pytools/statement_truth.py $(STMT_ENGINE) down
@@ -65,7 +78,7 @@ live:  ## Any live command inside a slot: make live CMD="cargo nextest run --run
 property-refusal-names-true-cause-live:  ## Property P4 with the stand: offline verdicts plus each refusal sabotage cell through live_slot (grades the stand NOT_GRADED rows).
 	$(LIVE) python3 dev/pytools/property_refusal_names_true_cause.py live
 
-.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle seed-garbage seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
+.PHONY: test-types test-types-live test-types-property test-types-validators test-types-bigquery test-types-snowflake sweep-test-db sweep-test-cloud sweep-test-cloud-gate test-live seed-release seed-db seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
 
 # PR-fast: offline type-mapping contracts (no docker).
 test-types:
@@ -97,11 +110,7 @@ test-types-bigquery:
 test-types-snowflake:
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- cargo test --test type_roundtrip snowflake_validates -- --include-ignored --test-threads=1
 
-# Drop test-fixture tables left behind by INTERRUPTED live runs (a killed test
-# process skips the RAII Drop guard, so the slow cloud suites can leak
-# `<prefix>_<pid>_<counter>` tables into the shared `rivet` fixture DB). Safe
-# anytime — only touches those fixtures, never the init.sql / seeds/fixture tables.
-# Best-effort per engine: a down service is skipped. See dev/pytools/sweep.py.
+# Drop test-fixture tables left behind by interrupted live runs.
 sweep-test-db:
 	$(PY) -m dev.pytools.sweep test-cruft
 
@@ -138,47 +147,39 @@ seed-release:  ## Release-size fixture (1M content_items) on postgres, mysql and
 
 # Seed EVERY live database. A per-DB target below runs one engine at a time.
 seed-db: seed-postgres seed-mysql seed-mssql seed-mongo seed-oracle
+	$(PY) -m dev.pytools.stand_seed --load-absent
+	$(PY) -m dev.pytools.stand_seed --read-back-seeded
 
 seed-postgres:
-	$(SEED) --source postgres --tier standard
+	$(PY) -m dev.pytools.stand_seed --load-absent postgres
+	$(PY) -m dev.pytools.stand_seed --read-back postgres
 
-# Oracle 23ai Free: the classic + garbage schema, ported table-for-table from MySQL
-# (deviations are listed in the script header). Runs as the stand's `rivet` user.
 seed-oracle:
-	docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql
+	$(PY) -m dev.release_oracle.typed_seed --load oracle
+	$(PY) -m dev.pytools.stand_seed --load-absent oracle
+	$(PY) -m dev.pytools.stand_seed --read-back oracle
 
 seed-mysql:
-	$(SEED) --source mysql --tier standard
+	$(PY) -m dev.release_oracle.typed_seed --load mysql
+	$(PY) -m dev.pytools.stand_seed --load-absent mysql
+	$(PY) -m dev.pytools.stand_seed --read-back mysql
 
 seed-mssql:
-	$(SEED) --source mssql --tier standard --coalesce-rows 0
+	$(PY) -m dev.release_oracle.typed_seed --load mssql
+	$(PY) -m dev.pytools.stand_seed --load-absent mssql
+	$(PY) -m dev.pytools.stand_seed --read-back mssql
 
-# Mongo has no shared bench fixture (the live suite self-seeds each collection
-# via the Rig), so this seeds a standard `rivet.orders`/`rivet.users` collection
-# for demos + manual runs. Idempotent (drops + rebuilds). See dev/mongo/seed.js.
+.PHONY: seed-never-healthy
+seed-never-healthy:  ## A seed that fails or is killed midway never turns its container healthy: one throwaway compose project per seeded-health row, image and scenario (ARGS="--plan" resolves offline; --engines takes a service, row or engine, --scenarios).
+	$(PY) -m dev.pytools.seed_never_healthy $(ARGS)
+
+.PHONY: typed-seed-coverage
+typed-seed-coverage:
+	$(PY) -m dev.release_oracle.typed_seed_coverage
+
 seed-mongo:
-	docker compose exec -T mongo mongosh --quiet "mongodb://127.0.0.1:27017/rivet?directConnection=true" < dev/mongo/seed.js
-
-# ── Garbage-profile fixture ─────────────────────────────────────────────────
-# Materialize the obfuscated GARBAGE profile — the anonymized SHAPE of a real
-# 200+-table field DB (heterogeneous PK, dual timestamps, non-default schema,
-# sparse spans, scale-0 decimal key, BIGINT UNSIGNED past i64::MAX, a wide table)
-# — as persistent tables in a NON-default schema/database `ext`, for manual runs
-# + exploration. ZERO source identity, ZERO real data. The automated verification
-# of these shapes lives in the offline oracle (src/init/catalog_replay.rs) + the
-# live stand (tests/live/chunking_stand.rs), which self-seed; this target is for
-# poking at rivet by hand against the profile. Idempotent. The sweep never touches
-# `ext.*`, so it persists. See docs/cli-flag-matrix.yaml + dev/garbage/*.sql.
-seed-garbage: seed-garbage-postgres seed-garbage-mysql seed-garbage-mssql
-
-seed-garbage-postgres:
-	docker compose exec -T postgres psql -U rivet -d rivet -v ON_ERROR_STOP=1 -f - < dev/garbage/postgres.sql
-
-seed-garbage-mysql:
-	docker compose exec -T mysql mysql -urivet -privet --default-character-set=utf8mb4 rivet < dev/garbage/mysql.sql
-
-seed-garbage-mssql:
-	docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -d rivet -b -i /dev/stdin < dev/garbage/mssql.sql
+	$(PY) -m dev.pytools.stand_seed --load-absent mongo
+	$(PY) -m dev.pytools.stand_seed --read-back mongo
 
 # The BARE target ADDS no baseline of its own, so it must GIVE UP the
 # prev-release comparison BY NAME. Since a missing `RIVET_PREV_RELEASE_BIN`
@@ -330,13 +331,16 @@ release-oracle-prev-bin:  ## Download the PREVIOUS release binary (the regressio
 	$(call FETCH_PINNED,$(STATE_COPY_FROM_TAG),$(STATE_COPY_FROM_BIN),$(PREV_RELEASE_DIR)/field,state-copy source release)
 
 
-.PHONY: release-oracle-nightly release-oracle-compat release-oracle-hosted-half
+.PHONY: release-oracle-nightly release-oracle-compat release-oracle-seeded-recall release-oracle-hosted-half
 release-oracle-nightly:  ## The hosted half's stages but the live modules (slice 0 of the hosted half) with the whole GATE_ENV: what a 16 GB hosted runner can grade; the devbox half is graded on the devbox.
 	$(LIVE_ALL) env $(GATE_ENV) $(PY) -m dev.release_oracle --without-prev-release-comparison --without-replica-topologies --no-cloud --half hosted --live-shard 0/1 --hosted $(ARGS)
 
 release-oracle-compat: release-oracle-prev-bin  ## The measured stages (previous-release differential, field replay, regression) against the downloaded previous release.
 	@prev='$(PREV_RELEASE_BIN)'; \
-	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --island --no-cloud --hosted $(ARGS)
+	 $(LIVE_ALL) env $(GATE_ENV) RIVET_PREV_RELEASE_BIN="$$prev" $(PY) -m dev.release_oracle --island --island-share measured --no-cloud --hosted $(ARGS)
+
+release-oracle-seeded-recall:  ## The island's seeded recall alone (the rows that declare a platform), the share the compat part leaves out.
+	$(LIVE_ALL) env $(GATE_ENV) $(PY) -m dev.release_oracle --island --island-share seeded-recall --without-prev-release-comparison --no-cloud --hosted $(ARGS)
 
 release-oracle-hosted-half: release-oracle-prev-bin sweep-test-db  ## The hosted half of the release gate (dev/release_oracle/halves.py) on a hosted runner: seeded recall on, no cloud sweep; ARGS picks the slice with --live-shard i/n.
 	@prev='$(PREV_RELEASE_BIN)'; \

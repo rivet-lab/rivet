@@ -419,14 +419,6 @@ fn mysql_direct_connection_classified_as_direct() {
 #[test]
 #[ignore = "live: requires docker compose up -d mssql (direct backend, no proxy)"]
 fn mssql_direct_connection_classified_as_direct() {
-    // SQL Server analogue of `mysql_direct_connection_classified_as_direct`: a
-    // direct connection to the dev SQL Server container must NOT be
-    // misclassified. `@@SPID` is stable across queries on one connection, and
-    // the dev image reports an on-prem EngineEdition (Developer = 3), so the
-    // classifier returns `Direct`. No open-source SQL Server statement-level
-    // multiplexer exists to exercise the `Multiplexed` path live; that variant
-    // (and `AzureGateway`) is covered by the pure-classifier unit tests in
-    // `src/source/mssql/proxy.rs`.
     require_alive(LiveService::Mssql);
 
     let source =

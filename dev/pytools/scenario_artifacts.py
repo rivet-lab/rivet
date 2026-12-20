@@ -15,12 +15,8 @@ resume, a `Failed` manifest that blocked every later load, an in-flight run
 recorded as consumed, durable parts left uncounted — and every one was invisible
 to a data check because the data was fine.
 
-Two rules this harness holds itself to, both learned the same day:
+A rule this harness holds itself to, learned the same day:
 
-* the source is the GOLDEN SEED (`seeds/common/<engine>.sql`, the fixture the
-  oracle already uses), never a table the harness invents. Ad-hoc fixtures are
-  why the dev stand drifted twice in one session and why none of those proofs is
-  reproducible tomorrow;
 * every scenario snapshots EVERY artifact class, not the one it was written
   about. Three of the four defects above hid while their own subsystem's tests
   passed, because each test looked only where its author was already looking.
@@ -54,9 +50,6 @@ from . import shell
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MATRIX = REPO_ROOT / "docs" / "scenario-artifact-matrix.yaml"
 
-# Golden-seed tables, per engine. These come from `seeds/common/<engine>.sql` —
-# the harness READS them and never writes, so a scenario cannot corrupt the
-# fixture the oracle also depends on.
 GOLDEN = {
     "postgres": {
         "url": "postgres://rivet:rivet@127.0.0.1:5432/rivet",
@@ -71,14 +64,6 @@ GOLDEN = {
         "cursor": "updated_at",
     },
     "mssql": {
-        # `users`, not `orders`. Both are in the golden seed, but `dbo.orders` is
-        # ALSO declared by dev/mssql/init.sql with a different shape (id/name/
-        # amount, the decimal-precision fixture `audit_init_deferred` asserts on),
-        # and the Makefile documents that seeding one overwrites the other. A
-        # harness that reads a contested table reports "stand does not match the
-        # golden seed" whenever the other fixture is in place — which is exactly
-        # what happened. `users` is uncontested and carries the PK + cursor this
-        # matrix needs.
         "url": "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet",
         "table": "dbo.users",
         "pk": "id",
@@ -382,14 +367,8 @@ def _run(cfg: Path, eng: str, extra: Sequence[str] = (), env: dict | None = None
 
 
 def engine_reachable(eng: str) -> bool:
-    import socket
-
     port = {"postgres": 5432, "mysql": 3306, "mssql": 1433, "mongo": 27017}[eng]
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=3):
-            return True
-    except OSError:
-        return False
+    return shell.tcp_open("127.0.0.1", port)
 
 
 # A run failure whose text names a MISSING COLUMN/TABLE is a drifted stand, not
@@ -509,7 +488,7 @@ def stand_matches_golden(eng: str, work: Path) -> tuple[bool, str]:
     txt = (r.stdout + r.stderr).lower()
     if "invalid column" in txt or "does not exist" in txt or "unknown column" in txt:
         return False, (
-            f"stand does not match seeds/common/{eng}.sql "
+            f"stand does not match the {eng} seed "
             f"({g['table']}: expected columns missing) — re-seed before trusting this row"
         )
     return False, f"{eng} preflight failed: {(r.stdout + r.stderr).strip()[:120]}"
@@ -1054,7 +1033,7 @@ def main_cli(argv: Sequence[str] | None = None) -> int:
                     if looks_like_stand_drift(detail):
                         rows.append((
                             sc.id, eng, "SKIP",
-                            f"stand does not match seeds/common/{eng}.sql "
+                            f"stand does not match the {eng} seed "
                             f"(a column the golden seed declares is missing) — re-seed",
                         ))
                     else:

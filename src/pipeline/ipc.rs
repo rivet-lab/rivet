@@ -13,6 +13,7 @@ pub const ENV_IPC_EVENTS: &str = "RIVET_IPC_EVENTS";
 /// In-process event channel.
 pub(crate) static IN_PROCESS_TX: Mutex<Option<Sender<UiMessage>>> = Mutex::new(None);
 
+#[expect(clippy::expect_used)]
 pub(crate) fn install_in_process_tx(tx: Sender<UiMessage>) {
     *IN_PROCESS_TX.lock().expect("ipc tx mutex poisoned") = Some(tx);
 }
@@ -30,6 +31,7 @@ pub(crate) fn route_log_line(line: String) -> bool {
 }
 
 pub(crate) fn in_process_events_enabled() -> bool {
+    #[expect(clippy::expect_used)]
     IN_PROCESS_TX
         .lock()
         .expect("ipc tx mutex poisoned")

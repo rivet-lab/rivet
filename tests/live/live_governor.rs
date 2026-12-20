@@ -144,7 +144,7 @@ fn governor_activates_and_run_completes() {
     require_alive(LiveService::Postgres);
 
     const N: usize = 1000;
-    let table = seed_pg_numeric_table(N as i64);
+    let table = seed_pg_numeric_table(i64::try_from(N).unwrap());
     // Config through the canonical rig (it owns the tempdir and the
     // destination); the governor knobs ride the `tuning:` block as source
     // lines and the chunked plan as export lines.
@@ -289,7 +289,7 @@ fn governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip despite concurrent writes to the same rows"
     );
 }
@@ -427,7 +427,7 @@ fn keyset_governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip through the governed keyset run"
     );
 }
@@ -625,7 +625,7 @@ fn mysql_governor_ignores_the_exports_own_spill_exhaust() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&out_dir),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip"
     );
     drop(prior);
@@ -714,7 +714,7 @@ fn mysql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -777,7 +777,7 @@ fn pg_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -852,7 +852,7 @@ fn mssql_adaptive_never_loses_to_its_own_baseline_on_an_idle_source() {
         );
         assert_eq!(
             duckdb_total_parquet_rows(&rig.out_dir()),
-            ROWS as usize,
+            usize::try_from(ROWS).unwrap(),
             "adaptive={adaptive}: every row must round-trip"
         );
         (wall, stderr)
@@ -1321,7 +1321,7 @@ fn mysql_governor_backs_off_under_real_redo_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&out_dir),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip while the governor is shedding"
     );
 }
@@ -1642,7 +1642,7 @@ fn mssql_governor_backs_off_under_real_log_flush_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every exported row must round-trip while the governor is shedding"
     );
 }
@@ -1723,7 +1723,7 @@ fn checkpoint_governor_backs_off_under_concurrent_write_pressure() {
     );
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "every row must round-trip while the governor resizes the pool mid-run — a shed \
          that strands a chunk delivers a short export with a green exit"
     );
@@ -1823,7 +1823,7 @@ fn pool_of_governed_exports_on_an_idle_source_delivers_all_and_never_walks_down(
     // Delivery, by the independent oracle: every row of both exports.
     assert_eq!(
         duckdb_total_parquet_rows(&rig.out_dir()),
-        ROWS as usize,
+        usize::try_from(ROWS).unwrap(),
         "the governed pooled giant must deliver every row"
     );
     assert_eq!(

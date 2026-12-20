@@ -5,12 +5,14 @@ use crate::config::load::{BaseSupport, LoadSection, PartitionSpec};
 /// Source primary keys `rivet run` recorded, by `(export, unit)`.
 pub type RecordedKeys = std::collections::HashMap<(String, Option<String>), Vec<String>>;
 
-/// Which load strategy an export's `mode` maps to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoadMode {
-    Full,
-    Incremental,
-    Cdc,
+crate::engine::enum_with_all! {
+    /// Which load strategy an export's `mode` maps to.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LoadMode {
+        Full,
+        Incremental,
+        Cdc,
+    }
 }
 
 /// How a CDC export's tables are laid out in the warehouse.
@@ -79,14 +81,7 @@ pub(crate) fn overlay(
     section.overlay(export, table)
 }
 
-/// [`overlay`] against the config's shared `load:` block; `None` when there is none.
-pub fn effective_load(
-    config: &crate::config::Config,
-    export: &crate::config::ExportConfig,
-    table: Option<&str>,
-) -> Option<LoadSection> {
-    config.load.as_ref().map(|s| overlay(s, export, table))
-}
+pub use crate::config::load::effective_load;
 
 /// Whether THIS export's base carries the delete flag, from the config alone.
 pub fn resolved_deleted_flag(

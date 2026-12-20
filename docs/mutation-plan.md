@@ -25,7 +25,7 @@ verdicts**; an untriaged baseline is a landfill, not a ledger.
 | 4 | Destination commit protocol | `destination/local.rs` (+ cloud via minio/fake-gcs) | `--lib` + live | weekly rotation |
 
 Narrow live filters for Tier 3 (mutate X → run only its guards):
-`single.rs` → `live_resume live_crash_recovery`; `keyset.rs` → `live_keyset`;
+`single.rs` → `live_resume resilience_batch_crash`; `keyset.rs` → `live_keyset`;
 `cdc_job.rs`/`sink.rs` → the CDC suites; `chunked/exec.rs` → `live_chunked_recovery`.
 
 ## Three enforcement loops
@@ -76,7 +76,7 @@ the code LOOKS covered. Of 64 closed on 2026-08-02:
 - **62 had no test at all** — `parse_time_str_to_micros`, the `Value::Time` arm
   of `RivetValue::from_mysql`, `pg_interval_to_iso8601`, `pg_type_to_rivet`.
   Pure functions reachable only through a live export, so the `--lib` cycle
-  never touched them. `src/source/postgres/arrow_convert.rs` — 1059 lines — had
+  never touched them. `crates/rivet-source/src/source/postgres/arrow_convert.rs` — 1059 lines — had
   no `#[cfg(test)]` module whatsoever.
 - **2 had EIGHT tests that could not SEE the mutation**, because the fixture
   sat exactly where the mutated operators AGREE:

@@ -457,22 +457,6 @@ fn a_run_without_reconcile_records_no_source_row_count() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn run_reconcile_reports_mismatch_when_source_grows_after_snapshot() {
-    // `run --reconcile` reconciles what it exported (a consistent source
-    // snapshot) against a *fresh* source COUNT(*). There is no deterministic
-    // single-snapshot mismatch — by construction the export and the recount read
-    // the same source moments apart — so a real mismatch is a concurrency event:
-    // 50 rows must land AFTER the snapshot opens and BEFORE the end-of-run
-    // recount.
-    //
-    // The window is constructed by the PRODUCT's own pause hook
-    // (`pg_after_snapshot_open`, src/source/postgres/mod.rs), not by racing it.
-    // This fixture's history is the argument for the hook: a 600 ms sleep in the
-    // writer lost to rivet's startup on a loaded box (rows landed BEFORE the
-    // snapshot, export read 250, no mismatch); the pg_stat_activity rewrite that
-    // replaced it turned a CI-green test red for a cause never identified and
-    // was reverted. A pause at the sequence point does not race anything: when
-    // the hook fires, the snapshot IS open, and the writer gets the whole pause
-    // to commit inside the window.
     require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(200);
     let out = tempfile::tempdir().unwrap();
@@ -1858,8 +1842,21 @@ fn assert_sigterm_reaps_children(rig: Rig) {
     while std::time::Instant::now() < gone_by && kids.iter().any(|&p| alive(p)) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    let _ = parent.wait();
+    let parent_status = {
+        let parent_gone_by = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut status = None;
+        while status.is_none() && std::time::Instant::now() < parent_gone_by {
+            status = parent.try_wait().ok().flatten();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        status
+    };
     let survivors: Vec<u32> = kids.into_iter().filter(|&p| alive(p)).collect();
+    let parent_alive = parent_status.is_none();
+    if parent_alive {
+        let _ = parent.kill();
+        let _ = parent.wait();
+    }
     // Never leave orphans behind, pass or fail (they hold a 60s block otherwise).
     for &p in &survivors {
         let _ = std::process::Command::new("kill")
@@ -1871,6 +1868,11 @@ fn assert_sigterm_reaps_children(rig: Rig) {
         "OPT-6: child export processes orphaned after a targeted SIGTERM to the \
          parent (still alive: {survivors:?}) — they must be reaped, not left \
          holding source connections"
+    );
+    assert_eq!(
+        parent_status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)),
+        Some(rustix::process::Signal::TERM.as_raw()),
+        "OPT-6: the parent must die of the SIGTERM it was sent once its children are reaped"
     );
 }
 

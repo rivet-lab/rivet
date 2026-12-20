@@ -460,6 +460,8 @@ fn geometry_by_id(
     got
 }
 
+const SPATIAL_DELIVERED_FROM: [u64; 3] = [0, 34, 0];
+
 fn upgrade_over_a_refused_baseline(policy: &str) {
     require_alive(LiveService::Mysql);
     let table = unique_name(&format!("mysql_spatial_up_{policy}"));
@@ -474,17 +476,33 @@ fn upgrade_over_a_refused_baseline(policy: &str) {
     let Some(old) = rig.as_previous_release() else {
         return;
     };
-    let refused = old.run();
-    assert!(
-        !refused.status.success(),
-        "the previous release refuses a spatial column"
-    );
-    let recorded = "SELECT COUNT(*) FROM export_schema WHERE export_name = '{export}' AND columns_json LIKE '%\"name\":\"g\",\"type\":\"unknown\"%'";
-    assert_eq!(
-        rig.state_count(recorded),
-        1,
-        "the refused run recorded the `unknown` baseline"
-    );
+    let before = old.run();
+    if old.is_release_from(SPATIAL_DELIVERED_FROM) {
+        assert!(
+            before.status.success(),
+            "{}",
+            String::from_utf8_lossy(&before.stderr)
+        );
+        let held: Vec<_> = dir_parquet_display(&rig.out_dir(), "g");
+        assert_eq!(
+            held, want,
+            "the previous release delivers the server's WKB hex"
+        );
+        for part in files_under(&rig.out_dir()) {
+            std::fs::remove_file(part).expect("clear the previous release's parts");
+        }
+    } else {
+        assert!(
+            !before.status.success(),
+            "the previous release refuses a spatial column"
+        );
+        let recorded = "SELECT COUNT(*) FROM export_schema WHERE export_name = '{export}' AND columns_json LIKE '%\"name\":\"g\",\"type\":\"unknown\"%'";
+        assert_eq!(
+            rig.state_count(recorded),
+            1,
+            "the refused run recorded the `unknown` baseline"
+        );
+    }
     let mine = rig.run();
     let err = String::from_utf8_lossy(&mine.stderr);
     assert_eq!(mine.status.code(), Some(0), "{err}");

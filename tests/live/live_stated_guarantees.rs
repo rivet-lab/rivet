@@ -446,9 +446,9 @@ fn a_sealed_plan_carries_no_state_url_mongo() {
     a_sealed_plan_carries_no_state_url(Rig::mongo_batch("t").source_url(&url));
 }
 
-const WIRE_ROWS: i64 = 4000;
-const WIRE_PAGE: i64 = 200;
-const WIRE_PAGES: u64 = (WIRE_ROWS / WIRE_PAGE) as u64;
+const WIRE_ROWS: u64 = 4000;
+const WIRE_PAGE: u64 = 200;
+const WIRE_PAGES: u64 = WIRE_ROWS / WIRE_PAGE;
 
 /// The bytes of each answer the source gave to one request, over every connection through a [`wire_to`] forwarder.
 type Answers = Arc<std::sync::Mutex<Vec<u64>>>;
@@ -496,7 +496,7 @@ fn wire_to(port: u16) -> (u16, Answers, Asked) {
             };
             let open = Arc::new(AtomicUsize::new(0));
             let close = |all: &Answers, open: &AtomicUsize| {
-                let answer = open.swap(0, Ordering::SeqCst) as u64;
+                let answer = u64::try_from(open.swap(0, Ordering::SeqCst)).unwrap();
                 if answer > 0 {
                     all.lock().unwrap().push(answer);
                 }
@@ -609,7 +609,11 @@ fn a_run_on_the_wire(rig: Rig, url: &str, port: u16) -> (Vec<u64>, Vec<u8>) {
     let rows = events(&files_with_extension(&rig.out_dir(), "parquet"))
         .1
         .len();
-    assert_eq!(rows, WIRE_ROWS as usize, "fixture: the run read the table");
+    assert_eq!(
+        rows,
+        usize::try_from(WIRE_ROWS).unwrap(),
+        "fixture: the run read the table"
+    );
     seen
 }
 
@@ -618,7 +622,7 @@ fn longest_answer_of_a_run(rig: Rig, url: &str, port: u16) -> (u64, u64) {
     let (longest, total) = longest_and_total(&a_run_on_the_wire(rig, url, port).0);
     eprintln!("longest answer {longest} of {total} bytes");
     assert!(
-        total > WIRE_ROWS as u64 * 8,
+        total > WIRE_ROWS * 8,
         "fixture: the forwarder carried the table ({total} bytes)"
     );
     (longest, total)
@@ -628,7 +632,7 @@ fn longest_answer_of_a_run(rig: Rig, url: &str, port: u16) -> (u64, u64) {
 fn wire_table(engine: SqlEngine) -> (String, Box<dyn std::any::Any>) {
     engine.alive();
     let (table, guard) = engine.range_table("guar_page");
-    for lo in (1000..1000 + WIRE_ROWS).step_by(500) {
+    for lo in (1000..1000 + i64::try_from(WIRE_ROWS).unwrap()).step_by(500) {
         engine.insert(&table, lo..=lo + 499, 180, Some(10));
     }
     (table, guard)
@@ -686,7 +690,7 @@ fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
     let asked = a_run_on_the_wire(full, engine.url(), engine.default_port()).1;
     let per = fetches_per_cursor_transaction(&asked);
     assert!(
-        per.len() == 1 && per[0] as u64 >= WIRE_PAGES,
+        per.len() == 1 && u64::try_from(per[0]).unwrap() >= WIRE_PAGES,
         "mode: full read the table in {} cursor transactions holding {per:?} FETCH statements, \
          not in one holding all {WIRE_PAGES} pages",
         per.len()
@@ -697,7 +701,7 @@ fn mode_full_reads_in_one_transaction_and_chunked_in_one_per_page_postgres() {
         let asked = a_run_on_the_wire(rig, engine.url(), engine.default_port()).1;
         let per = fetches_per_cursor_transaction(&asked);
         assert!(
-            per.len() as u64 >= WIRE_PAGES,
+            u64::try_from(per.len()).unwrap() >= WIRE_PAGES,
             "{key}: {} cursor transactions for {WIRE_PAGES} pages, not one per page ({per:?})",
             per.len()
         );
@@ -762,7 +766,11 @@ fn wire_collection(pad: usize) -> (String, MongoDbGuard) {
         port: MONGO_PORT,
         db: db.clone(),
     };
-    MongoTest::connect(MONGO_PORT, &db).append_padded("t", 1..=WIRE_ROWS as usize, pad);
+    MongoTest::connect(MONGO_PORT, &db).append_padded(
+        "t",
+        1..=usize::try_from(WIRE_ROWS).unwrap(),
+        pad,
+    );
     (MongoTest::url(MONGO_PORT, &db), guard)
 }
 

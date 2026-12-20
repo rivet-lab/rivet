@@ -6,12 +6,47 @@ use postgres::{Client as PgClient, NoTls};
 
 use super::env::POSTGRES_URL;
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// Open a fresh Postgres connection to the primary instance.  Panics on
 /// failure with the driver's message — callers should call `require_alive`
 /// first to get an actionable error if the stack is down.
 pub fn pg_connect() -> PgClient {
+    super::drove(SourceType::Postgres);
     PgClient::connect(POSTGRES_URL, NoTls).expect("connect to postgres")
+}
+
+/// A schema of its own on the live postgres DB, dropped on drop; `url()` reaches it first through `search_path`.
+pub struct ScratchSchema {
+    pub name: String,
+}
+
+impl ScratchSchema {
+    /// Create `<tag>_<unique>`, lowercased.
+    pub fn new(tag: &str) -> Self {
+        let name = unique_name(tag).to_lowercase();
+        pg_connect()
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}"
+            ))
+            .expect("create the scratch schema");
+        Self { name }
+    }
+    /// The primary URL whose session `search_path` is this schema, then `public`.
+    pub fn url(&self) -> String {
+        format!(
+            "{POSTGRES_URL}?options=-c%20search_path%3D{},public",
+            self.name
+        )
+    }
+}
+
+impl Drop for ScratchSchema {
+    fn drop(&mut self) {
+        let _ = PgClient::connect(POSTGRES_URL, NoTls).and_then(|mut c| {
+            c.batch_execute(&format!("DROP SCHEMA IF EXISTS {} CASCADE", self.name))
+        });
+    }
 }
 
 /// Make the catalog estimate `rows` rows for `table`, kept by turning autovacuum off on it: a table the planner thinks is that large.
@@ -70,12 +105,14 @@ impl Drop for PgTable {
 
 /// The stand server's `postgres` database: a second source beside `rivet` for a same-named table.
 pub fn pg_other_database_url() -> String {
+    super::drove(SourceType::Postgres);
     let (server, _) = POSTGRES_URL.rsplit_once('/').expect("a database path");
     format!("{server}/postgres")
 }
 
 /// Create `table` in the `SqlEngine::table` shape with ids `1..=rows` in the database at `url`, with its drop guard.
 pub fn pg_same_table_on(url: &str, table: &str, rows: i64) -> PgTable {
+    super::drove_url(url);
     PgClient::connect(url, NoTls)
         .expect("connect to the other database")
         .batch_execute(&format!(
@@ -118,7 +155,7 @@ pub fn seed_pg_numeric_table(row_count: i64) -> PgTable {
             // has something deterministic to walk.
             sql.push_str(&format!(
                 "({i}, 'row_{i}', {:.2}, now() - ({} || ' seconds')::interval)",
-                (i as f64) * 1.5,
+                super::f64_of(i) * 1.5,
                 row_count - i
             ));
         }
@@ -169,15 +206,18 @@ pub struct Slot {
 impl Slot {
     /// Guard `name` on the CDC stand; build it BEFORE the first command that can create the slot.
     pub fn new(name: impl Into<String>) -> Self {
-        let url = std::env::var("POSTGRES_CDC_URL")
-            .unwrap_or_else(|_| super::env::POSTGRES_CDC_URL.to_string());
-        Self::on(&url, name)
+        Self::on(super::env::postgres_cdc_url(), name)
     }
 
-    /// Guard `name` on the instance at `url`.
+    /// Guard `name` on the instance at `url`; panics unless `name` is minted by this process, so a sweep can judge a leaked slot's owner.
     pub fn on(url: &str, name: impl Into<String>) -> Self {
+        let name = name.into();
+        assert!(
+            super::minted_here(&name),
+            "slot `{name}` is not a name `unique_name` minted in this process: a killed run would leave it where no sweep can judge its owner"
+        );
         Self {
-            name: name.into(),
+            name,
             url: url.to_string(),
         }
     }
@@ -289,11 +329,11 @@ impl Drop for PgSetting {
 }
 
 fn url() -> String {
-    std::env::var("POSTGRES_CDC_URL")
-        .unwrap_or_else(|_| "postgresql://rivet:rivet@127.0.0.1:5434/rivet".to_string())
+    super::env::postgres_cdc_url().to_string()
 }
 
 fn connect() -> postgres::Client {
+    super::drove(SourceType::Postgres);
     postgres::Client::connect(&url(), postgres::NoTls).expect("connect postgres-cdc")
 }
 
@@ -441,4 +481,30 @@ pub fn transaction_over_wide(
         "INSERT INTO {table} SELECT g, g, repeat('x', {pad}) FROM \
          generate_series({lo}, {hi}) g"
     )
+}
+
+#[cfg(test)]
+mod slot_name_tests {
+    use super::*;
+
+    /// A URL that does not parse, so a guard's drop connects nowhere and does nothing.
+    const NOWHERE: &str = "";
+
+    /// A slot guard takes only a name minted in this process: a fixed slot, a suffixed, counterless or unmarked name and another process's name are refused.
+    #[test]
+    fn a_slot_guard_refuses_a_name_no_sweep_can_judge() {
+        let other_pid = std::process::id() + 1;
+        for name in [
+            "rivet_rivet_public_cdc".to_string(),
+            format!("{}_other", unique_name("oc_ckshare_slot")),
+            format!("rivet_x_slot_{other_pid}r0"),
+            format!("rivet_plugin_{}", std::process::id()),
+            format!("rivet_plugin_{}_0", std::process::id()),
+        ] {
+            let built = std::panic::catch_unwind(|| drop(Slot::on(NOWHERE, name.clone())));
+            assert!(built.is_err(), "`{name}` was guarded");
+        }
+        drop(Slot::on(NOWHERE, unique_name("rivet_init_delta_slot")));
+        drop(Slot::on(NOWHERE, super::super::host_unique_name("x_slot")));
+    }
 }
