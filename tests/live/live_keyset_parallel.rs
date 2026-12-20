@@ -4,8 +4,7 @@
 //! `write_config`/`run_rivet_export` parallel tests with the rig seam so the
 //! chunking / resilience matrices can cite a real per-engine cell.
 //!
-//! Mongo's `parallel: N` is the SEPARATE `_id`-range path (`mongo_parallel`), not
-//! SQL keyset, so it is out of this file by construction.
+//! Mongo's `parallel: N` runs the same keyset runner, graded in `live_mongo` and `live_mongo_crash_recovery`.
 
 use std::collections::BTreeSet;
 

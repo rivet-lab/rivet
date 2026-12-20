@@ -81,6 +81,10 @@ mod cdc_cli_claims_checkpoint;
 mod cdc_cli_surface_guard;
 #[path = "offline/mongo_keyed_id_types_refusal.rs"]
 mod mongo_keyed_id_types_refusal;
+#[path = "offline/mongo_parallel_resume.rs"]
+mod mongo_parallel_resume;
+#[path = "offline/oracle_keyset_part_names.rs"]
+mod oracle_keyset_part_names;
 
 #[path = "offline/cdc_evidence_matrix_guard.rs"]
 mod cdc_evidence_matrix_guard;
@@ -290,3 +294,11 @@ mod validate_recorded_delivery;
 mod validate_regression;
 #[path = "offline/workflow_stack_guard.rs"]
 mod workflow_stack_guard;
+
+/// The loopback listener the fake Mongo server of `mongo_parallel_resume` binds, under the name the product's test stub gives it.
+mod test_stub {
+    /// A listener on a free loopback port.
+    pub fn bind() -> std::net::TcpListener {
+        std::net::TcpListener::bind("127.0.0.1:0").expect("bind a loopback stub")
+    }
+}

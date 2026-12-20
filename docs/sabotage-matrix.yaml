@@ -637,11 +637,11 @@ scenarios:
 
   - id: corrupt_keyset_range_rows
     what: "the `keyset_range` rows of an unfinished parallel keyset run edited: the resume delivers the source or refuses"
-    postgres: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mysql:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mssql:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    mongo:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
-    oracle:   { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` / `mongo_parallel_worker` crash points) and edits of its range rows" }
+    postgres: { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` crash point, which MongoDB shares) and edits of its range rows" }
+    mysql:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` crash point, which MongoDB shares) and edits of its range rows" }
+    mssql:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` crash point, which MongoDB shares) and edits of its range rows" }
+    mongo:    { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` crash point, which MongoDB shares) and edits of its range rows" }
+    oracle:   { gap: "not written: needs an unfinished parallel keyset run (the `keyset_parallel_worker` crash point, which MongoDB shares) and edits of its range rows" }
 
   - id: takeaway_source_session_full
     body: a_full_run_whose_source_session_is_killed_delivers_or_fails_loudly

@@ -1165,7 +1165,7 @@ def sc_keyset_parallel(led: Ledger, engine: str, tag: str, url: str) -> None:
     if engine == "mongo":
         _skipped(
             led, engine, tag, "keyset_parallel", "-",
-            "keyset_parallel[mongo]: graded by the mongo_keyset cell (page_size + parallel -> mongo_parallel)",
+            "keyset_parallel[mongo]: graded by the mongo_keyset cell (page_size + parallel -> run_keyset_parallel)",
             "mongo na",
             cause=SkipCause.DESIGN,
         )

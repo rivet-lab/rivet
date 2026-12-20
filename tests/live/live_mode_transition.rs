@@ -1711,7 +1711,7 @@ fn parallel_keyset_then_resume_mongo() {
         SourceType::Mongo,
         Some("page_size: 4"),
         true,
-        Expect::FullPass,
+        Expect::Continues,
     )
 }
 

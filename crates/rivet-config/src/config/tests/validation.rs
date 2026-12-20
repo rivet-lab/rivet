@@ -709,26 +709,43 @@ fn a_checkpointless_cdc_resume_leads_with_the_engine_and_the_checkpoint_key() {
     }
 }
 
-#[test]
-fn mongo_parallel_plus_resume_is_rejected() {
-    let yaml = r#"
+/// A Mongo export with `resume` and `parallel` under `source.mongo` carrying `page_size`.
+fn mongo_resume_parallel_yaml(mongo: &str) -> String {
+    format!(
+        r#"
 source:
   type: mongo
   url: "mongodb://localhost:27017/testdb"
-  mongo:
-    resume: true
+  mongo: {mongo}
 exports:
   - name: t
     table: t
     mode: full
     parallel: 2
     format: parquet
-    destination: { type: local, path: ./out }
-"#;
-    let msg = format!("{:#}", Config::from_yaml(yaml).unwrap_err());
+    destination: {{ type: local, path: ./out }}
+"#
+    )
+}
+
+#[test]
+fn mongo_parallel_plus_resume_with_page_size_is_accepted() {
+    let yaml = mongo_resume_parallel_yaml("{ resume: true, page_size: 100 }");
+    if let Err(e) = Config::from_yaml(&yaml) {
+        panic!(
+            "mongo resume + parallel resumes from the keyset checkpoint and must be accepted, got: {e:#}"
+        );
+    }
+}
+
+#[test]
+fn mongo_parallel_plus_resume_without_page_size_is_still_refused() {
+    let yaml = mongo_resume_parallel_yaml("{ resume: true }");
+    let err = Config::from_yaml(&yaml).unwrap_err();
+    let msg = format!("{err:#}");
     assert!(
-        msg.contains("resume") && msg.contains("parallel") && msg.contains("silently ignored"),
-        "mongo parallel+resume must be rejected naming the silent-ignore risk, got: {msg}"
+        msg.contains("requires `source.mongo.page_size`"),
+        "resume without page_size stays refused, got: {msg}"
     );
 }
 

@@ -157,15 +157,15 @@ fn sanitize_run_id(s: &str) -> String {
         .collect()
 }
 
-/// The run-unique segment of a keyset part name: the sanitized run id without its redundant `<export>_` prefix.
-pub(crate) fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
+/// The sanitized run id without its redundant `<export>_` prefix.
+fn run_scoped_tag(run_id: &str, export_name: &str) -> String {
     let tag = sanitize_run_id(run_id);
     let prefix = format!("{}_", sanitize_run_id(export_name));
     tag.strip_prefix(&prefix).unwrap_or(&tag).to_string()
 }
 
-/// The run-unique head of a part-name stamp, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
-fn run_stamp_head(run_id: &str, export_name: &str) -> String {
+/// The run-unique segment every part name of a run carries after its export, `<YYYYMMDD>_<HHMMSS>_<mmm>_<pid>`.
+pub(crate) fn run_stamp_head(run_id: &str, export_name: &str) -> String {
     let tag = run_scoped_tag(run_id, export_name);
     match tag.split_once('T') {
         Some((date, rest)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
@@ -185,7 +185,7 @@ pub(crate) fn run_scoped_stamp(run_id: &str, export_name: &str) -> String {
     )
 }
 
-/// What every part file name a single-runner or Mongo-parallel run wrote starts with: `<export>_<stamp head>_`.
+/// What every part file name a run wrote starts with: `<export>_<stamp head>_`.
 pub(crate) fn run_part_prefix(run_id: &str, export_name: &str) -> String {
     format!("{export_name}_{}_", run_stamp_head(run_id, export_name))
 }

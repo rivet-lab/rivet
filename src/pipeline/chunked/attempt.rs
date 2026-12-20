@@ -34,14 +34,13 @@ pub(super) fn reuses_idle_connection(attempt: u32) -> bool {
 
 /// A source for `attempt`: an idle connection on the first, a fresh one on a retry.
 pub(super) fn open_for_attempt(
-    idle: &super::IdleSources,
-    cfg: &crate::config::SourceConfig,
+    idle: &crate::pipeline::source_pool::SourcePool<'_>,
     attempt: u32,
 ) -> Result<Box<dyn crate::source::Source>> {
     if reuses_idle_connection(attempt) {
-        idle.take(cfg)
+        idle.take()
     } else {
-        crate::engines::create_source(cfg)
+        idle.open()
     }
 }
 

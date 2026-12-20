@@ -226,18 +226,13 @@ exclude_re = [
     # keyset_varchar_pk_roundtrips_full_keyset_across_pages (both RED-verified
     # 2026-08-20, then reverted). The whole live_keyset suite guards the bodies.
     "replace run_keyset ->",
-    # The page counters of the two sequential page loops name each page's part and its
+    # The page counter of the sequential page loop names each page's part and its
     # keyset_page row. Live-killed by hand 2026-09-29 (mutant applied, suite run,
     # reverted): `pages *= 1` in run_keyset fails 5 crash/resume tests
     # (stand_pool_split_keyset_recovers_a_crash_{postgres,mysql,mssql},
     # a_sequential_keyset_crash_resumed_in_parallel_exports_every_row_once, ...);
-    # `page *= 1` in range_worker_pages fails mongo_parallel_export_records_form_b_checksum
-    # and shape_drift_warns_on_the_mongo_parallel_runner; `-=` underflows a zero usize.
-    # range_worker_pages -> Ok(()) needs a MongoDB and fails 4 live tests
-    # (mongo_parallel_worker_error_still_counts_the_durable_parts, ...).
+    # `-=` underflows a zero usize.
     "replace \\+= with [-*]= in run_keyset$",
-    "replace \\+= with [-*]= in range_worker_pages$",
-    "replace range_worker_pages ->",
     "replace run_keyset_parallel ->",
     # introspect_mssql_on (source/mssql/mod.rs) reads sys.* over a
     # real SQL Server connection; OracleSource::export_within_budget drives a real
@@ -272,24 +267,6 @@ exclude_re = [
     # through says_on_stderr (the_human_lines_leave_stdout_only_when_stdout_carries_the_document,
     # the print_pool_estimate precedent).
     "replace Report::say with \\(\\)",
-    # run_with_reconnect / run_mongo_parallel (ADR-0028 seam cut-over, PR: the
-    # finalize-export-seam branch) are live-only export runners: the first wraps
-    # run_single_export's retry loop over a real source connection, the second
-    # fans _id-range workers over a real MongoDB. Their whole-fn `Ok(())` stubs
-    # export nothing and are unkillable under `--lib --bins`. Both proven
-    # live-killed by hand 2026-08-21 (stub applied, test run, stub reverted):
-    # run_with_reconnect fails keyset_export_records_form_b_checksums_and_
-    # validate_passes; run_mongo_parallel fails mongo_parallel_export_records_
-    # form_b_checksum. The tail DECISION logic the cut-over moved is unit-killed
-    # (CommitLedger 4/4, finalize_export + shape guard, drain_tail_into).
-    # run_with_reconnect: EXCLUSION LIFTED 2026-08-29, MEASURED not argued — its stub is CAUGHT offline.
-    # The claim "no offline test can execute this body" was false: the offline
-    # battery grew (cli tests spawn the real binary) and nobody re-measured.
-    # Its INNER decisions do still survive and are now graded per-diff by
-    # cargo-mutants directly, which is the stronger contract than the purity
-    # ceiling that stood in for them; the newly-visible survivors are recorded
-    # in docs/mutants-baseline.txt with this date.
-    "replace run_mongo_parallel ->",
     # run_export_job_with_chunk_source: EXCLUSION LIFTED 2026-10-18. The plan-artifact
     # apply orchestration was live-only until #623 gave apply_cmd.rs unit tests that drive
     # it; the live-only coverage tool then measured 34% of its body offline, and its stub

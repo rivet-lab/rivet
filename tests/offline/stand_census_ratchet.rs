@@ -61,12 +61,14 @@ const DSN_LITERAL_PIN: usize = 438; // ratchet-pin: stand-dsn-literals (review 2
 // 0 -> 1225 (2026-12-11): the census at da28da9c (ADR-0043 H0); H3 replaces the call with a typed need.
 // 1225 -> 1221 (2026-12-15): ADR-0043 H3 PR 1, the type_roundtrip MySQL cells declare their needs; each family PR lowers it.
 // 1221 -> 1220 (2026-12-18): the two MongoDB sabotage cursor fixtures are one per-engine fixture of live_sabotage.rs.
-const REQUIRE_ALIVE_PIN: usize = 1220; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
+// 1220 -> 1221 (2026-12-20): #1541 adds one live Mongo connection census cell.
+const REQUIRE_ALIVE_PIN: usize = 1221; // ratchet-pin: stand-require-alive-calls (review 2027-02-01)
 
 // 3696 -> 3657 (2026-12-11): shrink after merging main 80506153 into #1468; H3 derives the reason from the need.
 // 3657 -> 3436 (2026-12-15): the generated operator-contract cells carry one reason, the stand, not the service (ADR-0043 H9 item 9).
 // 3436 -> 3364 (2026-12-17): the generated cycle cells' reasons name need markers, not compose services (ADR-0043 H11 PR 2).
-const IGNORE_REASON_PIN: usize = 3364; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
+// 3364 -> 3365 (2026-12-20): #1541 adds one live Mongo connection census cell.
+const IGNORE_REASON_PIN: usize = 3365; // ratchet-pin: stand-ignore-container-reasons (review 2027-02-01)
 
 // 0 -> 297 (2026-12-11): the census at da28da9c (ADR-0043 H0); H5 generates the groups from the needs.
 const NEXTEST_NAME_PIN: usize = 297; // ratchet-pin: stand-hand-nextest-names (review 2027-02-01)

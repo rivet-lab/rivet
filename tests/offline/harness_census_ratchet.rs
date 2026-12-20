@@ -13,7 +13,8 @@ const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2
 // 2026-12-17: ADR-0043 H14 step 1 puts the default schema per engine in one map, stand_seed.default_schema(), which table_name() and qualifiers() read (196 -> 197); H14 step 2 reads it from the one seed per engine.
 // 2026-12-17: ADR-0043 H14 step 2 joins the stand-verify batch and cdc SQL lists into one list for the one seed (197 -> 195).
 // 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (195 -> 194).
-const ENGINE_LIST_CEILING: u64 = 193; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-20: #1541 moves Mongo parallel onto the keyset runner (193 -> 191).
+const ENGINE_LIST_CEILING: u64 = 191; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
@@ -33,7 +34,8 @@ const COPIED_LINE_CEILING: u64 = 4850; // ratchet-pin: harness-copied-lines (rev
 const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
-const PROSE_NA_CEILING: u64 = 687; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 687 -> 675 (2026-12-20): #1541 deletes the mongo_parallel runner column, 12 na cells.
+const PROSE_NA_CEILING: u64 = 675; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -47,7 +49,8 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 1166 -> 1102 (2026-12-17): the 64 engine cells of tests/live/live_state_reset_partition.rs are generated from docs/mode-transition-matrix.yaml by dev/pytools/contract_cells.py (ADR-0043 H11).
 // 1102 -> 943 (2026-12-17): the 159 engine cells of the 38 hand rows of docs/mode-transition-matrix.yaml (tests/live/live_mode_transition.rs) are generated from rows naming `body:` and `args:`.
 // 943 -> 386 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, and the rows other matrices already generate cite them (`cites:`).
-const HAND_CELL_CEILING: u64 = 386; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+// 386 -> 387 (2026-12-20): mongo_parallel_keyset_crash_recovery, the Mongo cell #1523 names in the resilience matrix; closes when scenario cells are generated per engine (ADR-0042).
+const HAND_CELL_CEILING: u64 = 387; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
 // 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.

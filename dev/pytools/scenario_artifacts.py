@@ -713,11 +713,11 @@ def load_scenario(sid: str, eng: str, work: Path):
             # the keyset worker hook produces (verified: one manifest, status
             # `failed`).
             if eng == "mongo":
-                # Mongo's caught worker error is the `_id`-range reader's; its append
+                # Mongo's caught worker error is the parallel keyset reader's; its append
                 # mode is `page_size` + `resume` (a continued key), keyed by `pk: auto`.
                 aborted = (cfg_text("    mode: full\n    parallel: 4\n    format: parquet\n",
                                     source="  mongo: { page_size: 200 }\n"),
-                           {"RIVET_TEST_ERROR_AT": "mongo_parallel_worker:2"})
+                           {"RIVET_TEST_ERROR_AT": "keyset_parallel_worker:2"})
                 append = cfg_text("    mode: full\n    format: parquet\n", "  pk: auto\n",
                                   source=MONGO_RESUME)
             else:

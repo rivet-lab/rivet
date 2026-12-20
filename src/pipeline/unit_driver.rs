@@ -89,18 +89,16 @@ macro_rules! define_batch_runner {
             }
         }
 
-/// Every engine x runner cell whose runner needs a capability, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
+/// Every engine x runner cell, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
 pub fn runner_cells() -> Vec<(String, crate::config::capability_cells::CapabilityCell)> {
     SourceType::ALL
         .into_iter()
         .flat_map(|engine| {
-            BatchRunner::ALL.iter().filter_map(move |runner| {
-                runner.needs().map(|capability| {
-                    (
-                        format!("{}_{}", engine.label(), runner.label()),
-                        crate::config::capability_cells::cell(engine, capability),
-                    )
-                })
+            BatchRunner::ALL.iter().map(move |runner| {
+                (
+                    format!("{}_{}", engine.label(), runner.label()),
+                    crate::config::capability_cells::cell(engine, runner.needs()),
+                )
             })
         })
         .collect()
@@ -121,10 +119,8 @@ define_batch_runner! {
     ChunkedParallelCheckpoint => "chunked_parallel_checkpoint";
     /// Keyset (seek) pages, one after another.
     KeysetSequential => "keyset_sequential";
-    /// Keyset pages across `parallel` key-range workers on a SQL engine.
+    /// Keyset pages across `parallel` key-range workers.
     KeysetParallel => "keyset_parallel";
-    /// Keyset pages across `parallel` `_id`-range workers on MongoDB.
-    MongoParallel => "mongo_parallel";
 }
 
 impl BatchRunner {
@@ -145,13 +141,8 @@ impl BatchRunner {
                     (true, true) => BatchRunner::ChunkedParallelCheckpoint,
                 }
             }
-            ExtractionStrategy::Keyset(kp) => {
-                match (plan.source.source_type.is_sql(), kp.fans_out()) {
-                    (false, true) => BatchRunner::MongoParallel,
-                    (true, true) => BatchRunner::KeysetParallel,
-                    (_, false) => BatchRunner::KeysetSequential,
-                }
-            }
+            ExtractionStrategy::Keyset(kp) if kp.fans_out() => BatchRunner::KeysetParallel,
+            ExtractionStrategy::Keyset(_) => BatchRunner::KeysetSequential,
         }
     }
 
@@ -164,39 +155,26 @@ impl BatchRunner {
             | BatchRunner::KeysetSequential => true,
             BatchRunner::ChunkedSequentialCheckpoint
             | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::KeysetParallel
-            | BatchRunner::MongoParallel => false,
+            | BatchRunner::KeysetParallel => false,
         }
     }
 
-    /// The capability the runner's mode needs, or `None` for a runner the source family decides.
-    pub(crate) fn needs(self) -> Option<Capability> {
+    /// The capability the runner's mode needs.
+    pub(crate) fn needs(self) -> Capability {
         match self {
-            BatchRunner::Single | BatchRunner::KeysetSequential => {
-                Some(Capability::Mode(ExportMode::Full))
+            BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => {
+                Capability::Mode(ExportMode::Full)
             }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => Some(Capability::Mode(ExportMode::Chunked)),
-            BatchRunner::KeysetParallel | BatchRunner::MongoParallel => None,
+            | BatchRunner::ChunkedParallelCheckpoint => Capability::Mode(ExportMode::Chunked),
         }
     }
 
     /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
     pub fn runs_on(self, source: SourceType) -> bool {
-        match self {
-            BatchRunner::KeysetParallel => source.is_sql(),
-            BatchRunner::MongoParallel => !source.is_sql(),
-            BatchRunner::Single
-            | BatchRunner::KeysetSequential
-            | BatchRunner::ChunkedSequential
-            | BatchRunner::ChunkedParallel
-            | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => self
-                .needs()
-                .is_some_and(|capability| source.refusal(capability).is_none()),
-        }
+        source.refusal(self.needs()).is_none()
     }
 
     /// Whether a run of this runner in `mode` that writes a row reaches `phase`.
@@ -221,8 +199,7 @@ impl BatchRunner {
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint
-            | BatchRunner::MongoParallel => false,
+            | BatchRunner::ChunkedParallelCheckpoint => false,
         }
     }
 }
@@ -1041,17 +1018,13 @@ mod tests {
             SourceType::Oracle,
         ] {
             for &runner in BatchRunner::ALL {
-                assert_eq!(
-                    runner.runs_on(kind),
-                    runner != BatchRunner::MongoParallel,
-                    "{kind:?} {runner:?}"
-                );
+                assert!(runner.runs_on(kind), "{kind:?} {runner:?}");
             }
         }
         for &runner in BatchRunner::ALL {
             let on_mongo = matches!(
                 runner,
-                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::MongoParallel
+                BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel
             );
             assert_eq!(runner.runs_on(SourceType::Mongo), on_mongo, "{runner:?}");
         }
@@ -1123,7 +1096,7 @@ mod tests {
             (keyset(1), sql, BatchRunner::KeysetSequential),
             (keyset(2), sql, BatchRunner::KeysetParallel),
             (keyset(1), SourceType::Mongo, BatchRunner::KeysetSequential),
-            (keyset(2), SourceType::Mongo, BatchRunner::MongoParallel),
+            (keyset(2), SourceType::Mongo, BatchRunner::KeysetParallel),
         ];
         for (strategy, engine, want) in cases {
             assert_eq!(
@@ -1189,10 +1162,10 @@ mod tests {
                 (plan_of(keyset(1), sql), ExportMode::Chunked),
                 (plan_of(keyset(1), SourceType::Mongo), ExportMode::Full),
             ],
-            BatchRunner::KeysetParallel => vec![(plan_of(keyset(2), sql), ExportMode::Chunked)],
-            BatchRunner::MongoParallel => {
-                vec![(plan_of(keyset(2), SourceType::Mongo), ExportMode::Full)]
-            }
+            BatchRunner::KeysetParallel => vec![
+                (plan_of(keyset(2), sql), ExportMode::Chunked),
+                (plan_of(keyset(2), SourceType::Mongo), ExportMode::Full),
+            ],
         }
     }
 

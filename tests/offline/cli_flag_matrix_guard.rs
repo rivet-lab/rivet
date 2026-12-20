@@ -217,7 +217,7 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     (
         "--reconcile",
-        "post-run row-count audit; cell `mongo_run_reconcile_matches_source_count` at tests/live/live_mongo.rs:337",
+        "post-run row-count audit; cell `mongo_run_reconcile_matches_source_count` at tests/live/live_mongo.rs:320",
     ),
     (
         "--resume",

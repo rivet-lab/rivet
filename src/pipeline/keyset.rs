@@ -19,15 +19,18 @@
 //! key in `last_cursor_value` (its `cursor_extract_column` resolves to the
 //! keyset key), which the loop reads to advance to the next page.
 
+use super::source_pool::{SourcePool, worker_pin};
 use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::Source;
 use crate::sql::dialect::SqlEngine;
 use crate::sql::{first_rows, row_at};
 use crate::state::StateStore;
+use crate::test_hook;
 
 /// Rehydrate a keyset resume's prior committed pages WITH a destination probe.
 fn rehydrate_keyset_pages_probed(
@@ -827,7 +830,7 @@ fn seek_key(
     )
 }
 
-/// Sample the N key ranges for a FRESH parallel keyset run.
+/// Sample the key ranges for a FRESH parallel keyset run: `parallel` row-balanced ranges, or up to `RANGES_PER_WORKER` per worker on an integer key cut by key space.
 #[allow(clippy::type_complexity)]
 fn sample_parallel_ranges(
     src: &mut dyn Source,
@@ -837,9 +840,61 @@ fn sample_parallel_ranges(
     floor: Option<&str>,
     ceil: Option<&str>,
 ) -> Result<Vec<(usize, Option<String>, Option<String>, bool)>> {
-    let ranges = (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
-    let bounds = sample_key_boundaries(src, plan, key, parallel, ranges, floor, ceil)?;
+    let bounds = match src.key_sampler() {
+        Some(sampler) => {
+            sampler.key_bounds(&plan.export_name, &plan.base_query, parallel, floor, ceil)?
+        }
+        None => {
+            let int_ranges =
+                (parallel * RANGES_PER_WORKER).clamp(parallel, MAX_RANGES.max(parallel));
+            sample_key_boundaries(src, plan, key, parallel, int_ranges, floor, ceil)?
+        }
+    };
     Ok(partition_ranges(&bounds, floor, ceil))
+}
+
+/// The exclusive floor and inclusive ceiling of the keys a pass reads.
+type KeyWindow = (Option<String>, Option<String>);
+
+/// The `(anchor, ceiling]` a fresh incremental parallel pass reads; `None` when no key lies past the anchor.
+fn incremental_window(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    anchor: Option<String>,
+) -> Result<Option<KeyWindow>> {
+    let ceiling = match src.key_sampler() {
+        Some(sampler) => {
+            sampler.key_ceiling(&plan.export_name, &plan.base_query, anchor.as_deref())?
+        }
+        None => sql_key_ceiling(src, plan, kp, anchor.as_deref())?,
+    };
+    Ok(ceiling.map(|top| (anchor, Some(top))))
+}
+
+/// The highest key past `anchor`, by one SQL index seek.
+fn sql_key_ceiling(
+    src: &mut dyn Source,
+    plan: &ResolvedRunPlan,
+    kp: &KeysetPlan,
+    anchor: Option<&str>,
+) -> Result<Option<String>> {
+    let st = plan.sql_engine()?;
+    let key_q = crate::sql::quote_ident(st, &kp.key_column);
+    let of = crate::source::query::KeyOf {
+        base: &plan.base_query,
+        expr: &key_q,
+    };
+    let past_anchor: Vec<String> = anchor
+        .map(|a| {
+            format!(
+                "{key_q} > {}",
+                crate::source::query::inline_literal(st, a, of)
+            )
+        })
+        .into_iter()
+        .collect();
+    seek_key(src, plan, &key_q, &past_anchor, true)
 }
 
 /// Pure partitioning half of [`sample_parallel_ranges`] (#161).
@@ -900,6 +955,22 @@ fn unread_tail(ranges: &[crate::state::KeysetRangeRow]) -> Option<UnreadTail> {
     })
 }
 
+/// The mark a parallel keyset part name carries before its range and page.
+pub const PARALLEL_PART_MARK: &str = "_pk_w";
+
+/// The mark a sequential keyset part name carries before its seek tag.
+pub const SEQUENTIAL_PART_MARK: &str = "_keyset_";
+
+/// The name of page `page` of range `range` that a parallel keyset run tagged `tag` writes for `export`.
+pub fn parallel_part_name(export: &str, tag: &str, range: usize, page: usize, ext: &str) -> String {
+    format!("{export}_{tag}{PARALLEL_PART_MARK}{range}_{page}.{ext}")
+}
+
+/// The name of the page sought past `seek` that a sequential keyset run tagged `tag` writes for `export`.
+pub fn sequential_part_name(export: &str, tag: &str, seek: &str, ext: &str) -> String {
+    format!("{export}_{tag}{SEQUENTIAL_PART_MARK}{seek}.{ext}")
+}
+
 /// The range a parallel-keyset part belongs to, read from the `_pk_w<range>_<page>` its name ends with.
 fn range_of_part(file_name: &str) -> Option<i64> {
     let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
@@ -908,7 +979,7 @@ fn range_of_part(file_name: &str) -> Option<i64> {
         _ => stem,
     };
     let (head, page) = stem.rsplit_once('_')?;
-    let (_, range) = head.rsplit_once("_pk_w")?;
+    let (_, range) = head.rsplit_once(PARALLEL_PART_MARK)?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (digits(page) && digits(range))
         .then(|| range.parse().ok())
@@ -1051,38 +1122,20 @@ pub(crate) fn run_keyset_parallel(
         resume_run_id,
         true,
         &key,
-        kp.incremental,
+        continued_by(plan, kp),
     )?;
 
     let incremental = kp.incremental;
-    let (floor, ceil): (Option<String>, Option<String>) = if incremental && resume_run_id.is_none()
-    {
+    let (floor, ceil): KeyWindow = if reads_window(incremental, resume_run_id.is_some()) {
         let anchor = progress.cursor()?.last_cursor_value;
-        let st = plan.sql_engine()?;
-        let key_q = crate::sql::quote_ident(st, &kp.key_column);
-        let of = crate::source::query::KeyOf {
-            base: &plan.base_query,
-            expr: &key_q,
-        };
-        let past_anchor: Vec<String> = anchor
-            .as_deref()
-            .map(|a| {
-                format!(
-                    "{key_q} > {}",
-                    crate::source::query::inline_literal(st, a, of)
-                )
-            })
-            .into_iter()
-            .collect();
-        let cur_max = seek_key(src, plan, &key_q, &past_anchor, true)?;
-        if cur_max.is_none() {
+        let Some(window) = incremental_window(src, plan, kp, anchor)? else {
             log::info!(
                 "export '{}': parallel keyset incremental — no new rows past the anchor, nothing to export",
                 plan.export_name
             );
             return Ok(());
-        }
-        (anchor, cur_max)
+        };
+        window
     } else {
         (None, None)
     };
@@ -1145,16 +1198,13 @@ pub(crate) fn run_keyset_parallel(
         plan.export_name,
         total_ranges,
         pending.len(),
-        if resume_run_id.is_some() {
-            " (resume)"
-        } else {
-            ""
-        },
+        resume_run_id.as_ref().map_or("", |_| " (resume)"),
         page_size
     );
 
+    let pool = SourcePool::connecting(&plan.source, worker_pin(src, plan));
     let (dest, ext) = super::frame::RunnerFrame::open_shared(plan)?;
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = super::summary::run_stamp_head(&summary.run_id, &plan.export_name);
     let run_id = summary.run_id.clone();
     let state_ref = if checkpoint {
         state.map(|s| s.state_ref().clone())
@@ -1186,33 +1236,27 @@ pub(crate) fn run_keyset_parallel(
                 (plan, &key_plan, &ext, run_tag.as_str(), key.as_str());
             let (fan_r, rfirst_r, rmax_r) = (&fan, &range_first, &range_max);
             let (sref_r, rid_r) = (&state_ref, run_id.as_str());
-            let (sem_r, slots_r) = (&semaphore, &slots);
-            #[expect(clippy::as_conversions)]
-            let unit = super::commit::UnitId::Range(ridx as i64);
+            let (sem_r, slots_r, pool_r) = (&semaphore, &slots, &pool);
             fan.spawn(scope, format!("range {ridx}"), move || {
                 let _slot = crate::pipeline::governor::TaskPermit::acquire(slots_r);
-                let mut wsrc = crate::engines::create_source(&plan_r.source)
-                    .map_err(|e| super::single::attach_connect_hint(e, &plan_r.source))?;
+                let mut wsrc = pool_r.take()?;
                 let mut cursor = lo;
                 let mut pages = 0usize;
                 let mut rmax: Option<String> = None;
                 let mut range_parts: Vec<crate::state::KeysetRangePart> = Vec::new();
                 let mut local_checks: Vec<super::commit::UnitChecksums> = Vec::new();
+                let range_index = state_i64(ridx, "range index")?;
+                let unit = super::commit::UnitId::Range(range_index);
                 loop {
                     let _permit = crate::pipeline::governor::TaskPermit::acquire(sem_r);
-                    #[expect(clippy::as_conversions)]
-                    crate::test_hook::maybe_error_at_index("keyset_parallel_worker", ridx as i64)?;
-                    if pages > 0 {
-                        #[expect(clippy::as_conversions)]
+                    test_hook::maybe_error_at_index("keyset_parallel_worker", range_index)?;
+                    if past_first_page(pages) {
                         crate::test_hook::maybe_error_at_index(
                             "keyset_parallel_worker_midrange",
-                            ridx as i64,
+                            range_index,
                         )?;
                     }
-                    let base = format!(
-                        "{}_{}_pk_w{}_{}.{}",
-                        plan_r.export_name, tag_r, ridx, pages, ext_r
-                    );
+                    let base = parallel_part_name(&plan_r.export_name, tag_r, ridx, pages, ext_r);
                     let (parts, page) = drive_page(
                         &mut *wsrc,
                         plan_r,
@@ -1226,11 +1270,10 @@ pub(crate) fn run_keyset_parallel(
                         &base,
                     );
                     for p in parts {
-                        #[expect(clippy::as_conversions)]
                         range_parts.push(crate::state::KeysetRangePart {
                             file_name: p.file_name.clone(),
                             rows: p.rows,
-                            bytes: p.bytes as i64,
+                            bytes: state_i64(p.bytes, "part bytes")?,
                         });
                         fan_r.part(unit, p);
                     }
@@ -1276,15 +1319,12 @@ pub(crate) fn run_keyset_parallel(
                         &range_parts,
                     )?;
                 }
-                #[expect(clippy::as_conversions)]
-                crate::test_hook::maybe_exit_at_index(
-                    "keyset_parallel_range_committed",
-                    ridx as i64,
-                );
+                test_hook::maybe_exit_at_index("keyset_parallel_range_committed", range_index);
                 rmax_r.lock().unwrap_or_else(|e| e.into_inner())[ridx] = rmax;
                 for c in local_checks {
                     fan_r.contribute(unit, c);
                 }
+                pool_r.give_back(wsrc);
                 Ok(())
             });
         }
@@ -1337,6 +1377,21 @@ pub(crate) fn run_keyset_parallel(
         summary.cursor_low = anchor_floor.clone();
     }
     Ok(())
+}
+
+/// Whether a range worker at page `pages` has made a page durable, so a mid-range fault may fire.
+fn past_first_page(pages: usize) -> bool {
+    pages > 0
+}
+
+/// `n` as the `i64` the state store and the test hooks carry; a value past `i64::MAX` is refused by code.
+fn state_i64<N: TryInto<i64> + Copy + std::fmt::Display>(n: N, what: &str) -> Result<i64> {
+    n.try_into().map_err(|_| {
+        crate::error::coded(
+            crate::error::codes::INTERNAL_RUN_INVARIANT,
+            format!("a {what} of {n} is past what the state store can count"),
+        )
+    })
 }
 
 /// Did the sampler collapse a requested parallel fan-out to a single range?
@@ -1398,6 +1453,12 @@ fn anchor_is_own(parallel_runner: bool, anchor_has_ranges: bool) -> bool {
     parallel_runner == anchor_has_ranges
 }
 
+/// The setting that makes this export continue past its last key, as the source names it; `None` when every run reads the whole range.
+fn continued_by(plan: &ResolvedRunPlan, kp: &KeysetPlan) -> Option<&'static str> {
+    kp.incremental
+        .then(|| plan.source.source_type.continued_key_setting())
+}
+
 /// The crash anchor to resume, or `None` (anchor cleared) when another runner shape wrote it.
 fn resume_anchor(
     state: Option<&StateStore>,
@@ -1406,7 +1467,7 @@ fn resume_anchor(
     rid: Option<String>,
     parallel_runner: bool,
     key: &str,
-    incremental: bool,
+    continued_by: Option<&str>,
 ) -> Result<Option<String>> {
     let (Some(rid), Some(st)) = (rid.clone(), state) else {
         return Ok(rid);
@@ -1416,13 +1477,16 @@ fn resume_anchor(
     if anchor_is_own(parallel_runner, anchor_has_ranges) {
         return Ok(Some(rid));
     }
-    if parallel_runner && incremental && !st.has_keyset_ranges(export_name, &rid, None)? {
+    if parallel_runner
+        && let Some(setting) = continued_by
+        && !st.has_keyset_ranges(export_name, &rid, None)?
+    {
         crate::rivet_bail!(
             crate::error::codes::STATE_KEYSET_SEQUENTIAL_ANCHOR_UNFINISHED,
-            "export '{export_name}': interrupted run {rid} was a sequential `keyset_incremental` \
-             run whose cursor already moved past pages no manifest names — a parallel run would \
-             seek past them and lose them. Re-run once with `parallel: 1` to finish run {rid}, \
-             then raise `parallel:`."
+            "export '{export_name}': interrupted run {rid} was a sequential {setting} run whose \
+             cursor already moved past pages no manifest names — a parallel run would seek past \
+             them and lose them. Re-run once with `parallel: 1` to finish run {rid}, then raise \
+             `parallel:`."
         );
     }
     let why = if parallel_runner {
@@ -1445,6 +1509,11 @@ fn seeks_from_persisted_cursor(
     incremental: bool,
 ) -> bool {
     checkpoint && (recovering_crash || incremental)
+}
+
+/// Does a parallel run read the `(anchor, ceiling]` window past the stored cursor, rather than the whole key space or the ranges a crashed run left?
+fn reads_window(incremental: bool, resuming_crash: bool) -> bool {
+    incremental && !resuming_crash
 }
 
 /// Is the resume anchor released as soon as the data is complete?
@@ -1494,7 +1563,7 @@ pub(crate) fn run_keyset(
                 progress.resume_run_id()?,
                 false,
                 &kp.key_column,
-                kp.incremental,
+                continued_by(plan, kp),
             )?,
             None => None,
         }
@@ -1541,15 +1610,14 @@ pub(crate) fn run_keyset(
 
     let frame = super::frame::RunnerFrame::open(plan)?;
     let (dest, ext) = (frame.dest, frame.ext);
-    let run_tag = super::summary::run_scoped_tag(&summary.run_id, &plan.export_name);
+    let run_tag = super::summary::run_stamp_head(&summary.run_id, &plan.export_name);
 
     loop {
-        let base = format!(
-            "{}_{}_keyset_{}.{}",
-            plan.export_name,
-            run_tag,
-            seek_tag(last.as_deref()),
-            ext
+        let base = sequential_part_name(
+            &plan.export_name,
+            &run_tag,
+            &seek_tag(last.as_deref()),
+            &ext,
         );
         let (parts, page) = drive_page(
             src,
@@ -1705,6 +1773,38 @@ mod tests {
         assert_eq!(logged[0].row_count, 3);
     }
 
+    /// Only an incremental export continues past its last key, and it names the setting its own engine spells.
+    #[test]
+    fn continued_by_names_the_engines_own_setting_only_for_an_incremental_export() {
+        let mut plan = crate::plan::test_support::test_plan();
+        let kp = |incremental| KeysetPlan {
+            key_column: "id".into(),
+            chunk_size: 3,
+            checkpoint: true,
+            incremental,
+            parallel: 2,
+            key_rest: Vec::new(),
+        };
+        plan.source.source_type = crate::config::SourceType::Mongo;
+        assert_eq!(
+            continued_by(&plan, &kp(true)),
+            Some("`source.mongo.resume`")
+        );
+        assert_eq!(continued_by(&plan, &kp(false)), None);
+        plan.source.source_type = crate::config::SourceType::Postgres;
+        assert_eq!(continued_by(&plan, &kp(true)), Some("`keyset_incremental`"));
+        assert_eq!(continued_by(&plan, &kp(false)), None);
+    }
+
+    /// Only a fresh incremental run reads the window past the stored cursor; a crash resume reads its stored ranges.
+    #[test]
+    fn only_a_fresh_incremental_run_reads_the_window_past_its_cursor() {
+        assert!(reads_window(true, false), "fresh incremental");
+        assert!(!reads_window(true, true), "crash resume");
+        assert!(!reads_window(false, false), "full pass");
+        assert!(!reads_window(false, true), "full-pass resume");
+    }
+
     /// The keyset accessors read the plan's keyset strategy: its key column and page size.
     #[test]
     fn the_keyset_accessors_read_the_plans_keyset_strategy() {
@@ -1742,8 +1842,16 @@ mod tests {
     fn a_parallel_incremental_run_refuses_a_sequential_anchor_whose_cursor_ran_ahead() {
         let st = StateStore::open_in_memory().unwrap();
         st.set_resume_run_id(&anchor_key(), "seq").unwrap();
-        let err =
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", true).unwrap_err();
+        let err = resume_anchor(
+            Some(&st),
+            "e",
+            "p",
+            Some("seq".into()),
+            true,
+            "id",
+            Some(crate::config::SourceType::Postgres.continued_key_setting()),
+        )
+        .unwrap_err();
         assert!(
             err.to_string()
                 .contains("Re-run once with `parallel: 1` to finish run seq"),
@@ -1769,7 +1877,7 @@ mod tests {
         };
         anchored("par", Some("id"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("par".into()), true, "id", None).unwrap(),
             Some("par".into())
         );
         assert_eq!(
@@ -1778,7 +1886,7 @@ mod tests {
             "kept"
         );
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("par".into()), false, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("par".into()), false, "id", None).unwrap(),
             None
         );
         assert_eq!(
@@ -1789,11 +1897,11 @@ mod tests {
 
         anchored("seq", None);
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), false, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("seq".into()), false, "id", None).unwrap(),
             Some("seq".into())
         );
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("seq".into()), true, "id", None).unwrap(),
             None
         );
         assert_eq!(
@@ -1804,12 +1912,12 @@ mod tests {
 
         anchored("other", Some("ts"));
         assert_eq!(
-            resume_anchor(Some(&st), "e", "p", Some("other".into()), true, "id", false).unwrap(),
+            resume_anchor(Some(&st), "e", "p", Some("other".into()), true, "id", None).unwrap(),
             None,
             "ranges on another key do not make a parallel anchor on this one"
         );
         assert_eq!(
-            resume_anchor(None, "e", "p", Some("x".into()), true, "id", false).unwrap(),
+            resume_anchor(None, "e", "p", Some("x".into()), true, "id", None).unwrap(),
             Some("x".into())
         );
     }
@@ -1943,12 +2051,32 @@ mod tests {
         assert_eq!(super::unread_tail(&[open_first, bounded_last]), None);
     }
 
+    /// A mid-range fault fires from the second page of a range on, never on its first.
+    #[test]
+    fn a_mid_range_fault_waits_for_the_first_page() {
+        assert!(!super::past_first_page(0));
+        assert!(super::past_first_page(1));
+        assert!(super::past_first_page(7));
+    }
+
+    /// A keyset part's name is its export, run tag, mark and position, and a parallel one reads back as its range.
+    #[test]
+    fn a_keyset_part_is_named_by_its_export_tag_mark_and_position() {
+        let parallel = super::parallel_part_name("orders", "t1", 3, 2, "parquet");
+        assert_eq!(parallel, "orders_t1_pk_w3_2.parquet");
+        assert_eq!(super::range_of_part(&parallel), Some(3));
+        assert_eq!(
+            super::sequential_part_name("orders", "t1", "start", "csv"),
+            "orders_t1_keyset_start.csv"
+        );
+    }
+
     #[test]
     fn a_parallel_keyset_part_names_its_range() {
         let part = |range: usize, page: usize| {
             format!(
                 "orders_pk_w1_{}_pk_w{range}_{page}.parquet",
-                crate::pipeline::summary::run_scoped_tag("r-1", "orders")
+                crate::pipeline::summary::run_stamp_head("r-1", "orders")
             )
         };
         assert_eq!(super::range_of_part(&part(0, 3)), Some(0));
@@ -2919,6 +3047,73 @@ mod tests {
             density: 1.0,
         }];
         assert_eq!(equal_row_cuts(&narrow, 8), vec![1, 2]);
+    }
+
+    /// A count within `i64` converts as it is; one past it is refused by the run-invariant code.
+    #[test]
+    fn a_count_past_what_the_state_store_counts_is_refused() {
+        assert_eq!(state_i64(7usize, "range index").unwrap(), 7);
+        let err = state_i64(u64::MAX, "part bytes").unwrap_err();
+        crate::error::assert_coded(&err, "RIVET_INTERNAL_RUN_INVARIANT", 6);
+        assert!(err.to_string().contains("part bytes"), "{err}");
+    }
+
+    /// A fresh parallel run's ranges tile the key space between the sampled boundaries, open at both ends.
+    #[test]
+    fn sampled_parallel_ranges_tile_the_key_space_open_at_both_ends() {
+        let plan = crate::plan::test_support::test_plan();
+        let text = keys(["a'0", "a'5", "b\\1", "c", "d", "e'x", "f", "g", "h"]);
+        let mut src = Indexed::postgres(text, false);
+        let got = sample_parallel_ranges(&mut src, &plan, "k", 4, None, None).unwrap();
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            got,
+            vec![
+                (0, None, s("c"), false),
+                (1, s("c"), s("e'x"), false),
+                (2, s("e'x"), s("g"), false),
+                (3, s("g"), None, false),
+            ]
+        );
+    }
+
+    /// An integer key on a SQL engine is cut into `RANGES_PER_WORKER` ranges per worker.
+    #[test]
+    fn an_integer_key_is_cut_into_ranges_per_worker() {
+        let plan = crate::plan::test_support::test_plan();
+        let mut src = Indexed::postgres(keys(1..=1000), true);
+        let got = sample_parallel_ranges(&mut src, &plan, "k", 2, None, None).unwrap();
+        assert_eq!(got.len(), 2 * RANGES_PER_WORKER, "{got:?}");
+        assert_eq!(got.first().map(|r| r.1.clone()), Some(None));
+        assert_eq!(got.last().map(|r| r.2.clone()), Some(None));
+    }
+
+    /// A fresh incremental pass reads from its anchor to the highest key past it, and nothing when no key lies past it.
+    #[test]
+    fn the_incremental_window_runs_from_the_anchor_to_the_highest_key_past_it() {
+        let plan = crate::plan::test_support::test_plan();
+        let kp = KeysetPlan {
+            key_column: "k".into(),
+            chunk_size: 10,
+            checkpoint: true,
+            incremental: true,
+            parallel: 2,
+            key_rest: Vec::new(),
+        };
+        let mut src = Indexed::postgres(keys(1..=1000), true);
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, s("500")).unwrap(),
+            Some((s("500"), s("1000")))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, None).unwrap(),
+            Some((None, s("1000")))
+        );
+        assert_eq!(
+            incremental_window(&mut src, &plan, &kp, s("1000")).unwrap(),
+            None
+        );
     }
 
     /// Every SQL dialect samples by first-row seeks alone and lands on the same boundaries, for number and text keys.

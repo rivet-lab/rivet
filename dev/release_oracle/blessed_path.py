@@ -125,8 +125,8 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 # four export runners and three of them own their own execution loop that
 # returns before the shared one — so a feature proven on `full` is proven on
 # ONE of four paths. That is the runner-bypass class the coverage matrix exists
-# for, and it has bitten repeatedly (the drift gate absent on keyset and
-# mongo_parallel; value-checksum Form B absent on all three large-table
+# for, and it has bitten repeatedly (the drift gate absent on keyset and on
+# the Mongo `_id`-range runner, now run_keyset_parallel; value-checksum Form B absent on all three large-table
 # runners). Walking the chain on `full` alone would repeat the mistake at the
 # level of the chain.
 #
@@ -152,7 +152,7 @@ SCENARIOS: dict[str, dict] = {
                  "applies": lambda t, e: e != "mongo" and t in DATE_COLUMN},
     "mongo_resume":   {"block": "    mode: full", "source": "  mongo: { page_size: 20000, resume: true }\n",
                        "applies": lambda t, e: e == "mongo"},
-    "mongo_parallel": {"block": "    mode: full\n    parallel: 4", "source": "  mongo: { page_size: 20000 }\n",
+    "mongo_keyset_parallel": {"block": "    mode: full\n    parallel: 4", "source": "  mongo: { page_size: 20000 }\n",
                        "applies": lambda t, e: e == "mongo"},
 }
 

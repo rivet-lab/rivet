@@ -64,7 +64,7 @@ scenarios:
     postgres: { test: parallel_keyset_then_incremental_same_key_postgres }
     mysql:    { test: parallel_keyset_then_incremental_same_key_mysql }
     mssql:    { test: parallel_keyset_then_incremental_same_key_mssql }
-    mongo:    { test: parallel_keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, true, Expect::FullPass] }
+    mongo:    { test: parallel_keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, true, Expect::Continues] }
     oracle:   { test: parallel_keyset_then_incremental_same_key_oracle }
 
   - id: keyset_then_incremental_other_column

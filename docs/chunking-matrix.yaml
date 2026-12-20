@@ -87,7 +87,7 @@ scenarios:
     postgres: { test: parallel_keyset_parity_postgres }
     mysql:    { test: parallel_keyset_parity_mysql }
     mssql:    { test: parallel_keyset_parity_mssql }
-    mongo:    { na: "Mongo `parallel: N` is the SEPARATE `_id`-range reader (mongo_parallel), not SQL keyset fan-out — see the mongo_parallel runner, out of this SQL-keyset scenario" }
+    mongo:    { na: "Mongo `parallel: N` (ADR-0042 step 6) runs on the same parallel keyset runner but takes its `_id` ranges from its own KeySampler (one `$sample` aggregate, src/source/mongo/mod.rs), not the chunk_by_key value split this scenario grades" }
     oracle:   { test: parallel_keyset_reads_every_row_once }
 
   - id: keyset_parallel_sampler_bounded
@@ -95,7 +95,7 @@ scenarios:
     postgres: { test: parallel_keyset_sampler_reads_a_bounded_number_of_rows_postgres }
     mysql:    { test: every_dialect_samples_by_seeks_to_the_same_boundaries }
     mssql:    { test: every_dialect_samples_by_seeks_to_the_same_boundaries }
-    mongo:    { na: "Mongo `parallel: N` is the SEPARATE `_id`-range reader (mongo_parallel), not the SQL keyset range sampler" }
+    mongo:    { na: "MongoDB samples its `_id` ranges through its own KeySampler (one `$sample` aggregate, src/source/mongo/mod.rs), not the SQL keyset range sampler" }
     oracle:   { test: every_dialect_samples_by_seeks_to_the_same_boundaries }
 
   - id: keyset_parallel_sampler_statement_timeout
@@ -103,7 +103,7 @@ scenarios:
     postgres: { test: a_percentile_sampler_read_obeys_the_statement_timeout_postgres }
     mysql:    { test: a_bounded_scalar_read_is_cancelled_at_its_budget_mysql }
     mssql:    { test: every_sampler_read_runs_under_the_statement_timeout }
-    mongo:    { na: "Mongo `parallel: N` is the SEPARATE `_id`-range reader (mongo_parallel), not the SQL keyset range sampler" }
+    mongo:    { na: "MongoDB samples its `_id` ranges through its own KeySampler (one `$sample` aggregate, src/source/mongo/mod.rs), not the SQL keyset range sampler" }
     oracle:   { test: every_sampler_read_runs_under_the_statement_timeout }
 
   - id: keyset_parallel_incremental

@@ -161,7 +161,7 @@ pub(in crate::pipeline) fn run_chunked_parallel(
     );
 
     let completed = AtomicUsize::new(0);
-    let idle_sources = super::IdleSources::default();
+    let idle_sources = crate::pipeline::source_pool::SourcePool::connecting(&plan.source, None);
     let streamed_rows = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
     let fan = crate::pipeline::fan_in::FanIn::default();
     let shared_fingerprint: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -208,22 +208,20 @@ pub(in crate::pipeline) fn run_chunked_parallel(
                 let _permit = crate::pipeline::governor::TaskPermit::adopt(semaphore);
                 crate::test_hook::maybe_error_at_index("chunk_export", chunk_index)?;
 
-                let mut thread_src = idle_sources.take(&plan_for_worker.source).map_err(|e| {
-                    crate::pipeline::single::attach_connect_hint(e, &plan_for_worker.source)
+                let read = idle_sources.run_unit(|thread_src| {
+                    read_chunk(
+                        thread_src,
+                        &plan_for_worker,
+                        cp,
+                        ChunkSpec {
+                            index: chunk_index,
+                            start,
+                            end,
+                            before_write: None,
+                        },
+                        (&pb_thread, &streamed_rows),
+                    )
                 })?;
-                let read = read_chunk(
-                    &mut *thread_src,
-                    &plan_for_worker,
-                    cp,
-                    ChunkSpec {
-                        index: chunk_index,
-                        start,
-                        end,
-                        before_write: None,
-                    },
-                    (&pb_thread, &streamed_rows),
-                )?;
-                idle_sources.give(thread_src);
                 let sealed = read.seal(
                     &plan_for_worker,
                     ChunkDest::Shared(&**shared_destination),

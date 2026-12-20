@@ -641,6 +641,11 @@ impl Catalog for PostgresSource {
 }
 
 impl super::Source for PostgresSource {
+    /// No sampler of its own: its parallel keyset ranges are sampled by SQL seeks.
+    fn key_sampler(&mut self) -> Option<&mut dyn crate::source::KeySampler> {
+        None
+    }
+
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Postgres)
     }

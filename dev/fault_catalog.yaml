@@ -277,15 +277,15 @@
       suite: live_suite
       needs: postgres
 
-# Parallel keyset has no Form-B live test (tests/live/live_keyset_parallel.rs asserts none), so the
-# large-table runner graded here is mongo_parallel.
+# Parallel keyset has no Form-B live test on SQL (tests/live/live_keyset_parallel.rs asserts none), so the
+# parallel keyset runner is graded here on MongoDB.
 - id: mongo-parallel-form-b-harvest-missing
-  class: "Parallel Mongo runner drops its per-unit checksums -> no Form B in the manifest, validate's re-read is a no-op"
-  file: src/pipeline/mongo_parallel.rs
+  class: "Parallel keyset runner drops its per-range checksums -> no Form B in the manifest, validate's re-read is a no-op"
+  file: src/pipeline/keyset.rs
   old: |2-
-            fan.contribute(unit, p.checksums);
+                        fan_r.contribute(unit, c);
   new: |2-
-            drop(p.checksums);
+                        drop(c);
   detectors:
     - test: mongo_parallel_export_records_form_b_checksum
       suite: live_suite

@@ -106,24 +106,7 @@ fn mongo_parallel_export_records_form_b_checksum() {
     );
 }
 
-/// `files_committed` is `decide_export_retry`'s ONLY input, and `commit::record_part`
-/// is the sole production site that raises it. `run_mongo_parallel` used to drain
-/// with `let out = res?` ABOVE its `record_part` calls, so ONE worker's failure
-/// abandoned both its own durable pages and every LATER worker's — the guard read
-/// ZERO while parquet sat on the destination, and a transient failure retried the
-/// whole export over live data.
-///
-/// The Mongo twin of `parallel_keyset_worker_error_still_counts_the_durable_parts_postgres`.
-/// It needs an error that RETURNS, not a panic: a crashed run never reaches the
-/// drain at all, so the entire `RIVET_TEST_PANIC_AT` vocabulary is structurally
-/// blind to this — hence `RIVET_TEST_ERROR_AT=mongo_parallel_worker:0`.
-///
-/// Worker 0 is the injection point on purpose. It fails before writing anything,
-/// so its own contribution is zero and the assertion turns purely on whether
-/// workers 1..3 — which DID write — are counted. Pre-fix that was 0 of them.
-///
-/// The oracle is the LEDGER, not the files: raw parquet under a failed prefix is
-/// `gc_orphans` debris, not evidence about what the run reported.
+/// A parallel Mongo run whose worker 0 errors still counts the parts workers 1..3 left durable in `files_committed`.
 #[test]
 #[ignore = "live: requires docker compose up -d mongo"]
 fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
@@ -133,7 +116,7 @@ fn mongo_parallel_worker_error_still_counts_the_durable_parts() {
     let rig = batch(&db, "bench")
         .mongo("page_size: 500")
         .export_line("parallel: 4");
-    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "mongo_parallel_worker:0");
+    let out = rig.run_with_env("RIVET_TEST_ERROR_AT", "keyset_parallel_worker:0");
     assert!(
         !out.status.success(),
         "a worker mid-range error must fail the run"
@@ -739,4 +722,54 @@ fn mongo_batch_flat_id_is_labelled_by_the_bson_types_the_collection_holds() {
             }
         }
     }
+}
+
+/// Connections a run opens besides one per worker: the driver's server monitor and its RTT monitor.
+const CONNECTIONS_BESIDES_WORKERS: i64 = 2;
+
+/// The workers of the connection census run.
+const CENSUS_PARALLEL: i64 = 4;
+
+/// The server's `connections.totalCreated`, read by the test's own client.
+fn connections_created(m: &MongoTest) -> i64 {
+    use mongodb::bson::doc;
+    let status = m
+        .run_command_on("admin", doc! { "serverStatus": 1 })
+        .expect("serverStatus");
+    let conns = status
+        .get_document("connections")
+        .expect("serverStatus.connections");
+    conns
+        .get_i64("totalCreated")
+        .or_else(|_| conns.get_i32("totalCreated").map(i64::from))
+        .expect("serverStatus.connections.totalCreated")
+}
+
+/// A `parallel: 4` full export of the seeded `rivet.orders` opens at most `parallel + 2` server connections: one driver client per run (see #1531; v0.34.0 opened 30, the #1523 head 22).
+#[test]
+#[ignore = "live: requires docker compose up -d mongo, seeded by seeds/mongo_seed.py"]
+fn a_parallel_mongo_run_opens_at_most_parallel_plus_two_connections() {
+    use mongodb::bson::doc;
+    require_alive(LiveService::Mongo);
+    let db = "rivet";
+    let m = MongoTest::connect(PORT, db);
+    let seeded = m
+        .run_command_on(db, doc! { "count": "orders" })
+        .ok()
+        .and_then(|r| r.get_i32("n").ok().map(i64::from).or(r.get_i64("n").ok()))
+        .unwrap_or(0);
+    assert!(
+        seeded > 0,
+        "rivet.orders on port {PORT} is empty: seed it with seeds/mongo_seed.py"
+    );
+    let rig = batch(db, "orders").export_line(&format!("parallel: {CENSUS_PARALLEL}"));
+    let before = connections_created(&m);
+    rig.run_ok();
+    let created = connections_created(&m) - before;
+    eprintln!("census parallel {CENSUS_PARALLEL}: connections.totalCreated +{created}");
+    let bound = CENSUS_PARALLEL + CONNECTIONS_BESIDES_WORKERS;
+    assert!(
+        created <= bound,
+        "parallel {CENSUS_PARALLEL} created {created} server connections, more than parallel + {CONNECTIONS_BESIDES_WORKERS} = {bound}: the run opens more than one driver client"
+    );
 }
