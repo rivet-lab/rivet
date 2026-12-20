@@ -1,7 +1,7 @@
 //! Readiness is owned by the stand entry (ADR-0043 H2): a port held by another server is DOWN naming both identities on every engine with a reader, and every stand container declares its health.
 
 use super::need;
-use super::stand::readiness::{Down, Readiness, Version, outside_registry};
+use super::stand::readiness::{Down, Readiness, Version, outside_registry, require_open, tcp_open};
 use super::stand::{self, Entry, Stand, Subject};
 use super::stand_registry_guard::env;
 use mongodb::bson::{self, Document, doc};
@@ -187,7 +187,7 @@ fn entry_stand(engine: &str, image: &str, dsn: Option<&str>, port: u16) -> Stand
         .map(|d| format!("      dsn: \"{d}\"\n"))
         .unwrap_or_default();
     let text = format!(
-        "x-stand:\n  project: fixture\n  services:\n    {engine}:\n      role: batch\n      seed: {{files: [seeds/{engine}.sql], read_back: rows}}\n      engine: {engine}\n{dsn}services:\n  {engine}:\n    image: {image}\n    ports:\n      - \"127.0.0.1:{port}:1\"\n"
+        "x-stand:\n  project: fixture\n  services:\n    {engine}:\n      role: batch\n      seed: {{files: [seeds/{engine}.sql], read_back: rows}}\n      engine: {engine}\n{dsn}services:\n  {engine}:\n    image: {image}\n    restart: unless-stopped\n    healthcheck: {{test: [CMD, \"true\"]}}\n    ports:\n      - \"127.0.0.1:{port}:1\"\n"
     );
     match Stand::parse(&[("fixture/docker-compose.yaml", &text)]) {
         Ok(stand) => stand,
@@ -411,6 +411,26 @@ fn a_closed_port_is_down_naming_the_address() {
     };
     assert!(matches!(down, Down::Closed { .. }), "{down}");
     assert!(down.to_string().contains(&format!("127.0.0.1:{port}")));
+}
+
+/// The one probe every live file asks tells a listening port from a closed one, and a refusal names what was awaited.
+#[test]
+fn the_shared_probe_tells_a_listening_port_from_a_closed_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let port = listener.local_addr().expect("local addr").port();
+    assert!(tcp_open(&format!("127.0.0.1:{port}")));
+    require_open(port, "the fixture");
+    drop(listener);
+    assert!(!tcp_open(&format!("127.0.0.1:{port}")));
+    let refused = std::panic::catch_unwind(|| require_open(port, "the fixture"));
+    let message = refused
+        .expect_err("a closed port stops the cell")
+        .downcast::<String>()
+        .expect("the refusal is a text");
+    assert_eq!(
+        *message,
+        format!("fixture: the fixture is not up on :{port}")
+    );
 }
 
 #[test]

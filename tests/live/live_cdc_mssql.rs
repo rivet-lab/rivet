@@ -2262,14 +2262,7 @@ fn mssql_cdc_reads_changes_from_a_readable_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
     for port in [PRIMARY, SECONDARY] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the availability group is not up on :{port} (dev/mssql-ag/setup.sh)"
-        );
+        require_open(port, "the availability group (dev/mssql-ag/setup.sh)");
     }
     let wait = |sql: &str, want: i64| {
         for _ in 0..120 {
@@ -2333,23 +2326,11 @@ fn wait_on(port: u16, sql: &str, want: i64) {
     panic!("fixture: `{sql}` on :{port} never reached {want}");
 }
 
-/// Assert a SQL Server is listening on `port`, naming the stand service when it is not.
-fn require_port(port: u16, what: &str) {
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_ok(),
-        "fixture: {what} is not up on :{port}"
-    );
-}
-
 #[test]
 #[ignore = "live+gate-only: requires docker compose mssql-cdc :1434 and the replica-profile AG primary :1440"]
 fn mssql_checkpoint_from_another_database_is_refused() {
     const OTHER: u16 = 1440;
-    require_port(
+    require_open(
         OTHER,
         "the availability group primary (dev/mssql-ag/setup.sh)",
     );
@@ -2476,8 +2457,8 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
-    require_port(PRIMARY, "the availability group primary");
-    require_port(SECONDARY, "the availability group secondary");
+    require_open(PRIMARY, "the availability group primary");
+    require_open(SECONDARY, "the availability group secondary");
     let table = unique_name("cdc_failover");
     let ci = format!("dbo_{table}");
     mssql_exec_on(

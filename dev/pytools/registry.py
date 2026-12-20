@@ -33,6 +33,28 @@ def stand_entries() -> dict[str, dict]:
     return json.loads((PATH.parent / "stand.json").read_text())["entries"]
 
 
+@functools.lru_cache(maxsize=None)
+def _compose_services(file: str) -> dict[str, dict]:
+    """The services of one compose file, anchors and merge keys resolved."""
+    return yaml.safe_load((ROOT / file).read_text(encoding="utf-8"))["services"]
+
+
+def _mount(volume: str | dict) -> tuple[str, str]:
+    """(source, target) of one compose volume in its short or long form."""
+    if isinstance(volume, dict):
+        return str(volume.get("source", "")), str(volume.get("target", ""))
+    source, _, rest = volume.partition(":")
+    return source, rest.split(":")[0]
+
+
+def init_hooks(service: str, entry: dict) -> list[Path]:
+    """The files the service mounts into its image's init hook (`*-entrypoint-initdb.d`) that are not its seed files, in mount order: what its first boot runs besides the seed."""
+    base = (ROOT / entry["file"]).parent
+    seeds = {os.path.normpath(ROOT / f) for f in (entry.get("seed") or {}).get("files", [])}
+    mounts = (_mount(v) for v in _compose_services(entry["file"]).get(service, {}).get("volumes", []))
+    return [Path(os.path.normpath(base / src)) for src, target in mounts if "-entrypoint-initdb.d" in target and os.path.normpath(base / src) not in seeds and (base / src).is_file()]
+
+
 PORT_ROWS = ROOT / "tests/fixtures/stand_port_resolution.json"
 _DOTENV_NAME = re.compile(r"[A-Za-z0-9_]+")
 _PORT = re.compile(r"\+?[0-9]+")

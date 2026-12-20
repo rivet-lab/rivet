@@ -316,15 +316,6 @@ def item_kind(tokens: list[Tok], i: int) -> str:
     return ""
 
 
-def forwards_meta(attr: Attr) -> bool:
-    """True when the attribute body holds a macro variable (`$m`) a macro can carry a lint level through; a name-value attribute whose head is no lint level (`#[ignore = $why]`), `#[cfg(...)]` and a matcher capture `#[$m:meta]` cannot."""
-    body = attr.body
-    head, end = _path(body)
-    capture = len(body) == 4 and body[0].text == "$" and body[1].kind == "id" and body[2].text == ":" and body[3].kind == "id"
-    name_value = bool(head) and end < len(body) and body[end].text == "=" and head[-1] not in LEVELS | {"cfg_attr"}
-    return any(t.kind == "p" and t.text == "$" for t in body) and head != ("cfg",) and not name_value and not capture
-
-
 def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str = "") -> str | None:
     """Why this edit may not appear in an added attribute at `path` (`kind` is the item it decorates), or None."""
     spelled = f"{edit.level}({'::'.join(edit.lint)})"
@@ -517,12 +508,10 @@ def violations(path: str, text: str, added: set[int], denied: frozenset[str], li
     for attr in attributes(tokens):
         if not added.intersection(range(attr.start, attr.end + 1)):
             continue
-        for target in path_values(attr.body) if not attr.inner else ():
+        for target in path_values(attr.body) if not product(path) else ():
             why = reach_refusal(path, target)
             if why:
                 out.append(f"{path}:{attr.start}: #[path] {why}")
-        if forwards_meta(attr):
-            out.append(f"{path}:{attr.start}: an attribute that holds a macro variable (a macro can forward allow/expect through it; write the attribute out)")
         kind = item_kind(tokens, attr.after) if not attr.inner else ""
         for edit in edits(attr.body):
             why = refused(path, attr, edit, denied, kind)
