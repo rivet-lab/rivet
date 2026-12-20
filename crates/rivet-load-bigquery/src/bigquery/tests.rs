@@ -60,7 +60,7 @@ fn adoption_renames_the_full_table_then_adds_the_meta_columns() {
 
 #[test]
 fn changelog_drift_follows_only_a_declared_partition_or_clustering() {
-    use super::super::ChangelogDrift;
+    use crate::load::ChangelogDrift;
     let shape = TableShape {
         partition: Some(time_key(Some("ts"), Granularity::Day)),
         cluster: vec!["id".into()],

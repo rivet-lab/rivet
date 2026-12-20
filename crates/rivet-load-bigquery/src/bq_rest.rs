@@ -1030,19 +1030,19 @@ mod tests {
     /// The API endpoint is Google's by default; a remote `http://` override that would carry the bearer token is refused by code, https and loopback are taken.
     #[test]
     fn a_remote_plaintext_api_endpoint_is_refused() {
-        assert_eq!(crate::load::api_endpoint(None).unwrap(), crate::load::DEFAULT_ENDPOINT);
+        assert_eq!(super::api_endpoint(None).unwrap(), super::DEFAULT_ENDPOINT);
         assert_eq!(
-            crate::load::api_endpoint(Some(String::new())).unwrap(),
-            crate::load::DEFAULT_ENDPOINT
+            super::api_endpoint(Some(String::new())).unwrap(),
+            super::DEFAULT_ENDPOINT
         );
         for ok in [
             "https://bq.example.com",
             "http://127.0.0.1:9050",
             "http://localhost:9050",
         ] {
-            assert_eq!(crate::load::api_endpoint(Some(ok.into())).unwrap(), ok);
+            assert_eq!(super::api_endpoint(Some(ok.into())).unwrap(), ok);
         }
-        let e = crate::load::api_endpoint(Some("http://bq.internal:9050".into())).unwrap_err();
+        let e = super::api_endpoint(Some("http://bq.internal:9050".into())).unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_CONFIG_REMOTE_PLAINTEXT")
@@ -1057,14 +1057,14 @@ mod tests {
     fn the_shared_client_gives_up_on_a_silent_server_at_the_http_timeout() {
         let silent = crate::test_stub::bind();
         let url = format!("http://{}/", silent.local_addr().unwrap());
-        let http = crate::load::shared_http().expect("the shared client");
+        let http = super::shared_http().expect("the shared client");
         let (tx, rx) = std::sync::mpsc::channel();
         let asked = std::time::Instant::now();
         std::thread::spawn(move || {
             tx.send(http.get(url).send().map(drop).map_err(|e| e.is_timeout()))
         });
         let answer = rx
-            .recv_timeout(crate::load::HTTP_TIMEOUT * 10)
+            .recv_timeout(super::HTTP_TIMEOUT * 10)
             .expect("the request is still waiting at ten times HTTP_TIMEOUT");
         assert_eq!(
             answer,
@@ -1072,7 +1072,7 @@ mod tests {
             "a silent server ends the request by its timeout"
         );
         assert!(
-            asked.elapsed() >= crate::load::HTTP_TIMEOUT,
+            asked.elapsed() >= super::HTTP_TIMEOUT,
             "the request ended {:?} after it was sent, before HTTP_TIMEOUT",
             asked.elapsed()
         );
@@ -1082,8 +1082,8 @@ mod tests {
     #[test]
     fn a_table_resource_names_its_kind_and_no_resource_is_a_free_name() {
         use crate::load::ObjectKind;
-        let kind = |json: &str| crate::load::kind_of_resource(Some(&serde_json::from_str(json).unwrap()));
-        assert_eq!(crate::load::kind_of_resource(None).unwrap(), ObjectKind::Absent);
+        let kind = |json: &str| super::kind_of_resource(Some(&serde_json::from_str(json).unwrap()));
+        assert_eq!(super::kind_of_resource(None).unwrap(), ObjectKind::Absent);
         assert_eq!(kind(r#"{"type":"TABLE"}"#).unwrap(), ObjectKind::Table);
         assert_eq!(
             kind(r#"{"type":"TABLE","cloneDefinition":{"cloneTime":"2026-10-07T00:00:00Z"}}"#)
@@ -1122,7 +1122,7 @@ mod tests {
         );
     }
 
-    use crate::load::stand::StandApi as _;
+    use super::stand::StandApi as _;
     use super::*;
     use anyhow::Result;
 

@@ -670,7 +670,7 @@ pub(crate) mod stand {
         pub(crate) fn api(&self) -> SnowflakeApi {
             SnowflakeApi {
                 endpoint: self.endpoint.clone(),
-                http: crate::load::shared_http().expect("the shared client"),
+                http: super::shared_http().expect("the shared client"),
                 signer: Arc::new(test_signer()),
                 context: Context {
                     database: "DB".into(),
@@ -743,7 +743,7 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
-    use crate::load::stand::{Seen, Stand, test_signer};
+    use super::stand::{Seen, Stand, test_signer};
     use super::*;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
@@ -832,8 +832,8 @@ mod tests {
                 "exp": T0 + 3300,
             })
         );
-        assert_eq!(crate::load::JWT_LIFETIME_SECS, 3300);
-        const _: () = assert!(crate::load::JWT_LIFETIME_SECS <= 3600);
+        assert_eq!(super::JWT_LIFETIME_SECS, 3300);
+        const _: () = assert!(super::JWT_LIFETIME_SECS <= 3600);
     }
 
     #[test]
@@ -856,9 +856,9 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_poll_budget_are_the_ones_the_loader_documents() {
-        assert!(crate::load::unix_now() > 1_700_000_000, "{}", crate::load::unix_now());
+        assert!(super::unix_now() > 1_700_000_000, "{}", super::unix_now());
         assert_eq!(
-            crate::load::STATEMENT_POLL_DEADLINE,
+            super::STATEMENT_POLL_DEADLINE,
             std::time::Duration::from_secs(4 * 3600)
         );
     }
