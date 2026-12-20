@@ -986,7 +986,7 @@ impl ChangeStream for MongoChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        Vec::new()
+        vec![]
     }
 
     fn ack(&mut self, _position: &Position) -> Result<()> {
@@ -1774,5 +1774,34 @@ mod engine_interface_tests {
                 false,
             )
             .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stream_answer_tests {
+    use super::MongoChangeStream;
+    use crate::source::cdc::{ChangeStream, DrainMode, RowImage};
+    use crate::source::mongo::fake_server::FakeMongo;
+
+    /// A Mongo stream reads whole rows and answers no retention warning, resolved identity, readable columns or drained frontier.
+    #[test]
+    fn a_mongo_stream_answers_whole_rows_and_no_retention_identity_or_frontier() {
+        let fake = FakeMongo::serving(&[1; 16], Vec::new());
+        let mut stream = MongoChangeStream::open(
+            &fake.url("shop"),
+            None,
+            None,
+            false,
+            DrainMode::Continuous,
+            &[],
+            &[],
+            None,
+        )
+        .expect("a stream opens on the fake server");
+        assert_eq!(stream.row_image(&["t".to_string()]), RowImage::Whole);
+        assert_eq!(stream.retention_warnings(), Vec::<String>::new());
+        assert_eq!(stream.resolved_identity("t"), None);
+        assert_eq!(stream.readable_columns("t"), None);
+        assert_eq!(stream.drained_frontier(), None);
     }
 }

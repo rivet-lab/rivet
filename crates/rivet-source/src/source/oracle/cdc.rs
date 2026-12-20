@@ -1695,7 +1695,7 @@ impl ChangeStream for OracleChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        Vec::new()
+        vec![]
     }
 
     fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {

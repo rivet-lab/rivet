@@ -2708,7 +2708,7 @@ impl ChangeStream for MysqlChangeStream {
     }
 
     fn retention_warnings(&mut self) -> Vec<String> {
-        Vec::new()
+        vec![]
     }
 
     fn ack(&mut self, _position: &Position) -> Result<()> {

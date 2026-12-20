@@ -4385,6 +4385,17 @@ mod tests {
         assert_eq!(stream.retention_warnings(), [own]);
     }
 
+    /// A Postgres stream names no resolved identity and no drained frontier.
+    #[test]
+    fn a_pg_stream_answers_no_resolved_identity_or_drained_frontier() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        use crate::source::cdc::ChangeStream;
+        let (url, _queries) = recording_server();
+        let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        assert_eq!(stream.resolved_identity("t"), None);
+        assert_eq!(stream.drained_frontier(), None);
+    }
+
     #[test]
     fn a_peek_sets_the_five_formats_for_its_own_transaction() {
         use crate::connect::postgres::wire_recorder::{BEGIN_PINNED_TEXT, recording_server, sent};

@@ -153,3 +153,40 @@ pub(super) fn ask_warehouse(
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use crate::config::load::{LoadTarget, LoadTargetKind};
+
+    /// One target of every kind, its connection fields blank.
+    pub(crate) fn every_target() -> Vec<LoadTarget> {
+        LoadTargetKind::ALL
+            .into_iter()
+            .map(|kind| match kind {
+                LoadTargetKind::Bigquery => LoadTarget::Bigquery {
+                    project: String::new(),
+                    dataset: String::new(),
+                },
+                LoadTargetKind::Snowflake => LoadTarget::Snowflake {
+                    account: String::new(),
+                    user: String::new(),
+                    private_key_path: String::new(),
+                    role: None,
+                    warehouse: String::new(),
+                    database: String::new(),
+                    schema: String::new(),
+                    storage_integration: String::new(),
+                },
+                LoadTargetKind::Clickhouse => LoadTarget::Clickhouse {
+                    url: crate::secret::Secret::new(String::new()),
+                    database: String::new(),
+                    user: String::new(),
+                    password_env: String::new(),
+                    named_collection: None,
+                    ca_file: None,
+                    allow_plaintext: false,
+                },
+            })
+            .collect()
+    }
+}

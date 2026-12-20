@@ -1487,6 +1487,27 @@ mod collection_identity_tests {
         assert!(!warned("uniform_ids"));
     }
 
+    /// A count is the server's, slots and chunking are refused by code, and no foreign pressure is sampled.
+    #[test]
+    fn a_mongo_source_counts_on_the_server_and_refuses_slots_and_chunking() {
+        let fake = FakeMongo::serving(&FIRST, documents(5));
+        let mut mongo = source(&fake);
+        assert_eq!(
+            mongo
+                .query_scalar_within("SELECT count(*) FROM t", 1)
+                .unwrap(),
+            Some("5".to_string())
+        );
+        let unsupported = "RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED";
+        for err in [
+            mongo.replication_slot_exists("s").map(|_| ()).unwrap_err(),
+            mongo.introspect_for_chunking("t").map(|_| ()).unwrap_err(),
+        ] {
+            assert_eq!(crate::error::error_code(&err), Some(unsupported), "{err:#}");
+        }
+        assert_eq!(mongo.sample_governor_pressure(), None);
+    }
+
     #[test]
     fn a_collection_that_stays_the_same_is_read_whole() {
         let fake = FakeMongo::serving(&FIRST, documents(5));

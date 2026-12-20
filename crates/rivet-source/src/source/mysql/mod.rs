@@ -611,6 +611,24 @@ impl<'a> MysqlSessionGuard<'a> {
 }
 
 #[cfg(test)]
+mod slot_tests {
+    use crate::source::Source as _;
+
+    /// A MySQL source has no replication slot to ask after: the question is refused by code.
+    #[test]
+    fn a_mysql_source_refuses_a_replication_slot_question() {
+        let url = super::fake_server::answering_counts("1");
+        let mut mysql = super::MysqlSource::connect(&url).expect("connect to the fake server");
+        let err = mysql.replication_slot_exists("s").unwrap_err();
+        assert_eq!(
+            crate::error::error_code(&err),
+            Some("RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED"),
+            "{err:#}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod session_set_tests {
     use super::*;
 
