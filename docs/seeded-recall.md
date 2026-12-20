@@ -10,7 +10,7 @@ records whether they went red.
 
 A seed with `switch: <name>` has no patch: its defect is a `seeded!("<name>", defect, good)`
 site in `src/`. `seeded!` expands to `good` unless the cargo feature `seeded` is on, so a
-build without the feature holds no defect code (`src/seeded.rs`). The runner builds the clean
+build without the feature holds no defect code (`crates/rivet-core/src/seeded.rs`). The runner builds the clean
 tree once with `--features seeded`, runs the cells with `RIVET_SEED` unset (the control), then
 once per switch with `RIVET_SEED=<name>`. A row naming a switch the source lacks, and a source
 switch no row names, are both reported. A seed whose defect changes a signature or a `const`,
@@ -107,6 +107,9 @@ at the seed level or on an engine. On another host the row is `OWED`, not `NO-CO
 and runs nothing there. The Linux island owes the grade: `make release-oracle-island` ends with
 `verify_seeded_platform_rows`, which runs exactly the rows that declare a platform
 (`python -m dev.seeded --platform-rows`) and fails any of them it cannot run on its own host.
+The Nightly Gate runs that share as its own part (`make release-oracle-seeded-recall`,
+`--island --island-share seeded-recall`); the part `prev-release-compat` runs the measured stages
+(`--island-share measured`). The self-test grades that the parts together run every island stage once.
 
 A `MISSED` row is a harness finding. Close it with a cell on that engine; do not
 delete the row.
@@ -115,7 +118,7 @@ delete the row.
 
 1. Pick a bug class from history: a fixed defect whose fix commit you can name.
 2. Write the defect as a `seeded!("<seed-name>", defect, good)` site in `src/` (see
-   `src/seeded.rs`) and name it in the manifest with `switch: <seed-name>`, at the seed level
+   `crates/rivet-core/src/seeded.rs`) and name it in the manifest with `switch: <seed-name>`, at the seed level
    or on an engine. A new seed is never a patch: patch form is frozen, and the seed-recall
    self-test fails a `patch:` row that `dev/seeded/patch_seeds.py` does not list.
    A seed that is still a patch is converted by writing its site, replacing `patch:` with
@@ -128,6 +131,13 @@ delete the row.
    warehouse loader or one store belongs on `target` or `destination`, with `na:` for the others:
    - `cells: [test_fn, ...]` for the tests expected to catch the seed. Live tests are
      named bare; a unit test is written `lib:<fn>`.
+   - A generated cell (one `cells! { body: .. }` table in `tests/live/<scenario>.rs`, unfolded over the `UnitPhase` crash points) is named
+     by a selector, never by its generated test id: `{scenario: resilience_batch_crash,
+     boundary: after_file_write, engines: all}`. At the seed level, `cells:` is a list of
+     selectors and an engine entry `{}` takes the ones that name it (`engines:` is `all` or a
+     list); in an engine's own `cells:` list a selector without `engines:` is for that engine.
+     The manifest resolves it to `<scenario>::<boundary>::<engine>` and refuses a selector
+     whose file, unfolding, crash point or runner cell is missing; the runner of a Mongo single-runner cell is `mongo_single`.
    - `cells: []` where the code path exists but nothing covers it. That row records a
      MISSED, which is the point.
    - `na: <reason>` only where the code path does not exist on that engine.

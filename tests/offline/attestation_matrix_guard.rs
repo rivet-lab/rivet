@@ -53,7 +53,12 @@ fn claims() -> Vec<Value> {
 fn field(c: &Value, k: &str) -> Option<String> {
     c.get(k).map(|v| match v {
         Value::String(s) => s.clone(),
-        other => format!("{other:?}"),
+        other @ (Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::Sequence(_)
+        | Value::Mapping(_)
+        | Value::Tagged(_)) => format!("{other:?}"),
     })
 }
 
@@ -252,9 +257,9 @@ fn the_type_coverage_fixture_and_its_driver_exist() {
     // the shape that broke. Checked per engine because the seeds are separate
     // files and can drift apart (they did: `dbo.orders` had two owners).
     for (seed, needle) in [
-        ("seeds/common/mysql.sql", "TIMESTAMP"),
-        ("seeds/common/postgres.sql", "TIMESTAMPTZ"),
-        ("seeds/common/mssql.sql", "DATETIMEOFFSET"),
+        ("seeds/generated/mysql.sql", "TIMESTAMP"),
+        ("seeds/generated/postgres.sql", "TIMESTAMPTZ"),
+        ("seeds/generated/mssql.sql", "DATETIMEOFFSET"),
     ] {
         let text =
             fs::read_to_string(root.join(seed)).unwrap_or_else(|e| panic!("read {seed}: {e}"));

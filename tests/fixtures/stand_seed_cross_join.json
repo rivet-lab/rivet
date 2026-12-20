@@ -1,0 +1,23 @@
+{
+ "counts": [
+  {
+   "sql": "INSERT INTO d VALUES (0), (1), (2);\nINSERT INTO k VALUES (0), (1);\nINSERT INTO n SELECT 1 + a.x + 3 * b.x FROM d a, k b;\nINSERT INTO t SELECT n FROM n;",
+   "rows": {
+    "d": 3,
+    "k": 2,
+    "n": 6,
+    "t": 6
+   }
+  },
+  {
+   "sql": "INSERT INTO d VALUES (0), (1);\nINSERT INTO t SELECT a.x FROM d a, d b, d c;\nDROP TABLE d;",
+   "rows": {
+    "t": 8
+   }
+  }
+ ],
+ "refused": [
+  "INSERT INTO d VALUES (0), (1);\nINSERT INTO t SELECT a.x FROM d a, other b;",
+  "INSERT INTO d VALUES (0), (1);\nINSERT INTO t SELECT a.x FROM d a, d b WHERE a.x < b.x;"
+ ]
+}

@@ -31,6 +31,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+if __package__:
+    from . import mutants_claims
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import mutants_claims  # type: ignore[no-redef]
+
 # Exclusions that ARE executed offline, each with the reason the exclusion
 # still stands. An entry here is a claim someone verified; delete it and the
 # tool goes red on that fn, which is exactly the point.
@@ -65,29 +71,17 @@ ADJUDICATED: dict[str, tuple[str, int]] = {  # ratchet-pin: live-only-adjudicate
     "run_capture": ("2026-11-04: its viable stub is MISSED under --lib --bins; offline reaches the unreachable-source open error only, the capture is graded by the live CDC cells", 10),
     "run_cdc_inner": ("2026-11-04: its viable stub is MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 85),
     "run_cdc_export": ("2026-11-04: stub MISSED under --lib --bins; the offline executions are binary-spawning CLI tests against an unreachable source, outside the mutation scope", 90),
-    "pause": ("2026-11-04: the offline executions are the cfg(test) twin; the production body is not compiled into the test build, so its stub is MISSED by construction", 0),
     "timestamp_micros_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 2 exec, 79% of body", 79),
     "date_column": ("2026-11-25: offline reaches the empty-rows probe of build_column only; the row loop reads a live oracle::Row, graded by the live ltz cells (#1183), measured 1 exec, 62% of body", 62),
 }  # ratchet-pin: end
 
 
-def live_only_functions() -> list[tuple[str, str]]:
-    """Mirror tests/offline/live_only_purity_gate.rs: every `replace <fn>`
-    whole-function entry in .cargo/mutants.toml, as (name, return_type).
-
-    The RETURN TYPE is the entry's own discriminator and the only structural
-    way to tell which `fn check` is meant: `replace check -> Result<bool>` is
-    preflight::check, while preflight::cdc_health::check returns DoctorCheck.
-    Without it the tool picked by coverage and credited the exclusion with 52
-    executions of the unrelated namesake (measured 2026-08-29)."""
-    text = (ROOT / ".cargo/mutants.toml").read_text()
-    out: dict[str, str] = {}
-    for m in re.finditer(r'"replace ([A-Za-z0-9_]+)( ->\s*([^"]*?))?(?: with [^"]*)?"', text):
-        name, ret = m.group(1), (m.group(3) or "").strip()
-        # Unescape the regex-literal spelling the config uses (`Result<\(\)>`).
-        ret = ret.replace("\\", "")
-        out[name] = ret
-    return sorted(out.items())
+def live_only_functions() -> list[tuple[str | None, str, str | None, str | None]]:
+    """Every whole-function claim of .cargo/mutants.toml as (anchor file, name, return type, owner type), read by the purity gate's reader."""
+    got = mutants_claims.claims(ROOT)
+    if got["malformed"]:
+        raise SystemExit("live-only-cov: malformed exclusions:\n" + "\n".join(got["malformed"]))
+    return got["claim"]
 
 
 def defining_files(name: str) -> set[str]:
@@ -100,7 +94,7 @@ def defining_files(name: str) -> set[str]:
         # critic RED-proved that adding one type parameter to a signature turns
         # a real CONTRADICTED into a silent line of report (2026-08-29).
         got = subprocess.run(
-            ["grep", "-rlE", rf"fn {name}\s*[(<]", str(ROOT / "src")],
+            ["grep", "-rlE", rf"fn {name}\s*[(<]", str(ROOT / "src"), str(ROOT / "crates")],
             capture_output=True, text=True, check=False,
         ).stdout
     except OSError:
@@ -184,8 +178,9 @@ def main(argv: list[str]) -> int:
     adjudicated: list[str] = []
     confirmed: list[str] = []
     unresolved: list[str] = []
-    for name, want_ret in live_only_functions():
-        files = defining_files(name)
+    for anchor, name, want_ret, owner in live_only_functions():
+        label = f"{owner}::{name}" if owner else name
+        files = {f for f in defining_files(name) if anchor is None or f.endswith("/" + anchor)}
         if want_ret and len(files) > 1:
             # Keep only the definitions whose signature carries the entry's
             # return type — the structural answer to "which namesake".
@@ -198,7 +193,7 @@ def main(argv: list[str]) -> int:
             # this tool cannot parse — both are ungradable CLAIMS, and letting
             # them pass is the absence-is-not-success defect inside the tool
             # that exists to enforce it.
-            unresolved.append(name)
+            unresolved.append(label)
             continue
         # ONE file, not a set: `check` is defined in BOTH preflight/mod.rs (the
         # excluded one) and preflight/cdc_health.rs (unrelated), and summing
@@ -217,8 +212,9 @@ def main(argv: list[str]) -> int:
             # `9preflight5check`; for .../cdc_health.rs it is
             # `9preflight10cdc_health5check` — neither contains the other.
             mods = [m for m in Path(rel).with_suffix("").parts[1:] if m != "mod"]
-            chain = "".join(f"{len(m)}{m}" for m in mods) + f"{len(name)}{name}"
-            token = re.compile(re.escape(chain) + r"(?![a-z0-9_])")
+            chain = "".join(f"{len(m)}{m}" for m in mods)
+            via = f".*{len(owner)}{owner}.*" if owner else ""
+            token = re.compile(re.escape(chain) + via + re.escape(f"{len(name)}{name}") + r"(?![a-z0-9_])")
             for f, records in per_file.items():
                 if not (f.endswith(rel) or rel.endswith(f) or f == rel):
                     continue
@@ -231,22 +227,22 @@ def main(argv: list[str]) -> int:
                 if best is None or cand[0] > best[0]:
                     best = cand
         if best is None:
-            unresolved.append(name)
+            unresolved.append(label)
             continue
         total, detail, pct = best
         if total == 0:
-            confirmed.append(name)
-        elif name in ADJUDICATED:
-            reason, ceiling = ADJUDICATED[name]
+            confirmed.append(label)
+        elif label in ADJUDICATED:
+            reason, ceiling = ADJUDICATED[label]
             if pct > ceiling:
                 contradicted.append(
-                    f"{name}: {detail} — ADJUDICATION EXCEEDED (ceiling {ceiling}%): "
+                    f"{label}: {detail} — ADJUDICATION EXCEEDED (ceiling {ceiling}%): "
                     f"`{reason}` no longer describes what runs offline"
                 )
             else:
-                adjudicated.append(f"{name}({detail})")
+                adjudicated.append(f"{label}({detail})")
         else:
-            contradicted.append(f"{name}: {detail} — no adjudication")
+            contradicted.append(f"{label}: {detail} — no adjudication")
     print(f"live-only-cov over {lcov}:")
     print(f"  confirmed zero-coverage : {len(confirmed)}")
     print(f"  adjudicated (see tool)  : {len(adjudicated)}"

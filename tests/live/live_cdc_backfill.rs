@@ -25,7 +25,7 @@ use crate::common::*;
 use mysql::prelude::Queryable;
 
 fn conn() -> mysql::PooledConn {
-    mysql::Pool::new(MYSQL_CDC_URL)
+    mysql::Pool::new(mysql_cdc_url())
         .expect("mysql pool")
         .get_conn()
         .expect("mysql conn")
@@ -237,7 +237,7 @@ fn a_backfill_cycle_anchors_then_captures_only_the_delta_on_the_next_run() {
 
     rig.run_ok();
     assert_eq!(
-        total_parquet_rows(&snapshot_dir(&rig)) as i64,
+        i64::try_from(total_parquet_rows(&snapshot_dir(&rig))).unwrap(),
         query_one(&format!("SELECT COUNT(*) FROM {tbl}")),
         "run 1 backfills the whole table through the recipe — graded against the SOURCE"
     );
@@ -346,7 +346,7 @@ fn a_plain_chunked_baseline_reads_each_id_once_in_its_recipe_chunks() {
     );
     assert_eq!(dir_manifest_copy_id_set(&snap).len(), 150, "every id once");
     assert_eq!(
-        total_parquet_rows(&snap) as i64,
+        i64::try_from(total_parquet_rows(&snap)).unwrap(),
         query_one(&format!("SELECT COUNT(*) FROM {tbl}")),
         "no duplicate rows, graded against the source"
     );

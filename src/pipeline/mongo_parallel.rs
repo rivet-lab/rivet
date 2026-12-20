@@ -1,7 +1,6 @@
 //! **Layer: Execution** — parallel `_id`-range reader for MongoDB (OPT-4++).
 
 use super::{RunSummary, commit};
-use crate::config::IncrementalCursorMode;
 use crate::error::Result;
 use crate::plan::{IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::mongo::MongoSource;
@@ -11,8 +10,8 @@ pub(crate) fn run_mongo_parallel(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
     state: &StateStore,
-    kp: &KeysetPlan,
 ) -> Result<()> {
+    let kp = super::keyset::keyset_plan(plan);
     let parallel = kp.parallel.max(1);
     let url = plan.source.resolve_url()?;
     let collection = crate::sql::strip_select_star_from(&plan.base_query).ok_or_else(|| {
@@ -51,12 +50,7 @@ pub(crate) fn run_mongo_parallel(
         super::summary::run_scoped_stamp(&summary.run_id, &plan.export_name)
     );
 
-    let key_plan = IncrementalCursorPlan {
-        primary_column: kp.key_column.clone(),
-        fallback_column: None,
-        mode: IncrementalCursorMode::SingleColumn,
-        settle: None,
-    };
+    let key_plan = super::keyset::key_plan_of(kp);
 
     let (shared_dest, shared_ext) = super::frame::RunnerFrame::open_shared(plan)?;
     let fan = super::fan_in::FanIn::default();
@@ -84,6 +78,7 @@ pub(crate) fn run_mongo_parallel(
             });
         }
     });
+    #[expect(clippy::wildcard_enum_match_arm)]
     let drained = fan.finish(
         plan,
         summary,
@@ -132,6 +127,7 @@ fn range_worker_pages(
     ext: &str,
     fan: &super::fan_in::FanIn,
 ) -> Result<()> {
+    #[expect(clippy::as_conversions)]
     let unit = commit::UnitId::Chunk(worker as i64);
     let src = MongoSource::connect(url, plan.source.tls.as_ref(), plan.source.mongo.as_ref())?
         .with_id_range(lo, hi);
@@ -145,6 +141,7 @@ fn range_worker_pages(
     let mut page = 0usize;
 
     loop {
+        #[expect(clippy::as_conversions)]
         if let Err(e) =
             crate::test_hook::maybe_error_at_index("mongo_parallel_worker", worker as i64)
         {
@@ -158,12 +155,15 @@ fn range_worker_pages(
             "{}_{}_w{}_keyset{}.{}",
             plan.export_name, stamp, worker, page, ext
         );
-        let (parts, p) = super::keyset::read_keyset_page(
+        let (parts, p) = super::unit_driver::drive_page(
             &mut src,
             plan,
-            key_plan,
-            kp.chunk_size,
-            last.as_deref(),
+            super::unit_driver::PageSpec {
+                key_plan,
+                size: kp.chunk_size,
+                cursor: last.as_deref(),
+                upper: None,
+            },
             &**dest,
             &base,
         );

@@ -54,7 +54,7 @@ jobs:
           WANT: ${{ steps.resolve.outputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$WANT"
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: uv
 
@@ -201,7 +201,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: uv
 
@@ -223,7 +223,7 @@ jobs:
           uv sync --frozen
           uv run python -m dev.seeded.verdict --dir shards --sha "$SHA" --shards "$COUNT" --expected "$EXPECTED" --plan "$PLAN" --record out/recall-runs.jsonl 2>&1 | tee out/verdict.txt
           rc=${PIPESTATUS[0]}
-          { echo "### Nightly recall of ${SHA:0:12}"; echo '```'; cat shards/*/table.txt 2>/dev/null; cat out/verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### Nightly recall of ${SHA:0:12}"; echo '```'; find shards -name table.txt -exec cat {} +; cat out/verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

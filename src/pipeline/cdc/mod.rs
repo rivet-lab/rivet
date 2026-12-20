@@ -44,10 +44,30 @@ pub(crate) struct CdcCapture<'a> {
     pub state: Option<&'a crate::state::StateStore>,
     /// Judges each table's resolved columns before any change is read; an error ends the run unacknowledged.
     pub schema_gate: Option<&'a SchemaGate<'a>>,
-    /// The run's metadata connection, lent for schema resolution; `None` opens one here.
-    pub meta: Option<&'a mut (dyn crate::source::Source + 'static)>,
+    /// Where schema resolution reads from.
+    pub meta: CaptureMeta<'a>,
     /// The type policy each table's resolved columns pass before any change is read.
     pub policy: crate::types::policy::TypePolicy,
+}
+
+/// The connection schema resolution reads on: the run's metadata connection lent for the run, or one opened to `source.type`.
+pub(crate) enum CaptureMeta<'a> {
+    Lent(&'a mut (dyn crate::source::Source + 'static)),
+    Open(&'static dyn crate::source::engine_interface::EngineInterface),
+}
+
+/// The resolver of the `open` stream's schema on the connection `meta` names; every engine judges a denied read.
+fn schema_resolver<'s>(
+    meta: CaptureMeta<'s>,
+    open: &'static dyn crate::source::engine_interface::EngineInterface,
+    url: &str,
+    tls: Option<&crate::config::TlsConfig>,
+) -> Result<CdcSchemaResolver<'s>> {
+    let all = crate::engines::all();
+    match meta {
+        CaptureMeta::Lent(src) => Ok(CdcSchemaResolver::lent(open, all, src)),
+        CaptureMeta::Open(interface) => CdcSchemaResolver::connect_as(interface, all, url, tls),
+    }
 }
 
 /// A table's probe query, its `columns:` overrides and its `columns_from: grants` readable set.
@@ -65,13 +85,15 @@ pub(crate) fn run_capture(
     let url = cap.cdc_cfg.url.clone();
     let tls = cap.cdc_cfg.tls.clone();
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
-    let mut stream = match create_change_stream(&cap.cdc_cfg, PeekBound::Sized(cap.rollover)) {
+    let engine = cap.cdc_cfg.engine.engine();
+    let open = crate::engines::of(engine);
+    let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
+    {
         Ok(s) => s,
         Err(e) => return (Vec::new(), Err(e)),
     };
     crate::test_hook::maybe_panic_at("cdc_after_open");
     crate::test_hook::maybe_pause_at("cdc_after_open");
-    let engine = cap.cdc_cfg.engine.engine();
     let cap_tables: Vec<String> = cap.outputs.iter().map(|o| o.table.clone()).collect();
     let mut outputs = Vec::with_capacity(cap.outputs.len());
     let mut probes: std::collections::HashMap<String, Probe> = std::collections::HashMap::new();
@@ -95,12 +117,9 @@ pub(crate) fn run_capture(
     for why in retention {
         log::warn!("{} cdc: {why}.", engine.label());
     }
-    let mut resolver = match cap.meta {
-        Some(src) => CdcSchemaResolver::lent(engine, src),
-        None => match CdcSchemaResolver::connect_as(engine, url.expose(), tls.as_ref()) {
-            Ok(r) => r,
-            Err(e) => return (Vec::new(), Err(e)),
-        },
+    let mut resolver = match schema_resolver(cap.meta, open, url.expose(), tls.as_ref()) {
+        Ok(r) => r,
+        Err(e) => return (Vec::new(), Err(e)),
     };
     for o in cap.outputs {
         let probe = match stream.resolved_identity(&o.table) {
@@ -144,8 +163,11 @@ pub(crate) fn run_capture(
                 }
                 None => k,
             },
-            None => match resolver.source().primary_key(&probe) {
-                Ok(k) => k.unwrap_or_default(),
+            None => match crate::source::catalog::primary_key_or_empty(
+                resolver.source().catalog(),
+                &probe,
+            ) {
+                Ok(k) => k,
                 Err(e) => return (Vec::new(), Err(e)),
             },
         };
@@ -200,4 +222,91 @@ pub(crate) fn run_capture(
         reschema: Some(reschema),
     };
     sink::run_to_files(stream.as_mut(), sink_cfg)
+}
+
+#[cfg(test)]
+mod column_denial_breadth_tests {
+    use super::{CaptureMeta, schema_resolver};
+    use crate::config::{SourceConfig, SourceType};
+    use crate::error::{code_of, codes};
+    use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+    use crate::source::cdc::ReadableColumns;
+
+    /// A maker of one server's typed denial.
+    type Denial = fn() -> anyhow::Error;
+
+    /// A real `postgres::Error` with SQLSTATE 42501, from a server that refuses every statement.
+    fn postgres_denied() -> anyhow::Error {
+        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        let (url, _queries) = answering_server(Answer::Error("42501"));
+        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        anyhow::Error::new(client.query("SELECT 1", &[]).expect_err("refused"))
+    }
+
+    /// The MySQL server's ER_TABLEACCESS_DENIED_ERROR (1142).
+    fn mysql_denied() -> anyhow::Error {
+        anyhow::Error::new(::mysql::Error::MySqlError(::mysql::MySqlError {
+            state: "42000".into(),
+            message: "SELECT command denied to user 'u' for table 't'".into(),
+            code: 1142,
+        }))
+    }
+
+    /// On every source type under `columns_from: grants`, a PostgreSQL or a MySQL denial is coded by the batch seam and by the CDC schema resolver.
+    #[test]
+    fn a_denial_any_server_raised_is_coded_on_every_source_type() {
+        let denials: [(&str, Denial); 2] = [("postgres", postgres_denied), ("mysql", mysql_denied)];
+        for t in SourceType::ALL {
+            let cfg: SourceConfig = serde_yaml_ng::from_str(&format!(
+                "type: {}\nurl: \"x://h/d\"\ncolumns_from: grants\n",
+                t.key_name()
+            ))
+            .unwrap();
+            for (server, denied) in denials {
+                for (cdc_leg, code) in [
+                    (false, codes::SOURCE_COLUMNS_UNREADABLE),
+                    (true, codes::SOURCE_CDC_GRANTS_CHANGED),
+                ] {
+                    let coded = crate::source::column_grants::code_a_revoked_column(
+                        denied(),
+                        "s",
+                        crate::engines::grants_of(&cfg),
+                        cdc_leg,
+                    );
+                    assert_eq!(
+                        code_of(&coded),
+                        Some(code),
+                        "{t:?} source, {server} denial, cdc leg {cdc_leg}: {coded:#}"
+                    );
+                }
+                let mut once = Some(denied());
+                let mut src =
+                    ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
+                        Err(once
+                            .take()
+                            .unwrap_or_else(|| anyhow::anyhow!("asked twice")))
+                    }))
+                    .engine(t);
+                let readable = ReadableColumns {
+                    columns: vec!["id".to_string()],
+                    select: "SELECT id FROM d.t".to_string(),
+                };
+                let moved =
+                    schema_resolver(CaptureMeta::Lent(&mut src), crate::engines::of(t), "", None)
+                        .and_then(|mut r| {
+                            r.resolve(
+                                "d.t",
+                                &crate::types::ColumnOverrides::new(),
+                                Some(&readable),
+                            )
+                        })
+                        .expect_err("the schema read is denied");
+                assert_eq!(
+                    code_of(&moved),
+                    Some(codes::SOURCE_CDC_GRANTS_CHANGED),
+                    "{t:?} source, {server} denial, CDC schema read: {moved:#}"
+                );
+            }
+        }
+    }
 }

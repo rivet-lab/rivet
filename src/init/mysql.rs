@@ -65,10 +65,14 @@ pub(super) fn introspect(conn: &mut mysql::PooledConn, table: &str) -> Result<su
         conn.exec_first(TABLE_STATS_SQL, (table,))?;
     let (row_estimate, total_bytes) = match row_and_size {
         Some((rows, data, idx)) => {
+            #[expect(clippy::as_conversions)]
             let r = rows.map(|n| n as i64).unwrap_or(0);
             let bytes = match (data, idx) {
+                #[expect(clippy::as_conversions)]
                 (Some(d), Some(i)) => Some((d + i) as i64),
+                #[expect(clippy::as_conversions)]
                 (Some(d), None) => Some(d as i64),
+                #[expect(clippy::as_conversions)]
                 (None, Some(i)) => Some(i as i64),
                 (None, None) => None,
             };
@@ -240,6 +244,71 @@ pub(super) fn density_probe(conn: &mut mysql::PooledConn, info: &mut super::Tabl
         k: offsets.len(),
         w: PROBE_W,
     });
+}
+
+/// Read one `--table` of the URL's database and probe its density; a `--schema` naming another database is refused.
+pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+    let mut conn = connect(req.url, req.tls)?;
+    if let Some(db) = req.schema {
+        if let Some(url_db) = resolve_database_for_listing(req.url, None).ok()
+            && url_db != db
+        {
+            crate::rivet_bail!(
+                crate::error::codes::CLI_OPTION_UNSUPPORTED,
+                "init: --schema '{db}' selects a different MySQL database than the source \
+                 URL ('{url_db}') — the generated config connects via the URL and would \
+                 export the URL's database, not '{db}'. Put the database in the URL instead \
+                 (mysql://…/{db})."
+            );
+        }
+        use_database(&mut conn, db)?;
+    }
+    let mut info = super::require_readable(introspect(&mut conn, req.name)?)?;
+    density_probe(&mut conn, &mut info);
+    Ok(info)
+}
+
+/// Read every table of the URL's database the filter keeps, probing each one's density; a `--schema` naming another database is refused.
+pub(super) fn scan(
+    req: &super::engine::ScanRequest<'_>,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<TableInfo>> {
+    let db = resolve_database_for_listing(req.url, req.schema)?;
+    if req.schema.map(str::trim).is_some_and(|s| !s.is_empty())
+        && let Some(url_db) = resolve_database_for_listing(req.url, None).ok()
+        && url_db != db
+    {
+        crate::rivet_bail!(
+            crate::error::codes::CLI_OPTION_UNSUPPORTED,
+            "init: --schema '{db}' selects a different MySQL database than the source URL \
+             ('{url_db}') — `rivet init`/`run` connect via the URL and would list and export \
+             the URL's database, not '{db}'. Put the database in the URL instead (mysql://…/{db})."
+        );
+    }
+    let mut conn = connect(req.url, req.tls)?;
+    let names = super::retain_filtered(
+        super::catalog_order(list_tables(&mut conn, &db)?),
+        req.filter,
+    );
+    let mut out = Vec::with_capacity(names.len());
+    for n in names {
+        if let Some(mut info) = super::scan_step(introspect(&mut conn, &n), unreadable)? {
+            density_probe(&mut conn, &mut info);
+            out.push(info);
+        }
+    }
+    Ok(out)
+}
+
+/// The scope a schema scan reports: the database it lists.
+pub(super) fn schema_scope(url: &str, schema: Option<&str>) -> Result<String> {
+    let db = resolve_database_for_listing(url, schema)?;
+    Ok(format!("MySQL database \"{db}\""))
+}
+
+/// The scope a single-table discovery reports.
+pub(super) fn table_scope(info: &TableInfo) -> String {
+    format!("table `{}`", info.table)
 }
 
 #[cfg(test)]

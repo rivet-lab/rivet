@@ -86,11 +86,12 @@ fn source_text(url: &str, table: &str, cols: &[Col]) -> Vec<Vec<Option<String>>>
     ))
     .expect("the source's rows")
     .into_iter()
-    .filter_map(|m| match m {
-        postgres::SimpleQueryMessage::Row(r) => {
+    .filter_map(|m| {
+        if let postgres::SimpleQueryMessage::Row(r) = m {
             Some((0..r.len()).map(|i| r.get(i).map(str::to_string)).collect())
+        } else {
+            None
         }
-        _ => None,
     })
     .collect()
 }
@@ -105,7 +106,7 @@ fn source_form(kind: Kind, v: &str) -> String {
         ),
         Kind::F32 => format!(
             "f64:{:016x}",
-            norm64(v.parse::<f32>().expect("a float text") as f64)
+            norm64(f64::from(v.parse::<f32>().expect("a float text")))
         ),
     }
 }
@@ -146,34 +147,35 @@ fn delivered(
                     continue;
                 }
             }
-            let row =
-                cols.iter()
-                    .map(|c| {
-                        let a = b.column(at(&c.name));
-                        if a.is_null(r) {
-                            return None;
-                        }
-                        Some(match c.kind {
-                            Kind::Text => match a.as_any().downcast_ref::<StringArray>() {
-                                Some(s) => s.value(r).to_string(),
-                                None => format!(
-                                    "<{} {}>",
-                                    a.data_type(),
-                                    arrow::util::display::array_value_to_string(a, r).unwrap()
-                                ),
-                            },
-                            Kind::F64 => format!(
-                                "f64:{:016x}",
-                                norm64(a.as_any().downcast_ref::<Float64Array>().unwrap().value(r))
+            let row = cols
+                .iter()
+                .map(|c| {
+                    let a = b.column(at(&c.name));
+                    if a.is_null(r) {
+                        return None;
+                    }
+                    Some(match c.kind {
+                        Kind::Text => match a.as_any().downcast_ref::<StringArray>() {
+                            Some(s) => s.value(r).to_string(),
+                            None => format!(
+                                "<{} {}>",
+                                a.data_type(),
+                                arrow::util::display::array_value_to_string(a, r).unwrap()
                             ),
-                            Kind::F32 => format!(
-                                "f64:{:016x}",
-                                norm64(a.as_any().downcast_ref::<Float32Array>().unwrap().value(r)
-                                    as f64)
-                            ),
-                        })
+                        },
+                        Kind::F64 => format!(
+                            "f64:{:016x}",
+                            norm64(a.as_any().downcast_ref::<Float64Array>().unwrap().value(r))
+                        ),
+                        Kind::F32 => format!(
+                            "f64:{:016x}",
+                            norm64(f64::from(
+                                a.as_any().downcast_ref::<Float32Array>().unwrap().value(r)
+                            ))
+                        ),
                     })
-                    .collect();
+                })
+                .collect();
             out.insert(ids.value(r), row);
         }
     }
@@ -382,10 +384,11 @@ fn pg_floats() -> Vec<Col> {
 fn pg_batch_and_stream_differences(label: &str, cols: &[Col]) -> Vec<String> {
     let table = unique_name(label);
     let slot = unique_name(&format!("{label}_slot"));
-    let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect the cdc stand");
+    let mut pg =
+        postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect the cdc stand");
     pg.batch_execute(&format!("CREATE TABLE {table} ({})", ddl_of(cols)))
         .unwrap_or_else(|e| panic!("create {table}: {e}"));
-    let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let _slot = Slot::new(slot.clone());
     let cdc = Rig::pg_cdc(&table, &slot).cdc_line("initial: snapshot");
     let snapshot = cdc.run();
@@ -393,8 +396,8 @@ fn pg_batch_and_stream_differences(label: &str, cols: &[Col]) -> Vec<String> {
         .unwrap_or_else(|e| panic!("insert into {table}: {e}"));
     let batch = Rig::pg_batch(&table)
         .export_named(&format!("{table}_batch"))
-        .source_url(POSTGRES_CDC_URL);
-    let want = source_text(POSTGRES_CDC_URL, &table, cols);
+        .source_url(postgres_cdc_url());
+    let want = source_text(postgres_cdc_url(), &table, cols);
     modes_against_source(cols, &want, &batch, &cdc, snapshot, |_| {})
 }
 
@@ -415,7 +418,7 @@ fn modes_against_source(
     } else {
         bad.push(format!("batch refused: {}", refusal_line(&out.stderr)));
     }
-    settle(want.len() as i64);
+    settle(i64::try_from(want.len()).unwrap());
     let out = if snapshot.status.success() {
         cdc.run()
     } else {
@@ -556,7 +559,7 @@ fn mysql_float_differences() -> Vec<String> {
     conn.query_drop(insert_of(&table, &cols)).unwrap();
     let batch = Rig::mysql_batch(&table)
         .export_named(&format!("{table}_batch"))
-        .source_url(MYSQL_CDC_URL);
+        .source_url(mysql_cdc_url());
     let want: Vec<Vec<Option<String>>> = conn
         .query_map(
             format!("SELECT id, CAST(f8 AS CHAR), CAST(CAST(f4 AS DOUBLE) AS CHAR) FROM {table} ORDER BY id"),
@@ -608,7 +611,7 @@ fn mssql_float_differences() -> Vec<String> {
     mssql_cdc_exec(&insert_of(&format!("dbo.{table}"), &cols));
     let batch = Rig::mssql_batch(&table)
         .export_named(&format!("{table}_batch"))
-        .source_url(MSSQL_CDC_URL);
+        .source_url(mssql_cdc_url());
     let want: Vec<Vec<Option<String>>> = mssql_cdc_query_strings(&format!(
         "SELECT CONCAT(id, '|', COALESCE(CONVERT(varchar(64), f8, 3), '~'), '|', \
          COALESCE(CONVERT(varchar(64), f4, 3), '~')) FROM dbo.{table} ORDER BY id"

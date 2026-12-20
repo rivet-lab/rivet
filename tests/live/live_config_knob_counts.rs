@@ -58,16 +58,21 @@ fn delivered_ids(dir: &std::path::Path) -> Vec<i64> {
             .position(|f| f.name().eq_ignore_ascii_case("id"))
             .expect("an id column");
         let column = batch.column(at);
-        match column.data_type() {
-            DataType::Int64 => ids.extend(column.as_primitive::<Int64Type>().iter().flatten()),
-            DataType::Decimal128(_, 0) => ids.extend(
-                column
-                    .as_primitive::<Decimal128Type>()
-                    .iter()
-                    .flatten()
-                    .map(|v| v as i64),
-            ),
-            other => panic!("the id column is {other:?}"),
+        {
+            let other = column.data_type();
+            if let DataType::Int64 = other {
+                ids.extend(column.as_primitive::<Int64Type>().iter().flatten())
+            } else if let DataType::Decimal128(_, 0) = other {
+                ids.extend(
+                    column
+                        .as_primitive::<Decimal128Type>()
+                        .iter()
+                        .flatten()
+                        .map(|v| i64::try_from(v).unwrap()),
+                )
+            } else {
+                panic!("the id column is {other:?}")
+            }
         }
     }
     ids.sort();
@@ -508,7 +513,7 @@ fn mongo_page_size_above_zero_delivers_every_document() {
             .iter()
             .map(|b| b.num_rows())
             .sum();
-        assert_eq!(rows, ROWS as usize, "page_size {page}");
+        assert_eq!(rows, usize::try_from(ROWS).unwrap(), "page_size {page}");
     }
 }
 
@@ -575,7 +580,11 @@ fn null_ratio_max_inside_the_unit_interval_is_accepted((column, make, _guards): 
             .iter()
             .map(|b| b.num_rows())
             .sum();
-        assert_eq!(rows, ROWS as usize, "null_ratio_max {ratio}");
+        assert_eq!(
+            rows,
+            usize::try_from(ROWS).unwrap(),
+            "null_ratio_max {ratio}"
+        );
     }
 }
 

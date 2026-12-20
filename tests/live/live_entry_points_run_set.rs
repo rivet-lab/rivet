@@ -59,10 +59,11 @@ fn part_ids(dir: &Path) -> Vec<i64> {
             let col = batch.column(0).clone();
             (0..batch.num_rows()).map(move |row| {
                 let text = arrow::util::display::array_value_to_string(&col, row).unwrap();
-                text.trim()
-                    .parse::<f64>()
-                    .unwrap_or_else(|_| panic!("id cell `{text}` is not a number"))
-                    as i64
+                i64_trunc(
+                    text.trim()
+                        .parse::<f64>()
+                        .unwrap_or_else(|_| panic!("id cell `{text}` is not a number")),
+                )
             })
         })
         .collect()
@@ -378,7 +379,7 @@ fn stdout_ids(format: &str, stdout: &[u8]) -> Vec<i64> {
         String::from_utf8_lossy(stdout)
             .lines()
             .filter_map(|line| line.split(',').next()?.trim().parse::<f64>().ok())
-            .map(|id| id as i64)
+            .map(i64_trunc)
             .collect()
     } else if stdout.is_empty() {
         Vec::new()

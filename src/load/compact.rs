@@ -135,6 +135,7 @@ fn compact_order_of(
     plan: &load::plan::LoadPlan,
     engine: Option<load::cdc::SourceEngine>,
 ) -> Result<load::cdc::CompactOrder> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match plan.mode {
         load::plan::LoadMode::Cdc => Ok(load::cdc::CompactOrder::Cdc(
             engine.context("a cdc plan needs its source engine to rank the buffer")?,
@@ -251,6 +252,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
                     }
                 };
                 if let Some(s) = state.as_ref() {
+                    #[expect(clippy::as_conversions)]
                     let rec = LoadRecord {
                         load_id: load_id.clone(),
                         export_name: pinned.table.clone(),
@@ -306,6 +308,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
         .max(failures.len());
     let tables = match failures.len() {
         0 => Ok(()),
+        #[expect(clippy::unwrap_used)]
         1 => Err(failures.pop().unwrap()),
         n => Err(several_failed(n, attempted, &failures)),
     };

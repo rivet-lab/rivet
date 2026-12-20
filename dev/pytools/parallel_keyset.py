@@ -374,11 +374,8 @@ def _devbox_body(golden: Path, binary: str) -> int:
     golden_run("mysql", MY80_URL, "keyset_sparse_unsigned")
 
     _banner("MSSQL2022 seed")
-    # The batch stands do not auto-create `rivet`; SIMPLE recovery keeps the single
-    # 10M-row INSERT from blowing the transaction log.
     prep = shell.docker_exec(
         MS22_C, *MS_SQLCMD, "-Q",
-        "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet; "
         "ALTER DATABASE rivet SET RECOVERY SIMPLE;",
         timeout=None,
     )

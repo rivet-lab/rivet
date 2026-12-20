@@ -215,11 +215,11 @@ seeds:
         switch: oracle-cdc-log-gap-uncoded
         cells: ["lib:a_start_before_the_oldest_log_or_a_sequence_hole_is_a_data_loss_refusal", "a_checkpoint_past_the_retained_redo_is_refused_by_code_oracle"]
       postgres:
-        na: "its log-gap refusal (a dropped slot) goes through checkpoint_identity::log_gap already (a_dropped_slot_after_a_changes_run_is_refused_by_code_postgres)"
+        na: "its log-gap refusal (a dropped slot) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_postgres)"
       mysql:
-        na: "its log-gap refusal (purged binlogs) goes through checkpoint_identity::log_gap already (binlogs_purged_past_the_checkpoint_after_a_changes_run_are_refused_by_code_mysql)"
+        na: "its log-gap refusal (purged binlogs) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_mysql)"
       mssql:
-        na: "its log-gap refusal (a cleaned change table) goes through checkpoint_identity::log_gap already (a_change_table_cleaned_past_the_checkpoint_after_a_changes_run_is_refused_by_code_mssql)"
+        na: "its log-gap refusal (a cleaned change table) goes through checkpoint_identity::log_gap already (retained_changes_removed_after_a_changes_run_are_refused_by_code_mssql)"
       mongo:
         na: "a rolled oplog is refused by the server's resume-token check, through checkpoint_identity::log_gap"
   - name: keyset-key-by-catalog-order
@@ -234,9 +234,9 @@ seeds:
         switch: keyset-key-by-catalog-order
         cells: ["lib:the_primary_key_comes_first_and_a_column_is_listed_once"]
       mssql:
-        na: "its key query orders by is_pk DESC, name in SQL (src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, name in SQL (crates/rivet-source/src/source/mssql/mod.rs); the shared seam is covered under mysql/postgres"
       oracle:
-        na: "its key query orders by is_pk DESC, column_name in SQL (src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
+        na: "its key query orders by is_pk DESC, column_name in SQL (crates/rivet-source/src/source/oracle/mod.rs); the shared seam is covered under mysql/postgres"
       mongo:
         na: "no SQL catalog and no keyset key introspection; `_id` is the only key"
   - name: committed-every-event
@@ -935,7 +935,7 @@ seeds:
           - a_second_cdc_run_beside_a_live_one_is_refused_by_code_oracle
       mongo:
         cells:
-          - a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo
+          - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo
           - a_second_cdc_run_beside_a_live_one_is_refused_by_code_mongo
       lib:
         cells:
@@ -964,7 +964,7 @@ seeds:
           - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_oracle
       mongo:
         cells:
-          - a_second_run_beside_a_live_resumable_run_is_refused_by_code_mongo
+          - a_second_run_beside_a_live_checkpointed_run_is_refused_by_code_mongo
       lib:
         cells:
           - "lib:a_run_of_any_mode_holds_its_exports_lease_until_it_ends"
@@ -1504,21 +1504,21 @@ seeds:
     engines:
       postgres:
         cells:
-          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres
           - pg_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mysql:
         cells:
-          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql
           - mysql_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       mssql:
         cells: [mssql_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues]
       mongo:
         cells:
-          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo
           - mongo_cdc_collection_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
       oracle:
         cells:
-          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined
+          - oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle
           - oracle_cdc_table_switched_to_another_over_its_baseline_is_refused_and_switched_back_continues
 
   - name: failed-validation-exits-zero
@@ -1633,7 +1633,7 @@ seeds:
           - run_validate_failure_holds_the_keyset_cursor_mssql
           - run_validate_failure_holds_the_parallel_keyset_cursor_mssql
       mongo:
-        cells: [run_validate_failure_holds_the_resume_cursor_mongo]
+        cells: [run_validate_failure_holds_the_incremental_cursor_mongo]
       oracle:
         cells:
           - run_validate_failure_holds_the_incremental_cursor_oracle
@@ -1716,7 +1716,7 @@ seeds:
       mssql:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_mssql]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor"
       oracle:
         cells: [a_run_whose_cursor_write_fails_delivers_and_does_not_exit_0_oracle]
 
@@ -1815,7 +1815,7 @@ seeds:
       mongo:
         switch: plan-sealed-over-unreadable-source
         cells:
-          - plan_refuses_a_collection_that_does_not_exist_mongo
+          - plan_refuses_a_table_that_does_not_exist_mongo
           - check_refuses_a_collection_that_does_not_exist_as_run_does_mongo
       oracle:
         cells:
@@ -1877,7 +1877,7 @@ seeds:
       mssql:
         cells: [check_names_the_strategy_run_uses_for_chunked_with_no_column_mssql]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so the planner resolves nothing a `mode: chunked` description could differ from"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so the planner resolves nothing a `mode: chunked` description could differ from"
       oracle:
         cells: [check_names_the_strategy_run_uses_for_chunked_with_no_column_oracle]
       lib:
@@ -2411,7 +2411,7 @@ seeds:
       mssql:
         cells: [a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_mssql, a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_mssql, a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_mssql, a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_mssql, stand_pool_split_resume_grows_mssql]
       mongo:
-        na: "a MongoDB export has no range-chunk checkpoint (validate_non_sql_source_modes allows no chunked mode)"
+        na: "a MongoDB export has no range-chunk checkpoint (validate_source_modes allows no chunked mode)"
       oracle:
         cells: [a_range_checkpoint_run_killed_before_the_source_grows_delivers_the_source_oracle, a_range_checkpoint_parallel_run_killed_before_the_source_grows_delivers_the_source_oracle, a_run_killed_over_an_empty_table_before_it_fills_delivers_the_source_oracle, a_range_checkpoint_run_killed_before_the_source_grows_is_resumed_to_the_source_oracle, stand_pool_split_resume_grows_oracle]
       lib:
@@ -2481,16 +2481,16 @@ seeds:
     engines:
       postgres:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_changes_only_cdc_run_on_a_missing_table_leaves_no_slot_postgres]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_postgres]
       mysql:
         switch: cdc-anchor-written-before-the-refusal
         cells:
           - roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table
           - cdc_from_a_replica_that_does_not_relog_refuses_instead_of_capturing_nothing
-          - a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql
+          - a_refused_cdc_run_leaves_no_checkpoint_mysql
       oracle:
         switch: cdc-anchor-written-before-the-refusal
-        cells: [a_refused_cdc_run_on_a_table_without_all_column_logging_leaves_no_checkpoint_oracle]
+        cells: [a_refused_cdc_run_leaves_no_checkpoint_oracle]
       mssql:
         na: "the SQL Server open writes no anchor: the stream floors at fn_cdc_get_min_lsn and the checkpoint is the sink's, written at the first ack"
       mongo:
@@ -2557,13 +2557,13 @@ seeds:
     switch: doctor-green-where-the-run-refuses
     engines:
       postgres:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_wal_level_postgres]
+        cells: [doctor_is_not_green_where_the_cdc_run_refuses_postgres]
       mysql:
-        cells: [doctor_is_not_green_where_the_cdc_run_refuses_a_replica_that_does_not_relog_mysql, a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql]
+        cells: [doctor_is_not_green_where_the_cdc_run_refuses_mysql, a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql]
       mssql:
-        cells: [a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql]
+        cells: [a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql]
       mongo:
-        na: "CdcEngine::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
+        na: "SourceType::refuse_unmet_prerequisites asks nothing on MongoDB; doctor's verdict there is mongo_capability_verdicts' own (the replica-set requirement)"
       oracle:
         na: "oracle_checks already reports the same prerequisites (container, table vetting, supplemental logging) through oracle::cdc::prerequisites, so the cell stays red-proof without this check"
 
@@ -2801,7 +2801,7 @@ seeds:
       postgres:
         cells: [every_batch_shape_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (src/source/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
+        na: "the patched code is the PostgreSQL dial; the MySQL export puts its session variables back under MysqlSessionGuard (crates/rivet-source/src/source/mysql/mod.rs), held through ProxySQL by mysql_proxysql_session_vars_clean_after_successful_export"
       mssql:
         na: "the patched code is the PostgreSQL dial; SQL Server puts LOCK_TIMEOUT and the isolation level back when the source drops (impl Drop for MssqlSource), and the stand has no SQL Server pooler to read a shared session through"
       mongo:
@@ -2820,13 +2820,13 @@ seeds:
       postgres:
         cells: [a_cdc_run_refused_through_a_transaction_pooler_leaves_its_session_as_it_was_postgres]
       mysql:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs); MySQL CDC is a binlog dump, which no query proxy carries (docs/reference/cdc.md)"
       mssql:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no SQL Server pooler to read a shared session through"
       mongo:
         na: "MongoDB has no session-level setting and no external pooler: the driver pools its own connections"
       oracle:
-        na: "the patched code is the PostgreSQL test_decoding reader (src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
+        na: "the patched code is the PostgreSQL test_decoding reader (crates/rivet-source/src/source/postgres/cdc.rs), which no other engine runs; the stand has no Oracle connection pooler (DRCP, CMAN) to read a shared session through"
       lib:
         cells: ["lib:the_open_sends_no_statement_before_its_first_read"]
 
@@ -2913,12 +2913,12 @@ seeds:
     switch: snowflake-cdc-base-without-baseline-accepted
     engines:
       bigquery:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
       snowflake:
         cells:
           - "lib:a_snowflake_cdc_stream_without_a_baseline_is_refused_at_config_load"
       clickhouse:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
 
   - name: snowflake-probe-counts-by-count-if
     class: "a catalog probe sums COUNT_IF terms, which are NULL over zero rows, so a free table name has no kind and the load stops before any write"
@@ -2970,12 +2970,12 @@ seeds:
     switch: snowflake-connection-line-ignored-at-config-load
     engines:
       bigquery:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; BigQuery loads through its own client (src/load/bq_rest.rs)"
       snowflake:
         cells:
           - "lib:a_snowflake_load_that_names_a_snow_cli_connection_is_refused_with_the_fields_that_replace_it"
       clickhouse:
-        na: "the seed edits src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
+        na: "the seed edits crates/rivet-config/src/config/mod.rs, which only a Snowflake load runs; ClickHouse loads through its own loader (src/load/clickhouse.rs)"
 
   - name: snowflake-add-column-per-column-keyword
     class: "the ALTER that reconciles a change log repeats ADD COLUMN per column, a syntax error on Snowflake"
@@ -3230,20 +3230,28 @@ seeds:
         cells:
         - incremental_second_run_on_unchanged_source_exports_zero_new_rows
         - a_incremental_run_killed_at_each_point_recovers_postgres
+        - scenario: resilience_batch_crash
+          boundary: after_cursor_commit
       mysql:
         cells:
         - mysql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
         - a_incremental_run_killed_at_each_point_recovers_mysql
+        - scenario: resilience_batch_crash
+          boundary: after_cursor_commit
       mssql:
         cells:
         - mssql_incremental_second_run_on_unchanged_source_exports_zero_new_rows
         - a_incremental_run_killed_at_each_point_recovers_mssql
+        - scenario: resilience_batch_crash
+          boundary: after_cursor_commit
       mongo:
-        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor'
+        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - an_incremental_timestamp_cursor_resumes_past_the_last_row
         - a_incremental_run_killed_at_each_point_recovers_oracle
+        - scenario: resilience_batch_crash
+          boundary: after_cursor_commit
   - name: missing-bucket-uncoded-on-write
     class: "a store's \"not found\" on a write is passed up raw, so a bucket that does not exist reads as a failed upload with no code"
     history: "2026-10-14 - found by the by-hand CLI sweep (P6, row 582): `rivet run` into a missing fake-gcs bucket exited 1 with opendal's `NotFound (persistent) at write` dump, while `head` already refused RIVET_DEST_CONTAINER_NOT_FOUND, through 0.31.0; fixed by `absent_container_or` on every write"
@@ -3451,7 +3459,7 @@ seeds:
       mysql:
         na: "the capture instance is SQL Server's CDC object; the other engines' init writes a slot, a server id or nothing it reads from a catalog"
       mssql:
-        cells: [init_cdc_writes_the_capture_instance_the_catalog_holds_mssql]
+        cells: [the_config_init_writes_runs_cdc_mssql]
       mongo:
         na: "the capture instance is SQL Server's CDC object; the other engines' init writes a slot, a server id or nothing it reads from a catalog"
       oracle:
@@ -3719,7 +3727,7 @@ seeds:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_mssql
         - a_stored_cursor_of_another_type_is_refused_and_walked_out_mssql
       mongo:
-        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor'
+        na: 'a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor'
       oracle:
         cells:
         - a_cursor_of_another_type_delivers_or_is_refused_by_code_and_led_out_oracle
@@ -3932,7 +3940,7 @@ seeds:
         - stand_pool_split_gappy_key_mssql
         - stand_pool_split_keyset_recovers_a_crash_mssql
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         cells:
         - stand_pool_split_resume_grows_oracle
@@ -3960,7 +3968,7 @@ seeds:
         - stand_pool_split_gappy_key_mssql
         - stand_pool_split_keyset_recovers_a_crash_mssql
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         cells:
         - stand_pool_split_resume_grows_oracle
@@ -3988,7 +3996,7 @@ seeds:
         - stand_pool_split_gappy_key_mssql
         - stand_pool_split_keyset_recovers_a_crash_mssql
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         cells:
         - stand_pool_split_resume_grows_oracle
@@ -4016,7 +4024,7 @@ seeds:
         - stand_pool_split_gappy_key_mssql
         - stand_pool_split_keyset_recovers_a_crash_mssql
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         cells:
         - stand_pool_split_resume_grows_oracle
@@ -4047,7 +4055,7 @@ seeds:
         - stand_pool_split_gappy_key_mssql
         - stand_pool_split_keyset_recovers_a_crash_mssql
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         cells:
         - stand_pool_split_resume_grows_oracle
@@ -4069,7 +4077,7 @@ seeds:
       mssql:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       lib:
@@ -4089,7 +4097,7 @@ seeds:
       mssql:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       lib:
@@ -4108,7 +4116,7 @@ seeds:
       mssql:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       mongo:
-        na: 'no inline SQL range literal: source_type_supports_split leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
+        na: 'no inline SQL range literal: the engine capability seam (Capability::RangeSplit) leaves a MongoDB giant whole, so no split unit is ever synthesized for it'
       oracle:
         na: "engine-agnostic: the function takes the destination and the state ledger and reads the run-unique manifest copies, never a source or an engine type, so every engine runs the same code (docs/pool-split-matrix.yaml); graded once by the lib cell, and the engines' pool-split cells stayed green under this seed"
       lib:
@@ -4126,13 +4134,13 @@ seeds:
           - roast_pg_cdc_reaches_open_bound_past_a_large_uncaptured_transaction
           - roast_pg_cdc_reaches_open_bound_past_a_large_empty_ddl_span
       mysql:
-        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
+        na: "a bounded run's stream stays drained once it ends: `past_bound` is set at crates/rivet-source/src/source/mysql/cdc.rs:919 and checked at :943, so every later pull returns None and a second pass yields nothing; the single-pass defect has no effect"
       mssql:
-        na: '`exhausted` is set once (src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source/src/source/mssql/cdc.rs:927) and never cleared, and the first pass refills until a poll returns nothing, so it drains the whole window to the bound and a second pass yields nothing; the single-pass defect has no effect'
       mongo:
-        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
+        na: 'a bounded run ends at the open-time bound (idle_poll_stops / past_time_bound in crates/rivet-source/src/source/mongo/cdc.rs) and every later pull stops there too, so a second pass yields nothing; the single-pass defect has no effect'
       oracle:
-        na: '`exhausted` is set once (src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
+        na: '`exhausted` is set once (crates/rivet-source/src/source/oracle/cdc.rs:1434) and never cleared, and the first pass mines every window to the frontier, so a second pass yields nothing; the single-pass defect has no effect'
   - name: mysql-cdc-time-remedy-names-the-batch-cast
     class: "a refusal on the CDC path prints the batch path's remedy (a cast in the export's query), which a stream has no seam for, and the check runs by the column's native type, so the override remedy the stream does have is blocked"
     history: "2026-10-15 - found by the first walk of the MySQL TIME-past-a-day cell on a stream: `RIVET_SOURCE_VALUE_UNREPRESENTABLE` named `Cast it in a query, e.g. TIME_TO_SEC(col)` and a `columns: { t: string }` override was still refused, through 0.31.0; fixed by the CDC wording of the TimeOfDay fix and `MysqlCellFix::applies_to`"
@@ -4184,7 +4192,7 @@ seeds:
           - a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_mssql
           - a_cursor_past_the_manifest_is_refused_and_walked_out_mssql
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it stores no incremental cursor"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it stores no incremental cursor"
       oracle:
         cells:
           - a_cursor_moved_forward_delivers_or_is_refused_by_code_and_led_out_oracle
@@ -4416,7 +4424,7 @@ seeds:
       mssql:
         cells: [a_changed_run_shape_is_refused_on_resume_and_walked_out_mssql, "lib:an_interrupted_run_is_continued_only_under_the_shape_it_was_opened_with"]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes), so it has no range-chunk or keyset checkpoint to resume"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it has no range-chunk or keyset checkpoint to resume"
       oracle:
         cells: [a_changed_run_shape_is_refused_on_resume_and_walked_out_oracle, "lib:an_interrupted_run_is_continued_only_under_the_shape_it_was_opened_with"]
 
@@ -4552,7 +4560,7 @@ seeds:
         - mysql_cdc_a_bare_name_captures_its_own_database_beside_a_same_named_table
         - mysql_cdc_an_init_config_runs_as_written_beside_a_same_named_table
       postgres:
-        na: "the bare-name rule is MySQL's (src/source/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
+        na: "the bare-name rule is MySQL's (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database); PostgreSQL resolves a bare CDC name through its own path, with the same refusal open as a separate 0.32.3 fix (#675)"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across databases"
       mongo:
@@ -4574,7 +4582,7 @@ seeds:
         - a_mysql_batch_run_opens_at_most_two_source_connections
         - a_mysql_cdc_run_opens_at_most_two_source_connections
       postgres:
-        na: "the proxy probe is MySQL's (src/source/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
+        na: "the proxy probe is MySQL's (crates/rivet-source/src/source/mysql/mod.rs connect_own); PostgreSQL detects no proxy on connect"
       mssql:
         na: "SQL Server's source connects through tiberius with no proxy probe"
       mongo:
@@ -4592,7 +4600,7 @@ seeds:
         cells:
         - roast_pg_cdc_a_bare_table_name_beside_a_same_named_relation_gets_no_foreign_row
       mysql:
-        na: "MySQL's bare-name rule is its own (src/source/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
+        na: "MySQL's bare-name rule is its own (crates/rivet-source/src/source/mysql/cdc.rs bare_name_database, #677); this seed is the PostgreSQL search_path rule"
       mssql:
         na: "SQL Server CDC names its table through the capture instance (`cdc.change_tables`), never by a bare name across schemas"
       mongo:
@@ -5931,7 +5939,7 @@ seeds:
       oracle:
         cells: ["lib:a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling", "lib:split_unit_manifests_skips_a_failed_sibling_attempt"]
       mongo:
-        na: "a MongoDB giant is never range-split (mongo_source_is_not_range_split_capable), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
+        na: "a MongoDB giant is never range-split (the_range_split_is_declined_exactly_where_the_seam_refuses), so no split unit manifest exists to read; the CDC position check shares the same census and is graded by lib:a_failed_copy_is_not_read_and_a_successful_one_is"
 
   - name: named-profile-falls-back
     class: a named AWS profile is resolved with the ambient environment layered over it, so an ambient AWS_PROFILE or AWS keys select another identity and a missing profile falls through to environment keys or instance metadata
@@ -6056,7 +6064,7 @@ seeds:
 
   - name: config-knob-range-unchecked
     class: "a count or ratio knob is read without its range: a `chunk_size` of 2^63 or more wraps to a zero window and the run ends exit 0 with 0 rows, `--rollover 0`, Mongo `page_size: 0` and a `quality.null_ratio_max` of NaN, infinity or outside 0 to 1 are accepted"
-    history: "2026-11-03 - found by the seam packaging (HCF-1, HCF-3, HCF-4): chunk_size 2^63 planned 0 windows and exited 0 with 0 rows on every SQL engine; fixed by src/config/quantity.rs::Knob"
+    history: "2026-11-03 - found by the seam packaging (HCF-1, HCF-3, HCF-4): chunk_size 2^63 planned 0 windows and exited 0 with 0 rows on every SQL engine; fixed by crates/rivet-config/src/config/quantity.rs::Knob"
     scope: source
     switch: config-knob-range-unchecked
     engines:
@@ -6116,7 +6124,7 @@ seeds:
       mysql:
         cells: [check_refuses_a_text_value_declared_uuid_mysql, a_lossy_scale_override_is_refused_by_check_like_the_run_mysql]
       mssql:
-        na: "2026-11-20 measured: the single-site defect left check_refuses_an_int_column_declared_string_mssql (now check_refuses_a_float_column_declared_string_mssql) green; check shares the run's planning function since #1041; closes if check_override_wire gains a value-decided SQL Server cell"
+        na: "2026-11-20 measured: the single-site defect left check_refuses_a_float_column_declared_string_mssql green; check shares the run's planning function since #1041; closes if check_override_wire gains a value-decided SQL Server cell"
       oracle:
         cells: [check_refuses_a_timestamp_with_a_time_declared_date_oracle]
       mongo:
@@ -6192,7 +6200,7 @@ seeds:
 
   - name: keyset-key-type-unchecked
     class: "the planner accepts a keyset key by a type list kept apart from what the cursor reader can advance: a MySQL BINARY(16), TIME or TINYINT(1) unique key is auto-picked and stops the run with exit 5 after page 0 (exit 0 as a snapshot on one chunk), a PostgreSQL bytea or time and a SQL Server varbinary or time chunk_by_key are accepted, and an MSSQL datetime2(7) chunk_by_key reads microseconds from 100 ns ticks and delivers duplicates with exit 0"
-    history: "2026-11-03 - found by the seam packaging (ER-1, ER-3, ER-6, RHS-3): the MSSQL datetime2(7) key re-read the row at the end of every page; fixed by src/source/keyset_key.rs::keyset_key_refusal; owner decision Q11: a one-chunk table is refused too"
+    history: "2026-11-03 - found by the seam packaging (ER-1, ER-3, ER-6, RHS-3): the MSSQL datetime2(7) key re-read the row at the end of every page; fixed by crates/rivet-source/src/source/keyset_key.rs::keyset_key_refusal; owner decision Q11: a one-chunk table is refused too"
     scope: source
     switch: keyset-key-type-unchecked
     engines:
@@ -6289,10 +6297,10 @@ seeds:
     engines:
       mssql:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       oracle:
         switch: mssql-ns-override-out-of-range-null
-        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code]
+        cells: [a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle]
       postgres:
         na: "PostgreSQL refuses a nanosecond override with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (live check_override_wire cells a_nanosecond_timestamp_override_is_refused_by_the_wire_check_postgres), so no value reaches a nanosecond builder"
       mysql:
@@ -6338,7 +6346,7 @@ seeds:
     engines:
       mssql:
         switch: mssql-text-over-datetime-refused
-        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null]
+        cells: [a_temporal_column_declared_text_is_delivered_as_the_servers_text, a_value_past_the_nanosecond_range_is_refused_and_never_written_as_null_mssql]
       postgres:
         na: "the PostgreSQL table (postgres_reads) is a separate read, changed by its own PR"
       mysql:
@@ -6606,15 +6614,15 @@ seeds:
     switch: reset-chunks-by-export-name
     engines:
       postgres:
-        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres, pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mysql:
-        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql, mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mssql:
-        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql, mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       oracle:
-        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
+        cells: [oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle, oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle, "lib:reset_chunks_removes_only_the_checkpoint_of_its_own_source", "lib:stuck_checkpoints_removes_only_the_checkpoint_of_its_own_source", "lib:reset_chunks_refuses_a_source_that_does_not_resolve_and_removes_nothing"]
       mongo:
-        na: "a MongoDB export is `mode: full` or `cdc` only (validate_non_sql_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes, RIVET_CONFIG_SOURCE_MODE_UNSUPPORTED), so it has no range-chunk checkpoint for a reset to remove"
 
 
   - name: reset-chunks-respelled-source-kept
@@ -6746,7 +6754,7 @@ seeds:
         patch: ca-file-second-trust-anchor/mssql.patch
         cells: [mssql_system_store_is_not_a_second_anchor]
       oracle:
-        na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built"
+        na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built"
       mongo:
         na: "tls_to_mongo hands ca_file to the driver as its whole root store; mongo_system_store_is_not_a_second_anchor holds it, and no rivet line adds the system roots to seed"
 
@@ -7223,11 +7231,11 @@ seeds:
       mysql:
         na: "a MySQL DECIMAL lands as a decimal and DATETIME(6) is at most a microsecond, so no key column lands as text or finer-collapsed"
       mssql:
-        cells: [an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse, "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
+        cells: [a_sub_microsecond_key_is_refused_into_clickhouse_mssql, "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
       mongo:
         na: "MongoDB has no cursor_column type landing as text and its timestamps are at most a millisecond"
       oracle:
-        cells: [an_oracle_number_cursor_is_refused_into_clickhouse, an_oracle_sub_microsecond_key_is_refused_into_clickhouse, "lib:an_oracle_number_landing_as_text_is_not_admitted_as_an_order_column"]
+        cells: [an_oracle_number_cursor_is_refused_into_clickhouse, a_sub_microsecond_key_is_refused_into_clickhouse_oracle, "lib:an_oracle_number_landing_as_text_is_not_admitted_as_an_order_column"]
       lib:
         cells: ["lib:a_text_number_with_its_plain_decimal_form_is_a_text_landing", "lib:a_numeric_source_type_landing_as_text_is_told_from_native_text", "lib:a_microsecond_landing_is_finer_only_where_the_source_says_so"]
 
@@ -7261,11 +7269,11 @@ seeds:
       mysql:
         na: "DATETIME(6) is at most a microsecond, so no key column lands finer-collapsed"
       mssql:
-        cells: [an_mssql_sub_microsecond_query_key_declared_timestamp_is_refused_into_clickhouse, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
+        cells: [a_sub_microsecond_query_key_is_refused_into_clickhouse_mssql, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
       mongo:
         na: "MongoDB timestamps are at most a millisecond"
       oracle:
-        cells: [an_oracle_sub_microsecond_query_key_is_refused_into_clickhouse, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
+        cells: [a_sub_microsecond_query_key_is_refused_into_clickhouse_oracle, "lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
       lib:
         cells: ["lib:the_open_probe_reads_the_finer_columns_of_a_table_and_of_a_query"]
 
@@ -7371,7 +7379,7 @@ seeds:
 
   - name: cdc-bool-cell-any-nonzero-true
     class: "a stream cell read as a boolean turns every integer but 0 into true: a column declared `bool` in `columns:` over an integer (PostgreSQL integer, SQL Server int, Oracle NUMBER, MySQL integer or TINYINT(1)) delivers 2, 5, -1 or 2147483647 as true with exit 0, where the batch export refuses a value outside 0 and 1"
-    history: "2026-11-21 - RED on main in every stream cell but MySQL (a PostgreSQL, SQL Server or Oracle `v` holding 5 under `columns: {v: bool}` delivered true, exit 0); the MySQL-only mysql_flag_fix (2026-11-18 issue #995 remainder, 2026-11-20 owner decision MYSQL_TINYINT_BOOL) is removed and the one rule, flag_value in src/source/cdc/value.rs::bool_value, is the cell builder's for every engine"
+    history: "2026-11-21 - RED on main in every stream cell but MySQL (a PostgreSQL, SQL Server or Oracle `v` holding 5 under `columns: {v: bool}` delivered true, exit 0); the MySQL-only mysql_flag_fix (2026-11-18 issue #995 remainder, 2026-11-20 owner decision MYSQL_TINYINT_BOOL) is removed and the one rule, flag_value in crates/rivet-source/src/source/cdc/value.rs::bool_value, is the cell builder's for every engine"
     scope: source
     engines:
       postgres:
@@ -8019,9 +8027,9 @@ seeds:
         cells:
           - "lib:bq_nanosecond_zoned_timestamp_lands_as_int64_like_the_naive_one"
       snowflake:
-        na: "the seed edits the BigQuery arm of src/types/target.rs, which only a BigQuery load resolves; Snowflake resolves its own column types"
+        na: "the seed edits the BigQuery arm of crates/rivet-core/src/types/target.rs, which only a BigQuery load resolves; Snowflake resolves its own column types"
       clickhouse:
-        na: "the seed edits the BigQuery arm of src/types/target.rs, which only a BigQuery load resolves; ClickHouse resolves its own column types (DateTime64(9, UTC) holds the nanosecond zoned timestamp)"
+        na: "the seed edits the BigQuery arm of crates/rivet-core/src/types/target.rs, which only a BigQuery load resolves; ClickHouse resolves its own column types (DateTime64(9, UTC) holds the nanosecond zoned timestamp)"
 
   - name: snowflake-decimal-scale-past-37-built
     class: "a decimal whose scale is past 37 (decimal(38,38) from PostgreSQL numeric(38,38), SQL Server decimal(38,38), Oracle NUMBER(38,38)) is resolved to NUMBER(38,38) for Snowflake, whose scale tops at 37, so the load fails in the warehouse with RIVET_LOAD_WAREHOUSE_REJECTED instead of being refused before any write as RIVET_LOAD_COLUMN_TYPE_UNSUPPORTED"
@@ -8034,9 +8042,9 @@ seeds:
           - "lib:snowflake_decimal_scale_past_37_fails"
           - "lib:a_snowflake_decimal_past_scale_37_is_refused_before_any_write"
       bigquery:
-        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; BigQuery resolves its own decimals (BIGNUMERIC holds scale 38)"
+        na: "the seed edits the Snowflake arm of crates/rivet-core/src/types/target.rs, which only a Snowflake load resolves; BigQuery resolves its own decimals (BIGNUMERIC holds scale 38)"
       clickhouse:
-        na: "the seed edits the Snowflake arm of src/types/target.rs, which only a Snowflake load resolves; ClickHouse Decimal(38, 38) is valid"
+        na: "the seed edits the Snowflake arm of crates/rivet-core/src/types/target.rs, which only a Snowflake load resolves; ClickHouse Decimal(38, 38) is valid"
 
   - name: mssql-time7-lands-at-microseconds
     class: "a SQL Server time(7) (the bare `time` default) is delivered as Time64(µs) and its 100ns digit is dropped, on batch and CDC, exit 0"
@@ -9027,7 +9035,7 @@ seeds:
           - mssql_catalog_hints_are_read_once_however_many_chunks
           - mssql_catalog_hints_are_read_once_however_many_keyset_pages
       postgres:
-        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
+        na: "the PostgreSQL numeric catalog read is two statements per export call in v0.33.0 and on main alike (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so it is not an addition of this class"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
@@ -9045,17 +9053,164 @@ seeds:
         cells:
           - mssql_a_failed_catalog_lookup_is_retried_by_every_chunk
       postgres:
-        na: "the PostgreSQL numeric catalog read is not cached across export calls (src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
+        na: "the PostgreSQL numeric catalog read is not cached across export calls (crates/rivet-source/src/source/postgres/mod.rs, pg_numeric_catalog_hints_opt), so no failed answer is remembered"
       mysql:
         na: "the MySQL export reads no catalog hints per call"
       oracle:
         na: "the Oracle export reads no catalog hints per call"
       mongo:
         na: "a MongoDB export has no SQL catalog to read"
+  - name: file-log-row-before-the-file-write-boundary
+    class: the file-log row is recorded before the after-file-write boundary, so a crash right after the write leaves a row for a part no run completed
+    history: 2026-12-08 - the mutant `M1` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: file-log-row-before-the-file-write-boundary
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: all
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo: {}
+  - name: cursor-stored-before-the-part-is-written
+    class: the incremental cursor is stored before the part is written, so a crash after the read leaves a cursor past rows no file holds
+    history: 2026-12-08 - the mutant `M2` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: cursor-stored-before-the-part-is-written
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: [postgres, mysql, mssql, oracle]
+    - scenario: resilience_batch_crash
+      boundary: after_manifest_update
+      engines: [postgres, mysql, mssql, oracle]
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it tracks no incremental cursor"
+  - name: file-log-row-never-written
+    class: the file-log row of a committed part is never written, so a recovery cannot tell which parts the destination already holds
+    history: 2026-12-08 - the mutant `M4` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: file-log-row-never-written
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_manifest_update
+      engines: all
+    - scenario: resilience_batch_crash
+      boundary: after_cursor_commit
+      engines: all
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo: {}
+  - name: last-part-left-out-of-the-manifest
+    class: the destination manifest omits the last part, so a reader that trusts it silently loses the rows of that file
+    history: 2026-12-08 - the mutant `M5` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: last-part-left-out-of-the-manifest
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: all
+    - scenario: resilience_batch_crash
+      boundary: after_cursor_commit
+      engines: all
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo: {}
+  - name: last-row-of-a-batch-written-twice
+    class: the sink writes the last row of every batch twice, so the destination holds a duplicate the source never had
+    history: 2026-12-08 - the mutant `M6` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: last-row-of-a-batch-written-twice
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: all
+    - scenario: resilience_batch_crash
+      boundary: after_cursor_commit
+      engines: all
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo: {}
+  - name: incremental-read-ignores-the-stored-cursor
+    class: an incremental read starts from no cursor whatever the state holds, so every run re-reads and re-delivers the whole table
+    history: 2026-12-08 - the mutant `M7` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: incremental-read-ignores-the-stored-cursor
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_cursor_commit
+      engines: [postgres, mysql, mssql, oracle]
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo:
+        na: "a MongoDB export is `mode: full` or `cdc` only (validate_source_modes), so it tracks no incremental cursor"
+  - name: run-recorded-success-at-its-start
+    class: a run is recorded as success the moment it starts, so a run killed mid-way reads as finished
+    history: 2026-12-08 - the mutant `M8` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: run-recorded-success-at-its-start
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_source_read
+      engines: [postgres, mysql, mssql, oracle]
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: all
+    engines:
+      postgres: {}
+      mysql: {}
+      mssql: {}
+      oracle: {}
+      mongo: {}
+  - name: keyset-export-stops-after-first-page
+    class: a keyset export stops after its first page, so every row past the first page is silently never delivered
+    history: 2026-12-08 - the mutant `M9` of the matrix-gen pilot's mutant parity run; the batch crash cells (tests/live/resilience_batch_crash.rs) are the standing cells that catch it
+    scope: source
+    switch: keyset-export-stops-after-first-page
+    cells:
+    - scenario: resilience_batch_crash
+      boundary: after_file_write
+      engines: [mongo]
+    - scenario: resilience_batch_crash
+      boundary: after_manifest_update
+      engines: [mongo]
+    - scenario: resilience_batch_crash
+      boundary: after_cursor_commit
+      engines: [mongo]
+    engines:
+      postgres:
+        na: "the batch crash cells export this engine through one read, not the keyset runner, so the keyset page loop is off their path; the keyset runner of this engine is graded by the keyset-high-water-forgotten row"
+      mysql:
+        na: "the batch crash cells export this engine through one read, not the keyset runner, so the keyset page loop is off their path; the keyset runner of this engine is graded by the keyset-high-water-forgotten row"
+      mssql:
+        na: "the batch crash cells export this engine through one read, not the keyset runner, so the keyset page loop is off their path; the keyset runner of this engine is graded by the keyset-high-water-forgotten row"
+      oracle:
+        na: "the batch crash cells export this engine through one read, not the keyset runner, so the keyset page loop is off their path; the keyset runner of this engine is graded by the keyset-high-water-forgotten row"
+      mongo: {}
 
   - name: retry-dns-bare-substring
     class: "an error whose text holds the letters `dns` anywhere (an operator's function, table, column, schema or export name, or a server message quoting one) and carries no typed verdict is classified a reconnect retry by the shared text arm, so a permanent failure is retried to exhaustion and exits 2 instead of 1"
-    history: "2026-12-08 - found reading src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
+    history: "2026-12-08 - found reading crates/rivet-core/src/error/retry.rs on main 5d580a41: the text arm `msg.contains(\"dns\")` read the whole context chain; an unknown function `dns_log` on MySQL (1305) and SQL Server (195) was retried with reconnects, exit 2"
     scope: source
     switch: retry-dns-bare-substring
     engines:
@@ -9134,7 +9289,7 @@ seeds:
         cells:
           - a_server_refusal_quoting_a_resolver_phrase_exits_final_mysql
       mssql:
-        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
+        na: "an MSSQL login refusal is not read at the connect seam, which names only the TCP leg (crates/rivet-source/src/source/mssql/mod.rs dial), so the seed changes nothing; a_server_refusal_quoting_a_resolver_phrase_exits_final_mssql stays a neighbour cell (2026-12-08)"
       oracle:
         na: "an Oracle connect refusal is not a typed server reply the seam can tell from a failed dial, so it is read by its text; named as not covered in the PR"
       mongo:
@@ -9191,7 +9346,7 @@ seeds:
           - "lib:a_state_host_that_cannot_resolve_exits_as_a_source_host_does"
           - "lib:a_state_connect_that_failed_otherwise_exits_as_the_source_side_does"
       sqlite-state:
-        na: "the seed edits the PostgreSQL state backend's connect (src/state/mod.rs connect_pg); a SQLite state file names no host"
+        na: "the seed edits the PostgreSQL state backend's connect (crates/rivet-state/src/state/mod.rs connect_pg); a SQLite state file names no host"
 
   - name: load-loads-the-parts-it-finds
     class: "`rivet load` refuses a run only when none of the parts its manifest names is under the prefix, so a run that lost one part loads the rest, the warehouse holds a partial table and the count gate refuses after the write (exit 3) instead of the load refusing before it (exit 5)"

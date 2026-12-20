@@ -17,17 +17,17 @@ fn engines() -> Vec<String> {
 
 #[test]
 fn the_hook_primitives_are_the_ones_the_scanner_knows() {
-    let text = std::fs::read_to_string(root().join("src/test_hook.rs")).unwrap();
+    let text = std::fs::read_to_string(root().join("crates/rivet-core/src/test_hook.rs")).unwrap();
     let in_code: BTreeSet<String> = text
         .lines()
-        .filter_map(|l| l.strip_prefix("pub(crate) fn maybe_"))
+        .filter_map(|l| l.strip_prefix("pub fn maybe_"))
         .map(|l| format!("maybe_{}", l.split('(').next().unwrap()))
         .collect();
     let known: BTreeSet<String> = Kind::ALL.iter().map(|k| k.function().to_string()).collect();
     let extra: Vec<_> = in_code.difference(&known).collect();
     assert!(
         extra.is_empty(),
-        "src/test_hook.rs has primitive(s) {extra:?} that no_debris_after_stop has no Kind for: a new way to stop a run is a new axis value"
+        "crates/rivet-core/src/test_hook.rs has primitive(s) {extra:?} that no_debris_after_stop has no Kind for: a new way to stop a run is a new axis value"
     );
     let gone: Vec<_> = known.difference(&in_code).collect();
     assert!(
@@ -79,7 +79,10 @@ fn every_hook_is_found_in_the_code_and_belongs_to_a_family() {
 
 #[test]
 fn the_crash_phase_axis_is_the_unit_phase_enum() {
-    let variants = enum_variants(&root(), UNIT_PHASE_FILE, "UnitPhase");
+    let variants: BTreeSet<String> = rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .map(|p| format!("{p:?}"))
+        .collect();
     let census: BTreeSet<String> = PHASE_SITES.iter().map(|p| p.0.to_string()).collect();
     assert_eq!(
         variants, census,
@@ -94,26 +97,22 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
         expected,
         "every UnitPhase is reached at exactly its PHASE_SITES (variant, file, fn), and no other use of `reach` exists"
     );
-    let driver = std::fs::read_to_string(root().join(UNIT_PHASE_FILE)).unwrap();
     let named: BTreeMap<String, String> = variants
         .iter()
         .map(|v| (v.clone(), phase_hook(v)))
         .collect();
-    assert_eq!(
-        unit_phase_arms(&driver, "hook"),
-        named,
-        "`UnitPhase::hook` names every phase `after_<snake_case variant>` in one exhaustive arm each, no `_` arm"
-    );
-    let blocks = unit_phase_arms(&driver, "blocks");
-    assert_eq!(
-        blocks.keys().cloned().collect::<BTreeSet<_>>(),
-        variants,
-        "`UnitPhase::blocks` decides every phase in one arm each, no `_` arm"
-    );
-    let parking: Vec<&str> = blocks
+    let typed: BTreeMap<String, String> = rivet::pipeline::UnitPhase::ALL
         .iter()
-        .filter(|(_, b)| *b == "true")
-        .map(|(v, _)| v.as_str())
+        .map(|p| (format!("{p:?}"), p.hook().to_string()))
+        .collect();
+    assert_eq!(
+        typed, named,
+        "`UnitPhase::hook` names every phase `after_<snake_case variant>`"
+    );
+    let parking: Vec<String> = rivet::pipeline::UnitPhase::ALL
+        .iter()
+        .filter(|p| p.blocks())
+        .map(|p| format!("{p:?}"))
         .collect();
     assert_eq!(
         parking,
@@ -131,10 +130,14 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
         "every UnitPhase is one crash hook of the unit driver, and every hook there is a phase"
     );
     for phase in &PHASE_SITES {
+        let reached: BTreeSet<Shape> = phase_families_from_code(&root(), phase)
+            .into_iter()
+            .flat_map(|f| f.shapes().iter().copied())
+            .collect();
         assert_eq!(
-            phase_families_from_code(&root(), phase),
-            BTreeSet::from([phase.3]),
-            "{}: its row's family is the family of the code that reaches it",
+            reached,
+            phase.3.shapes().iter().copied().collect::<BTreeSet<_>>(),
+            "{}: its row's family runs exactly the shapes of the code that reaches it",
             phase.0
         );
         for h in driven.iter().filter(|h| h.name == phase_hook(phase.0)) {
@@ -151,13 +154,14 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
 
 #[test]
 fn the_engine_axis_is_the_source_type_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/source.rs", "SourceType")
-        .iter()
-        .map(|v| match v.as_str() {
-            "Postgres" => "pg".to_string(),
-            other => other.to_lowercase(),
-        })
-        .collect();
+    let scanned: BTreeSet<String> =
+        enum_variants(&root(), "crates/rivet-core/src/engine.rs", "SourceType")
+            .iter()
+            .map(|v| match v.as_str() {
+                "Postgres" => "pg".to_string(),
+                other => other.to_lowercase(),
+            })
+            .collect();
     let declared: BTreeSet<String> = ENGINES.iter().map(|e| e.to_string()).collect();
     assert_eq!(scanned, declared, "ENGINES must be the SourceType variants");
     let sql: BTreeSet<String> = enum_variants(&root(), "tests/common/sql_engine.rs", "SqlEngine")
@@ -193,10 +197,14 @@ fn a_shape_reaches_only_the_engines_that_can_run_it() {
 
 #[test]
 fn every_export_mode_has_a_shape() {
-    let modes: BTreeSet<String> = enum_variants(&root(), "src/config/export.rs", "ExportMode")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let modes: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/export.rs",
+        "ExportMode",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let shaped: BTreeSet<String> = Shape::ALL.iter().map(|s| s.mode().to_string()).collect();
     let none: Vec<_> = modes.difference(&shaped).collect();
     assert_eq!(
@@ -271,7 +279,7 @@ fn the_scanner_reads_literals_formats_and_calls_across_lines() {
         std::fs::write(p, text).unwrap();
     };
     w(
-        "src/test_hook.rs",
+        "crates/rivet-core/src/test_hook.rs",
         "//! | `named_by_variable` | x | y |\n//! | `after_page:{N}` | x | y |\n",
     );
     w(
@@ -416,10 +424,14 @@ fn the_python_oracle_passes_its_own_self_test() {
 
 #[test]
 fn the_warehouse_axis_is_the_load_target_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/load.rs", "LoadTarget")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let scanned: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/load.rs",
+        "LoadTarget",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let declared: BTreeSet<String> = Warehouse::ALL
         .iter()
         .map(|w| w.label().to_string())

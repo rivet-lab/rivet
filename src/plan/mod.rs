@@ -1,5 +1,6 @@
 pub mod artifact;
 pub mod campaign;
+pub(crate) mod diagnostic;
 pub mod explain;
 pub mod history;
 pub mod inputs;

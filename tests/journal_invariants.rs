@@ -3,6 +3,8 @@
 //! `RunJournal` is the canonical in-memory record of a pipeline run introduced in Epic 10.
 //! These tests verify that its query methods correctly filter the event log and that
 //! the ordering guarantees hold.  Each test names the property it protects.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rivet::journal::{PlanSnapshot, RunEvent, RunJournal};
 
@@ -474,9 +476,9 @@ fn recorded_at_timestamps_are_non_decreasing() {
     for i in 0u64..8 {
         j.record(RunEvent::FileWritten {
             file_name: format!("part{i}.parquet"),
-            rows: i as i64 * 100,
+            rows: i64::try_from(i).unwrap() * 100,
             bytes: i * 1024,
-            part_index: i as usize,
+            part_index: usize::try_from(i).unwrap(),
         });
     }
 

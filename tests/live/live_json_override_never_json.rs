@@ -353,7 +353,7 @@ impl Eng {
     fn col(self) -> &'static str {
         match self {
             Eng::Oracle => "V",
-            _ => "v",
+            Eng::Postgres | Eng::Mysql | Eng::Mssql => "v",
         }
     }
 
@@ -416,7 +416,7 @@ impl Eng {
                 c.batch_execute(&dml).map_err(|e| e.to_string())?;
                 Box::new((g, kept))
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec_once(&ddl)?;
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec_once(&dml)?;
@@ -521,7 +521,11 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         let want = match case.expect {
             Json => DELIVERED.to_string(),
             ValueRefused => VALUE_REFUSED.to_string(),
-            _ => REFUSED.to_string(),
+            NeverJson
+            | NeverJsonThenTextDelivers(_)
+            | NeverJsonCdcSplit
+            | Refused
+            | RefusedByType => REFUSED.to_string(),
         };
         let remedy_ok = match case.expect {
             NeverJson | NeverJsonThenTextDelivers(_) => {
@@ -533,7 +537,7 @@ pub(crate) fn matrix(eng: Eng) -> Vec<String> {
         };
         let undelivered = match case.expect {
             NeverJsonThenTextDelivers(doc) => the_text_remedy_delivers(case, doc).err(),
-            _ => None,
+            NeverJson | NeverJsonCdcSplit | Refused | RefusedByType | Json | ValueRefused => None,
         };
         if line != want || !remedy_ok || undelivered.is_some() {
             bad.push(format!(
@@ -630,7 +634,7 @@ struct CdcMysqlTable(String);
 impl Drop for CdcMysqlTable {
     fn drop(&mut self) {
         use mysql::prelude::Queryable;
-        if let Ok(pool) = mysql::Pool::new(MYSQL_CDC_URL)
+        if let Ok(pool) = mysql::Pool::new(mysql_cdc_url())
             && let Ok(mut c) = pool.get_conn()
         {
             let _ = c.query_drop(format!("DROP TABLE IF EXISTS {}", self.0));
@@ -654,10 +658,10 @@ fn stream_outcome(case: &Case) -> (String, String) {
     match case.eng {
         Eng::Postgres => {
             let slot = unique_name("jon_slot");
-            let mut pg = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            let mut pg = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                 .expect("connect the cdc stand");
             pg.batch_execute(&ddl).expect("create");
-            let _table = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+            let _table = PgTable::adopt_on(postgres_cdc_url(), table.clone());
             let _slot = Slot::new(slot.clone());
             let mut rig = readback_only(Rig::pg_cdc(&table, &slot));
             rig.run_ok();
@@ -665,8 +669,11 @@ fn stream_outcome(case: &Case) -> (String, String) {
             rig.amend_export_lines(&["columns:", &format!("  {}: \"json\"", case.eng.col())]);
             stream_line(case.eng, &rig)
         }
-        _ => {
-            let mut c = mysql::Pool::new(MYSQL_CDC_URL).unwrap().get_conn().unwrap();
+        Eng::Mysql | Eng::Mssql | Eng::Oracle => {
+            let mut c = mysql::Pool::new(mysql_cdc_url())
+                .unwrap()
+                .get_conn()
+                .unwrap();
             c.query_drop(ddl).expect("create");
             let _table = CdcMysqlTable(table.clone());
             let rig = readback_only(Rig::mysql_cdc(&table)).export_line(&over);

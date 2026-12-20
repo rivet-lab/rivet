@@ -28,6 +28,7 @@ jobs:
           - { name: open-defects, target: open-defects }
           - { name: oracle-scenarios, target: release-oracle-nightly, stack: lean }
           - { name: prev-release-compat, target: release-oracle-compat }
+          - { name: seeded-recall, target: release-oracle-seeded-recall }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

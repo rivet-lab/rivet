@@ -577,18 +577,11 @@ fn image_exists(base: &Path) -> bool {
 }
 
 impl Case {
-    /// Where this invocation keeps its state: the run's `RIVET_STATE_URL` or the backend under test when Postgres, else SQLite beside the config; `rivet cdc` keeps none (src/cli/dispatch.rs).
-    fn state_at(&self, envs: &[(&str, &str)]) -> Option<refusal::StateAt> {
-        if self.cli.is_some() {
-            return None;
-        }
-        if let Some(file) = super::state::sqlite_state_for(envs, &self.config_dir) {
-            return Some(refusal::StateAt::Sqlite(file));
-        }
-        Some(super::state::state_url_for(envs).map_or_else(
-            || refusal::StateAt::Sqlite(self.config_dir.join(".rivet_state.db")),
-            refusal::StateAt::Postgres,
-        ))
+    /// Where this invocation keeps its state; `rivet cdc` keeps none (src/cli/dispatch.rs).
+    fn state_at(&self, envs: &[(&str, &str)]) -> Option<super::state_db::StateAt> {
+        self.cli
+            .is_none()
+            .then(|| super::state_db::StateAt::resolve(envs, &self.config_dir))
     }
 
     /// What the refusal grade fingerprints: each export's destination tree (a cloud prefix only around a `run` the oracle can pull), the checkpoint files, the state.
@@ -793,11 +786,14 @@ impl Case {
                     let [seen, _] = before.as_ref().ok()?;
                     let [now, _] = self.manifests_of(e, &out);
                     Some(
-                        now.difference(seen)
-                            .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
-                            .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .filter_map(|d| d["row_count"].as_u64())
-                            .sum::<u64>() as usize,
+                        usize::try_from(
+                            now.difference(seen)
+                                .filter_map(|m| std::fs::read_to_string(out.join(m)).ok())
+                                .filter_map(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                                .filter_map(|d| d["row_count"].as_u64())
+                                .sum::<u64>(),
+                        )
+                        .unwrap(),
                     )
                 })
                 .sum()
@@ -975,8 +971,10 @@ impl Case {
         let url = source_url(&raw);
         let db = self.config_dir.join(".rivet_state.db");
         let state = match self.state_at(envs) {
-            Some(refusal::StateAt::Postgres(url)) => Some(url),
-            Some(refusal::StateAt::Sqlite(db)) if db.is_file() => Some(db.display().to_string()),
+            Some(super::state_db::StateAt::Postgres(url)) => Some(url),
+            Some(super::state_db::StateAt::Sqlite(db)) if db.is_file() => {
+                Some(db.display().to_string())
+            }
             _ => None,
         };
         // A run with no findable state is graded PARTIAL, never a silent PASS of a ledger leg that was not compared.
@@ -1544,7 +1542,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ext}", base.display()))
 }
 
-/// `${VAR}` in `text` resolved the way rivet resolves a config (src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
+/// `${VAR}` in `text` resolved the way rivet resolves a config (crates/rivet-config/src/config/resolve.rs): `--param` first, then the run's env; an unresolved one stays.
 fn resolve_vars(text: &str, params: &[(String, String)], envs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -1728,10 +1726,23 @@ pub(crate) fn oracle_python() -> &'static str {
     })
 }
 
+/// The exit status the rig oracle ends with when its own transport failed on every try (`stand_health.UNAVAILABLE_EXIT`).
+const ORACLE_UNAVAILABLE_EXIT: i32 = 75;
+
+/// The panic head of an oracle that did not answer: `oracle error` (UNREADABLE) when it timed out, was killed by a signal or its transport was unavailable, `oracle crashed` (a harness defect, FAIL) when it exited with any other status.
+fn oracle_failure_class(timed_out: bool, code: Option<i32>) -> &'static str {
+    if timed_out || code.is_none_or(|c| c == ORACLE_UNAVAILABLE_EXIT) {
+        "oracle error: dev/release_oracle/rig_oracle.py"
+    } else {
+        "oracle crashed: dev/release_oracle/rig_oracle.py"
+    }
+}
+
 /// Whether an oracle that ended with `status` died in native code: a reader's crash, which graded nothing.
 fn reader_crashed(status: &std::process::ExitStatus) -> bool {
+    use rustix::process::Signal;
     use std::os::unix::process::ExitStatusExt as _;
-    matches!(status.signal(), Some(libc::SIGSEGV | libc::SIGBUS))
+    matches!(status.signal(), Some(s) if s == Signal::SEGV.as_raw() || s == Signal::BUS.as_raw())
 }
 
 /// `(key, value)` integer pairs, sorted, over the parts the Success manifests under `dir` declare, read by the rig oracle's DuckDB: every run's, or the newest run's alone (`latest`).
@@ -1791,7 +1802,6 @@ fn run_rig_oracle_once(
     let stdout = drain(Box::new(child.stdout.take().expect("oracle stdout")));
     let stderr = drain(Box::new(child.stderr.take().expect("oracle stderr")));
     let started = std::time::Instant::now();
-    let group = child.id() as i32;
     let mut timed_out = false;
     let status = loop {
         if let Some(st) = child.try_wait().expect("poll the rig oracle") {
@@ -1800,9 +1810,9 @@ fn run_rig_oracle_once(
         if !timed_out && started.elapsed().as_secs() >= TIMEOUT_SECS {
             // SIGABRT first: Python's faulthandler prints every thread's stack, then the group dies.
             timed_out = true;
-            unsafe { libc::kill(-group, libc::SIGABRT) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::ABORT);
             std::thread::sleep(std::time::Duration::from_secs(2));
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            let _ = crate::common::signal::signal_group(child.id(), rustix::process::Signal::KILL);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
@@ -1833,9 +1843,11 @@ fn run_rig_oracle_once(
                 err.lines().last().unwrap_or("<empty stderr>")
             ),
         );
+        let class = oracle_failure_class(timed_out, status.code());
         panic!(
-            "oracle error: dev/release_oracle/rig_oracle.py {verb} {why} (an oracle bug, never a verdict)\n\
+            "{class} {verb} {why}: {} (a harness defect when the stand answers, never a verdict)\n\
              stderr:\n{err}\nstdout:\n{}\nspec: {spec}",
+            err.lines().last().unwrap_or("<empty stderr>"),
             String::from_utf8_lossy(&out)
         );
     }
@@ -1891,7 +1903,7 @@ fn success_manifests(dir: &Path) -> BTreeSet<String> {
 
 /// The source URL the oracle reads through: a toxiproxy or pgBouncer front replaced by its upstream (a toxic left active cannot skew the read-back; the pooler refuses the reader's startup options), the LogMiner user by the table owner.
 fn source_url(url: &str) -> String {
-    if url == super::env::ORACLE_CDC_URL {
+    if url == super::env::oracle_cdc_url() {
         return super::env::ORACLE_URL.to_string();
     }
     [
@@ -1932,6 +1944,19 @@ fn a_grade_that_panics_keeps_rivets_exit_and_stderr() {
         !said.contains("rivet line 60\n"),
         "more than the last 40 lines:\n{said}"
     );
+}
+
+#[test]
+fn an_oracle_that_crashed_is_not_an_oracle_that_was_unavailable() {
+    assert!(oracle_failure_class(false, Some(1)).starts_with("oracle crashed:"));
+    assert!(
+        oracle_failure_class(false, None).starts_with("oracle error:"),
+        "an oracle killed by a signal graded nothing"
+    );
+    assert!(
+        oracle_failure_class(false, Some(ORACLE_UNAVAILABLE_EXIT)).starts_with("oracle error:")
+    );
+    assert!(oracle_failure_class(true, None).starts_with("oracle error:"));
 }
 
 #[test]

@@ -1,9 +1,10 @@
-//! ADR-0038 locality metric: every `TextForm` renders in ONE place, `src/types/delivery.rs`.
-//! Production code under `src/source/` that builds a form's text itself is a local renderer;
-//! the set per form may only shrink.
+//! ADR-0038 locality metric: every `TextForm` renders in one place, `crates/rivet-core/src/types/delivery.rs`; the local renderers under `crates/rivet-source/src/source/` may only shrink.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::OnceLock;
+
+use super::source_tree;
 
 /// A shape is a set of substrings that must all appear on one code line.
 type Shape = &'static [&'static str];
@@ -87,7 +88,7 @@ const ENGINE_PRODUCED: &[&str] = &[
     "server_text",
 ];
 
-/// Local renderers measured 2026-10-01 (`src/source/`-relative `file::fn`). Shrink-only.
+/// Local renderers measured 2026-10-01 (`crates/rivet-source/src/source/`-relative `file::fn`). Shrink-only.
 const CEILING: &[(&str, &[&str])] = &[
     // ratchet-pin: local-renderers (review 2027-02-01) strings
     (
@@ -101,8 +102,8 @@ const CEILING: &[(&str, &[&str])] = &[
     (
         "iso8601_duration",
         &[
+            "interval_iso.rs::pg_interval_to_iso8601",
             "oracle/arrow_convert.rs::interval_ym_iso",
-            "postgres/arrow_convert.rs::pg_interval_to_iso8601",
         ],
     ),
     (
@@ -159,7 +160,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
     (
         "time_beyond_day",
-        "mysql/arrow_convert.rs::fmt_micros_as_time",
+        "mysql_wire.rs::fmt_micros_as_time",
         "refusal message text",
     ),
     (
@@ -174,17 +175,37 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Every `.rs` file under `dir`, sorted.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).expect("read dir").flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
-        } else if p.extension().is_some_and(|x| x == "rs") {
-            out.push(p);
-        }
-    }
-    out.sort();
+/// A file's `src/`-relative path and its production lines, each with its enclosing fn.
+type FileLines = (String, Vec<(String, &'static str)>);
+
+/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` and its production lines; scanned once per process.
+fn src_lines() -> &'static [FileLines] {
+    static LINES: OnceLock<Vec<FileLines>> = OnceLock::new();
+    LINES.get_or_init(|| {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots = vec!["src".to_string()];
+        let mut crates: Vec<String> = std::fs::read_dir(repo.join("crates"))
+            .unwrap()
+            .flatten()
+            .map(|e| format!("crates/{}/src", e.file_name().to_string_lossy()))
+            .collect();
+        crates.sort();
+        roots.extend(crates);
+        roots
+            .iter()
+            .flat_map(|src| {
+                let root = repo.join(src);
+                source_tree::files(src, "rs").iter().map(move |p| {
+                    let rel = p
+                        .strip_prefix(&root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    (rel, production_lines(source_tree::text(p).unwrap()))
+                })
+            })
+            .collect()
+    })
 }
 
 /// Net `{`/`}` depth change of `line`, skipping string, raw-string and char literals; `raw` carries an open raw string's `#` count.
@@ -305,23 +326,17 @@ fn fn_name(line: &str) -> Option<String> {
     None
 }
 
-/// form label -> local renderer sites found under `src/source/`.
+/// form label -> local renderer sites found under `crates/rivet-source/src/source/`.
 fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
     let mut found: BTreeMap<&str, BTreeSet<String>> = CANONICAL
         .iter()
         .map(|(f, _, _)| (*f, BTreeSet::new()))
         .collect();
-    for p in files {
-        let rel = p
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let text = std::fs::read_to_string(&p).unwrap();
-        for (func, line) in production_lines(&text) {
+    for (rel, lines) in src_lines() {
+        let Some(rel) = rel.strip_prefix("source/") else {
+            continue;
+        };
+        for (func, line) in lines {
             for (form, _, shapes) in CANONICAL {
                 if shapes.iter().any(|s| s.iter().all(|n| line.contains(n))) {
                     found
@@ -341,24 +356,15 @@ fn measure() -> BTreeMap<&'static str, BTreeSet<String>> {
     found
 }
 
-/// Production call sites of `name(` anywhere under `src/`, outside delivery.rs.
+/// Production call sites of `name(` anywhere under `src/` and every `crates/*/src/`, outside delivery.rs.
 fn canonical_callers(name: &str) -> Vec<String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&root, &mut files);
     let needle = format!("{name}(");
     let mut out = Vec::new();
-    for p in files {
-        let rel = p
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+    for (rel, lines) in src_lines() {
         if rel == "types/delivery.rs" {
             continue;
         }
-        let text = std::fs::read_to_string(&p).unwrap();
-        for (func, line) in production_lines(&text) {
+        for (func, line) in lines {
             let hit = line.match_indices(&needle).any(|(i, _)| {
                 let prev = line[..i].chars().last();
                 prev.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
@@ -374,7 +380,8 @@ fn canonical_callers(name: &str) -> Vec<String> {
 
 /// The `TextForm` labels, read from `TextForm::label` in delivery.rs.
 fn text_form_labels() -> BTreeSet<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/delivery.rs");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs");
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .filter_map(|l| {
@@ -396,7 +403,7 @@ fn every_text_form_is_classified_and_every_canonical_renderer_exists() {
         "a TextForm was added or renamed: classify it in CANONICAL or ENGINE_PRODUCED"
     );
     let delivery = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/delivery.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/delivery.rs"),
     )
     .unwrap();
     for (_, renderer, _) in CANONICAL {

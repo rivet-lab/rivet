@@ -29,6 +29,7 @@
 # a_mongo_resume_export_plans_an_append_ordered_by_its_id, and re-introduced by the seed
 # delta-run-loaded-as-overwrite.
 
+axis: LoadMode
 engines: [full, incremental, cdc]
 
 scenarios:

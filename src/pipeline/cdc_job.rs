@@ -1,12 +1,12 @@
 //! CDC export runner — the `mode: cdc` arm of `rivet run`.
 
-use super::cdc::{CdcCapture, run_capture};
+use super::cdc::{CaptureMeta, CdcCapture, run_capture};
 use super::finalize::finalize_run_report;
 use super::job::classify_error_message;
 use super::summary::RunSummary;
-use crate::config::{Config, ExportConfig};
+use crate::config::{Config, ExportConfig, SourceType};
 use crate::error::Result;
-use crate::source::cdc::{CdcConfig, CdcEngine, CdcEngineOpts, DrainMode};
+use crate::source::cdc::{CdcConfig, CdcEngineOpts, DrainMode};
 use crate::state::StateStore;
 
 /// The byte-rollover budget one export runs under.
@@ -120,6 +120,7 @@ pub(super) fn run_cdc_export(
         &run_id,
     ) {
         if seeded!("cdc-run-without-ledger-row", false, true) {
+            #[expect(clippy::as_conversions)]
             let summary = cdc_summary(
                 &run_id,
                 export,
@@ -142,7 +143,7 @@ pub(super) fn run_cdc_export(
         .unwrap_or_else(|| std::path::Path::new("."));
     let rss_before = crate::resource::get_rss_mb();
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
-    let mut meta = meta.or_else(|| crate::source::create_source(&config.source).ok());
+    let mut meta = meta.or_else(|| crate::engines::create_source(&config.source).ok());
     let server_context = meta.as_mut().and_then(|s| s.server_context());
     let harm = super::job::HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
@@ -156,11 +157,13 @@ pub(super) fn run_cdc_export(
         strict,
         grants,
     );
+    #[expect(clippy::as_conversions)]
     let duration_ms = started.elapsed().as_millis() as i64;
-    let peak_rss_mb = rss_sampler
-        .stop()
-        .max(crate::resource::get_rss_mb())
-        .max(rss_before) as i64;
+    let peak_rss_mb = super::job::peak_rss_mb(
+        rss_sampler.stop(),
+        crate::resource::get_rss_mb(),
+        rss_before,
+    );
 
     let (manifests, outcome) = result;
     let bytes_read = read_bytes.load(std::sync::atomic::Ordering::Relaxed);
@@ -169,6 +172,7 @@ pub(super) fn run_cdc_export(
         .flat_map(|m| &m.parts)
         .map(|p| p.size_bytes)
         .sum();
+    #[expect(clippy::as_conversions)]
     let mut summary = cdc_summary(
         &run_id,
         export,
@@ -264,7 +268,7 @@ fn file_anchor_of(
     export: &ExportConfig,
     config_path: &str,
 ) -> Option<(std::path::PathBuf, crate::state::ProgressKey, String)> {
-    if CdcEngine::from(config.source.source_type) == CdcEngine::Postgres {
+    if config.source.source_type == SourceType::Postgres {
         return None;
     }
     let raw = export.cdc.as_ref()?.checkpoint.as_deref()?;
@@ -328,7 +332,7 @@ pub(super) fn refuse_lost_file_anchor(
                 && state.captured_tables(&key, &dest)?.is_some() =>
         {
             Err(crate::source::cdc::checkpoint_identity::lost_file_anchor(
-                CdcEngine::from(config.source.source_type).label(),
+                config.source.source_type.label(),
                 &ckpt,
                 config_path,
                 &export.name,
@@ -373,7 +377,9 @@ fn continuous_shape(engine: crate::config::SourceType) -> &'static str {
             "blocks on the change stream awaiting events and stays up until stopped \
              (it ends only if the stream is invalidated or closed)"
         }
-        _ => concat!(
+        crate::config::SourceType::Postgres
+        | crate::config::SourceType::Mssql
+        | crate::config::SourceType::Oracle => concat!(
             "removes the open-time ceiling but STILL EXITS ON CATCH-UP — on ",
             "this engine it is one unbounded pass, not a daemon; run it under ",
             "a supervisor that restarts it, or use the scheduler model instead",
@@ -394,30 +400,30 @@ pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<O
     if seeded!("column-grants-boundary-unsaid", false, true) {
         log::info!(
             "{}",
-            crate::source::columns_from_grants_boundary(config.source.source_type)
+            crate::engines::of(config.source.source_type).columns_from_grants_boundary()
         );
     }
     let declared = tables
         .iter()
         .filter_map(|t| {
-            crate::load::plan::effective_load(config, export, Some(t))
+            crate::config::load::effective_load(config, export, Some(t))
                 .and_then(|l| l.pk.declared())
                 .map(|k| (t.clone(), k))
         })
         .collect();
     let secret = config.source.resolve_url()?;
-    crate::source::resolve_column_grants(
-        config.source.source_type,
-        secret.expose(),
-        config.source.tls.as_ref(),
-        &tables,
-        &declared,
-        export
-            .cdc
-            .as_ref()
-            .and_then(|c| c.capture_instance.as_deref()),
-    )
-    .map(Some)
+    crate::engines::of(config.source.source_type)
+        .resolve_column_grants(
+            secret.expose(),
+            config.source.tls.as_ref(),
+            &tables,
+            &declared,
+            export
+                .cdc
+                .as_ref()
+                .and_then(|c| c.capture_instance.as_deref()),
+        )
+        .map(Some)
 }
 
 /// One captured table's baseline leg before its state is read: the label, the relation its read names, its destination.
@@ -450,9 +456,9 @@ fn snapshot_targets(
     let url = config.source.resolve_url()?;
     let tls = config.source.tls.as_ref();
     let cdc = export.cdc.clone().unwrap_or_default();
-    let engine = CdcEngine::from(config.source.source_type);
+    let engine = config.source.source_type;
     let catalog_read: Option<String> = match (engine, &cdc.capture_instance) {
-        (CdcEngine::Mssql, Some(ci)) => {
+        (SourceType::Mssql, Some(ci)) => {
             let Some((schema, table)) =
                 crate::source::mssql::cdc::source_object_of_capture_instance(
                     url.expose(),
@@ -472,7 +478,7 @@ fn snapshot_targets(
                 );
             };
             for t in tables {
-                if crate::source::cdc::sink::table_matches(CdcEngine::Mssql, t, &schema, &table) {
+                if crate::source::cdc::sink::table_matches(SourceType::Mssql, t, &schema, &table) {
                     continue;
                 }
                 return Err(capture_instance_mismatch(
@@ -485,13 +491,18 @@ fn snapshot_targets(
             }
             Some(format!("{schema}.{table}"))
         }
-        _ => None,
+        (SourceType::Mssql, None)
+        | (SourceType::Postgres | SourceType::Mysql | SourceType::Oracle | SourceType::Mongo, _) => {
+            None
+        }
     };
     let mysql_reads = match engine {
-        CdcEngine::Mysql => {
+        SourceType::Mysql => {
             crate::source::mysql::cdc::MysqlChangeStream::baseline_reads(url.expose(), tls, tables)?
         }
-        _ => Default::default(),
+        SourceType::Postgres | SourceType::Mssql | SourceType::Oracle | SourceType::Mongo => {
+            Default::default()
+        }
     };
     Ok(tables
         .iter()
@@ -546,7 +557,7 @@ pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig)
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    CdcEngine::from(config.source.source_type).refuse_unmet_prerequisites(
+    crate::engines::of(config.source.source_type).refuse_unmet_cdc_prerequisites(
         url.expose(),
         config.source.tls.as_ref(),
         &tables,
@@ -614,7 +625,7 @@ pub(super) fn initial_snapshot_pending(
         .unwrap_or_else(|| crate::config::DEFAULT_PG_SLOT.to_string());
 
     let (tables, multi) = cdc_tables(export)?;
-    let engine = CdcEngine::from(config.source.source_type);
+    let engine = config.source.source_type;
     let targets = snapshot_targets(config, export, &tables, multi)?;
     let mut done_flags = Vec::with_capacity(tables.len());
     for target in &targets {
@@ -675,14 +686,14 @@ pub(super) fn initial_snapshot_pending(
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
 
-    engine.ensure_anchor(
-        url.expose(),
-        &slot,
-        cdc.capture_instance.as_deref(),
-        ckpt_path.as_deref(),
+    crate::engines::of(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
+        url: url.expose(),
+        slot: &slot,
+        capture_instance: cdc.capture_instance.as_deref(),
+        checkpoint: ckpt_path.as_deref(),
         tls,
         prior,
-    )?;
+    })?;
     state.record_captured_tables(&capture, &capture_dest)?;
 
     let anchor_pos = ckpt_path
@@ -939,7 +950,7 @@ fn run_cdc_inner(
                 .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
                 .flatten()
                 .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
-            key: crate::load::plan::effective_load(config, export, Some(t))
+            key: crate::config::load::effective_load(config, export, Some(t))
                 .and_then(|l| l.pk.declared()),
         })
         .collect();
@@ -1001,7 +1012,10 @@ fn run_cdc_inner(
             started_at: now,
             state: Some(state),
             schema_gate: Some(&schema_gate),
-            meta,
+            meta: meta.map_or(
+                CaptureMeta::Open(crate::engines::of(config.source.source_type)),
+                CaptureMeta::Lent,
+            ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
         },
         read_bytes,
@@ -1068,9 +1082,13 @@ fn cdc_metric_row(
         tuning_profile: Some("cdc".to_string()),
         format: Some(summary.format.clone()),
         mode: Some("cdc".to_string()),
+        #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
+        #[expect(clippy::as_conversions)]
         bytes_written: summary.bytes_written as i64,
+        #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
+        #[expect(clippy::as_conversions)]
         files_committed: summary.files_committed as i64,
         source_type,
         destination_type,
@@ -1797,6 +1815,22 @@ mod tests {
             parse("").unwrap().exports[0].cdc.clone().unwrap().initial,
             None,
             "omitted is its own third state — capture changes only, no anchor step"
+        );
+    }
+
+    /// The synthesized leg is the ONE case where the infix name does mean a family.
+    #[test]
+    fn the_synthesized_snapshot_leg_takes_its_parents_family() {
+        let export = crate::config::sample_export("orders_cdc");
+        let leg = synth_snapshot_export_for_test(&export, "orders", "orders");
+        assert_eq!(
+            leg.snapshot_parent.as_deref(),
+            Some("orders_cdc"),
+            "the leg must RECORD its parent, not leave it to be re-derived"
+        );
+        assert!(
+            leg.name.contains(crate::manifest::SNAPSHOT_LEG_INFIX),
+            "sanity: the leg is the infix-named export"
         );
     }
 

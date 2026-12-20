@@ -669,6 +669,7 @@ fn build_plans_keyed(
                 .err()
                 .map(|e| format!("{e:#}"))
         });
+        #[expect(clippy::wildcard_enum_match_arm)]
         let clustering = match eff_load.cluster_by {
             KeyColumns::Auto => Clustering::Auto(cluster_by),
             _ => Clustering::Written(cluster_by),
@@ -995,8 +996,8 @@ fn resolve_keys(
         KeyColumns::Auto => recorded.map(<[String]>::to_vec).unwrap_or_default(),
         KeyColumns::None => Vec::new(),
     };
-    let bigquery = matches!(load.target, LoadTarget::Bigquery { .. });
-    let max = crate::load::bigquery::MAX_CLUSTER_COLUMNS;
+    let warehouse = super::assemble::warehouse_of(&load.target);
+    let max = warehouse.cluster_limit();
     let type_of = |c: &str| {
         specs
             .iter()
@@ -1006,6 +1007,7 @@ fn resolve_keys(
     if fit == SpecFit::Strict
         && let Some(missing) = pk.iter().find(|c| type_of(c).is_none())
     {
+        #[expect(clippy::wildcard_enum_match_arm)]
         let fix = match &load.pk {
             KeyColumns::Auto => {
                 "`rivet run` recorded it as the source table's key; name the export's own key \
@@ -1022,11 +1024,14 @@ fn resolve_keys(
     let cluster_by = match &load.cluster_by {
         KeyColumns::None => Vec::new(),
         KeyColumns::Columns(cols) => {
-            if bigquery && cols.len() > max {
+            if let Some(max) = max
+                && cols.len() > max
+            {
                 crate::rivet_bail!(
                     crate::error::codes::LOAD_KEY_COLUMN_INVALID,
-                    "export `{export}`: `cluster_by` names {} columns; BigQuery clusters on at most {max}",
-                    cols.len()
+                    "export `{export}`: `cluster_by` names {} columns; {} clusters on at most {max}",
+                    cols.len(),
+                    warehouse.label()
                 );
             }
             for c in cols {
@@ -1036,13 +1041,16 @@ fn resolve_keys(
                         crate::error::codes::LOAD_KEY_COLUMN_INVALID,
                         "export `{export}`: `cluster_by` column `{c}` {NOT_A_COLUMN}"
                     ),
-                    Some(t) if bigquery && !super::bigquery::clusterable(t) => crate::rivet_bail!(
-                        crate::error::codes::LOAD_KEY_COLUMN_INVALID,
-                        "export `{export}`: BigQuery cannot cluster on `{c}` ({t}); clusterable \
-                         types are INT64, NUMERIC, BIGNUMERIC, STRING, BOOL, DATE, DATETIME, \
-                         TIMESTAMP, GEOGRAPHY and RANGE"
-                    ),
-                    Some(_) => {}
+                    Some(t) => {
+                        if let Some(types) = warehouse.unclusterable(t) {
+                            crate::rivet_bail!(
+                                crate::error::codes::LOAD_KEY_COLUMN_INVALID,
+                                "export `{export}`: {} cannot cluster on `{c}` ({t}); clusterable \
+                                 types are {types}",
+                                warehouse.label()
+                            );
+                        }
+                    }
                 }
             }
             cols.clone()
@@ -1051,15 +1059,18 @@ fn resolve_keys(
             let mut cols = Vec::new();
             for c in &pk {
                 match type_of(c) {
-                    Some(t) if bigquery && !super::bigquery::clusterable(t) => eprintln!(
+                    Some(t) if warehouse.unclusterable(t).is_some() => eprintln!(
                         "  warning: export `{export}`: not clustering on key column `{c}` — \
-                         BigQuery cannot cluster a {t} column"
+                         {} cannot cluster a {t} column",
+                        warehouse.label()
                     ),
                     Some(_) => cols.push(c.clone()),
                     None => {}
                 }
             }
-            if bigquery && cols.len() > max {
+            if let Some(max) = max
+                && cols.len() > max
+            {
                 eprintln!(
                     "  note: export `{export}`: clustering on the first {max} of {} key columns",
                     cols.len()
@@ -1109,21 +1120,12 @@ fn resolve_partition(
                 )
             })
     };
-    let (key, expr) = match &load.target {
-        LoadTarget::Bigquery { .. } => {
-            super::bigquery::partition_expr(export, &spec.form, &column_type)?
-        }
-        LoadTarget::Snowflake { .. } => {
-            super::snowflake::partition_expr(export, spec, &column_type)?
-        }
-        LoadTarget::Clickhouse { .. } => {
-            super::clickhouse::partition_expr(export, spec, &column_type)?
-        }
-    };
-    if let Some(w) = moving_partition_warning(export, &load.target, mode, &key) {
+    let warehouse = super::assemble::warehouse_of(&load.target);
+    let (key, expr) = warehouse.partition_expr(export, spec, &column_type)?;
+    if let Some(w) = moving_partition_warning(export, warehouse, mode, &key) {
         eprintln!("{w}");
     }
-    if hourly_partitions_outlive_the_table(&load.target, &key, spec.expiration_days) {
+    if hourly_partitions_outlive_the_table(warehouse, &key, spec.expiration_days) {
         eprintln!("{}", hourly_limit_warning(export));
     }
     if mode != LoadMode::Full {
@@ -1153,12 +1155,12 @@ fn resolve_partition(
 /// Whether an hourly key with this expiry can outgrow BigQuery's per-table partition cap.
 fn moving_partition_warning(
     export: &str,
-    target: &LoadTarget,
+    warehouse: &dyn super::target::Warehouse,
     mode: LoadMode,
     key: &PartitionKey,
 ) -> Option<String> {
     let col = key.column()?;
-    (matches!(target, LoadTarget::Clickhouse { .. })
+    (warehouse.dedups_within_a_partition_only()
         && mode == LoadMode::Cdc
         && !crate::init::is_creation_stamp(col))
     .then(|| {
@@ -1183,11 +1185,11 @@ fn hourly_limit_warning(export: &str) -> String {
 
 /// Whether a BigQuery table partitioned by `key` can outgrow its per-table partition cap.
 fn hourly_partitions_outlive_the_table(
-    target: &LoadTarget,
+    warehouse: &dyn super::target::Warehouse,
     key: &PartitionKey,
     expiration_days: Option<u32>,
 ) -> bool {
-    matches!(target, LoadTarget::Bigquery { .. })
+    warehouse.caps_partitions_per_table()
         && matches!(
             key,
             PartitionKey::Time {
@@ -1236,28 +1238,88 @@ fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
 
 /// Resolve the config's source engine into the CDC [`SourceEngine`] the dedup view's `__pos` parse is keyed on.
 pub fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
-    use crate::config::SourceType;
-    use crate::load::cdc::SourceEngine;
-
     let yaml = std::fs::read_to_string(config_path)
         .with_context(|| format!("reading config {config_path}"))?;
     let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
-    match cfg.source.source_type {
-        SourceType::Postgres => Ok(SourceEngine::Postgres),
-        SourceType::Mysql => Ok(SourceEngine::MySql),
-        SourceType::Mssql => Ok(SourceEngine::SqlServer),
-        SourceType::Mongo => Ok(SourceEngine::Mongo),
-        SourceType::Oracle => crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "{}",
-            crate::config::load::ORACLE_CDC_NOT_LOADABLE
-        ),
-    }
+    cfg.source.source_type.try_into()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::resolved_deleted_flag;
     use crate::types::target::TargetStatus;
+
+    /// `deleted_flag` decides whether the base carries `__is_deleted`.
+    #[test]
+    fn deleted_flag_derives_from_the_mode_and_is_overridable_at_every_layer() {
+        let cfg = |export_body: &str, section: &str| {
+            crate::config::Config::from_yaml(&format!(
+                "source:\n  type: mysql\n  url: \"mysql://localhost/test\"\nexports:\n{export_body}\
+                 load:\n  target: bigquery\n  project: p\n  dataset: d{section}\n"
+            ))
+            .unwrap_or_else(|e| panic!("fixture must load: {e:#}"))
+        };
+        let full = |load: &str| {
+            format!(
+                "  - name: t\n    table: t\n    mode: full\n    format: parquet\n    \
+                 destination: {{ type: gcs, bucket: b, prefix: t/ }}\n{load}"
+            )
+        };
+        let stream = |load: &str| {
+            format!(
+                "  - name: cdc\n    tables: [orders, customers]\n    mode: cdc\n    format: parquet\n    \
+                 cdc: {{ checkpoint: ./c.ckpt }}\n    destination: {{ type: gcs, bucket: b, prefix: cdc/ }}\n{load}"
+            )
+        };
+        let flag = |c: &crate::config::Config, table: Option<&str>| {
+            resolved_deleted_flag(c, &c.exports[0], table)
+        };
+
+        assert!(
+            !flag(&cfg(&full(""), ""), None),
+            "a query-based export cannot express a delete, so it must not pay a column for one"
+        );
+        assert!(
+            flag(&cfg(&stream(""), ""), None),
+            "a CDC stream expresses deletes, so its base carries the flag by default"
+        );
+
+        assert!(
+            !flag(&cfg(&stream(""), "\n  deleted_flag: false"), None),
+            "`deleted_flag: false` must suppress the flag the CDC mode would have derived"
+        );
+        assert!(
+            flag(&cfg(&full(""), "\n  deleted_flag: true"), None),
+            "`deleted_flag: true` must reach a non-CDC export the derivation would have left bare"
+        );
+
+        assert!(
+            flag(
+                &cfg(
+                    &full("    load: { deleted_flag: true }\n"),
+                    "\n  deleted_flag: false"
+                ),
+                None
+            ),
+            "an export's `load:` must win over the shared section"
+        );
+
+        let per_table = cfg(
+            &stream(
+                "    load: { deleted_flag: false, tables: { customers: { deleted_flag: true } } }\n",
+            ),
+            "",
+        );
+        assert!(
+            !flag(&per_table, Some("orders")),
+            "a captured table with no block of its own inherits the export's value"
+        );
+        assert!(
+            flag(&per_table, Some("customers")),
+            "`load.tables.customers.deleted_flag` must be the third and last layer applied — \
+             the layer a reader that stops at the export's block silently drops"
+        );
+    }
 
     /// A schema-qualified source table must not leak its dot into the warehouse address, and two schemas that share a table name must stay apart.
     #[test]
@@ -1536,7 +1598,7 @@ load:
             let mut clashing = fitted.clone();
             clashing.mode = LoadMode::Cdc;
             clashing.specs.push(crate::load::cdc::flag_spec(
-                crate::load::cdc::Warehouse::BigQuery,
+                &crate::load::bigquery::BigQuery,
             ));
             clashing.specs.last_mut().unwrap().column_name = name.to_string();
             let err = clashing.refused().unwrap_err().to_string();
@@ -1553,7 +1615,7 @@ load:
         let mut enriched = fitted.clone();
         enriched.mode = LoadMode::Cdc;
         enriched.specs.push(crate::load::cdc::flag_spec(
-            crate::load::cdc::Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
         ));
         enriched.specs.last_mut().unwrap().column_name = crate::enrich::COL_ROW_HASH.to_string();
         enriched
@@ -2552,7 +2614,7 @@ load:
     /// An incremental table whose cursor lands as text, or whose primary key collapses below a microsecond, is refused alone on every load target.
     #[test]
     fn a_key_column_landing_inexactly_refuses_its_own_table_on_every_target() {
-        use crate::preflight::key_admission::KeyLanding;
+        use crate::source::key_landing::KeyLanding;
         let loads = [
             "{ target: bigquery, project: p, dataset: d, pk: [id], cluster_by: none }",
             "{ target: snowflake, account: a, user: u, private_key_path: /k.p8, storage_integration: i, database: d, schema: s, warehouse: w, pk: [id], cluster_by: none }",
@@ -3172,32 +3234,36 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     /// Only a ClickHouse CDC log partitioned by something other than a creation stamp warns.
     #[test]
     fn a_clickhouse_change_log_warns_when_its_partition_column_can_move() {
-        let ch = load_with("clickhouse", serde_json::json!({})).target;
-        let bq = load_with("bigquery", serde_json::json!({})).target;
+        let ch = crate::load::assemble::warehouse_of(
+            &load_with("clickhouse", serde_json::json!({})).target,
+        );
+        let bq = crate::load::assemble::warehouse_of(
+            &load_with("bigquery", serde_json::json!({})).target,
+        );
         let key = |c: &str| PartitionKey::Time {
             column: Some(c.into()),
             granularity: Granularity::Month,
         };
-        let w = moving_partition_warning("e", &ch, LoadMode::Cdc, &key("updated_at"))
+        let w = moving_partition_warning("e", ch, LoadMode::Cdc, &key("updated_at"))
             .expect("a mutation stamp moves");
         assert!(
             w.contains("partitioned by `updated_at`, which is not a creation stamp")
                 && w.contains("The view still reads only the latest"),
             "{w}"
         );
-        assert!(moving_partition_warning("e", &ch, LoadMode::Cdc, &key("event_date")).is_some());
+        assert!(moving_partition_warning("e", ch, LoadMode::Cdc, &key("event_date")).is_some());
         assert_eq!(
-            moving_partition_warning("e", &ch, LoadMode::Cdc, &key("CreatedAt")),
+            moving_partition_warning("e", ch, LoadMode::Cdc, &key("CreatedAt")),
             None
         );
         for mode in [LoadMode::Full, LoadMode::Incremental] {
             assert_eq!(
-                moving_partition_warning("e", &ch, mode, &key("updated_at")),
+                moving_partition_warning("e", ch, mode, &key("updated_at")),
                 None
             );
         }
         assert_eq!(
-            moving_partition_warning("e", &bq, LoadMode::Cdc, &key("updated_at")),
+            moving_partition_warning("e", bq, LoadMode::Cdc, &key("updated_at")),
             None
         );
     }
@@ -3260,23 +3326,25 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
 
     #[test]
     fn hourly_partitions_outlive_the_table_without_a_short_expiry() {
-        let bq = load_with("bigquery", serde_json::json!({})).target;
+        let bq = crate::load::assemble::warehouse_of(
+            &load_with("bigquery", serde_json::json!({})).target,
+        );
         let hourly = |column: Option<&str>| PartitionKey::Time {
             column: column.map(String::from),
             granularity: Granularity::Hour,
         };
         assert!(hourly_partitions_outlive_the_table(
-            &bq,
+            bq,
             &hourly(Some("ts")),
             None
         ));
         assert!(hourly_partitions_outlive_the_table(
-            &bq,
+            bq,
             &hourly(None),
             Some(417)
         ));
         assert!(!hourly_partitions_outlive_the_table(
-            &bq,
+            bq,
             &hourly(Some("ts")),
             Some(416)
         ));
@@ -3284,12 +3352,14 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
             column: Some("ts".into()),
             granularity: Granularity::Day,
         };
-        assert!(!hourly_partitions_outlive_the_table(&bq, &daily, None));
+        assert!(!hourly_partitions_outlive_the_table(bq, &daily, None));
         assert_eq!(HOURLY_LIFETIME_DAYS, 416);
         for other in ["snowflake", "clickhouse"] {
-            let target = load_with(other, serde_json::json!({})).target;
+            let target = crate::load::assemble::warehouse_of(
+                &load_with(other, serde_json::json!({})).target,
+            );
             assert!(
-                !hourly_partitions_outlive_the_table(&target, &hourly(Some("ts")), None),
+                !hourly_partitions_outlive_the_table(target, &hourly(Some("ts")), None),
                 "the cap is BigQuery's: {other}"
             );
         }

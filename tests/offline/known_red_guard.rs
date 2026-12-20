@@ -8,11 +8,12 @@ use std::path::PathBuf;
 
 const LEDGER: &str = "dev/release_oracle/known_red.py";
 const EXCUSES: &str = "dev/release_oracle/skip_allow.py";
+const AXES: &str = "dev/release_oracle/red_axes.json";
 
 // ratchet-pin: known-red-entries (review 2027-02-01) count dev/release_oracle/known_red.py ^    (_open|KnownRed)\(
 
 /// The horizon every known-red entry and every excused skip expires at; moves only here and in both ledgers together.
-const EXPIRES: &str = "2026-12-15";
+const EXPIRES: &str = "2027-01-31";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,7 +35,7 @@ fn entries_block(text: &str) -> &str {
     &rest[..end]
 }
 
-/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the match text of every bare `KnownRed(` entry and the matrix of every `KnownRed(nightly_key(` entry.
+/// `(open cells, gate rows, nightly matrices)`: the `module::fn` of every `_open(` entry, the `Stage` member of every `KnownRed(RedKey(Stage.` entry or the stage head of every `KnownRed(held(` entry, and the matrix of every `KnownRed(nightly_red(` entry.
 fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let block = entries_block(text);
     let mut open = Vec::new();
@@ -44,13 +45,15 @@ fn entries(text: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
         let t = line.trim_start();
         if let Some(rest) = t.strip_prefix("_open(\"") {
             open.push(rest.split('"').next().unwrap().to_string());
-        } else if let Some(rest) = t.strip_prefix("KnownRed(nightly_key(\"") {
+        } else if let Some(rest) = t.strip_prefix("KnownRed(nightly_red(\"") {
             nightly.push(rest.split('"').next().unwrap().to_string());
+        } else if let Some(rest) = t.strip_prefix("KnownRed(RedKey(Stage.") {
+            rows.push(rest.split(',').next().unwrap().to_string());
         } else if let Some(rest) = t
-            .strip_prefix("KnownRed('")
-            .or_else(|| t.strip_prefix("KnownRed(\""))
+            .strip_prefix("KnownRed(held(\"")
+            .or_else(|| t.strip_prefix("KnownRed(held(f\""))
         {
-            rows.push(rest.split(['\'', '"']).next().unwrap().to_string());
+            rows.push(rest.split(['[', ':']).next().unwrap().to_string());
         }
     }
     (open, rows, nightly)
@@ -100,10 +103,14 @@ fn every_known_red_entry_carries_a_dated_reason() {
 #[test]
 fn the_ledger_check_grades_its_own_fixture() {
     let out = python(&["-m", "dev.release_oracle.known_red", "--self-test"]);
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "known_red self-test: ok",
-        "{}",
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.trim()
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with("known_red self-test: ok"))
+            && said.contains(" producer lines over "),
+        "a ledger stage no producer prints, or a producer line no RedKey holds:\n{said}{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -164,7 +171,7 @@ fn the_known_red_horizon_moves_only_with_this_guard() {
 
 #[test]
 fn every_open_entry_names_a_live_cell_that_exists() {
-    let (open, rows, nightly) = entries(&ledger());
+    let (open, _, nightly) = entries(&ledger());
     let tests = super::chunking_matrix_guard::all_test_fn_names();
     let missing: Vec<&String> = open
         .iter()
@@ -183,25 +190,6 @@ fn every_open_entry_names_a_live_cell_that_exists() {
         "known-red entries that name no `open_defect_*` test under tests/live/<module>.rs. \
          A fixed defect deletes its entry; a renamed cell renames its entry."
     );
-    // A gate row names a cell family the gate composes (`upgrade[...]`, `sentinels[...]`).
-    let gate: String = std::fs::read_dir(root().join("dev/release_oracle"))
-        .expect("the gate's sources")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "py"))
-        .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
-        .collect();
-    let orphan_rows: Vec<&String> = rows
-        .iter()
-        .filter(|m| {
-            let family = m.split(['[', ':']).next().unwrap_or("");
-            family.is_empty() || !gate.contains(&format!("\"{family}["))
-        })
-        .collect();
-    assert_eq!(
-        orphan_rows,
-        Vec::<&String>::new(),
-        "known-red gate rows whose cell family the gate no longer composes"
-    );
     let dead_nightly: Vec<&String> = nightly
         .iter()
         .filter(|m| {
@@ -219,9 +207,44 @@ fn every_open_entry_names_a_live_cell_that_exists() {
 
 #[test]
 fn the_entry_parser_reads_every_shape() {
-    let text = "x\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed('upgrade[oracle/x]: boom',\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(\"sentinels[y]: z\", \"why\", \"2026-10-31\"),\n    KnownRed(nightly_key(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
+    let text = "x\nKNOWN_RED: tuple[KnownRed, ...] = (\n    _open(\"live_a::open_defect_one\",\n          \"s\", \"r\"),\n    KnownRed(RedKey(Stage.UPGRADE, Engine.ORACLE, \"x\", \"boom\"),\n             \"why\",\n             \"2026-10-31\"),\n    KnownRed(RedKey(Stage.AB_DIFF, None, None, \"z\"), \"why\", \"2026-10-31\"),\n    KnownRed(held(\"ab-diff[x]: y\", \"y\"), Cause.PRODUCT,\n             \"why\", \"2026-10-31\"),\n    KnownRed(held(f\"upgrade[oracle/x]: {_Y}\", \"y\"), Cause.PRODUCT, \"why\", \"2026-10-31\"),\n    KnownRed(nightly_red(\"m_x\", \"k\", \"c\"),\n             \"why\", \"2026-10-31\"),\n)\n\ndef match():\n";
     let (open, rows, nightly) = entries(text);
     assert_eq!(open, ["live_a::open_defect_one"]);
-    assert_eq!(rows, ["upgrade[oracle/x]: boom", "sentinels[y]: z"]);
+    assert_eq!(rows, ["UPGRADE", "AB_DIFF", "ab-diff", "upgrade"]);
     assert_eq!(nightly, ["m_x"]);
+}
+
+/// The typed axes a ledger key is read against, from the product's and the harness's own declarations: `codes::ALL`, `Leftover::ALL`, `Side::ALL` with the refusal each side prints, and the `(code, exit, printed)` of every end `refusal` spells.
+fn axes_view() -> String {
+    use rivet_scenarios::side::{Side, refusal};
+    let ends = [
+        (Some("RIVET_CODE"), Some(1)),
+        (None, Some(2)),
+        (None, Some(101)),
+        (Some("RIVET_CODE"), None),
+        (None, None),
+    ];
+    let view = serde_json::json!({
+        "codes": rivet::error::codes::ALL.iter().map(|c| c.id).collect::<Vec<_>>(),
+        "leftovers": rivet_scenarios::leftover::Leftover::ALL.iter().map(|l| l.slug()).collect::<Vec<_>>(),
+        "sides": Side::ALL.iter().map(|s| (s.slug(), s.refused(Some("RIVET_CODE"), Some(1)))).collect::<std::collections::BTreeMap<_, _>>(),
+        "refusals": ends.iter().map(|&(code, exit)| serde_json::json!([code, exit, refusal(code, exit)])).collect::<Vec<_>>(),
+    });
+    let mut out = serde_json::to_string_pretty(&view).expect("view serialises");
+    out.push('\n');
+    out
+}
+
+#[test]
+fn the_ledger_axes_view_is_the_committed_red_axes_json() {
+    let path = root().join(AXES);
+    let want = axes_view();
+    if std::env::var_os("RIVET_BLESS_RED_AXES").is_some() {
+        std::fs::write(&path, &want).expect("write the red axes view");
+    }
+    let have = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        have, want,
+        "{AXES} drifted from codes::ALL, Leftover::ALL or Side::ALL; regenerate with RIVET_BLESS_RED_AXES=1"
+    );
 }

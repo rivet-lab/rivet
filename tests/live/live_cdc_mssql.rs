@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 /// One CDC rig per (table, capture instance, checkpoint, destination).
 fn mssql_cdc_rig(table: &str, ci: &str, ckpt: &std::path::Path, out: &std::path::Path) -> Rig {
@@ -135,7 +136,7 @@ fn mssql_cdc_sum_reconciles_across_intra_txn_updates() {
         intra_txn_multi_change_count(&changes) > 0,
         "workload must exercise intra-transaction multi-updates or the sum passes vacuously"
     );
-    let target_sum = deduped_current_sum(changes, CdcEngine::SqlServer);
+    let target_sum = deduped_current_sum(changes, SourceType::Mssql);
     assert_eq!(
         source_sum, target_sum,
         "deduped-by-(__pos,__seq) SUM(v) must equal the source's SUM(v)"
@@ -664,13 +665,17 @@ fn parquet_one_timestamp(dir: &std::path::Path, col: &str) -> String {
     let batch = r.next().expect("a row").unwrap();
     let idx = batch.schema().index_of(col).expect("column present");
     let column = batch.column(idx);
-    let instant = match column.data_type() {
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => column
-            .as_primitive::<TimestampNanosecondType>()
-            .value_as_datetime(0),
-        _ => column
-            .as_primitive::<TimestampMicrosecondType>()
-            .value_as_datetime(0),
+    let instant = {
+        let matched = column.data_type();
+        if let DataType::Timestamp(TimeUnit::Nanosecond, _) = matched {
+            column
+                .as_primitive::<TimestampNanosecondType>()
+                .value_as_datetime(0)
+        } else {
+            column
+                .as_primitive::<TimestampMicrosecondType>()
+                .value_as_datetime(0)
+        }
     };
     instant.expect("a non-null instant").to_string()
 }
@@ -733,7 +738,7 @@ fn mssql_cdc_uniqueidentifier_value_is_preserved() {
 
 fn mssql_full_rig(table: &str, out: &std::path::Path) -> Rig {
     Rig::mssql_batch(&format!("{table}_batch"))
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .query(&format!("SELECT * FROM dbo.{table}"))
         .dest_path(out.to_path_buf())
 }
@@ -1124,7 +1129,7 @@ fn roast_mssql_until_current_open_bound_two_runs_lose_nothing() {
         .collect();
     let sum: i64 = got.iter().sum();
     assert_eq!(
-        got.len() as i64,
+        i64::try_from(got.len()).unwrap(),
         total,
         "distinct dest ids must match the source count"
     );
@@ -1438,7 +1443,7 @@ fn mssql_cdc_case_only_table_mismatch_must_not_silently_drop_events() {
          change rows never left the change table, so the checkpoint advanced past events that \
          were never captured. `MssqlChangeStream::open` reads identity from the catalog; the sink \
          routes with the raw config string through the byte-exact `table_matches` \
-         (src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
+         (crates/rivet-source/src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
          collation is case-insensitive, so every other layer accepted the name."
     );
 }
@@ -1475,7 +1480,7 @@ fn mssql_cdc_cli_path_case_only_table_mismatch_must_not_silently_drop_events() {
             &[
                 "cdc",
                 "--source",
-                MSSQL_CDC_URL,
+                mssql_cdc_url(),
                 "--capture-instance",
                 ci,
                 "--table",
@@ -1525,7 +1530,13 @@ fn mssql_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
     let dir = out.path().to_str().unwrap().to_string();
     let qualified = format!("dbo.{table}");
     let run = |cap: &[&str]| {
-        let mut args = vec!["cdc", "--source", MSSQL_CDC_URL, "--capture-instance", &ci];
+        let mut args = vec![
+            "cdc",
+            "--source",
+            mssql_cdc_url(),
+            "--capture-instance",
+            &ci,
+        ];
         args.extend([
             "--table",
             &qualified,
@@ -1988,7 +1999,7 @@ fn mssql_check_still_types_the_export_when_the_cdc_catalog_is_unreadable() {
     let out = d.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     let rig = mssql_cdc_rig(&table, &format!("dbo_{table}"), &ckpt, &out)
-        .source_url(&MSSQL_CDC_URL.replace("/rivet", &format!("/{db}")));
+        .source_url(&mssql_cdc_url().replace("/rivet", &format!("/{db}")));
     let checked = run_rivet(&[
         "check",
         "--config",
@@ -2046,7 +2057,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
 
     mssql_seed_one_transaction(&table, 1..=ROWS);
     mssql_seed_one_transaction(&table, ROWS + 1..=ROWS + TAIL_TX);
-    wait_for_capture(&ci, (ROWS + TAIL_TX) as i64);
+    wait_for_capture(&ci, i64::try_from(ROWS + TAIL_TX).unwrap());
 
     let out = rig.run_with_envs(&[
         ("RIVET_CDC_MAX_TX_ROWS", &CAP.to_string()),
@@ -2064,7 +2075,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
     let census = rig.row_census();
     assert_eq!(
         census.source,
-        (ROWS + TAIL_TX) as i64,
+        i64::try_from(ROWS + TAIL_TX).unwrap(),
         "the fixture itself must hold what the test thinks it does, or every \\
          comparison below is against the wrong number: {census:?}"
     );
@@ -2086,7 +2097,7 @@ fn mssql_cdc_a_batch_past_the_memory_cap_spills_rather_than_failing() {
     );
     assert_eq!(
         changes.last().map(|(id, _)| *id),
-        Some((ROWS + TAIL_TX) as i64),
+        Some(i64::try_from(ROWS + TAIL_TX).unwrap()),
         "the transaction after the spilled one must still arrive, and arrive last"
     );
 }
@@ -2114,7 +2125,7 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
     for t in 0..TXS {
         mssql_seed_one_transaction(&table, t * PER_TX + 1..=(t + 1) * PER_TX);
     }
-    wait_for_capture(&ci, (TXS * PER_TX) as i64);
+    wait_for_capture(&ci, i64::try_from(TXS * PER_TX).unwrap());
 
     let ckpt = d.path().join("cdc.ckpt");
     let out = d.path().join("out");
@@ -2150,7 +2161,8 @@ fn roast_mssql_cdc_a_crash_mid_spilled_tail_loses_no_group_on_resume() {
 
     let got: std::collections::BTreeSet<i64> =
         duckdb_dir_parquet_i64(&out, "id").into_iter().collect();
-    let want: std::collections::BTreeSet<i64> = (1..=(TXS * PER_TX) as i64).collect();
+    let want: std::collections::BTreeSet<i64> =
+        (1..=i64::try_from(TXS * PER_TX).unwrap()).collect();
     assert_eq!(
         got, want,
         "every row of every spilled group must survive the mid-tail crash — a \
@@ -2250,14 +2262,7 @@ fn mssql_cdc_reads_changes_from_a_readable_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
     for port in [PRIMARY, SECONDARY] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the availability group is not up on :{port} (dev/mssql-ag/setup.sh)"
-        );
+        require_open(port, "the availability group (dev/mssql-ag/setup.sh)");
     }
     let wait = |sql: &str, want: i64| {
         for _ in 0..120 {
@@ -2321,23 +2326,11 @@ fn wait_on(port: u16, sql: &str, want: i64) {
     panic!("fixture: `{sql}` on :{port} never reached {want}");
 }
 
-/// Assert a SQL Server is listening on `port`, naming the stand service when it is not.
-fn require_port(port: u16, what: &str) {
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_ok(),
-        "fixture: {what} is not up on :{port}"
-    );
-}
-
 #[test]
 #[ignore = "live+gate-only: requires docker compose mssql-cdc :1434 and the replica-profile AG primary :1440"]
 fn mssql_checkpoint_from_another_database_is_refused() {
     const OTHER: u16 = 1440;
-    require_port(
+    require_open(
         OTHER,
         "the availability group primary (dev/mssql-ag/setup.sh)",
     );
@@ -2464,8 +2457,8 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
-    require_port(PRIMARY, "the availability group primary");
-    require_port(SECONDARY, "the availability group secondary");
+    require_open(PRIMARY, "the availability group primary");
+    require_open(SECONDARY, "the availability group secondary");
     let table = unique_name("cdc_failover");
     let ci = format!("dbo_{table}");
     mssql_exec_on(
@@ -2787,7 +2780,13 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         .cdc("until_current: true")
         .export_line(declared);
     let out = rig.out_dir();
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["t7"]);
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["t7"],
+    );
     assert!(
         snapshot.as_ref().is_ok_and(|m| m.len() == 1),
         "the in-range row is delivered: {snapshot:?}"
@@ -2796,16 +2795,20 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
     ));
     wait_for_capture(&ci, 2);
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(
+        run_cells(&rig.run(), Side::Stream, &out, "id", &["t7"]),
+        want(Side::Stream),
+        "stream"
+    );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     assert_eq!(
-        run_cells(&batch.run(), batch_out.path(), "id", &["t7"]),
-        want,
+        run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]),
+        want(Side::Batch),
         "batch"
     );
 }
@@ -2835,26 +2838,32 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), &rig.out_dir(), "id", &["t7"]);
+    let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
     assert_eq!(
         streamed,
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a pending baseline is refused by code"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
     assert_eq!(
-        run_cells(&stream_only.run(), &stream_only.out_dir(), "id", &["t7"]),
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        run_cells(
+            &stream_only.run(),
+            Side::Stream,
+            &stream_only.out_dir(),
+            "id",
+            &["t7"]
+        ),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a stream-only export is refused by code"
     );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
-        .source_url(MSSQL_CDC_URL)
+        .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);
+    let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
     assert_eq!(
         batched,
         Ok(std::collections::BTreeMap::from([(
@@ -2882,10 +2891,15 @@ fn delivered_bytes(batch: &arrow::record_batch::RecordBatch, col: &str) -> Optio
     let c = batch
         .column_by_name(col)
         .unwrap_or_else(|| panic!("{col} column"));
-    (!c.is_null(0)).then(|| match c.data_type() {
-        arrow::datatypes::DataType::Binary => c.as_binary::<i32>().value(0).to_vec(),
-        arrow::datatypes::DataType::LargeBinary => c.as_binary::<i64>().value(0).to_vec(),
-        other => panic!("{col} is not a binary column: {other:?}"),
+    (!c.is_null(0)).then(|| {
+        let other = c.data_type();
+        if let arrow::datatypes::DataType::Binary = other {
+            c.as_binary::<i32>().value(0).to_vec()
+        } else if let arrow::datatypes::DataType::LargeBinary = other {
+            c.as_binary::<i64>().value(0).to_vec()
+        } else {
+            panic!("{col} is not a binary column: {other:?}")
+        }
     })
 }
 

@@ -155,13 +155,9 @@ pub(crate) fn product_files(raw: &[(String, String)]) -> Vec<Product> {
         .collect()
 }
 
-/// The product files of `src/`, with `src/`-prefixed repo-relative paths.
+/// The product files of every crate's `src/`, with repo-relative paths.
 pub(crate) fn src_product() -> Vec<Product> {
-    let raw: Vec<(String, String)> = src_files()
-        .into_iter()
-        .map(|(rel, text)| (format!("src/{rel}"), text))
-        .collect();
-    product_files(&raw)
+    product_files(&src_files())
 }
 
 /// (name, body open index, body close index) of every `fn` with a body, outermost and nested.
@@ -258,7 +254,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
     let punct = |i: Option<usize>| {
         i.and_then(|i| tok(t, i)).and_then(|x| match x {
             Tok::Punct(c) => Some(*c),
-            _ => None,
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Lit(_) => None,
         })
     };
     let (mut open, mut sites) = (Vec::<bool>::new(), Vec::new());
@@ -279,7 +275,7 @@ fn literal_sites(t: &Toks, want: &str) -> Vec<usize> {
                     sites.push(i);
                 }
             }
-            _ => {}
+            Tok::Ident(_) | Tok::Raw(_) | Tok::Sep | Tok::Punct(_) | Tok::Lit(_) => {}
         }
     }
     sites
@@ -317,10 +313,11 @@ fn found_bypasses(seam: &Seam, files: &[Product]) -> BTreeMap<String, usize> {
         if home || !scope.iter().any(|s| f.rel.starts_with(s)) {
             continue;
         }
-        let spans = fn_spans(&f.toks);
+        let spans = std::cell::OnceCell::new();
         for pat in patterns.iter().filter(|p| !p.is_empty()) {
             for at in pattern_sites(pat, &f.toks) {
-                let key = format!("{}::{}", f.rel, enclosing_fn(&spans, at));
+                let spans = spans.get_or_init(|| fn_spans(&f.toks));
+                let key = format!("{}::{}", f.rel, enclosing_fn(spans, at));
                 found.entry(key).or_insert(f.toks[at].1);
             }
         }
