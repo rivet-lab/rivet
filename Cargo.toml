@@ -102,7 +102,7 @@ bytes = "1"
 xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 indicatif = "0.18"
 console = "0.16"
-# Snowflake key-pair auth (`src/load/snowflake_rest.rs`): the public key's SHA-256
+# Snowflake key-pair auth (`crates/rivet-load-snowflake/src/snowflake_rest.rs`): the public key's SHA-256
 # fingerprint goes into the JWT `iss`. Both crates are already in the tree via `reqsign`.
 # The same two also VERIFY the RS256 signatures of the unit tests (an independent oracle).
 
