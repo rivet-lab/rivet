@@ -1,7 +1,13 @@
 //! The shared CDC builders graded under each warehouse's dialect.
 
-use crate::load::cdc::*;
+use crate::config::capability::EngineCapabilities as _;
 use crate::load::target::Warehouse;
+use crate::source::cdc::order;
+use crate::types::target::{BqType, TargetColumnSpec, TargetStatus, TargetType};
+use crate::enrich::DELETE_FLAG_COLUMN;
+use anyhow::Result;
+use crate::load;
+use crate::load::cdc::*;
 
 #[cfg(test)]
 mod tests {

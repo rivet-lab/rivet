@@ -119,7 +119,7 @@ pub struct BigQueryLoader {
     /// The CDC layout: under `BaseAndBuffer`, `<table>__changes` is a per-cycle buffer.
     pub layout: crate::load::plan::CdcLayout,
     /// The REST client, built on first use and shared by every clone.
-    api: Arc<OnceLock<BigQueryApi>>,
+    pub api: Arc<OnceLock<BigQueryApi>>,
     /// Columns loaded under their Parquet name and renamed after, as (file name, warehouse name).
     renames: Vec<crate::load::plan::Rename>,
     /// Where the client records every job it finishes.
@@ -244,7 +244,7 @@ impl BigQueryLoader {
     }
 
     /// The clustering columns.
-    pub(crate) fn cluster_by(&self) -> &[String] {
+    pub fn cluster_by(&self) -> &[String] {
         self.clustering.columns()
     }
 

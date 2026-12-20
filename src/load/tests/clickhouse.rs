@@ -1,6 +1,7 @@
 //! The ClickHouse loader built the way the target choice builds it.
 
 use crate::load::*;
+use anyhow::Result;
 
     /// build_loader marks a CDC plan's loader as CDC.
     #[test]

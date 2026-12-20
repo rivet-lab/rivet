@@ -157,7 +157,7 @@ fn footer_buckets(meta: &ParquetMetaData, key: &PartitionKey) -> Option<i64> {
 const FOOTER_GUESS: u64 = 65_536;
 
 /// The footer of the Parquet object at the bucket-relative `key`.
-pub(crate) fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData> {
+pub fn read_footer(store: &GcsStore, key: &str) -> Result<ParquetMetaData> {
     read_footer_guessing(store, key, FOOTER_GUESS)
 }
 
@@ -456,7 +456,7 @@ fn over_budget_message(key: &PartitionKey, span: Span, touched: i64) -> String {
 }
 
 /// The URIs the partition budget applies to: the files that land in the PARTITIONED target.
-pub(crate) fn budgeted_uris(
+pub fn budgeted_uris(
     layout: load::plan::CdcLayout,
     runs: &[(String, crate::manifest::RunManifest)],
     uris: &[String],
@@ -487,7 +487,7 @@ pub(crate) fn budgeted_uris(
 }
 
 /// The pre-load partition budget of a BigQuery plan (ADR-0034 D4).
-pub(crate) fn partition_budget_ok(
+pub fn partition_budget_ok(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     uris: &[String],
@@ -502,7 +502,7 @@ pub(crate) fn partition_budget_ok(
 }
 
 /// The partition a load declares, for the progress line.
-pub(crate) fn partition_label(plan: &load::plan::LoadPlan) -> String {
+pub fn partition_label(plan: &load::plan::LoadPlan) -> String {
     plan.partition
         .as_ref()
         .map_or_else(|| "none".to_string(), |p| p.key.describe())

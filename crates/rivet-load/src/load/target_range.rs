@@ -8,7 +8,7 @@ use crate::types::target::{TemporalKind, ValueRange};
 
 pub const FOOTER_READERS: usize = 8;
 
-pub(crate) type Ranges = [(TemporalKind, ValueRange)];
+pub type Ranges = [(TemporalKind, ValueRange)];
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
 pub fn refuse_outside_ranges(
@@ -102,7 +102,7 @@ pub(crate) fn refuse_unholdable_parts(
 }
 
 /// Refuse a part holding a NULL list, which a BigQuery REPEATED field cannot keep and would load as `[]`, before any write.
-fn refuse_null_lists(
+pub fn refuse_null_lists(
     store: &GcsStore,
     key: &str,
     uri: &str,
@@ -127,7 +127,7 @@ fn holds_list(spec: &crate::types::target::TargetColumnSpec) -> bool {
 }
 
 /// A column the warehouse declares as a date or a timestamp, or a list of them.
-fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
+pub fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
     use crate::types::target::TargetType;
     match &spec.target_type {
         TargetType::BigQuery(t) => t.is_temporal(),

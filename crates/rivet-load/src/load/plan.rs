@@ -142,7 +142,7 @@ impl PartitionKey {
 /// table would turn a loud failure into a silent overwrite — the trade this
 /// codebase keeps refusing to make. Bare names are untouched, so nothing that
 /// works today changes.
-fn warehouse_table_name(table: &str, export_name: &str) -> String {
+pub fn warehouse_table_name(table: &str, export_name: &str) -> String {
     if !table.contains('.') {
         return table.to_string();
     }
@@ -175,13 +175,13 @@ pub struct Selection {
 
 impl Selection {
     /// Whether the table `table` of export `export` is taken.
-    fn keeps(&self, export: &str, table: &str) -> bool {
+    pub fn keeps(&self, export: &str, table: &str) -> bool {
         self.export.as_deref().is_none_or(|e| e == export)
             && self.table.as_deref().is_none_or(|t| t == table)
     }
 
     /// Refuse a selection that names no export or no table of `cfg`, listing what it could name.
-    fn check(&self, cfg: &crate::config::Config) -> Result<()> {
+    pub fn check(&self, cfg: &crate::config::Config) -> Result<()> {
         let declared = crate::config::declared_exports(cfg, None)?;
         let loadable: Vec<&crate::config::ExportConfig> = declared.iter().collect();
         if let Some(name) = self.export.as_deref()
@@ -225,7 +225,7 @@ impl Selection {
 }
 
 /// The names joined for a refusal, or `(none)`.
-fn list_or_none(names: &[&str]) -> String {
+pub fn list_or_none(names: &[&str]) -> String {
     if names.is_empty() {
         "(none)".to_string()
     } else {
@@ -234,7 +234,7 @@ fn list_or_none(names: &[&str]) -> String {
 }
 
 /// The units an export loads: each table of a multiplex `tables:` list, else the export itself.
-fn units_of(export: &crate::config::ExportConfig) -> Vec<Option<String>> {
+pub fn units_of(export: &crate::config::ExportConfig) -> Vec<Option<String>> {
     match export.multiplex_tables() {
         Some(tables) => tables.iter().cloned().map(Some).collect(),
         None => vec![None],
@@ -367,7 +367,7 @@ impl Clustering {
 }
 
 /// Resolve a rivet config into **one [`LoadPlan`] per export**.
-fn resolve_load_prefix(
+pub fn resolve_load_prefix(
     dest: &crate::config::DestinationConfig,
     export_name: &str,
     bucket: &str,
@@ -408,7 +408,7 @@ fn resolve_load_prefix(
 }
 
 /// The load prefix of ONE table of a multiplex `tables:` CDC stream, given the export's resolved base prefix.
-fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
+pub fn table_load_prefix(base_uri: &str, table: &str) -> Result<String> {
     let (bucket, base) = crate::load::split_object_uri(base_uri)?;
     let sub = crate::destination::dest_for_table(
         &crate::config::DestinationConfig {
@@ -536,7 +536,7 @@ pub fn check_spec_fit(plan: &LoadPlan) -> Result<()> {
 }
 
 /// The **pure core** of [`plan_loads`]: map the resolver's type reports onto one [`LoadPlan`] per export, given the config and the shared `load:` section.
-fn build_plans_keyed(
+pub fn build_plans_keyed(
     cfg: &crate::config::Config,
     load: &LoadSection,
     reports: Vec<crate::type_report::ExportTypeReport>,
@@ -764,7 +764,7 @@ pub fn lookalike_spelling_changes(pinned: &[&str], older: &[&str]) -> Vec<(Strin
 }
 
 /// Renames each column whose Cyrillic look-alikes fold to a plain identifier, warning once per column.
-fn fold_lookalike_columns(
+pub fn fold_lookalike_columns(
     export: &str,
     load: &LoadSection,
     specs: &mut [TargetColumnSpec],
@@ -847,7 +847,7 @@ fn config_keys_note(export: &crate::config::ExportConfig, file: &str) -> String 
 }
 
 /// The statement that renames `file` to `latin` on the source, or the alias for a query export.
-fn source_rename_action(
+pub fn source_rename_action(
     source: crate::config::SourceType,
     table: Option<&str>,
     file: &str,
@@ -897,7 +897,7 @@ fn unclustered_renames(cluster_by: &mut Vec<String>, renames: &[Rename]) -> Vec<
 }
 
 /// Refuses a partition or cluster column that is itself renamed.
-fn refuse_renamed_shape_column(
+pub fn refuse_renamed_shape_column(
     export: &str,
     renames: &[(String, String)],
     partition: Option<&TablePartition>,
@@ -1010,7 +1010,7 @@ pub fn build_plans(
 }
 
 /// Resolve `pk` and `cluster_by` for one export from its `load:` block, the key `rivet run` recorded, and the warehouse column types.
-fn resolve_keys(
+pub fn resolve_keys(
     export: &str,
     load: &LoadSection,
     recorded: Option<&[String]>,
@@ -1111,7 +1111,7 @@ fn resolve_keys(
 }
 
 /// Resolve `partition` for one export against the warehouse column types (ADR-0034 D3).
-fn resolve_partition(
+pub fn resolve_partition(
     export: &str,
     load: &LoadSection,
     mode: LoadMode,
@@ -1181,7 +1181,7 @@ fn resolve_partition(
 }
 
 /// Whether an hourly key with this expiry can outgrow BigQuery's per-table partition cap.
-fn moving_partition_warning(
+pub fn moving_partition_warning(
     export: &str,
     warehouse: &dyn super::target::Warehouse,
     mode: LoadMode,
@@ -1202,7 +1202,7 @@ fn moving_partition_warning(
 }
 
 /// The hourly-partition limit warning: the lossless fix first; expiry only as the deletion it is.
-fn hourly_limit_warning(export: &str) -> String {
+pub fn hourly_limit_warning(export: &str) -> String {
     format!(
         "  warning: export `{export}`: hourly partitions reach BigQuery's \
          {MAX_TABLE_PARTITIONS}-partition limit after {HOURLY_LIFETIME_DAYS} days — use \
@@ -1212,7 +1212,7 @@ fn hourly_limit_warning(export: &str) -> String {
 }
 
 /// Whether a BigQuery table partitioned by `key` can outgrow its per-table partition cap.
-fn hourly_partitions_outlive_the_table(
+pub fn hourly_partitions_outlive_the_table(
     warehouse: &dyn super::target::Warehouse,
     key: &PartitionKey,
     expiration_days: Option<u32>,
@@ -1240,7 +1240,7 @@ pub fn base_type(target_type: &TargetType) -> String {
 }
 
 /// Reject two exports that touch the SAME warehouse object.
-fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
+pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> {
     let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
     for (t, mode) in plans {
         let mut objects = vec![t.to_string(), format!("{t}__staging")];

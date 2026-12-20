@@ -1,7 +1,23 @@
 //! The load orchestrator graded over the fake loader and the real warehouse dialects.
 
+use crate::error::Result;
+use crate::load;
+use crate::load::ledger::ledger_status;
+use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
+use crate::load::partition_budget::{budgeted_uris, partition_budget_ok, partition_label};
+use crate::load::pin::{late_runs_stop, pin_plan_to_its_run};
+use crate::load::result::{TableDone, Work};
+use crate::load::staging::{
+    bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing, writers_at_record,
+    writers_before_fetch,
+};
+use crate::state::LoadStatus;
+use crate::state::{LoadRecord, StateRef, StateStore};
+use anyhow::Context as _;
+use rivet_load::load::orchestrate::*;
+
 mod load_ledger_tests {
-    use rivet_load::load::orchestrate::*;
+    use super::*;
 
     #[test]
     fn the_shared_pool_helpers_keep_state_leases_and_failures() {
@@ -57,6 +73,7 @@ mod load_ledger_tests {
     fn require_pk_error_names_the_export_not_the_table() {
         use load::plan::{CdcLayout, LoadMode, LoadPlan, LoadSection, LoadTarget};
         let plan = LoadPlan {
+            targets: crate::load::targets(),
             deleted_flag: false,
             renames: Vec::new(),
             rename_warnings: Vec::new(),
@@ -278,6 +295,7 @@ mod load_ledger_tests {
     fn cdc_plan(dir: &tempfile::TempDir, table: &str) -> load::plan::LoadPlan {
         use load::plan::{CdcLayout, LoadMode, LoadPlan, LoadSection, LoadTarget};
         LoadPlan {
+            targets: crate::load::targets(),
             source_key: String::new(),
             deleted_flag: false,
             renames: Vec::new(),
@@ -2554,7 +2572,7 @@ mod load_ledger_tests {
 
 /// The DECISIONS the live-only load orchestrator makes, graded offline.
 mod live_only_decisions {
-    use rivet_load::load::orchestrate::*;
+    use super::*;
     use crate::destination::gcs::GcsStore;
     use crate::load::pin::{
         late_runs_refusal, late_runs_stop, respelled_refusal, respelled_stop,

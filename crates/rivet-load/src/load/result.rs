@@ -10,7 +10,7 @@ pub(crate) const UP_TO_DATE: &str = "up_to_date";
 
 /// What one table of a load or compact came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TableDone {
+pub enum TableDone {
     /// The command did its work.
     Work(Work),
     /// Nothing to do, for a word of the command's closed set of skip reasons.
@@ -19,7 +19,7 @@ pub(crate) enum TableDone {
 
 /// The counts of one table's work, each as the warehouse or the ledger returned it; `None` is unknown, never 0.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Work {
+pub struct Work {
     pub rows: u64,
     /// The object a load wrote, as its loader named it; `None` keeps the table's [`Address`].
     pub wrote: Option<String>,

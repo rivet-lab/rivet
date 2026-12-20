@@ -209,7 +209,7 @@ impl BigQueryApi {
     }
 
     /// The `tables.get` resource of `dataset.table` when it is a table: metadata, no query job.
-    pub(crate) fn table_metadata(&self, dataset: &str, table: &str) -> Result<Option<Value>> {
+    pub fn table_metadata(&self, dataset: &str, table: &str) -> Result<Option<Value>> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}",
             self.endpoint, self.project
@@ -2320,10 +2320,10 @@ mod tests {
 pub mod stand {
     use super::{Auth, BigQueryApi};
     use crate::secret::Secret;
-    pub(crate) use crate::test_stub::http::{Seen, Stand, json};
+    pub use crate::test_stub::http::{Seen, Stand, json};
 
     /// The BigQuery client a stand answers.
-    pub(crate) trait StandApi {
+    pub trait StandApi {
         /// A client of project `p` that talks to this stand with a fixed token.
         fn api(&self) -> BigQueryApi;
     }

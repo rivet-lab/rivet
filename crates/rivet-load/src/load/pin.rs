@@ -6,7 +6,7 @@ use crate::state::StateStore;
 use anyhow::Context as _;
 
 /// `plan` retyped from the spec of the NEWEST loadable run under its own prefix.
-pub(super) fn pin_plan_to_its_run(
+pub fn pin_plan_to_its_run(
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,
     cfg: &crate::config::Config,
@@ -131,7 +131,7 @@ pub(super) fn pin_plan_to_its_run(
 }
 
 /// Stop a load that would read two spellings of one column, with [`respelled_refusal`]'s text.
-pub(super) fn respelled_stop(
+pub fn respelled_stop(
     table: &str,
     pinned: &str,
     respelled: &[(String, String, String)],
@@ -145,7 +145,7 @@ pub(super) fn respelled_stop(
 }
 
 /// Stop a load whose listing holds runs newer than its pin, with [`late_runs_refusal`]'s text.
-pub(super) fn late_runs_stop(
+pub fn late_runs_stop(
     table: &str,
     runs: &[(String, crate::manifest::RunManifest)],
     pin: Option<&(String, String)>,
@@ -157,7 +157,7 @@ pub(super) fn late_runs_stop(
 }
 
 /// The pin `late_runs_refusal` checks: the pinned run id, bounded by the newest run the listing held.
-pub(super) fn listing_pin(newest_first: &[(String, String)], run_id: &str) -> (String, String) {
+pub fn listing_pin(newest_first: &[(String, String)], run_id: &str) -> (String, String) {
     let newest = newest_first
         .first()
         .map(|(at, _)| at.clone())
@@ -166,7 +166,7 @@ pub(super) fn listing_pin(newest_first: &[(String, String)], run_id: &str) -> (S
 }
 
 /// Runs in this listing that finished AFTER the newest run the pin listed.
-pub(super) fn late_runs_refusal(
+pub fn late_runs_refusal(
     table: &str,
     runs: &[(String, crate::manifest::RunManifest)],
     pin: Option<&(String, String)>,
@@ -188,7 +188,7 @@ pub(super) fn late_runs_refusal(
 }
 
 /// The runs listed after `pinned` in a newest-first listing; none when it is absent.
-pub(super) fn runs_older_than<'a>(
+pub fn runs_older_than<'a>(
     newest_first: &'a [(String, String)],
     pinned: &str,
 ) -> &'a [(String, String)] {
@@ -200,7 +200,7 @@ pub(super) fn runs_older_than<'a>(
 }
 
 /// The older runs this load will read alongside the pinned one.
-pub(super) fn runs_loaded_with_the_pin<'a>(
+pub fn runs_loaded_with_the_pin<'a>(
     op: &str,
     mode: load::plan::LoadMode,
     newest_first: &'a [(String, String)],
@@ -218,7 +218,7 @@ pub(super) fn runs_loaded_with_the_pin<'a>(
 }
 
 /// The refusal for pending runs that spell a column differently from the run the load is typed from.
-pub(super) fn respelled_refusal(
+pub fn respelled_refusal(
     table: &str,
     pinned: &str,
     respelled: &[(String, String, String)],
@@ -243,7 +243,7 @@ pub(super) fn respelled_refusal(
 }
 
 /// The stderr line naming the newer runs the pin passed over, or `None` when the pinned run is the newest.
-pub(super) fn skipped_runs_note(table: &str, pinned: &str, skipped: &[&str]) -> Option<String> {
+pub fn skipped_runs_note(table: &str, pinned: &str, skipped: &[&str]) -> Option<String> {
     (!skipped.is_empty()).then(|| {
         format!(
             "  load [{table}]: typed from run {pinned}; {} newer run(s) recorded no spec and \

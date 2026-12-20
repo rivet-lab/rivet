@@ -194,7 +194,7 @@ pub fn run_loads(args: LoadArgs) -> Result<()> {
 }
 
 /// The document of one load or compact: each plan's entry, in config order.
-pub(super) fn command_result(
+pub fn command_result(
     run_id: &str,
     plans: &[load::plan::LoadPlan],
     outcomes: &[Result<TableDone>],
@@ -247,7 +247,7 @@ pub(super) fn address_of(
 }
 
 /// One journal per plan, naming jobs where the plan's warehouse does.
-pub(super) fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
+pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
     plans
         .iter()
         .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
@@ -255,7 +255,7 @@ pub(super) fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::J
 }
 
 /// The typo warning for a prefix with no manifests.
-fn empty_prefix_note(
+pub fn empty_prefix_note(
     table: &str,
     prefix: &str,
     empty: bool,
@@ -271,12 +271,12 @@ fn empty_prefix_note(
 }
 
 /// Whether a load whose runs resolve to no files is a no-op.
-fn nothing_to_load(whole_table_pass: bool, no_files: bool) -> bool {
+pub fn nothing_to_load(whole_table_pass: bool, no_files: bool) -> bool {
     no_files && !whole_table_pass
 }
 
 /// Whether `runs` hold a pass over the whole table: any full load, or a baseline leg of a base-and-buffer stream.
-fn holds_whole_table_pass(
+pub fn holds_whole_table_pass(
     plan: &load::plan::LoadPlan,
     runs: &[(String, crate::manifest::RunManifest)],
 ) -> bool {
@@ -324,7 +324,7 @@ fn base_specs(
 }
 
 /// Create the empty base an earlier load of an empty baseline left out, so the buffered changes have a table to merge into.
-fn build_missing_base(
+pub fn build_missing_base(
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,
     loader: &dyn load::TargetLoader,
@@ -346,7 +346,7 @@ fn build_missing_base(
 }
 
 /// What a load says when it builds the base an earlier load of an empty baseline left out.
-fn rebuild_note(target_fqtn: &str) -> String {
+pub fn rebuild_note(target_fqtn: &str) -> String {
     format!(
         "  note: `{target_fqtn}` does not exist although its baseline was loaded: the baseline \
          held no rows, and rivet 0.31 and older created no table for one. Creating it empty \
@@ -364,12 +364,12 @@ fn lease_busy_message(target_fqtn: &str) -> String {
 }
 
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
-pub(super) fn needs_source_engine(plans: &[load::plan::LoadPlan]) -> bool {
+pub fn needs_source_engine(plans: &[load::plan::LoadPlan]) -> bool {
     plans.iter().any(|p| p.mode == load::plan::LoadMode::Cdc)
 }
 
 /// Why a load from `mine` into a table last loaded from `other` is refused.
-pub(super) fn source_conflict_refusal(target_fqtn: &str, other: &str, mine: &str) -> String {
+pub fn source_conflict_refusal(target_fqtn: &str, other: &str, mine: &str) -> String {
     format!(
         "target table `{target_fqtn}` was last loaded from `{other}` and this load carries \
          `{mine}` — loading would REPLACE the other source's rows, and both commands would \
@@ -378,7 +378,7 @@ pub(super) fn source_conflict_refusal(target_fqtn: &str, other: &str, mine: &str
 }
 
 /// Why a CDC snapshot over an earlier full-load table is refused, with the ways out this warehouse takes.
-pub(super) fn snapshot_over_full_table_refusal(
+pub fn snapshot_over_full_table_refusal(
     fqtn: &str,
     warehouse: &dyn crate::load::target::Warehouse,
 ) -> String {
@@ -395,7 +395,7 @@ pub(super) fn snapshot_over_full_table_refusal(
 }
 
 /// Fold every per-plan failure into ONE error, or `None` when nothing failed.
-pub(crate) fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyhow::Error> {
+pub fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Option<anyhow::Error> {
     if failures.is_empty() {
         return None;
     }
@@ -416,7 +416,7 @@ pub(crate) fn aggregate_load_failures(mut failures: Vec<anyhow::Error>) -> Optio
 }
 
 /// The parent's state store, or `None` — warned, naming the `fallback` — when it cannot be opened.
-pub(super) fn open_state(config: &str, fallback: &str) -> Option<StateStore> {
+pub fn open_state(config: &str, fallback: &str) -> Option<StateStore> {
     match StateStore::open(config) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -427,7 +427,7 @@ pub(super) fn open_state(config: &str, fallback: &str) -> Option<StateStore> {
 }
 
 /// Close the parent store and warn on the pool's connection ceiling.
-pub(super) fn hand_off_state(
+pub fn hand_off_state(
     state: Option<StateStore>,
     pool: Option<usize>,
     tables: usize,
@@ -447,7 +447,7 @@ pub(super) fn hand_off_state(
 }
 
 /// A worker's reconnect to the parent's backend: `Some(None)` when stateless, `None` (warned) when it failed.
-pub(super) fn reconnect(state_ref: Option<&StateRef>, verb: &str) -> Option<Option<StateStore>> {
+pub fn reconnect(state_ref: Option<&StateRef>, verb: &str) -> Option<Option<StateStore>> {
     match state_ref {
         None => Some(None),
         Some(r) => match StateStore::open_at_ref(r) {
@@ -464,7 +464,7 @@ pub(super) fn reconnect(state_ref: Option<&StateRef>, verb: &str) -> Option<Opti
 }
 
 /// The failure reported for a table that ended with no outcome of its own.
-pub(super) fn no_outcome_error(op: &str, table: &str) -> anyhow::Error {
+pub fn no_outcome_error(op: &str, table: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::INTERNAL_LOAD_INVARIANT,
         format!(
@@ -477,12 +477,12 @@ pub(super) fn no_outcome_error(op: &str, table: &str) -> anyhow::Error {
 }
 
 /// The failed outcomes, in the order the pool returned them.
-pub(super) fn failures_of<T>(outcomes: Vec<Result<T>>) -> Vec<anyhow::Error> {
+pub fn failures_of<T>(outcomes: Vec<Result<T>>) -> Vec<anyhow::Error> {
     outcomes.into_iter().filter_map(Result::err).collect()
 }
 
 /// The table's lease (`None` when stateless); refuses when another load or compact holds it.
-pub(super) fn take_table_lease<'a>(
+pub fn take_table_lease<'a>(
     state: Option<&'a StateStore>,
     target_fqtn: &str,
 ) -> Result<Option<crate::state::LoadLease<'a>>> {
@@ -501,7 +501,7 @@ pub(super) fn take_table_lease<'a>(
 }
 
 /// Whether the table's lease is still this process's; a stateless load holds none to lose.
-pub(super) fn holds(lease: &Option<crate::state::LoadLease<'_>>) -> bool {
+pub fn holds(lease: &Option<crate::state::LoadLease<'_>>) -> bool {
     lease.as_ref().is_none_or(crate::state::LoadLease::is_held)
 }
 
@@ -525,7 +525,7 @@ fn lease_lost_message(target_fqtn: &str, written: bool) -> String {
 }
 
 /// Stop once the table's lease is not `held`.
-pub(super) fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> Result<()> {
+pub fn lease_still_held(held: bool, target_fqtn: &str, written: bool) -> Result<()> {
     if held {
         return Ok(());
     }
@@ -568,7 +568,7 @@ fn refuse_mixed_mongo_ids(
 }
 
 /// The resolved dedup key for an append mode (`cdc` / `incremental`).
-pub(super) fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
+pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a [String]> {
     if plan.pk.is_empty() {
         let what = match plan.continued_key {
             true => {
@@ -596,26 +596,26 @@ pub(super) fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Resu
 }
 
 /// What a load will consume: the reconciled integrity, the parquet URIs to load, and the extraction run_ids covered.
-struct LoadInputs {
-    integrity: load::reconcile::LoadIntegrity,
-    uris: Vec<String>,
-    source_run_ids: Vec<String>,
+pub struct LoadInputs {
+    pub integrity: load::reconcile::LoadIntegrity,
+    pub uris: Vec<String>,
+    pub source_run_ids: Vec<String>,
     /// `engine:schema.table` of the manifests this load consumes.
-    source_ident: String,
+    pub source_ident: String,
     /// Which runs were still WRITING at the moment the manifests were FETCHED.
-    active_at_fetch: Option<std::collections::HashSet<String>>,
+    pub active_at_fetch: Option<std::collections::HashSet<String>>,
     /// Which runs the BUCKET says are still writing — non-superseded `running` markers.
-    marker_active: std::collections::HashSet<String>,
+    pub marker_active: std::collections::HashSet<String>,
     /// The selected run manifests, keyed by their bucket path.
-    runs: Vec<(String, crate::manifest::RunManifest)>,
+    pub runs: Vec<(String, crate::manifest::RunManifest)>,
     /// The Success runs under the prefix whose files `cleanup_source` may remove.
-    cleanable: Vec<(String, crate::manifest::RunManifest)>,
+    pub cleanable: Vec<(String, crate::manifest::RunManifest)>,
     /// Whether the target table, if it exists, is one rivet loaded (per the ledger).
-    ownership: load::Ownership,
+    pub ownership: load::Ownership,
 }
 
 /// The prior source identity that CONFLICTS with the one this load carries, or `None` when the warehouse table may accept these rows.
-fn conflicting_source_ident<'a>(mine: &str, prior: &'a [String]) -> Option<&'a String> {
+pub fn conflicting_source_ident<'a>(mine: &str, prior: &'a [String]) -> Option<&'a String> {
     if mine.is_empty() {
         return None;
     }
@@ -638,7 +638,7 @@ fn identity_engine(ident: &str) -> &str {
 }
 
 /// What an empty selection means when the prefix holds manifests and not one is Success.
-fn no_success_note(
+pub fn no_success_note(
     table: &str,
     prefix: &str,
     manifests_seen: usize,
@@ -656,7 +656,7 @@ fn no_success_note(
 }
 
 /// Reconcile the manifests under a load's prefix into its [`LoadInputs`], mode-aware and ledger-filtered.
-fn prepare_load(
+pub fn prepare_load(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,
@@ -780,40 +780,40 @@ fn prepare_load(
 }
 
 /// The inputs every load shares; the full/incremental/CDC specifics are the three closures [`execute_load`] takes.
-struct LoadJob<'a> {
-    plan: &'a load::plan::LoadPlan,
-    state: Option<&'a StateStore>,
-    load_id: &'a str,
-    allow_source_drift: bool,
-    mode: load::plan::LoadMode,
+pub struct LoadJob<'a> {
+    pub plan: &'a load::plan::LoadPlan,
+    pub state: Option<&'a StateStore>,
+    pub load_id: &'a str,
+    pub allow_source_drift: bool,
+    pub mode: load::plan::LoadMode,
     /// The warehouse adapter this load drives.
-    loader: Box<dyn load::TargetLoader>,
+    pub loader: Box<dyn load::TargetLoader>,
     /// The object store this load reads its manifests and parts from.
-    store: crate::destination::gcs::GcsStore,
+    pub store: crate::destination::gcs::GcsStore,
     /// Where the load records the jobs it ran and the files and runs it consumed.
-    journal: load::result::JobJournal,
+    pub journal: load::result::JobJournal,
 }
 
 /// The audit + skip-ledger writer for one load.
-struct LoadCtx<'a> {
-    state: Option<&'a StateStore>,
-    load_id: &'a str,
-    export_name: &'a str,
-    target_fqtn: &'a str,
-    warehouse: &'a str,
-    mode: load::plan::LoadMode,
+pub struct LoadCtx<'a> {
+    pub state: Option<&'a StateStore>,
+    pub load_id: &'a str,
+    pub export_name: &'a str,
+    pub target_fqtn: &'a str,
+    pub warehouse: &'a str,
+    pub mode: load::plan::LoadMode,
     /// The source prefix this load consumes — needed to ask the ledger which runs are still WRITING into it, so their (still-growing) manifests are not recorded as fully consumed.
-    source_prefix: &'a str,
+    pub source_prefix: &'a str,
     /// Set once the manifests are known (after `prepare_load`), so the ledger row records WHERE the rows came from and not merely that they arrived.
-    source_ident: String,
+    pub source_ident: String,
     /// [`LoadInputs::active_at_fetch`], copied beside `source_ident`.
-    active_at_fetch: Option<std::collections::HashSet<String>>,
+    pub active_at_fetch: Option<std::collections::HashSet<String>>,
     /// [`LoadInputs::marker_active`] — the BUCKET's liveness answer, unioned into the record-time sample below.
-    marker_active: std::collections::HashSet<String>,
+    pub marker_active: std::collections::HashSet<String>,
 }
 
 /// The source runs this load may record as CONSUMED.
-fn consumable_run_ids(
+pub fn consumable_run_ids(
     source_run_ids: &[String],
     active: &std::collections::HashSet<String>,
 ) -> Vec<String> {
@@ -825,7 +825,7 @@ fn consumable_run_ids(
 }
 
 /// The Success runs whose files `cleanup_source` may remove.
-fn cleanable_runs(
+pub fn cleanable_runs(
     listed: Vec<(String, crate::manifest::RunManifest)>,
     loaded: &std::collections::HashSet<String>,
     loading: &[String],
@@ -843,7 +843,7 @@ fn cleanable_runs(
 }
 
 /// The operator note for source runs still writing into the prefix.
-fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
+pub fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
     if active_runs == 0 {
         return None;
     }
@@ -858,7 +858,7 @@ fn active_run_note(active_runs: usize, prefix: &str) -> Option<String> {
 
 impl LoadCtx<'_> {
     /// Best-effort ledger write — a state-DB failure warns but never fails a load.
-    fn record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) {
+    pub fn record(&self, source_run_ids: &[String], rows_loaded: i64, status: &str) {
         if let Err(e) = self.try_record(source_run_ids, rows_loaded, status) {
             eprintln!(
                 "  warning: load ledger write failed (load itself proceeded): {}",
@@ -905,26 +905,26 @@ impl LoadCtx<'_> {
         s.store_load(&rec)
     }
     /// Nothing new to load — the ledger already covers every run.
-    fn record_skip(&self) {
+    pub fn record_skip(&self) {
         self.record(&[], 0, LoadStatus::Success.as_str());
     }
     /// Runs that produced no files are consumed as a 0-row success, so no later load re-reads them.
-    fn record_empty_runs(&self, run_ids: &[String]) {
+    pub fn record_empty_runs(&self, run_ids: &[String]) {
         self.record(run_ids, 0, LoadStatus::Success.as_str());
     }
 
     /// About to touch the warehouse.
-    fn record_writing(&self) -> Result<()> {
+    pub fn record_writing(&self) -> Result<()> {
         self.try_record(&[], 0, LoadStatus::Writing.as_str())
             .context("load: the ledger cannot record that this load is about to write, so it does not write — a table written without that record reads as foreign to the next load")
     }
     /// The load errored after consuming `run_ids`.
-    #[cfg(test)]
-    fn record_failed(&self, run_ids: &[String]) {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn record_failed(&self, run_ids: &[String]) {
         self.record(run_ids, 0, LoadStatus::Failed.as_str());
     }
     /// The load appended/loaded `rows` from `run_ids`.
-    fn record_success(&self, run_ids: &[String], rows: i64) {
+    pub fn record_success(&self, run_ids: &[String], rows: i64) {
         self.record(run_ids, rows, LoadStatus::Success.as_str());
     }
 }
@@ -935,7 +935,7 @@ fn print_up_to_date(job: &LoadJob<'_>) {
 }
 
 /// The text of the "up to date" line, pure so its wording is graded.
-fn up_to_date_line(job: &LoadJob<'_>) -> String {
+pub fn up_to_date_line(job: &LoadJob<'_>) -> String {
     format!(
         "  {} {} → {}: up to date — every extraction run already loaded",
         up_to_date_label(job.mode),
@@ -945,7 +945,7 @@ fn up_to_date_line(job: &LoadJob<'_>) -> String {
 }
 
 /// How the "up to date — every extraction run already loaded" line names this load.
-fn up_to_date_label(mode: load::plan::LoadMode) -> &'static str {
+pub fn up_to_date_label(mode: load::plan::LoadMode) -> &'static str {
     match mode {
         load::plan::LoadMode::Cdc => "cdc load",
         load::plan::LoadMode::Full | load::plan::LoadMode::Incremental => "load",
@@ -964,7 +964,7 @@ fn parts_fit_target(
 }
 
 /// The shared load envelope: open the store, build the loader, reconcile via the ledger, then run + record.
-fn execute_load<R>(
+pub fn execute_load<R>(
     job: LoadJob<'_>,
     progress: impl FnOnce(&LoadInputs),
     run: impl FnOnce(
@@ -1084,7 +1084,7 @@ fn execute_load<R>(
 }
 
 /// The base-and-buffer CDC load: the first baseline CREATES the physical base (`<table>`, source columns + `__is_deleted`), the stream's runs APPEND into the per-cycle buffer `<table>__changes` that `rivet compact` merges and drops.
-fn load_one_cdc_base(
+pub fn load_one_cdc_base(
     job: LoadJob<'_>,
     pk: &[String],
     allow_source_drift: bool,
@@ -1246,7 +1246,7 @@ fn load_one_cdc_base(
 }
 
 /// What a CDC load reports for its table (ADR-0039 D3).
-fn cdc_work(report: &load::CdcLoadReport) -> Work {
+pub fn cdc_work(report: &load::CdcLoadReport) -> Work {
     match seeded!(
         "cdc-load-reports-the-stream-leg-only",
         &None,
@@ -1261,7 +1261,7 @@ fn cdc_work(report: &load::CdcLoadReport) -> Work {
 }
 
 /// Whose the append's names are once this load's own whole-table leg has landed the table.
-fn ownership_after_leg(legs_landed: usize, before: load::Ownership) -> load::Ownership {
+pub fn ownership_after_leg(legs_landed: usize, before: load::Ownership) -> load::Ownership {
     match legs_landed {
         0 => before,
         _ => load::Ownership::Own,
@@ -1269,7 +1269,7 @@ fn ownership_after_leg(legs_landed: usize, before: load::Ownership) -> load::Own
 }
 
 /// The one-line `CDC LOAD OK` verdict: what landed where and what the operator does next — never a struct dump.
-fn cdc_ok_line(report: &load::CdcLoadReport) -> String {
+pub fn cdc_ok_line(report: &load::CdcLoadReport) -> String {
     let leg = report.baseline.as_ref().map_or(String::new(), |b| {
         format!(
             "baseline: {} row(s) landed in `{}`; ",
@@ -1321,17 +1321,17 @@ fn flag_what_the_baseline_no_longer_holds(
 }
 
 /// The buffer's Parquet, or `None` when the stream's runs produced no parts (an idle drain).
-fn buffer_uris(uris: Vec<String>) -> Option<Vec<String>> {
+pub fn buffer_uris(uris: Vec<String>) -> Option<Vec<String>> {
     (!uris.is_empty()).then_some(uris)
 }
 
 /// A baseline leg is a BATCH run under the stream's prefix; the stream's own drains are `mode: cdc`.
-pub(crate) fn is_baseline_leg(m: &crate::manifest::RunManifest) -> bool {
+pub fn is_baseline_leg(m: &crate::manifest::RunManifest) -> bool {
     m.mode != "cdc"
 }
 
 /// The ledger rows of one load, written per LEG.
-struct LegLedger<'a> {
+pub struct LegLedger<'a> {
     ctx: &'a LoadCtx<'a>,
     consumed: Vec<String>,
 }
@@ -1346,12 +1346,12 @@ impl LegLedger<'_> {
 }
 
 /// Whether the load's closing ledger row is written.
-fn closing_record_applies(remaining: &[String], consumed: &[String]) -> bool {
+pub fn closing_record_applies(remaining: &[String], consumed: &[String]) -> bool {
     !remaining.is_empty() || consumed.is_empty()
 }
 
 /// The run ids a load's closing record still covers: every selected run a leg has not already recorded.
-fn remaining_run_ids(all: &[String], consumed: &[String]) -> Vec<String> {
+pub fn remaining_run_ids(all: &[String], consumed: &[String]) -> Vec<String> {
     all.iter()
         .filter(|id| !consumed.contains(id))
         .cloned()
@@ -1368,7 +1368,7 @@ fn cleaned_suffix(source_cleaned: bool) -> &'static str {
 }
 
 /// The success trace shared by the CDC + incremental loads.
-fn cdc_done_line(
+pub fn cdc_done_line(
     integrity: &load::reconcile::LoadIntegrity,
     report: &load::CdcLoadReport,
 ) -> String {
@@ -1392,7 +1392,7 @@ fn cdc_done_line(
 }
 
 /// The full-load sibling of [`cdc_done_line`] — the whole chain, now that the warehouse leg is known.
-fn full_done_line(integrity: &load::reconcile::LoadIntegrity, report: &load::LoadReport) -> String {
+pub fn full_done_line(integrity: &load::reconcile::LoadIntegrity, report: &load::LoadReport) -> String {
     format!(
         "  integrity ✓ {} → warehouse {} rows in {}{}",
         integrity.chain_prefix(),
@@ -1403,7 +1403,7 @@ fn full_done_line(integrity: &load::reconcile::LoadIntegrity, report: &load::Loa
 }
 
 /// Load a single export's CDC change log: reconcile the run manifests, **append** the change Parquet into `<table>__changes`, and rebuild the current-state dedup view over it.
-fn spec_manifest_column_drift(
+pub fn spec_manifest_column_drift(
     spec_columns: &[String],
     manifests: &[crate::manifest::RunManifest],
 ) -> Vec<String> {
@@ -1432,11 +1432,11 @@ fn spec_manifest_column_drift(
 }
 
 /// A CDC load carrying a snapshot leg over a `<table>` an earlier full load left: two baselines.
-fn snapshot_over_full_table(snapshot_leg: bool, table: load::ObjectKind) -> bool {
+pub fn snapshot_over_full_table(snapshot_leg: bool, table: load::ObjectKind) -> bool {
     snapshot_leg && table == load::ObjectKind::Table
 }
 
-fn rebaseline_shape(uris: &[String], plan_prefix: &str) -> bool {
+pub fn rebaseline_shape(uris: &[String], plan_prefix: &str) -> bool {
     let base = plan_prefix.trim_end_matches('/');
     uris.iter().any(|u| {
         u.strip_prefix(base)
@@ -1447,7 +1447,7 @@ fn rebaseline_shape(uris: &[String], plan_prefix: &str) -> bool {
 
 /// What the re-baseline guard does, given the two signals it can read.
 #[derive(Debug, PartialEq, Eq)]
-enum RebaselineAction {
+pub enum RebaselineAction {
     Proceed,
     WarnStateless,
     Refuse,
@@ -1455,7 +1455,7 @@ enum RebaselineAction {
 
 /// `ledger` is a TRI-STATE (round-9): `state.is_some()` alone conflated a DB BLIP with absent-by-design.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LedgerSignal {
+pub enum LedgerSignal {
     Available,
     AbsentByDesign,
     Errored,
@@ -1463,7 +1463,7 @@ enum LedgerSignal {
 
 impl LedgerSignal {
     /// The round-9 tri-state decision, NAMED (arch critic.
-    fn classify(errored: bool, present: bool) -> Self {
+    pub fn classify(errored: bool, present: bool) -> Self {
         if errored {
             LedgerSignal::Errored
         } else if present {
@@ -1474,7 +1474,7 @@ impl LedgerSignal {
     }
 }
 
-fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> RebaselineAction {
+pub fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> RebaselineAction {
     match (warehouse_has_changes, ledger) {
         (false, _) => RebaselineAction::Proceed,
         (true, LedgerSignal::Available) => RebaselineAction::Refuse,
@@ -1484,13 +1484,13 @@ fn rebaseline_action(warehouse_has_changes: bool, ledger: LedgerSignal) -> Rebas
 }
 
 /// The RE-baseline REFUSAL (round-7 refuter, HIGH).
-fn rebaseline_refusal(target_fqtn: &str, warehouse: &dyn crate::load::target::Warehouse) -> String {
+pub fn rebaseline_refusal(target_fqtn: &str, warehouse: &dyn crate::load::target::Warehouse) -> String {
     let quoted = warehouse.quote_fqtn(&format!("{target_fqtn}__changes"));
     rebaseline_refusal_text(&quoted)
 }
 
 /// The re-baseline refusal as the stop a CDC load raises before its append.
-fn rebaseline_stop(
+pub fn rebaseline_stop(
     target_fqtn: &str,
     warehouse: &dyn crate::load::target::Warehouse,
 ) -> anyhow::Error {
@@ -1501,7 +1501,7 @@ fn rebaseline_stop(
 }
 
 /// The snapshot-over-a-full-table refusal as the stop a CDC load raises before its append.
-fn snapshot_over_full_table_stop(
+pub fn snapshot_over_full_table_stop(
     fqtn: &str,
     warehouse: &dyn crate::load::target::Warehouse,
 ) -> anyhow::Error {
@@ -1690,19 +1690,19 @@ fn is_first_pass(m: &crate::manifest::RunManifest) -> bool {
 }
 
 /// The pending incremental runs, split: the latest whole-table run (if any) lands as the table, runs started after it are deltas, and runs it supersedes are only recorded.
-struct SplitRuns {
-    first_pass: Option<(String, crate::manifest::RunManifest)>,
-    deltas: Vec<(String, crate::manifest::RunManifest)>,
-    superseded: Vec<String>,
+pub struct SplitRuns {
+    pub first_pass: Option<(String, crate::manifest::RunManifest)>,
+    pub deltas: Vec<(String, crate::manifest::RunManifest)>,
+    pub superseded: Vec<String>,
 }
 
 impl SplitRuns {
-    fn has_deltas(&self) -> bool {
+    pub fn has_deltas(&self) -> bool {
         !self.deltas.is_empty()
     }
 
     /// The whole-table run joins the deltas: appended into the change log (at least once.
-    fn whole_table_run_joins_the_log(&mut self) {
+    pub fn whole_table_run_joins_the_log(&mut self) {
         if let Some(first) = self.first_pass.take() {
             self.deltas.push(first);
             self.deltas
@@ -1712,7 +1712,7 @@ impl SplitRuns {
 }
 
 /// Whether a whole-table run joins the change log rather than landing as `<table>`.
-fn whole_table_run_joins_the_log(
+pub fn whole_table_run_joins_the_log(
     base_and_buffer: bool,
     kind: load::ObjectKind,
     changes: load::ObjectKind,
@@ -1727,7 +1727,7 @@ fn whole_table_run_joins_the_log(
 }
 
 /// Why a whole-table pass is appended to the buffer instead of replacing the base.
-fn whole_pass_into_buffer_note(fqtn: &str, run_id: &str) -> String {
+pub fn whole_pass_into_buffer_note(fqtn: &str, run_id: &str) -> String {
     format!(
         "  note: `{fqtn}` already holds the base, and run {run_id} re-read the whole table — it \
          is appended to the buffer `{fqtn}__changes` for `rivet compact` to merge by key, \
@@ -1736,7 +1736,7 @@ fn whole_pass_into_buffer_note(fqtn: &str, run_id: &str) -> String {
 }
 
 /// Why a whole-table run is appended to the change log instead of landing as `<table>`.
-fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) -> String {
+pub fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) -> String {
     #[expect(clippy::wildcard_enum_match_arm)]
     match kind {
         load::ObjectKind::View => format!(
@@ -1758,7 +1758,7 @@ fn whole_table_run_note(kind: load::ObjectKind, fqtn: &str, run_id: &str) -> Str
     }
 }
 
-fn split_runs(runs: &[(String, crate::manifest::RunManifest)]) -> SplitRuns {
+pub fn split_runs(runs: &[(String, crate::manifest::RunManifest)]) -> SplitRuns {
     let first_pass = runs
         .iter()
         .filter(|(_, m)| is_first_pass(m))
@@ -1866,7 +1866,7 @@ fn load_one_incremental(
 }
 
 /// The incremental load of one job: a whole-table run lands (or joins the log), deltas append.
-fn load_incremental_job(
+pub fn load_incremental_job(
     job: LoadJob<'_>,
     pk: &[String],
     cursor: &str,
@@ -2076,7 +2076,7 @@ fn load_one(
 }
 
 /// The full-mode load leg: land the latest snapshot, then clean the staged prefix under its lease.
-fn full_leg(
+pub fn full_leg(
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,
     loader: &dyn load::TargetLoader,
@@ -2108,14 +2108,14 @@ fn full_leg(
 }
 
 /// The correlation run-id for a load: the explicit `--run-id` / `RIVET_RUN_ID` if it carries a non-blank value, else a generated one.
-pub(super) fn resolve_run_id(explicit: Option<String>) -> String {
+pub fn resolve_run_id(explicit: Option<String>) -> String {
     explicit
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(generate_run_id)
 }
 
 /// A per-invocation load-run id: microsecond-since-epoch hex + zero-padded pid hex.
-fn generate_run_id() -> String {
+pub fn generate_run_id() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let micros = SystemTime::now()
         .duration_since(UNIX_EPOCH)

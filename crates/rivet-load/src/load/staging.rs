@@ -14,7 +14,7 @@ fn ledger_writers(state: Option<&StateStore>, prefix: &str) -> Option<Result<Run
 }
 
 /// The ledger's writers sampled before the manifests are read.
-pub(super) fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<RunIds> {
+pub fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<RunIds> {
     ledger_writers(state, prefix).and_then(|r| match r {
         Ok(a) => Some(a),
         Err(e) => {
@@ -29,7 +29,7 @@ pub(super) fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> 
 }
 
 /// The writers at record time: ledger plus bucket, every selected run when the ledger cannot answer, `None` when stateless.
-pub(super) fn writers_at_record(
+pub fn writers_at_record(
     state: Option<&StateStore>,
     prefix: &str,
     bucket: &RunIds,
@@ -52,7 +52,7 @@ pub(super) fn writers_at_record(
 }
 
 /// The runs the bucket says may be writing: live `running` markers, and the CDC runs no ledger row accounts for.
-pub(super) fn bucket_writers(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
+pub fn bucket_writers(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
     let mut writers = load::reconcile::active_running_run_ids(keyed);
     writers.extend(seeded!(
         "load-consumes-cdc-run-without-ledger-row",
@@ -93,7 +93,7 @@ fn unlisted_cdc_runs(state: Option<&StateStore>, keyed: &Keyed) -> RunIds {
 }
 
 /// The runs that may still be writing into the prefix, or `None` when a stateful load could not tell.
-pub(super) fn still_writing(
+pub fn still_writing(
     active_at_fetch: &Option<RunIds>,
     bucket: &RunIds,
     stateful: bool,
@@ -114,7 +114,7 @@ fn ledger_says_writing(state: Option<&StateStore>, prefix: &str) -> bool {
 }
 
 /// What the run-status LEDGER says about a prefix, folded from the three answers it can give.
-pub(super) fn ledger_says_active(answer: Option<Result<bool>>) -> bool {
+pub fn ledger_says_active(answer: Option<Result<bool>>) -> bool {
     match answer {
         None => false,
         Some(Ok(active)) => active,
@@ -123,12 +123,12 @@ pub(super) fn ledger_says_active(answer: Option<Result<bool>>) -> bool {
 }
 
 /// Fold the two INDEPENDENT activity signals into one verdict.
-pub(super) fn prefix_is_active(ledger_active: bool, manifest_active: bool) -> bool {
+pub fn prefix_is_active(ledger_active: bool, manifest_active: bool) -> bool {
     ledger_active || manifest_active
 }
 
 /// Is a run writing into this prefix right now?
-pub(super) fn prefix_has_active_run(
+pub fn prefix_has_active_run(
     store: &crate::destination::gcs::GcsStore,
     prefix: &str,
     state: Option<&StateStore>,
@@ -160,7 +160,7 @@ pub enum CleanupVerdict {
 }
 
 /// The verdict, pure.
-pub(super) fn cleanup_verdict(requested: bool, active: impl FnOnce() -> bool) -> CleanupVerdict {
+pub fn cleanup_verdict(requested: bool, active: impl FnOnce() -> bool) -> CleanupVerdict {
     if !requested {
         return CleanupVerdict::NotRequested;
     }
@@ -171,7 +171,7 @@ pub(super) fn cleanup_verdict(requested: bool, active: impl FnOnce() -> bool) ->
 }
 
 /// The delete target for `cleanup_source`, or `None` when a run is writing here.
-pub(super) fn cleanup_target<'a>(
+pub fn cleanup_target<'a>(
     plan: &'a load::plan::LoadPlan,
     store: &'a crate::destination::gcs::GcsStore,
     state: Option<&StateStore>,
@@ -198,7 +198,7 @@ pub(super) fn cleanup_target<'a>(
 }
 
 /// [`cleanup_target`], plus the PREFIX lease the delete has to hold while it runs.
-pub(super) fn cleanup_target_leased<'a>(
+pub fn cleanup_target_leased<'a>(
     plan: &'a load::plan::LoadPlan,
     store: &'a crate::destination::gcs::GcsStore,
     state: Option<&'a StateStore>,
@@ -246,15 +246,15 @@ fn join_key(dir: &str, name: &str) -> String {
 /// What `cleanup_source` deletes: plain keys now, and a directory's canonical `manifest.json` and `_SUCCESS` only while that manifest still describes a cleaned run.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Cleanup {
-    pub(super) keys: Vec<String>,
+    pub keys: Vec<String>,
     canonical_dirs: Vec<String>,
     runs: std::collections::HashSet<String>,
 }
 
 impl Cleanup {
     /// A cleanup of exactly `keys`, with no canonical pointer to retire.
-    #[cfg(test)]
-    pub(super) fn plain(keys: Vec<String>) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn plain(keys: Vec<String>) -> Self {
         Self {
             keys,
             ..Self::default()
@@ -269,7 +269,7 @@ impl Cleanup {
 }
 
 /// The manifests, parts and (when they name a cleaned run) canonical pointers of every run read that nobody is still writing.
-pub(super) fn cleanup_keys(
+pub fn cleanup_keys(
     runs: &[(String, crate::manifest::RunManifest)],
     writing: &std::collections::HashSet<String>,
     canonical_run: impl Fn(&str) -> Option<String>,
@@ -349,7 +349,7 @@ fn lease_skip_message(table: &str, prefix: &str, lease_error: Option<&str>) -> S
 }
 
 /// Best-effort orphan-Parquet GC for one table's prefix (config `gc_orphans`).
-pub(super) fn maybe_gc_orphans(
+pub fn maybe_gc_orphans(
     store: &crate::destination::gcs::GcsStore,
     plan: &load::plan::LoadPlan,
     state: Option<&StateStore>,
@@ -409,7 +409,7 @@ pub(super) fn maybe_gc_orphans(
 }
 
 /// Clean up iff `cleanup` is `Some`, downgrading a failure to a warning.
-pub(super) fn maybe_cleanup(cleanup: Option<(&GcsStore, &Cleanup)>) -> bool {
+pub fn maybe_cleanup(cleanup: Option<(&GcsStore, &Cleanup)>) -> bool {
     match cleanup {
         Some((store, cleanup)) => match remove_cleanup(store, cleanup) {
             Ok(()) => true,

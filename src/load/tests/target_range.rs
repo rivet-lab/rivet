@@ -1,7 +1,14 @@
 //! The staged-part range checks graded under each warehouse.
 
+use anyhow::{Context, Result};
+use parquet::file::metadata::ParquetMetaData;
+use crate::destination::gcs::GcsStore;
+use crate::types::target::{TemporalKind, ValueRange};
+use crate::load;
+use rivet_load::load::target_range::*;
+
 mod tests {
-    use rivet_load::load::target_range::*;
+    use super::*;
     use crate::types::target::BIGQUERY_TEMPORAL_RANGES;
     use crate::types::target::CLICKHOUSE_TEMPORAL_RANGES;
     use arrow::array::{Date32Array, TimestampMicrosecondArray};
@@ -225,7 +232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("p.parquet"), buf).unwrap();
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
-        let meta = super::super::partition_budget::read_footer(&store, "p.parquet").unwrap();
+        let meta = crate::load::partition_budget::read_footer(&store, "p.parquet").unwrap();
         let err = refuse_null_lists(&store, "p.parquet", "gs://b/p.parquet", &meta, cdc).err()?;
         assert_eq!(
             crate::error::error_code(&err),

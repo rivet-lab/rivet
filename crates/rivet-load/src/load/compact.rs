@@ -31,7 +31,7 @@ pub struct CompactArgs {
 
 /// What `rivet compact` may do with the base it is about to MERGE into.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CompactGate {
+pub enum CompactGate {
     Go,
     /// Proceed, saying why the check could not be made.
     Note(String),
@@ -39,7 +39,7 @@ pub(crate) enum CompactGate {
 }
 
 /// Whether the buffer may be merged into `base_fqtn`, from the two facts the glue can cheaply fetch.
-pub(crate) fn compact_gate(
+pub fn compact_gate(
     base: ObjectKind,
     ownership: Ownership,
     base_fqtn: &str,
@@ -97,7 +97,7 @@ pub(crate) fn compact_gate(
 }
 
 /// Why `rivet compact` passes a table by, as its `skip_reason` word and its text, or `None` for a base-and-buffer CDC table.
-fn compact_skip_reason(
+pub fn compact_skip_reason(
     mode: &load::plan::LoadMode,
     layout: &load::plan::CdcLayout,
     support: BaseSupport,
@@ -133,7 +133,7 @@ fn compact_skip_reason(
 const NO_BUFFER: &str = "no_buffer";
 
 /// What decides the WINNER in this table's compaction.
-fn compact_order_of(
+pub fn compact_order_of(
     plan: &load::plan::LoadPlan,
     engine: Option<load::cdc::SourceEngine>,
 ) -> Result<load::cdc::CompactOrder> {
@@ -157,7 +157,7 @@ fn compact_order_of(
 }
 
 /// Compact's pre-merge phase, with every stop marked as one.
-fn compact_preflight(
+pub fn compact_preflight(
     loader: &dyn load::TargetLoader,
     table: &str,
     state: Option<&StateStore>,
@@ -166,7 +166,7 @@ fn compact_preflight(
 }
 
 /// The two metadata reads [`compact_gate`] decides on, and the note it may print.
-fn compact_gate_of(
+pub fn compact_gate_of(
     loader: &dyn load::TargetLoader,
     table: &str,
     state: Option<&StateStore>,
@@ -318,7 +318,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
 }
 
 /// The base's row count after its merge, from the warehouse's table metadata (BigQuery `tables.get`, no job).
-fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> {
+pub fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> {
     loader
         .row_count(table)
         .inspect_err(|e| {
@@ -331,7 +331,7 @@ fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> 
 }
 
 /// Several tables' compaction failed: one line naming each, carrying the code of the most stop-worthy one.
-fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
+pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
     let message = format!(
         "{n} of {attempted} compacted table(s) failed: {}",
         failures

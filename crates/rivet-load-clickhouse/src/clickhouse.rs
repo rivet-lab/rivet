@@ -1550,7 +1550,7 @@ pub fn refused_clickhouse_database(
 }
 
 /// The ClickHouse current-state view: `FINAL` across partitions, pinned against a profile (ADR-0035 CH5, CH8).
-pub(crate) fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
+pub fn clickhouse_final_view(view_fqtn: &str, changes_fqtn: &str) -> String {
     let wh = ClickHouse;
     format!(
         "CREATE OR REPLACE VIEW {view} AS\n\

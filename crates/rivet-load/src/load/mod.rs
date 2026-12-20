@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 pub mod cdc;
 pub mod compact;
-pub(crate) mod ledger;
+pub mod ledger;
 pub mod orchestrate;
 pub mod part_lists;
 pub mod part_pos;
 pub mod partition_budget;
 pub mod pin;
 pub mod plan;
-pub(crate) mod pool;
+pub mod pool;
 pub mod reconcile;
 pub mod result;
 pub mod staging;
@@ -385,7 +385,7 @@ fn view_as_base_check(loader: &dyn TargetLoader, table: &str, base_and_buffer: b
 }
 
 /// Stop a whole-table pass over a base whose buffer still holds rows from before it.
-pub(crate) fn refuse_stale_buffer(
+pub fn refuse_stale_buffer(
     loader: &dyn TargetLoader,
     table: &str,
     base_and_buffer: bool,
@@ -468,7 +468,7 @@ pub struct Missing {
 }
 
 /// What one warehouse answers: the place is missing or refused, held (`None`), or the question could not be answered.
-type Ask = dyn Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
+pub type Ask = dyn Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> Result<Option<Missing>>
     + Send
     + Sync;
 
@@ -489,7 +489,7 @@ pub fn probe_load_target(
 }
 
 /// [`probe_load_target`] over `ask`, every question together given `budget` to answer.
-fn probe_with(
+pub fn probe_with(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
     budget: std::time::Duration,
@@ -614,7 +614,7 @@ fn ensure_own(fqtn: &str, ownership: Ownership, verb: &str) -> Result<()> {
 }
 
 /// The question every load asks before its first write.
-pub(crate) fn ensure_target_own(
+pub fn ensure_target_own(
     loader: &dyn TargetLoader,
     table: &str,
     appends: bool,
@@ -678,7 +678,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
 pub use crate::types::ident::{is_safe_load_ident, latin_fold};
 
 /// Refuse any Parquet URI that can't be splice-safely single-quoted into the warehouse load statement.
-fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {
+pub fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {
     for u in uris {
         if let Some(bad) = u
             .chars()
@@ -699,7 +699,7 @@ fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {
 }
 
 /// Refuse a load whose specs can't materialize.
-fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
+pub fn validate_specs(table: &str, specs: &[TargetColumnSpec]) -> Result<()> {
     if specs.is_empty() {
         crate::rivet_bail!(
             crate::error::codes::INTERNAL_LOAD_INVARIANT,
@@ -962,7 +962,7 @@ pub fn adopt_full_load_table(
 }
 
 /// Whether `<table>` is a whole-table load this append may turn into its change log.
-fn adoptable(
+pub fn adoptable(
     loader: &dyn TargetLoader,
     table: &str,
     specs: &[TargetColumnSpec],

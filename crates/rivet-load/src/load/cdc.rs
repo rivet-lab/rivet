@@ -151,7 +151,7 @@ pub fn meta_spec(name: &str, ty: TargetType) -> TargetColumnSpec {
 pub use crate::enrich::DELETE_FLAG_COLUMN;
 
 /// Every name rivet OWNS in a changelog or base+buffer table.
-pub(crate) fn is_reserved_column(name: &str) -> bool {
+pub fn is_reserved_column(name: &str) -> bool {
     is_meta_column(name) || name == DELETE_FLAG_COLUMN
 }
 

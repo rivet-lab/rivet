@@ -3,6 +3,7 @@
 use rivet_load_bigquery::bigquery::*;
 use rivet_load_bigquery::bq_rest::stand::{Stand, StandApi as _, json};
 use crate::load::*;
+use anyhow::Result;
 
 /// A re-baseline buffers one tombstone per live base row its buffer does not hold, over the source columns only, and reports the rows the buffer gained.
 #[test]
@@ -60,7 +61,7 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert_eq!(
         insert,
         crate::load::cdc::absent_as_deleted_sql(
-            &crate::bigquery::BigQuery,
+            &crate::load::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
@@ -287,3 +288,19 @@ fn a_bigquery_load_whose_grant_is_refused_stays_invalid_credentials() {
     assert_eq!(stand.asked("/grant-refused/token"), 1);
 }
 
+/// A loader of `p.d` whose client is the stand's.
+fn on(stand: &Stand) -> BigQueryLoader {
+    let loader = BigQueryLoader::new("p", "d");
+    assert!(loader.api.set(stand.api()).is_ok());
+    loader
+}
+
+/// Every statement the stand was sent, in order.
+fn statements(stand: &Stand) -> Vec<String> {
+    let sql = |r: &rivet_load_bigquery::bq_rest::stand::Seen| {
+        r.body["configuration"]["query"]["query"]
+            .as_str()
+            .map(String::from)
+    };
+    stand.seen().iter().filter_map(sql).collect()
+}

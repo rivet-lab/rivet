@@ -1,7 +1,23 @@
 //! The compaction driver graded over the fake loader.
 
+use crate::config::load::BaseSupport;
+use crate::error::Result;
+use crate::load;
+use crate::load::ledger::{ledger_load_id, ledger_status, ownership_of};
+use crate::load::orchestrate::{
+    command_result, failures_of, hand_off_state, holds, journals_of, lease_still_held,
+    needs_source_engine, no_outcome_error, open_state, reconnect, require_pk, resolve_run_id,
+    take_table_lease,
+};
+use crate::load::pin::pin_plan_to_its_run;
+use crate::load::result::{TableDone, Work};
+use crate::load::{ObjectKind, Ownership};
+use crate::state::{LoadRecord, StateStore};
+use anyhow::Context as _;
+use rivet_load::load::compact::*;
+
 mod tests {
-    use rivet_load::load::compact::*;
+    use super::*;
 
     /// Compact's pre-merge stops are journaled as refusals, never as failures.
     #[test]
@@ -39,7 +55,8 @@ mod tests {
     #[test]
     fn a_cdc_plan_ranks_by_its_engine_and_any_other_by_its_cursor() {
         use crate::load::cdc::{CompactOrder, SourceEngine};
-        use crate::load::plan::{LoadMode, test_plan};
+        use crate::load::plan::{LoadMode};
+        use crate::load::tests::test_plan;
         let cdc = test_plan(LoadMode::Cdc, "gs://b/");
         assert_eq!(
             compact_order_of(&cdc, Some(SourceEngine::Postgres)).unwrap(),
@@ -145,7 +162,7 @@ mod base_rows_tests {
 }
 
 mod compact_gate_tests {
-    use rivet_load::load::compact::*;
+    use super::*;
 
     /// Every shape the base can be in when `rivet compact` reaches it.
     #[test]

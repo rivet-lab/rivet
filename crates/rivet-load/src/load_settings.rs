@@ -73,7 +73,7 @@ pub fn load_mode_of(
 }
 
 /// One export's effective load settings (see [`LoadSection::overlay`]).
-pub(crate) fn overlay(
+pub fn overlay(
     section: &LoadSection,
     export: &crate::config::ExportConfig,
     table: Option<&str>,
@@ -117,7 +117,7 @@ pub fn resolved_layout(
     cdc_layout(export, load_mode_of(config, export), choice, support)
 }
 
-pub(crate) fn cdc_layout(
+pub fn cdc_layout(
     export: &crate::config::ExportConfig,
     mode: LoadMode,
     choice: Option<crate::config::load::LayoutChoice>,

@@ -1,5 +1,15 @@
 //! The warehouse-neutral load driver over the fake loader and each warehouse dialect.
 
+use crate::destination::gcs::GcsStore;
+use crate::types::target::{TargetColumnSpec, TargetStatus};
+use anyhow::{Context, Result};
+use staging::{Cleanup, maybe_cleanup};
+use std::sync::Arc;
+use rivet_load::load_settings::LoadMode;
+use crate::error::{JobWaitTimeout, Refused};
+use crate::types::ident::{is_safe_load_ident, latin_fold};
+use crate::load;
+use crate::load::{bigquery, bq_rest, clickhouse, snowflake, snowflake_rest};
 use rivet_load::load::*;
 use crate::load::bq_rest::stand::StandApi as _;
 
@@ -2192,7 +2202,7 @@ fn probed_with(
     status: u16,
     body: &'static str,
 ) -> (Result<()>, usize) {
-    use bq_rest::stand::{Stand, json};
+    use crate::load::bq_rest::stand::{Stand, json};
     let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
     let api = Arc::clone(&stand);
     let ask: Arc<Ask> = Arc::new(move |_, _| {
@@ -2202,7 +2212,7 @@ fn probed_with(
             "d",
         ))
     });
-    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, ask);
+    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, crate::load::targets().as_ref(), ask);
     (out, stand.asked("/datasets/d"))
 }
 
@@ -2217,7 +2227,7 @@ fn counted(
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         answer()
     });
-    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, ask);
+    let out = probe_with(cfg, &cfg.exports, TEST_BUDGET, crate::load::targets().as_ref(), ask);
     (out, count.load(std::sync::atomic::Ordering::SeqCst))
 }
 
@@ -2260,7 +2270,7 @@ fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy
     let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
     let e = out.unwrap_err();
     let loaded =
-        bq_rest::stand::Stand::start(|_, _| bq_rest::stand::json(403, ACCESS_DENIED_BODY))
+        crate::load::bq_rest::stand::Stand::start(|_, _| crate::load::bq_rest::stand::json(403, ACCESS_DENIED_BODY))
             .api()
             .table_metadata("d", "t")
             .unwrap_err();
@@ -2370,6 +2380,7 @@ fn a_warehouse_that_never_answers_costs_the_budget_and_is_not_a_refusal() {
         &cfg,
         &cfg.exports,
         std::time::Duration::from_millis(200),
+        crate::load::targets().as_ref(),
         ask,
     );
     assert!(out.is_ok(), "{out:?}");
@@ -2392,6 +2403,7 @@ fn the_budget_is_shared_by_every_question_of_the_check() {
         &cfg,
         &cfg.exports,
         std::time::Duration::from_millis(200),
+        crate::load::targets().as_ref(),
         ask,
     );
     assert!(out.is_ok(), "{out:?}");
@@ -2504,7 +2516,7 @@ fn a_held_clickhouse_database_passes_and_an_answer_that_cannot_say_is_not_a_refu
 fn clickhouse_probed(
     answer: impl Fn(&str) -> (u16, String) + Send + 'static,
 ) -> (Result<()>, Vec<String>) {
-    use bq_rest::stand::Stand;
+    use crate::load::bq_rest::stand::Stand;
     crate::host_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
     let stand = Stand::start(move |r, _| answer(&r.text));
     let load = format!(
@@ -2513,7 +2525,7 @@ fn clickhouse_probed(
         stand.endpoint()
     );
     let cfg = probe_config(&load, None);
-    let out = probe_load_target(&cfg, &cfg.exports);
+    let out = probe_load_target(&cfg, &cfg.exports, &crate::load::targets());
     let seen = stand.seen();
     assert!(
         seen.iter().all(|r| r.authorization == "Basic dTp4"),

@@ -1,5 +1,65 @@
 //! Load planning graded under each warehouse.
 
+fn build_plans(
+    cfg: &crate::config::Config,
+    load: &crate::config::load::LoadSection,
+    reports: Vec<rivet_load::type_report::ExportTypeReport>,
+) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
+    rivet_load::load::plan::build_plans(cfg, load, reports, &crate::load::targets())
+}
+
+fn build_plans_keyed(
+    cfg: &crate::config::Config,
+    load: &crate::config::load::LoadSection,
+    reports: Vec<rivet_load::type_report::ExportTypeReport>,
+    keys: &rivet_load::load_settings::RecordedKeys,
+    fit: rivet_load::load::plan::SpecFit,
+) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
+    rivet_load::load::plan::build_plans_keyed(cfg, load, reports, keys, fit, &crate::load::targets())
+}
+
+fn resolve_keys(
+    export: &str,
+    load: &crate::config::load::LoadSection,
+    recorded: Option<&[String]>,
+    specs: &[crate::types::target::TargetColumnSpec],
+    fit: rivet_load::load::plan::SpecFit,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    rivet_load::load::plan::resolve_keys(export, load, recorded, specs, fit, crate::load::targets().as_ref())
+}
+
+fn resolve_partition(
+    export: &str,
+    load: &crate::config::load::LoadSection,
+    mode: rivet_load::load_settings::LoadMode,
+    specs: &[crate::types::target::TargetColumnSpec],
+    fit: rivet_load::load::plan::SpecFit,
+) -> anyhow::Result<Option<rivet_load::load::plan::TablePartition>> {
+    rivet_load::load::plan::resolve_partition(export, load, mode, specs, fit, crate::load::targets().as_ref())
+}
+
+fn plan_loads(
+    config_path: &str,
+    selection: &crate::load::plan::Selection,
+) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
+    rivet_load::load::plan::plan_loads(config_path, selection, &crate::load::targets())
+}
+
+use crate::types::target::{TargetColumnSpec, TargetType};
+use anyhow::{Context, Result};
+use crate::config::load::HOURLY_LIFETIME_DAYS;
+use crate::config::load::MAX_TABLE_PARTITIONS;
+use crate::config::load::{
+    Granularity, KeyColumns, LoadSection, LoadTarget, PartitionForm, PartitionSpec,
+};
+use rivet_load::load_settings::{
+    CdcLayout, LoadMode, RecordedKeys, effective_load, load_mode_of, resolved_deleted_flag,
+    resolved_layout, resolved_partition,
+};
+use rivet_load::load_settings::{cdc_layout, overlay};
+use crate::load;
+use rivet_load::load::plan::*;
+
 mod tests {
     use super::resolved_deleted_flag;
     use crate::types::target::TargetStatus;
@@ -93,7 +153,7 @@ mod tests {
         );
     }
 
-    use rivet_load::load::plan::*;
+    use super::*;
 
     /// The delete flag is DATA on a base table, so only a layout that HAS a physical base can carry it.
     #[test]
@@ -143,7 +203,7 @@ mod tests {
         );
     }
 
-    use crate::type_report::{ExportTypeReport, TypeReportRow};
+    use rivet_load::type_report::{ExportTypeReport, TypeReportRow};
     use crate::types::TypeFidelity;
     use crate::types::target::{BqType, ChType, ExportTarget, SfType, TargetInput};
 
