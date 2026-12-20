@@ -240,7 +240,7 @@ fn oracle_cdc_transaction_open_across_a_run_keeps_its_early_rows() {
 #[ignore = "live: requires the oracle service with LogMiner prerequisites"]
 fn oracle_cdc_steady_state_run_opens_at_most_two_source_connections() {
     let _serial = cross_process_serial("oracle_cdc");
-    let (forward, via) = respelled_source(ORACLE_CDC_URL);
+    let (forward, via) = respelled_source(oracle_cdc_url());
     let mut scn = CdcScenario::oracle_with("conns_or", |r, _| r.source_url(&via));
     let opened = scn.steady_state_connections(&forward);
     assert!(
@@ -1296,7 +1296,7 @@ fn oracle_cdc_cli_resolves_the_source_from_env_and_file_alike() {
     let table = format!("RIVET.{}", t.name());
     let d = tempfile::tempdir().unwrap();
     let url_file = d.path().join("url.txt");
-    std::fs::write(&url_file, ORACLE_CDC_URL).unwrap();
+    std::fs::write(&url_file, oracle_cdc_url()).unwrap();
     let capture = |form: &[&str], envs: &[(&str, &str)], id: i64| {
         let ck = d.path().join(format!("ck_{id}"));
         let ck = ck.to_str().unwrap().to_string();
@@ -1310,11 +1310,11 @@ fn oracle_cdc_cli_resolves_the_source_from_env_and_file_alike() {
             .unwrap_or_else(|| panic!("`rivet cdc {}` did not terminate", form.join(" ")));
         ndjson_after_ids(&out, t.name())
     };
-    let inline = capture(&["--source", ORACLE_CDC_URL], &[], 1);
+    let inline = capture(&["--source", oracle_cdc_url()], &[], 1);
     assert_eq!(inline, [1].into(), "the inline form captures its change");
     let from_env = capture(
         &["--source-env", "RIVET_TEST_ORA_CDC_URL"],
-        &[("RIVET_TEST_ORA_CDC_URL", ORACLE_CDC_URL)],
+        &[("RIVET_TEST_ORA_CDC_URL", oracle_cdc_url())],
         2,
     );
     assert_eq!(
@@ -1341,7 +1341,7 @@ fn oracle_cdc_cli_writes_csv_parts_and_stops_at_the_cap_on_a_commit() {
     let (host, container) = duckdb_shared_workdir(&unique_name("ora_cclicsv_out"));
     let out = host.to_str().unwrap().to_string();
     let args = |extra: &[&'static str]| {
-        let mut a: Vec<String> = ["cdc", "--source", ORACLE_CDC_URL, "--table", &table]
+        let mut a: Vec<String> = ["cdc", "--source", oracle_cdc_url(), "--table", &table]
             .iter()
             .map(|s| s.to_string())
             .collect();

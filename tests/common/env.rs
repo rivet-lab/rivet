@@ -101,6 +101,26 @@ fn stand_url(service: &str) -> String {
     }
 }
 
+/// The login of the compose service `service`: the text between `://` and `@` of its DSN.
+fn login_of(service: &str) -> String {
+    let url = stand_url(service);
+    let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+    rest.rsplit_once('@').map_or_else(
+        || panic!("{service}: the stand dsn has no login"),
+        |(login, _)| login.to_string(),
+    )
+}
+
+/// The DSN of the compose service `service` logged in as `login`, an account the stand serves besides the entry's own.
+fn stand_url_with_login(service: &str, login: &str) -> String {
+    let url = stand_url(service);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        panic!("{service}: the stand dsn has no scheme");
+    };
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    format!("{scheme}://{login}@{host}")
+}
+
 /// The `cdc-standby` profile (`python3 -m dev.pytools.cdc_stand standby`): a PostgreSQL 16
 /// primary and its streaming replica, which [`crate::common::Rig::pg_cdc_standby`] captures from.
 pub const PG_STANDBY_PRIMARY_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5437/rivet";
@@ -128,11 +148,17 @@ pub const PROXYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:6033/rivet";
 /// MySQL whose server time zone is `+03:00` (`mysql-tz`, :3397). Opt in: `docker compose --profile tz up -d proxysql-tz`.
 pub const MYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:3397/rivet";
 
-/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`, :3317), gtid OFF.
-pub const MYSQL_RESET_URL: &str = "mysql://rivet:rivet@127.0.0.1:3317/rivet";
+/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`), gtid OFF, as the `mysql` entry's login.
+pub fn mysql_reset_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url_with_login("mysql-reset", &login_of("mysql")))
+}
 
-/// Root on [`MYSQL_RESET_URL`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
-pub const MYSQL_RESET_ROOT_URL: &str = "mysql://root:rivet@127.0.0.1:3317/rivet";
+/// Root on [`mysql_reset_url`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
+pub fn mysql_reset_root_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("mysql-reset"))
+}
 
 /// ProxySQL in front of `mysql-tz` that answers every `SET time_zone` with OK and never forwards it (`proxysql-tz`, :6097).
 pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
@@ -163,7 +189,14 @@ pub fn oracle_latin1_url() -> String {
         .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
 }
 /// The common LogMiner user (`dev/oracle/init/02-logminer.sh`), connected to the PDB it captures.
-pub const ORACLE_CDC_URL: &str = "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1";
+pub fn oracle_cdc_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let login = login_of("oracle");
+        let password = login.split_once(':').map_or("", |(_, p)| p);
+        stand_url_with_login("oracle", &format!("c%23%23rivetcdc:{password}"))
+    })
+}
 pub const MONGO_URL: &str = "mongodb://127.0.0.1:27017";
 pub const MONGO_RS_URL: &str = "mongodb://127.0.0.1:27018/?directConnection=true";
 /// The `mongo-rs` stand's URL on the port the stand chose.
@@ -201,13 +234,16 @@ fn stand_port(service: &str) -> u16 {
 }
 
 /// The least-privilege read-only login on the auth-enabled `mongo-auth` service
-/// (:27020, created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
+/// (created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
 /// `clusterMonitor`, so `serverStatus` (the source-harm probe) is denied. For the
 /// harm-permission test: the export must succeed, the harm counters just absent.
 pub fn mongo_auth_reader_url() -> String {
     super::drove(SourceType::Mongo);
-    "mongodb://reader:readpass@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true"
-        .to_string()
+    let (user, password) = ("reader", "readpass");
+    let port = stand_port("mongo-auth");
+    format!(
+        "mongodb://{user}:{password}@127.0.0.1:{port}/harmdb?authSource=harmdb&directConnection=true"
+    )
 }
 
 pub const MINIO_ENDPOINT: &str = "http://127.0.0.1:9000";

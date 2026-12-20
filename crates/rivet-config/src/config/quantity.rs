@@ -1,44 +1,55 @@
 //! Numeric config knobs that count things: their range, what zero means, and the conversions the planner and the runtime read them through.
 
-use crate::error::{Code, Result, coded, codes};
+use crate::config::ConfigRule;
+use crate::config::rule::RaisedBy;
+use crate::error::{Result, codes};
 
 /// The default of every row-count knob: `chunk_size`, `cdc.rollover` and `rivet cdc --rollover`.
 pub const DEFAULT_COUNT: usize = 100_000;
 
-/// A count knob: its name, the code of its zero refusal and the text of that refusal.
+/// A count knob: its name, what raises its zero refusal, the text of that refusal and what raises its past-`i64` refusal.
 #[derive(Clone, Copy)]
 pub struct Knob {
     name: &'static str,
-    zero: Code,
+    zero: RaisedBy,
     zero_text: &'static str,
+    past: RaisedBy,
 }
+
+/// The past-`i64` refusal of a knob no rule names.
+const PAST: RaisedBy = RaisedBy::Code(codes::CONFIG_VALUE_OUT_OF_RANGE);
 
 impl Knob {
     pub const CHUNK_SIZE: Knob = Knob {
         name: "chunk_size",
-        zero: codes::CONFIG_MODE_SETTING_INVALID,
+        zero: RaisedBy::Code(codes::CONFIG_MODE_SETTING_INVALID),
         zero_text: "{scope}: chunked mode requires {name} >= 1 (got 0)",
+        past: RaisedBy::Rule(ConfigRule::ChunkSizePastI64),
     };
     pub const CHUNK_COUNT: Knob = Knob {
         name: "chunk_count",
-        zero: codes::CONFIG_CHUNK_COUNT_INVALID,
+        zero: RaisedBy::Code(codes::CONFIG_CHUNK_COUNT_INVALID),
         zero_text: "{scope}: {name} must be >= 1",
+        past: PAST,
     };
     pub const ROLLOVER: Knob = Knob {
         name: "cdc.rollover",
-        zero: codes::CONFIG_CDC_ROLLOVER_INVALID,
+        zero: RaisedBy::Rule(ConfigRule::CdcRolloverZero),
         zero_text: "{scope}: {name} must be >= 1 (got 0). A zero rollover rolls a part on every committed transaction; omit the {field} for the default ({default}).",
+        past: PAST,
     };
     pub(crate) const PAGE_SIZE: Knob = Knob {
         name: "page_size",
-        zero: codes::CONFIG_VALUE_OUT_OF_RANGE,
+        zero: RaisedBy::Rule(ConfigRule::SourcePageSizeZero),
         zero_text: "{scope}: {name} must be >= 1 (got 0). A zero page reads nothing; omit the {field} to read with a single cursor.",
+        past: PAST,
     };
 
     pub(crate) const BATCH_SIZE: Knob = Knob {
         name: "tuning.batch_size",
-        zero: codes::CONFIG_VALUE_OUT_OF_RANGE,
+        zero: RaisedBy::Code(codes::CONFIG_VALUE_OUT_OF_RANGE),
         zero_text: "{scope}: {name} must be >= 1 (got 0). A zero batch reads nothing; omit the {field} for the default or use batch_size_memory_mb.",
+        past: PAST,
     };
 
     /// The largest value a count knob takes: a window or a page past it is not countable in a signed 64-bit key.
@@ -53,19 +64,16 @@ impl Knob {
                 .replace("{name}", name)
                 .replace("{field}", field)
                 .replace("{default}", &DEFAULT_COUNT.to_string());
-            return Err(coded(self.zero, text));
+            return Err(self.zero.refuse(text));
         }
         #[expect(clippy::as_conversions)]
         if seeded!("config-knob-range-unchecked", false, true) && value as u128 > Self::MAX as u128
         {
-            return Err(coded(
-                codes::CONFIG_VALUE_OUT_OF_RANGE,
-                format!(
-                    "{scope}: {name} {value} is past {}, the largest count a signed 64-bit key holds. Set a value from 1 to {}.",
-                    Self::MAX,
-                    Self::MAX
-                ),
-            ));
+            return Err(self.past.refuse(format!(
+                "{scope}: {name} {value} is past {}, the largest count a signed 64-bit key holds. Set a value from 1 to {}.",
+                Self::MAX,
+                Self::MAX
+            )));
         }
         Ok(())
     }
@@ -91,12 +99,9 @@ impl Knob {
         if seeded!("config-knob-range-unchecked", false, true)
             && (value.is_nan() || !(0.0..=1.0).contains(&value))
         {
-            return Err(coded(
-                codes::CONFIG_VALUE_OUT_OF_RANGE,
-                format!(
-                    "{scope}: quality.null_ratio_max for column '{column}' is {value}, outside 0 to 1. A ratio is the share of rows that may be NULL; set a number from 0 to 1."
-                ),
-            ));
+            return Err(ConfigRule::QualityNullRatioOutsideUnitInterval.refuse(format!(
+                "{scope}: quality.null_ratio_max for column '{column}' is {value}, outside 0 to 1. A ratio is the share of rows that may be NULL; set a number from 0 to 1."
+            )));
         }
         Ok(value)
     }

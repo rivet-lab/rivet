@@ -7,8 +7,18 @@ parse credentials from the URL and route to the container that serves it.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
-from .core import Proc
+from .core import ROOT, Proc
+
+MAINTENANCE_DATABASE = {"mssql": "master"}
+
+
+def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
+    """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
+    if engine not in MAINTENANCE_DATABASE:
+        return None
+    return sql(engine, urlsplit(url)._replace(path=f"/{MAINTENANCE_DATABASE[engine]}").geturl(), statement)
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
@@ -42,7 +52,7 @@ def rows(engine: str, url: str, table: str) -> int | None:
     elif engine == "mysql":
         p = _mysql(url, f"SELECT COUNT(*) FROM {table};")
     elif engine == "mssql":
-        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.{table}")
+        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if "." in table else f"dbo.{table}"}")
     else:
         p = _mongosh(url, f"db.{table}.countDocuments({{}})")
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
