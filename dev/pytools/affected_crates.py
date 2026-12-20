@@ -346,10 +346,38 @@ def grade_git(g: Grader) -> None:
         g.expect("git: only the branch's files, a rename as both paths", sorted(changed_files("main", "pr", git)), ["src/a.rs", "src/c.rs", "src/d.rs"])
 
 
+def grade_outside(g: Grader) -> None:
+    """A file outside every package selects the packages that read it, only the whole workspace when a build input changes, and nothing when nothing reads it."""
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        fixture_workspace(tmp, {"a": [], "b": ["a"], "c": []})
+        for f in ("docs/read.md", "docs/unread.md", "changelog.d/x.md", "src/x.rs", "dotdir/y"):
+            (tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / f).write_text("")
+        (tmp / "crates/a/src/lib.rs").write_text('const X: &str = include_str!("../../../docs/read.md");\n')
+        (tmp / "crates/c/src/lib.rs").write_text(
+            'fn put() { store.put("src"); }\n'
+            'fn dir(v: String) -> std::path::PathBuf { std::path::PathBuf::from(v).join("dotdir") }\n'
+            'fn target() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target") }\n'
+        )
+        ws = load_graph(tmp)
+        pick = lambda f: sorted(select([f], *ws)[0])
+        g.expect("outside: a changelog fragment nothing reads selects nothing", pick("changelog.d/x.md"), [])
+        g.expect("outside: a doc nothing reads selects nothing", pick("docs/unread.md"), [])
+        g.expect("outside: a doc a crate includes selects that crate and its dependents", pick("docs/read.md"), ["a", "b"])
+        g.expect("outside: a string that is not a path argument reads nothing", pick("src/x.rs"), [])
+        g.expect("outside: a join onto a base that is not the manifest dir reads nothing", pick("dotdir/y"), [])
+        g.expect("outside: a manifest-dir path that names no repo file selects its crate alone", pick("crates/c/src/lib.rs"), ["c"])
+    ws = load_graph()
+    g.expect("outside: a changelog fragment selects no workspace package", sorted(select(["changelog.d/x.md"], *ws)[0]), [])
+    g.expect("outside: Cargo.lock selects every package", sorted(select(["Cargo.lock"], *ws)[0]), sorted(ws.regions))
+    g.expect("outside: nothing selected renders to nothing", render(set(), set(ws.regions), "nextest"), "")
+
+
 def self_test() -> int:
     """Grade the selection, the output forms, the `cargo metadata` reader, the merge-base diff and the #1543 verifier files."""
     g = Grader()
-    for grade in (grade_selection, grade_render, grade_hashfiles, grade_cargo, grade_git, grade_verifier):
+    for grade in (grade_selection, grade_outside, grade_render, grade_hashfiles, grade_cargo, grade_git, grade_verifier):
         grade(g)
     for line in g.failed:
         print(f"FAIL {line}", file=sys.stderr)
