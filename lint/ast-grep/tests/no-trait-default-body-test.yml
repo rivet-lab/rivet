@@ -12,6 +12,11 @@ valid:
   - 'macro_rules! m { () => { trait X { fn f(); fn g(&self) -> u8; } } }'
   - 'macro_rules! m { () => { fn free() {} impl X for Y { fn f() {} } } }'
   - 'trait Tagged where Self: Sized { fn tag(&self) -> &str; }'
+  - 'impl<B> Destination for CloudDestination<B> where B: CloudBackend { fn write(&self) {} }'
+  - 'impl Foo for Vec<Box<dyn Source + Send + Sync>> { fn f(&self) {} }'
+  - 'impl Foo for ZzW { fn f(&self) { impl<T: Source> Bar for T {} } }'
+  - 'impl X { fn f(&self) { let _ = Box::<dyn Source>::new; } }'
+  - 'impl<T: Source> Marker for T {}'
 invalid:
   - 'trait Source { fn read(&mut self) -> u8 { 0 } }'
   - 'pub trait BatchSink: Send { fn note_nulled(&mut self, _column: &str) {} }'
@@ -38,3 +43,15 @@ invalid:
   - 'impl<T: Source> SourceExt for T { m!(); }'
   - 'macro_rules! m { () => { trait X { fn f() {} } } }'
   - 'macro_rules! m { ($t:ident) => { pub trait $t<T: A> where T: B { fn g(); fn f() -> u8 { 1 } } } }'
+  - 'impl Foo for dyn Source + Send + Sync { fn f(&self) {} }'
+  - 'impl Foo for Box<dyn Source + Send + Sync> { fn f(&self) {} }'
+  - "impl Foo for Box<dyn BatchSink + Send + 'static> { fn f(&self) {} }"
+  - 'impl dyn Source + Send + Sync { pub fn f(&self) {} }'
+  - 'impl Foo for Box::<dyn Source> { fn f(&self) {} }'
+  - 'impl<T: Source> Foo for Pin::<&mut T> { fn f(&self) {} }'
+  - 'impl Foo for std::boxed::Box::<dyn Source> { fn f(&self) {} }'
+  - 'impl Foo for Box<Box::<dyn Source>> { fn f(&self) {} }'
+  - 'impl Foo for W where W: Source { fn f(&self) {} }'
+  - "impl Foo for crate::W<u8> where for<'a> crate::W<u8>: Source { fn f(&self) {} }"
+  - 'impl<U, T: Source> Foo for T { fn f(&self) {} }'
+  - 'trait Foo { fn f(&self); } impl Foo for Box::<Box::<dyn Source>> { fn f(&self) {} } trait Bar { fn d(&self) {} }'

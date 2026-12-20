@@ -6,62 +6,134 @@ files:
   - "src/**"
   - "crates/**"
 utils:
+  pointer-name:
+    regex: '(?:^|[:&\s(])(?:Box|Arc|Rc|Pin)$'
   pointer:
-    kind: generic_type
+    any:
+      - kind: generic_type
+      - kind: generic_type_with_turbofish
     has:
       field: type
-      regex: '(?:^|::)(?:Box|Arc|Rc|Pin)$'
-  trait-object:
+      matches: pointer-name
+  header-error:
+    kind: ERROR
     any:
-      - kind: dynamic_type
-      - kind: bounded_type
-        has:
-          kind: dynamic_type
-      - kind: tuple_type
-        has:
-          matches: trait-object
-      - kind: reference_type
-        has:
+      - inside:
+          kind: impl_item
+          stopBy: neighbor
+      - inside:
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            stopBy: neighbor
+            all:
+              - matches: pointer
+              - matches: self-slot
+  self-slot:
+    any:
+      - inside:
+          kind: impl_item
           field: type
-          matches: trait-object
-      - matches: pointer
-        has:
-          field: type_arguments
-          has:
-            matches: trait-object
-  type-param:
+          stopBy: neighbor
+      - inside:
+          kind: tuple_type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: reference_type
+          field: type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: bounded_type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: scoped_type_identifier
+          field: name
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: generic_type
+          field: type
+          not:
+            matches: pointer
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            matches: pointer
+            stopBy: neighbor
+            any:
+              - matches: self-slot
+              - inside:
+                  matches: header-error
+                  stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            matches: header-error
+            stopBy: neighbor
+            follows:
+              matches: pointer-name
+              stopBy: neighbor
+  subject:
     any:
       - kind: type_identifier
         pattern: $P
-      - kind: tuple_type
+      - kind: scoped_type_identifier
         has:
-          matches: type-param
+          field: name
+          matches: subject
+      - kind: generic_type
+        has:
+          field: type
+          matches: subject
       - kind: reference_type
         has:
           field: type
-          matches: type-param
-      - matches: pointer
+          matches: subject
+      - kind: higher_ranked_trait_bound
         has:
-          field: type_arguments
-          has:
-            matches: type-param
+          field: type
+          matches: subject
+  extended:
+    any:
+      - kind: dynamic_type
+        matches: self-slot
+      - kind: type_identifier
+        pattern: $P
+        matches: self-slot
+        inside:
+          kind: impl_item
+          stopBy: end
+          any:
+            - has:
+                field: type_parameters
+                has:
+                  kind: type_parameter
+                  has:
+                    field: name
+                    pattern: $P
+            - has:
+                kind: where_clause
+                has:
+                  kind: where_predicate
+                  has:
+                    field: left
+                    matches: subject
   extension-impl:
     kind: impl_item
-    any:
-      - has:
-          field: type
-          matches: trait-object
-      - all:
-          - has:
-              field: type_parameters
-              has:
-                kind: type_parameter
-                has:
-                  field: name
-                  pattern: $P
-          - has:
-              field: type
-              matches: type-param
+    has:
+      stopBy:
+        kind: declaration_list
+      matches: extended
   member:
     any:
       - kind: function_item
@@ -103,3 +175,9 @@ rule:
           any:
             - regex: '^;$'
             - matches: brace-tree
+    - kind: ERROR
+      has:
+        stopBy: end
+        any:
+          - regex: '^impl$'
+          - regex: '^trait$'
