@@ -176,8 +176,7 @@ rule:
             - regex: '^;$'
             - matches: brace-tree
     - kind: ERROR
+      regex: '\b(?:impl|trait)\b'
       has:
         stopBy: end
-        any:
-          - regex: '^impl$'
-          - regex: '^trait$'
+        matches: member

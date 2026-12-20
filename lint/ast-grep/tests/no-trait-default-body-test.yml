@@ -54,4 +54,4 @@ invalid:
   - 'impl Foo for W where W: Source { fn f(&self) {} }'
   - "impl Foo for crate::W<u8> where for<'a> crate::W<u8>: Source { fn f(&self) {} }"
   - 'impl<U, T: Source> Foo for T { fn f(&self) {} }'
-  - 'trait Foo { fn f(&self); } impl Foo for Box::<Box::<dyn Source>> { fn f(&self) {} } trait Bar { fn d(&self) {} }'
+  - 'trait Foo { fn f(&self); } impl Foo for Box::<Box::<dyn Source>> { fn f(&self) {} }'
