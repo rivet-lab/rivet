@@ -167,8 +167,8 @@ impl GcsStore {
     }
 
     /// The runtime this store drives its operator on.
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
+    #[cfg(test)]
+    pub(crate) fn runtime(&self) -> &Arc<tokio::runtime::Runtime> {
         &self._runtime
     }
 
