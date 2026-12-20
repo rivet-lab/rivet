@@ -34,7 +34,7 @@ PHASE ORDER IS LOAD-BEARING, not cosmetic:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import argparse
@@ -48,7 +48,7 @@ from pathlib import Path
 from .core import DEVBOX, cleared_rivet_env, GATE_FAILURES, HALVES, HOSTED, Ledger, SkipCause, Status, binary_stamp, keep_failure_log, release_bin_env, engine_container, verify_no_invariant_violations, docker, have, record_stage_runs, remove_engine_containers, rivet, read_yaml, rivet_bin, run, run_lanes, sqlcmd, target_dir, verify_nextest_grading, HERE, ROOT
 from ..pytools.release import CANONICAL_CONFIG, ISLAND_GATE, binary_is_tree
 from ..pytools.shell import find_keg_tools, loopback_publish, mysql_client
-from . import seed_charset
+from . import seed_charset, typed_seed
 from .halves import LIVE_DEVBOX_STAGE, LIVE_HOSTED_STAGE, half_seeds, parse_live_shard, stage_half
 from . import (
     bigquery,
@@ -77,6 +77,7 @@ from . import (
     perf,
     properties,
     property_no_secret_in_output,
+    readiness,
     regression,
     release_path,
     scenarios,
@@ -245,6 +246,8 @@ def gate_kind(ns: argparse.Namespace, config: dict | None = None) -> str:
         return REDUCED_GATE
     if not ns.with_seeded_recall and not ns.island:
         return REDUCED_GATE
+    if ns.island and ns.island_share:
+        return REDUCED_GATE
     if live_shard(ns) is not None:
         return HOSTED_SHARD_GATE
     return ISLAND_GATE if ns.island else half_gate(ns.half) if ns.half else FULL_GATE
@@ -315,6 +318,43 @@ def _nightly_gate_stages_self_test() -> None:
         assert not devbox, f"Nightly Gate part {part['name']} (make {part['target']}) runs devbox-half stages on a hosted runner: {devbox}"
     assert ran, "no part of the Nightly Gate runs the per-run gate"
     print(f"self-test ok: {ran} Nightly Gate part(s) run the per-run gate and select no devbox-half stage")
+
+
+def island_part_problems(plans: Mapping[str, Sequence[str]], whole: Sequence[str]) -> list[str]:
+    """What is wrong with the Nightly Gate's island parts: a stage of the whole island that no part runs, and a stage that two parts run."""
+    seen: dict[str, list[str]] = {}
+    for part, plan in plans.items():
+        for name in plan:
+            seen.setdefault(name, []).append(part)
+    return [f"island stage {n!r} runs in no Nightly Gate part" for n in whole if n not in seen] + [
+        f"island stage {n!r} runs in {len(p)} Nightly Gate parts: {p}" for n, p in seen.items() if len(p) > 1] + [
+        f"Nightly Gate parts run {n!r}, which the island does not have" for n in seen if n not in whole]
+
+
+def _nightly_island_parts_self_test() -> None:
+    """The Nightly Gate's island parts run, together, exactly the stages of the whole island and no stage twice; a mutant that drops the seeded recall from both or runs it in both is RED."""
+    import yaml
+
+    from .core import REDUCED_GATE
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "nightly-gate.yml").read_text())
+    plans = {}
+    for part in wf["jobs"]["part"]["strategy"]["matrix"]["part"]:
+        argv = make_gate_argv(part["target"])
+        if argv is not None and "--island" in argv:
+            plans[part["name"]] = island_plan([a for a in argv if a != "--island"])
+    whole = island_plan()
+    assert SEEDED_RECALL_STAGE in whole and len(whole) > 1, whole
+    assert len(plans) >= 2 and not island_part_problems(plans, whole), island_part_problems(plans, whole)
+    measured, seeded = island_plan(["--island-share", MEASURED_SHARE]), island_plan(["--island-share", SEEDED_SHARE])
+    assert measured + seeded == whole and seeded == [SEEDED_RECALL_STAGE], "the two shares are the whole island, the measured stages first"
+    dropped = {"a": measured, "b": measured}
+    doubled = {"a": whole, "b": seeded}
+    assert any("runs in no" in p for p in island_part_problems(dropped, whole)), "a mutant that drops the seeded recall from both parts passes"
+    assert any("runs in 2" in p for p in island_part_problems(doubled, whole)), "a mutant that runs the seeded recall in both parts passes"
+    assert any("does not have" in p for p in island_part_problems({**plans, "c": ["ghost"]}, whole)), "a part running a stage the island lacks passes"
+    assert gate_kind(parse_args(["--island", "--island-share", MEASURED_SHARE])) == REDUCED_GATE, "a share of the island makes a tag record"
+    print(f"self-test ok: {len(plans)} Nightly Gate island parts ({', '.join(plans)}) run the {len(whole)} island stages once each; a dropped or doubled seeded recall is RED")
 
 
 def _warehouse_lines_self_test() -> None:
@@ -667,12 +707,12 @@ def _skip_cause_self_test() -> None:
     kept = skip_allow.EXCUSES
     far = (date.today() + timedelta(days=30)).isoformat()
     try:
-        skip_allow.EXCUSES = (skip_allow.Excuse("verify_failed_run_tail", "*", "-", "self-test fixture", far),)
+        skip_allow.EXCUSES = tuple(skip_allow.Excuse("verify_failed_run_tail", e, "-", "self-test fixture", far) for e in (skip_allow.SourceEngine.POSTGRES, skip_allow.SourceEngine.MONGO))
         rc, _, line, refusal = run_gate(stage_down(), core.FULL_GATE)
         assert rc == 0 and line["verdict"] == "RELEASE-READY" and refusal is None, (rc, line, refusal)
         rc, _, line, refusal = run_gate(stage_down(), ISLAND_GATE)
         assert rc == 0 and line["verdict"] == "RELEASE-READY" and refusal is None, "a dated excuse covers an island env skip too"
-        skip_allow.EXCUSES = (skip_allow.Excuse("verify_failed_run_tail", "*", "-", "self-test fixture", "2000-01-01"),)
+        skip_allow.EXCUSES = tuple(skip_allow.Excuse("verify_failed_run_tail", e, "-", "self-test fixture", "2000-01-01") for e in (skip_allow.SourceEngine.POSTGRES, skip_allow.SourceEngine.MONGO))
         rc, _, line, refusal = run_gate(stage_down(), core.FULL_GATE)
         assert rc == 1 and line["verdict"] == "NOT GRADED" and refusal is not None, "an expired excuse stops excusing"
         rc, _, line, refusal = run_gate(stage_down(), ISLAND_GATE)
@@ -693,6 +733,17 @@ def _skip_cause_self_test() -> None:
     scale = [skip_allow.excused(regression._S_SCENARIO, e, regression._S_STORE, date(2026, 11, 14)) for e in ("postgres", "mysql", "mssql", "mongo")]
     assert all(scale), "the scale-memory env skip the island records on every engine is excused today"
     assert skip_allow.excused(regression._S_SCENARIO, "oracle", regression._S_STORE, date(2026, 11, 14)) is None, "the excuse names the four engines the stage loops"
+    assert skip_allow.excused("verify_failed_run_tail", "postgres", "-", date(2026, 11, 14)) is None and skip_allow.excused("memory", "postgress", "-") is None, \
+        "no excuse names another cell or a misspelled engine"
+    assert skip_allow.excused("memory", "postgres", "-", date(2026, 11, 14), SkipCause.DESIGN) is None, "an excuse names the cause it excuses"
+    for bad in (lambda: skip_allow.Excuse("memory", "postgres", "-", "2026-12-18: x", "2027-01-31"), lambda: skip_allow.SourceEngine("postgress"),
+                lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "*", "2026-12-18: x", "2027-01-31"),
+                lambda: skip_allow.Excuse("memory", skip_allow.SourceEngine.POSTGRES, "-", "2026-12-18: x", "2027-01-31", "ENV")):
+        try:
+            bad()
+        except (TypeError, ValueError):
+            continue
+        raise AssertionError("a skip excuse keyed by a string engine, a misspelled engine, a pattern or an untyped cause is accepted")
 
     parent, child = Ledger(colour=False), Ledger(colour=False)
     child._buf = []
@@ -1052,6 +1103,7 @@ def _stages_self_test() -> None:
     _cloud_entries_self_test()
     _halves_self_test()
     _nightly_gate_stages_self_test()
+    _nightly_island_parts_self_test()
     release_path.hygiene_self_test()
     property_no_silent_null.self_test()
     property_no_silent_null_grants.self_test()
@@ -1174,13 +1226,13 @@ def _stand_down_self_test() -> None:
             return "" if len(calls) > 1 else "refused"
         return probe
 
-    with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(stand_health, "http_probe", flaky), mock.patch.object(stand_health.time, "sleep", lambda s: None):
+    with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(readiness, "http_probe", flaky), mock.patch.object(readiness.time, "sleep", lambda s: None):
         assert scenarios.store_up("s3", 5.0) and len(calls) == 2, "one refused request is retried inside the deadline"
         assert not scenarios.store_up("nope"), "an unknown store is not up"
 
     book = stand_health.Book()
     with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(scenarios, "store_up", lambda store: False):
-        book.note(stand_health.store_target("s3"), stand_health.ALIVE)
+        book.note(readiness.store_target("s3"), stand_health.ALIVE)
         led = led_of()
         with contextlib.redirect_stdout(io.StringIO()):
             scenarios.sc_load(led, "mongo", "5", "mongodb://x", "s3")
@@ -1225,12 +1277,13 @@ def _known_red_lanes_follow_the_measured_stages() -> None:
         for leg in memory_within_budget.legs(engine):
             line = memory_within_budget.message(engine, leg.name, memory_within_budget.OVER)
             assert [st.name for st in island_stages(table) if re.search(st.keys, line)] == ["memory within budget"], line
-            entry = kr.KnownRed(kr.RedKey.parse(line), "2026-12-08: self-test", "2099-01-01")
+            entry = kr.KnownRed(kr.RedKey.parse(line), kr.Cause.PRODUCT, "2026-12-08: self-test", "2099-01-01", kr._dt.date(2026, 12, 8))
             assert kr.owed_by(entry, kr.ISLAND, island) and not kr.owed_by(entry, kr.GATE, island), f"{line}: a measured stage's entry is owed by the island only"
             for lane, fails in ((kr.GATE, 0), (kr.ISLAND, 1)):
                 led = Ledger(colour=False)
                 led._buf = []
                 with mock.patch.object(kr, "KNOWN_RED", (entry,)):
+                    led.passed(engine, "-", memory_within_budget.SCEN, leg.name, memory_within_budget.message(engine, leg.name, "within the bound"))
                     led.close_known_red(lane, island)
                 assert len([c for c in led.cells if c.status is Status.FAIL]) == fails, f"{line}: a full {lane} run that never saw it owes it {bool(fails)}"
     print(f"self-test ok: known_red lanes — {len(measured_names)} measured stages own their keys, every ledger entry sits in the lane of its stage, a full gate run owes no island red")
@@ -1279,10 +1332,10 @@ def _all_self_tests() -> int:
     """`_self_test` here while the slow sections, which share no state with it, run in forked children at once; 1 when any fails."""
     from dev.seeded import recall as seeded
 
-    from . import split_timers, stand_profiles
+    from . import split_timers
     live_modules.live_test_table()
     started = _forked_sections((seeded.self_test, _stages_self_test, scenarios.store_probe_self_test, regression._self_test,
-                                live_modules.self_test, stand_profiles.self_test, seed_charset.self_test, split_timers._self_test,
+                                live_modules.self_test, readiness.self_test, seed_charset.self_test, split_timers._self_test,
                                 _lanes_self_test, guarantees.self_test, _stand_down_self_test))
     try:
         rc = _self_test()
@@ -1315,6 +1368,10 @@ def _self_test() -> int:
             assert src.count(shape.format(old)) == src.count(shape.format(gate)), (path.name, shape)
     memory_within_budget.self_test()
     _known_red_lanes_follow_the_measured_stages()
+    from . import open_defects
+    with cleared_rivet_env():
+        assert known_red.self_test() == 0, "known_red --self-test fails"
+    open_defects._self_test()
     properties.self_test()
     _oracle_restart_self_test()
     cdc.self_test()
@@ -1326,7 +1383,7 @@ def _self_test() -> int:
     from .partner_shape import init_slot
     assert init_slot("    cdc:\n      slot: rivet_rivet_public_cdc  # logical slot\n") == "rivet_rivet_public_cdc"
     assert init_slot("mode: cdc\n") is None, "a config naming no slot names none"
-    from . import stand_disk, stand_memory, stand_profiles, stand_stacks
+    from . import stand_disk, stand_memory, stand_stacks
     failure.self_test()
     stand_disk.self_test()
     stand_health.self_test()
@@ -1340,9 +1397,9 @@ def _self_test() -> int:
         "only slice 0 of the hosted half may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    assert "stand_profiles.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
+    assert "readiness.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
         "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
-    started = {mode: set(stand_profiles.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
+    started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
         f"a profile the registry places in the devbox half is started only where that half runs: {started}"
@@ -1358,13 +1415,13 @@ def _self_test() -> int:
     assert rc == 1 and sunk.verdict() == "STAND-INVALID" and "STAND-INVALID" in said.getvalue() \
         and "NOT RELEASABLE" not in said.getvalue(), "a run whose disk filled reports the stand, not product reds"
     import inspect
-    assert "stand_health.watchdog(state_url)" in inspect.getsource(main), "the gate runs the stand watchdog with the run's state URL"
+    assert "readiness.watchdog(state_url)" in inspect.getsource(main), "the gate runs the stand watchdog with the run's state URL"
     for answer, expect in (("57P03 recovery", "STAND-INVALID"), ("", "NOT RELEASABLE")):
         led = Ledger(colour=False)
         led._buf = []
         led.failed("postgres", "16", "bq-load", "-", "state(pg): connect failed: the database system is in recovery mode")
-        down = stand_health.Watchdog([stand_health.Probe(stand_health.WATCH + "state DB", lambda: stand_health.reason_verdict(
-            stand_health.state_reason("postgresql://u@127.0.0.1:1/s", lambda *a: answer, lambda s: None)), 1.0)], book=stand_health.Book())
+        down = readiness.Watchdog([readiness.Probe(stand_health.WATCH + "state DB", lambda: readiness.reason_verdict(
+            readiness.state_reason("postgresql://u@127.0.0.1:1/s", lambda *a: answer, lambda s: None)), 1.0)], book=stand_health.Book())
         with contextlib.redirect_stdout(io.StringIO()):
             led.stand_invalid = down.stop()
             led.report()
@@ -1417,8 +1474,8 @@ def _self_test() -> int:
         # live-modules cell never runs them again (a stand that is down, probed as closed).
         if have("cargo"):
             from .core import RAN_LIVE_TESTS
-            real_probe, real_ran = scenarios._tcp_open, set(RAN_LIVE_TESTS)
-            scenarios._tcp_open = lambda *a, **k: False
+            real_probe, real_ran = readiness.reach_tcp, set(RAN_LIVE_TESTS)
+            readiness.reach_tcp = lambda *a, **k: False
             try:
                 probe_led = Ledger(colour=False)
                 scenarios.verify_replica_read(probe_led)
@@ -1428,7 +1485,7 @@ def _self_test() -> int:
                 assert expected <= RAN_LIVE_TESTS, f"replica tests not registered as run: {expected - RAN_LIVE_TESTS}"
                 assert all(c.status is Status.SKIP for c in probe_led.cells), probe_led.cells
             finally:
-                scenarios._tcp_open = real_probe
+                readiness.reach_tcp = real_probe
                 RAN_LIVE_TESTS.clear()
                 RAN_LIVE_TESTS.update(real_ran)
     finally:
@@ -1817,36 +1874,38 @@ def _self_test() -> int:
     from . import known_red as kr
     # A synthetic registry, so the check does not depend on how many real reds are open.
     real_reds = kr.KNOWN_RED
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-b"), "self-test", "2099-01-01"))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, None, "probe-red-a"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey(kr.Stage.AB_DIFF, None, "probe", "probe-red-b"), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)))
     k = kr.KNOWN_RED[0]
     assert kr.match(k.match, _dt.date(2026, 1, 1)) == (k, True)
     assert kr.match(k.match, _dt.date(2099, 1, 2)) == (k, False)
     assert kr.match(f"a FAILED \u00b7 {k.match} (see /tmp/x.log)", _dt.date(2026, 1, 1)) == (k, True), "a live-cell frame is unwrapped"
     assert kr.match("an unrelated failure", _dt.date(2026, 1, 1)) == (None, False)
-    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper()):
-        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its whole symptom only: {near!r}"
+    for near in (f"x {k.match} y", f"{k.match} and more", k.match[:-1], k.match + "x", k.match.upper(), "ab-diff[other]: probe-red-a",
+                 "ab-diff: probe-red-a /tmp/x (2.5s)", "ab-diff: 3 scenarios, probe-red-a at /tmp/x (2.5s)"):
+        assert kr.match(near, _dt.date(2026, 1, 1)) == (None, False), f"a known red matches its own cell and whole pin only: {near!r}"
     probe = Ledger(colour=False)
     probe.failed("-", "-", "s", "-", k.match)
     assert probe.cells[-1].status is Status.KNOWN and not probe.red
     from .scenarios import _failed
     from .scenarios import _passed
     seen = Ledger(colour=False)
-    _passed(seen, "-", "-", "s", "-", k.match)
+    _passed(seen, "-", "-", "s", "-", "ab-diff: 8 scenarios compared, no observable difference")
     assert k.match in seen.known_passed, "a scenario PASS must reach the known-red registry"
     via = Ledger(colour=False)
     _failed(via, "-", "-", "s", "-", k.match, "detail")
     assert via.cells[-1].status is Status.KNOWN, "a scenario failure must meet the known-red registry"
+    probe.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     probe.close_known_red(kr.GATE, kr.NO_ISLAND)
-    assert probe.red, "an entry that matched nothing in a full run must fail"
+    assert probe.red, "an entry whose cell ran and that matched nothing in a full run must fail"
     other = kr.KNOWN_RED[-1]
     shown = Ledger(colour=False)
-    shown.passed("-", "-", "s", "-", other.match)
+    shown.passed("-", "-", "s", "-", "ab-diff[probe]: identical to the previous release")
     shown.close_known_red(kr.GATE, kr.NO_ISLAND)
-    said = [c.detail for c in shown.cells if c.scenario == "known_red"]
-    assert any(other.match in d and "PASSED" in d for d in said), said
-    assert any(k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for d in said), said
-    assert any(other.match in d and "remove it from dev/release_oracle/known_red.py" in d for d in said), said
+    said = [(c.status, c.detail) for c in shown.cells if c.scenario == "known_red"]
+    assert any(st is Status.FAIL and other.match in d and "PASSED" in d and "remove it from dev/release_oracle/known_red.py" in d for st, d in said), said
+    assert any(st is Status.FAIL and k.match in d and "no cell" in d and "run that leg again" in d and "remove it from" not in d for st, d in said), said
+    assert sum(c.status is Status.FAIL for c in shown.cells) == 2, "an entry whose cell did not run is FAIL as one whose cell passed"
     kr.KNOWN_RED = real_reds
     full_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="full")
     smoke_red = property_no_silent_null.failure_message("mysql", "WRONG_VALUE", [], tier="smoke")
@@ -1855,17 +1914,17 @@ def _self_test() -> int:
     island = island_keys(gate_stages(parse_args([])))
     assert [kr.lane_of(m, island) for m in (smoke_red, full_red, offline_red, cloud_red, "no_silent_null_cdc[mysql]: X")] == \
         [kr.GATE, kr.ISLAND, kr.OFFLINE, kr.GATE, kr.GATE], "a tier tag names the run that grades it"
-    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), "self-test", "2099-01-01"), kr.KnownRed(kr.RedKey.parse(smoke_red), "self-test", "2099-01-01"),
-                    kr.KnownRed(kr.RedKey.parse(offline_red), "self-test", "2099-01-01", alt=(kr.RedKey.parse(cloud_red),)))
+    kr.KNOWN_RED = (kr.KnownRed(kr.RedKey.parse(full_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)), kr.KnownRed(kr.RedKey.parse(smoke_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1)),
+                    kr.KnownRed(kr.RedKey.parse(offline_red), kr.Cause.PRODUCT, "self-test", "2099-01-01", kr._dt.date(2026, 1, 1), alt=(kr.RedKey.parse(cloud_red),)))
     gate_run, island_run = Ledger(colour=False), Ledger(colour=False)
     gate_run.failed("-", "-", "s", "-", cloud_red)
     gate_run.failed("-", "-", "s", "-", smoke_red)
     gate_run.close_known_red(kr.GATE, island)
     assert not gate_run.red and gate_run.cells[0].status is Status.KNOWN, "the gate owes smoke and cloud, never full or offline"
+    island_run.passed("mysql", "-", "no_silent_null", "-", property_no_silent_null.label("mysql", "full", "no_silent_null") + ": 9 cells graded")
     island_run.close_known_red(kr.ISLAND, island)
     assert [c.detail for c in island_run.cells if c.scenario == "known_red"] == [
-        f"known-red entry `{full_red}` matched no failure: no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
-        "run that leg again, and remove the entry only after a run in which its cell passed"], "the island owes exactly the full tier"
+        f"known-red entry `{full_red}` matched no failure: its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"], "the island owes exactly the full tier"
     kr.KNOWN_RED = real_reds
     from . import core as _c
     saved_env, saved_bless = dict(os.environ), dict(_c._BLESSING)
@@ -2069,6 +2128,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "verdict line; every other run leaves them out. A tag needs this record green for the same commit "
              "(`make release-oracle-island`).")
     ap.add_argument(
+        "--island-share", choices=ISLAND_SHARES, default="",
+        help="with `--island`: run ONE share of the island, the measured stages or the seeded platform rows (nightly-gate parts "
+             "prev-release-compat and seeded-recall); no share is the whole island. A share is a reduced record, never a tag's.")
+    ap.add_argument(
         "--half", choices=HALVES, default="",
         help="run ONE half of the full gate (the stages and the seeded-recall shards dev/release_oracle/halves.py places "
              "there) and record a `release-oracle-full-<half>` verdict line; no --half is the whole gate and its `release-oracle-full` line.")
@@ -2117,6 +2180,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ns = ap.parse_args(argv)
     if ns.half and ns.island:
         ap.error("--half and --island are two ways to split the gate: the island is its own record")
+    if ns.island_share and not ns.island:
+        ap.error("--island-share cuts the island: it needs --island")
     if ns.live_shard:
         try:
             parse_live_shard(ns.live_shard)
@@ -2246,9 +2311,33 @@ def island_keys(table: Sequence[Stage]) -> re.Pattern[str]:
     return re.compile("|".join(keys)) if keys else known_red.NO_ISLAND
 
 
+#: The two shares of the island: the stages that measure, and the seeded recall of the rows that declare a platform.
+MEASURED_SHARE, SEEDED_SHARE = "measured", "seeded-recall"
+ISLAND_SHARES = (MEASURED_SHARE, SEEDED_SHARE)
+#: The name the seeded platform rows carry in a plan and a record.
+SEEDED_RECALL_STAGE = "seeded recall"
+
+
+def island_runs(ns: argparse.Namespace, share: str) -> bool:
+    """Whether this run executes `share` of the island: an island run with no `--island-share` runs both."""
+    return ns.island and ns.island_share in ("", share)
+
+
+def run_plan(ns: argparse.Namespace) -> list[str]:
+    """The names this run executes: its selected stages in table order, then the seeded platform rows when it runs them."""
+    return [*(st.name for st in selected_stages(ns, gate_stages(ns))), *([SEEDED_RECALL_STAGE] if island_runs(ns, SEEDED_SHARE) else [])]
+
+
+def island_plan(argv: Sequence[str] = ()) -> list[str]:
+    """The names an island run started with `argv` executes."""
+    return run_plan(parse_args(["--island", *argv]))
+
+
 def selected_stages(ns: argparse.Namespace, table: Sequence[Stage]) -> list[Stage]:
-    """What this run executes of the table: only the island under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
+    """What this run executes of the table: only the island's measured stages under `--island`, else everything, of one half under `--half`; under `--live-shard i/n` slice 0 is every stage but the live modules and slice i>=1 is the live modules alone."""
     shard = live_shard(ns)
+    if ns.island and not island_runs(ns, MEASURED_SHARE):
+        return []
     return [st for st in table if (ALONE in st.needs) is ns.island and (not ns.half or stage_half(st.name) == ns.half)
             and (shard is None or (st.name == LIVE_HOSTED_STAGE) is (shard[0] > 0))]
 
@@ -2274,7 +2363,9 @@ def stage_listing(ns: argparse.Namespace) -> list[str]:
 
     names = sorted({r.seed for r in seeded.parse_manifest(read_yaml(seeded.MANIFEST))})
     seeds = (0 if ns.half == HOSTED else len(half_seeds(ns.half))) if ns.half else len(names)
-    return [*(f"stage {st.name}" for st in selected_stages(ns, gate_stages(ns))), *([] if ns.island else [f"seeds {seeds}"])]
+    if ns.island:
+        return [f"stage {name}" for name in run_plan(ns)]
+    return [*(f"stage {st.name}" for st in selected_stages(ns, gate_stages(ns))), f"seeds {seeds}"]
 
 
 def island_functions(table: Sequence[Stage]) -> frozenset[str]:
@@ -2401,17 +2492,6 @@ ORACLE_READY_TRIES = 150
 #: The image's own init-finished marker (healthcheck.sh exits non-zero while its user scripts run), then the app user's session.
 ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\" | sqlplus -s -L "
                       "rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready")
-
-
-def _host_port_open(port: int) -> bool:
-    """True when the published port accepts a TCP connect from the host, the path the seed and rivet use."""
-    import socket
-
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-        return True
-    except OSError:
-        return False
 
 
 def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
@@ -2556,7 +2636,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # `connection to server on socket "…/.s.PGSQL.5432" failed: No such file or
     # directory`. Observed exactly that on postgres:14 in a full gate run.
     def answers() -> str:
-        if not _host_port_open(port):
+        if not readiness.port_up(port):
             return f"127.0.0.1:{port} refuses a TCP connect"
         for probe in probes:
             if not docker_exec(name, *probe, timeout=20).ok:
@@ -2571,32 +2651,28 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # than the bring-up — the same "ignored boolean" shape this gate exists to
     # catch elsewhere.
     tries = ORACLE_READY_TRIES if engine == "oracle" else 45
-    why = stand_health.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
+    why = readiness.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
     if why:
         raise stand_health.BringUpError(f"never became ready: {why}")
 
     if engine == "mssql":
+        docker("cp", str(ROOT / "dev/mssql/stand-init.sql"), f"{name}:/tmp/stand-init.sql")
         docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa",
-                    "-P", "Rivet_Passw0rd!", "-Q",
-                    "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet")
+                    "-P", "Rivet_Passw0rd!", "-b", "-i", "/tmp/stand-init.sql")
 
     return scenarios.cfg("url", engine).replace("%PORT%", str(port))
 
 
 def seed_engine(engine: str, tag: str, url: str) -> str:
-    """Seed one engine. Returns an error summary ("" when clean).
-
-    Mongo is the ONLY engine seeded FROM THE HOST (pymongo); the SQL engines seed
-    inside the container. That asymmetry is why the pymongo preflight exists —
-    without it a host python lacking pymongo made every mongo version read
-    NOT-RELEASABLE with no hint that the cause was the environment."""
+    """Seed one engine through its own client inside the container; returns an error summary ("" when clean)."""
     from .core import docker_exec
 
     name = engine_container(engine, tag)
     seed = ROOT / scenarios.cfg("seed", engine)
-    body = seed.read_text(encoding="utf-8") if engine != "mongo" else ""
-    if engine == "oracle":
-        body += "\n" + (ROOT / "dev" / "release-oracle" / "oracle_tz_probe.sql").read_text()
+    body = seed.read_text(encoding="utf-8")
+    if engine in typed_seed.ENGINES:
+        body += "".join("\n" + p.read_text() for p in typed_seed.probe_files(engine))
+        body += "\n" + typed_seed.out_path(engine).read_text() + typed_seed.batch_end(engine)
     lits = seed_charset.literals(body) if engine != "mongo" else []
     body += seed_charset.statements(engine, lits) if lits else ""
 
@@ -2614,9 +2690,8 @@ def seed_engine(engine: str, tag: str, url: str) -> str:
             docker("cp", str(Path(tmp) / "s.sql"), f"{name}:/tmp/s.sql")
         p = docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-w", "2000",
                         "-P", "Rivet_Passw0rd!", "-d", "rivet", "-i", "/tmp/s.sql", timeout=900)
-    else:  # mongo — from the host
-        p = run(["python3", str(seed)], timeout=1800,
-                env={"RIVET_MONGO_URI": url, "RIVET_SEED_USERS": "150000", "RIVET_SEED_ORDERS": "150000"})
+    else:
+        p = docker_exec(name, "sh", "-c", 'cli=$(command -v mongosh || command -v mongo) && exec "$cli" --quiet', stdin=body, timeout=1800)
 
     hay = p.out.lower()
     hits = [ln for ln in p.out.splitlines() if "error" in ln.lower() or "msg " in ln.lower()][:3]
@@ -2843,12 +2918,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from .core import set_cell_parallel
     set_cell_parallel(ns.cell_parallel)
-    from . import stand_profiles, stand_sweep
+    from . import stand_sweep
     for line in stand_sweep.sweep():
         print(f"  {line}")
     replica = not ns.without_replica_topologies and any(
         st.name == REPLICA_STAGE for st in selected_stages(ns, gate_stages(ns)))
-    refused = stand_profiles.preflight(replica=replica, halves=run_halves(ns))
+    refused = readiness.preflight(replica=replica, halves=run_halves(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
@@ -2860,10 +2935,6 @@ def main(argv: list[str] | None = None) -> int:
     if not have("duckdb"):
         print("the pinned duckdb package is not importable — run the gate through `uv run` (make does)", file=sys.stderr)
         return 2
-    # Fail LOUD on the host-side mongo seed dependency, and only when mongo is in
-    # scope: a python3 that cannot import pymongo otherwise turns every mongo
-    # version into a cryptic "seed had errors" and the gate into NOT-RELEASABLE,
-    # with nothing pointing at the environment as the cause.
     engines_wanted = live_modules.engines_arg(ns.engines)
     if (not engines_wanted or "postgres" in engines_wanted) and "psql" in find_keg_tools():
         print("the postgres cells shell to `psql` and none is on PATH or in a Homebrew keg (libpq) — install libpq "
@@ -2872,7 +2943,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if (not engines_wanted or "mongo" in engines_wanted) and not run(["python3", "-c", "import pymongo"]).ok:
         exe = shutil.which("python3") or "python3"
-        print(f"mongo seed needs pymongo but `{exe}` can't import it — `pip install pymongo`, "
+        print(f"the mongo cells need pymongo but `{exe}` can't import it — `pip install pymongo`, "
               "or fix PATH (a login shell may shadow a pyenv shim with /usr/local/bin/python3).",
               file=sys.stderr)
         return 2
@@ -2959,7 +3030,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in banner:
             print(line)
 
-        dog = stand_health.watchdog(state_url).start()
+        dog = readiness.watchdog(state_url).start()
         built: dict = {}
         run_stages(led, build_stages(ns, built))
         if not ns.no_clean and not built.get("ok"):
@@ -2981,15 +3052,15 @@ def main(argv: list[str] | None = None) -> int:
             skip_census.verify_oracle_verdict_census(led, kept, may_be_empty=(live_shard(ns) or (1, 1))[0] == 0)
             live_modules.verify_registry_covered(led)
             verify_seeded_recall(led, ns.with_seeded_recall, ns.half)
-        else:
+        elif island_runs(ns, SEEDED_SHARE):
             verify_seeded_platform_rows(led)
         verify_no_invariant_violations(led)
         # Only a FULL run can say a known red no longer fires, and only one writes a verdict line.
         full = not (ns.engines or ns.versions or ns.no_cloud or ns.latest_only)
         island = island_functions(table)
-        if full and ns.half:
+        if full and (ns.half or ns.island_share):
             led.skipped("-", "harness", "known_red_and_matrix_close", "-",
-                        f"known-red and matrix-row closing: the {ns.half} half cannot see the other half's cells; graded on a whole run",
+                        f"known-red and matrix-row closing: the {ns.half or ns.island_share} {'half' if ns.half else 'share of the island'} cannot see the rest's cells; graded on a whole run",
                         cause=SkipCause.DESIGN)
         elif full:
             led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))
@@ -2998,7 +3069,7 @@ def main(argv: list[str] | None = None) -> int:
                 led.close_matrix_rows(owned=(lambda fn: fn in island) if ns.island else (lambda fn: fn not in island))
         led.stand_invalid = dog.stop()
         gate = gate_kind(ns, config)
-        rc = led.report(full=full and not (ns.bless_local or ns.bless_cdc), gate=gate, tree=tree, config=config, shard=ns.live_shard, stages=[st.name for st in ran])
+        rc = led.report(full=full and not (ns.bless_local or ns.bless_cdc), gate=gate, tree=tree, config=config, shard=ns.live_shard, stages=run_plan(ns))
         if gate == ISLAND_GATE:
             print("  island record only: a tag also needs a green `make release-oracle-full` of this commit.")
         elif not ns.island:

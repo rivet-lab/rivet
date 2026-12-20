@@ -6,6 +6,7 @@
 //! Arrow, and the state DB re-read by the test.
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 const ROWS: i64 = 500;
 const RANGE: &str = "chunk_column: id";
@@ -341,13 +342,12 @@ fn a_reset_is_refused_while_the_run_is_alive_and_works_after_it(
 
 const SOURCE_VAR: &str = "RIVET_RESET_CHUNKS_SOURCE_URL";
 
-/// While a checkpointed run is alive, `reset-chunks` (both forms) from a config of the same export name on another source, or from the run's own config with its source unresolved, removes nothing and the run delivers every row.
+/// While a checkpointed run is alive on a Postgres state, `reset-chunks` (both forms) from a config of the same export name on another source, or from the run's own config with its source unresolved, removes nothing and the run delivers every row.
 fn a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
     engine: SqlEngine,
     other_source: bool,
-    state: State,
 ) {
-    let mut s = Scenario::new(engine, RANGE, state);
+    let mut s = Scenario::new(engine, RANGE, State::postgres("reset_chunks"));
     s.rig = s.rig.source_url_env(SOURCE_VAR);
     let export = s.rig.export_name().to_string();
     let mut owner = s.spawn_mid_run_with(&[(SOURCE_VAR, engine.url())]);
@@ -882,84 +882,70 @@ fn pg_state_a_reset_removes_a_respelled_runs_checkpoint_and_its_anchor() {
     );
 }
 
-#[test]
-#[ignore = "live: requires postgres + postgres-state"]
-fn pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Pg,
-        true,
-        State::postgres("reset_other"),
-    );
-}
+// @generated begin: python3 -m dev.pytools.contract_cells --write
 
 #[test]
 #[ignore = "live: requires postgres + postgres-state"]
-fn pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
+fn pg_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Pg,
-        false,
-        State::postgres("reset_unres"),
-    );
+        sql(SourceType::Postgres),
+        true,
+    )
 }
 
 #[test]
 #[ignore = "live: requires mysql + postgres-state"]
-fn mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mysql,
-        true,
-        State::postgres("reset_other_mysql"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires mysql + postgres-state"]
-fn mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mysql,
-        false,
-        State::postgres("reset_unres_mysql"),
-    );
+fn mysql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Mysql), true)
 }
 
 #[test]
 #[ignore = "live: requires mssql + postgres-state"]
-fn mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mssql,
-        true,
-        State::postgres("reset_other_mssql"),
-    );
-}
-
-#[test]
-#[ignore = "live: requires mssql + postgres-state"]
-fn mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Mssql,
-        false,
-        State::postgres("reset_unres_mssql"),
-    );
+fn mssql_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Mssql), true)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires oracle + postgres-state"]
-fn oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint() {
+fn oracle_state_a_reset_from_another_source_leaves_the_live_runs_checkpoint_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Oracle), true)
+}
+
+#[test]
+#[ignore = "live: requires postgres + postgres-state"]
+fn pg_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
     a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Oracle,
-        true,
-        State::postgres("reset_other_oracle"),
-    );
+        sql(SourceType::Postgres),
+        false,
+    )
+}
+
+#[test]
+#[ignore = "live: requires mysql + postgres-state"]
+fn mysql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Mysql), false)
+}
+
+#[test]
+#[ignore = "live: requires mssql + postgres-state"]
+fn mssql_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Mssql), false)
 }
 
 #[cfg(feature = "oracle")]
 #[test]
 #[ignore = "live: requires oracle + postgres-state"]
-fn oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint() {
-    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(
-        SqlEngine::Oracle,
-        false,
-        State::postgres("reset_unres_oracle"),
-    );
+fn oracle_state_a_reset_with_an_unresolved_source_leaves_the_live_runs_checkpoint_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_reset_that_does_not_name_the_runs_source_leaves_its_checkpoint(sql(SourceType::Oracle), false)
 }
+
+// @generated end

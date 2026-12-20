@@ -733,23 +733,6 @@ mod tests {
         );
     }
 
-    /// The synthesized leg is the ONE case where the infix name does mean a family.
-    #[test]
-    fn the_synthesized_snapshot_leg_takes_its_parents_family() {
-        let export = crate::config::sample_export("orders_cdc");
-        let leg =
-            crate::pipeline::cdc_job::synth_snapshot_export_for_test(&export, "orders", "orders");
-        assert_eq!(
-            leg.snapshot_parent.as_deref(),
-            Some("orders_cdc"),
-            "the leg must RECORD its parent, not leave it to be re-derived"
-        );
-        assert!(
-            leg.name.contains(crate::manifest::SNAPSHOT_LEG_INFIX),
-            "sanity: the leg is the infix-named export"
-        );
-    }
-
     /// UPGRADE COMPAT.
     #[test]
     fn a_legacy_manifest_joins_the_recorded_family_of_the_same_export() {

@@ -29,7 +29,7 @@ DONE = re.compile(r"(\d+) mutants tested in .*?: (.*)")
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("file", help="source file to mutate, e.g. src/source/cdc/mod.rs")
+    ap.add_argument("file", help="source file to mutate, e.g. crates/rivet-source/src/source/cdc/mod.rs")
     ap.add_argument("-j", "--jobs", type=int, default=3)
     ap.add_argument("--out", default=None, help="output dir (default: a temp one)")
     ap.add_argument("--timeout-min", type=int, default=180)

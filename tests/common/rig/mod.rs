@@ -173,6 +173,7 @@ fn process_unique(table: &str) -> String {
 
 impl Rig {
     fn new(source_type: &'static str, url: &str, table: &str) -> Self {
+        super::drove_key(source_type);
         Self {
             source_type,
             source_url: url.to_string(),
@@ -284,7 +285,7 @@ impl Rig {
 
     /// Oracle CDC (LogMiner) as the common capture user, over `RIVET.<table>` (the export is named `table`).
     pub fn oracle_cdc(table: &str) -> Self {
-        let mut r = Self::new("oracle", super::env::ORACLE_CDC_URL, table);
+        let mut r = Self::new("oracle", super::env::oracle_cdc_url(), table);
         r.tables = vec![format!("RIVET.{table}")];
         r.mode = "cdc".to_string();
         r.cdc_lines.push("until_current: true".into());
@@ -377,6 +378,7 @@ impl Rig {
     }
 
     pub fn source_url(mut self, url: &str) -> Self {
+        super::drove_url(url);
         self.source_url = url.to_string();
         self
     }

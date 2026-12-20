@@ -12,7 +12,7 @@ were joined by a bare \\x1f with no length, so a value carrying that byte forged
 field boundary, and containers were hashed from Arrow's lossy display text.
 
 So this cell holds the other side of the comparison. It rebuilds the canonical
-image from the SPEC in `src/enrich.rs` — presence tag, u32 length, rendered bytes
+image from the SPEC in `crates/rivet-config/src/enrich.rs` — presence tag, u32 length, rendered bytes
 — in Python, hashes it with the `xxhash` package, and compares. DuckDB supplies
 the values and never computes the hash; the digest is produced by a different
 language, a different library and a different reading of the spec, which is what
@@ -65,7 +65,7 @@ PROBE = {"postgres": "public.row_hash_probe", "mysql": "row_hash_probe", "mssql"
 
 
 def canonical_image(cells: list[str | None]) -> bytes:
-    """The canonical bytes of one row, per `src/enrich.rs`.
+    """The canonical bytes of one row, per `crates/rivet-config/src/enrich.rs`.
 
     A leaf is: absence tag, or presence tag + u32 little-endian length + the
     rendered bytes. The LENGTH is the whole point — a bare separator lets a value

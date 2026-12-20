@@ -1,0 +1,397 @@
+//! Test stubs: loopback listeners whose accept loops end with the test thread that bound them, a scripted HTTP stand and a WARN log capture.
+
+use std::cell::RefCell;
+use std::io;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+/// A listener on a fresh loopback port whose accepts give up once the thread that bound it has ended.
+pub struct Listener {
+    inner: Arc<TcpListener>,
+    ended: Arc<AtomicBool>,
+}
+
+/// The listeners one thread bound, woken and ended when that thread ends.
+struct Bound(Vec<(Weak<TcpListener>, Arc<AtomicBool>)>);
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        for (listener, ended) in self.0.drain(..) {
+            let Some(open) = listener.upgrade() else {
+                continue;
+            };
+            ended.store(true, Ordering::SeqCst);
+            if let Ok(addr) = open.local_addr() {
+                let _ = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+thread_local! {
+    static BOUND: RefCell<Bound> = const { RefCell::new(Bound(Vec::new())) };
+}
+
+/// A listener on a free loopback port, ended with the calling thread.
+pub fn bind() -> Listener {
+    let inner = Arc::new(
+        TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind a loopback stub: {e:?}")),
+    );
+    let ended = Arc::new(AtomicBool::new(false));
+    BOUND.with(|bound| {
+        bound
+            .borrow_mut()
+            .0
+            .push((Arc::downgrade(&inner), Arc::clone(&ended)))
+    });
+    Listener { inner, ended }
+}
+
+impl Deref for Listener {
+    type Target = TcpListener;
+
+    fn deref(&self) -> &TcpListener {
+        &self.inner
+    }
+}
+
+impl Listener {
+    /// One accepted connection, or `Interrupted` once the binding thread has ended.
+    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        let got = self.inner.accept();
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        got
+    }
+
+    /// The connections until the binding thread has ended.
+    pub fn incoming(&self) -> impl Iterator<Item = io::Result<TcpStream>> + '_ {
+        std::iter::from_fn(move || match self.accept() {
+            Ok((stream, _)) => Some(Ok(stream)),
+            Err(_) if self.ended.load(Ordering::SeqCst) => None,
+            Err(e) => Some(Err(e)),
+        })
+    }
+}
+
+/// A scripted HTTP endpoint on a loopback port: every request is recorded and answered by the script.
+pub mod http {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    /// One request the stand received.
+    #[derive(Debug, Clone)]
+    pub struct Seen {
+        pub method: String,
+        /// The path without its query string.
+        pub path: String,
+        pub authorization: String,
+        /// The JSON body, `null` when there was none.
+        pub body: serde_json::Value,
+        /// The body as text, which a ClickHouse statement is.
+        pub text: String,
+    }
+
+    pub struct Stand {
+        endpoint: String,
+        seen: Arc<Mutex<Vec<Seen>>>,
+    }
+
+    pub const UNAVAILABLE: &str = "RIVET_DEST_TOKEN_ENDPOINT_UNAVAILABLE";
+    pub const TOKEN_BODY: &str = r#"{"access_token":"tok","expires_in":3600}"#;
+    pub const SECRET_ECHO: &str = r#"{"error":"invalid_grant","client_secret":"ECHOED-SECRET"}"#;
+
+    /// Runs `work` on its own thread and fails the test when it does not end within 120 seconds.
+    pub fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(120))
+            .unwrap_or_else(|e| {
+                panic!("the grant never ended: its retry loop does not terminate: {e:?}")
+            })
+    }
+
+    /// The token URL on this stand.
+    pub fn url_of(stand: &Stand) -> String {
+        format!("{}/token", stand.endpoint())
+    }
+
+    /// A status and a JSON body.
+    pub fn json(status: u16, body: &str) -> (u16, String) {
+        (status, body.to_string())
+    }
+
+    impl Stand {
+        /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
+        pub fn start(script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static) -> Self {
+            let listener = super::bind();
+            let endpoint = format!(
+                "http://{}",
+                listener
+                    .local_addr()
+                    .unwrap_or_else(|e| panic!("the stand's port: {e:?}"))
+            );
+            let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
+            let log = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let Some(request) = read_request(&mut stream) else {
+                        continue;
+                    };
+                    let nth = {
+                        let mut log = log.lock().unwrap_or_else(|e| panic!("{e:?}"));
+                        let same = |r: &&Seen| r.method == request.method && r.path == request.path;
+                        let nth = log.iter().filter(same).count();
+                        log.push(request.clone());
+                        nth
+                    };
+                    let (status, body) = script(&request, nth);
+                    let exception = exception_code(&body)
+                        .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
+                        .unwrap_or_default();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            Self { endpoint, seen }
+        }
+
+        /// The stand's base URL.
+        pub fn endpoint(&self) -> &str {
+            &self.endpoint
+        }
+
+        /// Every request so far, in order.
+        pub fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap_or_else(|e| panic!("{e:?}")).clone()
+        }
+
+        /// How many requests had `fragment` in their path.
+        pub fn asked(&self, fragment: &str) -> usize {
+            self.seen()
+                .iter()
+                .filter(|r| r.path.contains(fragment))
+                .count()
+        }
+    }
+
+    /// The exception code a ClickHouse error body (`Code: 81. DB::Exception: ...`) opens with.
+    fn exception_code(body: &str) -> Option<u32> {
+        body.strip_prefix("Code: ")?.split('.').next()?.parse().ok()
+    }
+
+    /// One HTTP request read off `stream`, or `None` when it is not one.
+    fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
+        let mut reader = BufReader::new(stream.try_clone().ok()?);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let mut first = line.split_whitespace();
+        let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
+        let (mut length, mut authorization) = (0usize, String::new());
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).ok()?;
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            let (name, value) = header.split_once(':')?;
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => length = value.trim().parse().ok()?,
+                "authorization" => authorization = value.trim().to_string(),
+                _ => {}
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).ok()?;
+        Some(Seen {
+            method,
+            path: target.split('?').next().unwrap_or("").to_string(),
+            authorization,
+            body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+            text: String::from_utf8_lossy(&body).into_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A stub bound by a thread that has ended serves no more: its accept loop returns and its port refuses.
+    #[test]
+    fn a_stub_ends_with_the_thread_that_bound_it() {
+        let (done, finished) = mpsc::channel();
+        let (bound, addr) = mpsc::channel();
+        let binder = std::thread::spawn(move || {
+            let listener = bind();
+            let at = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for _ in listener.incoming() {}
+                drop(listener);
+                done.send(()).unwrap();
+            });
+            bound.send(at).unwrap();
+        });
+        let at = addr.recv().unwrap();
+        binder.join().unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the accept loop ended with the thread that bound it");
+        assert!(TcpStream::connect(at).is_err(), "the port is closed");
+    }
+
+    /// A stub whose thread still runs keeps serving.
+    #[test]
+    fn a_stub_serves_while_its_thread_runs() {
+        let listener = bind();
+        let at = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || listener.incoming().next().map(|c| c.is_ok()));
+        TcpStream::connect(at).unwrap();
+        assert_eq!(server.join().unwrap(), Some(true));
+    }
+
+    /// No file under `src/` or `crates/` outside the seam names a socket type that binds, so every stub comes from `bind`.
+    #[test]
+    fn no_file_outside_the_seam_names_a_socket_that_binds() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut all = Vec::new();
+        files(&root.join("src"), &mut all);
+        files(&root.join("crates"), &mut all);
+        let needles = ["TcpListener", "UdpSocket", "UnixListener"];
+        let strays: Vec<String> = all
+            .iter()
+            .filter(|p| !p.ends_with("test_stub.rs"))
+            .flat_map(|p| {
+                std::fs::read_to_string(p)
+                    .unwrap()
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, l)| needles.iter().any(|n| l.contains(n)))
+                    .map(|(n, _)| format!("{}:{}", p.display(), n + 1))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            strays,
+            Vec::<String>::new(),
+            "bind through crate::test_stub::bind"
+        );
+    }
+}
+
+/// The process logger for tests: it keeps every WARN and ERROR record, so a test can read what was warned.
+pub mod warn_log {
+    use std::sync::Mutex;
+
+    /// Keeps WARN and ERROR records in `LINES`.
+    struct Capture;
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static CAPTURE: Capture = Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Warn
+        }
+        fn log(&self, r: &log::Record) {
+            if r.level() <= log::Level::Warn {
+                LINES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(r.args().to_string());
+            }
+        }
+        fn flush(&self) {}
+    }
+
+    /// Installs the capture as the process logger, once per process.
+    pub fn install_warn_capture() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let _ = log::set_logger(&CAPTURE);
+            log::set_max_level(log::LevelFilter::Warn);
+        });
+    }
+
+    /// The captured WARN and ERROR lines that contain `needle`.
+    pub fn captured_warnings_mentioning(needle: &str) -> Vec<String> {
+        LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|l| l.contains(needle))
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use log::Log;
+
+        /// A record at `level` that says `text`, handed to the capture directly.
+        fn hand(level: log::Level, text: &str) {
+            CAPTURE.log(
+                &log::Record::builder()
+                    .level(level)
+                    .args(format_args!("{text}"))
+                    .build(),
+            );
+        }
+
+        /// The capture takes WARN and ERROR records and nothing below them.
+        #[test]
+        fn the_capture_takes_warn_and_error_records_and_nothing_below() {
+            for (level, wanted) in [
+                (log::Level::Error, true),
+                (log::Level::Warn, true),
+                (log::Level::Info, false),
+                (log::Level::Debug, false),
+            ] {
+                let meta = log::Metadata::builder().level(level).build();
+                assert_eq!(CAPTURE.enabled(&meta), wanted, "{level}");
+                let text = format!("warn_log hand {level}");
+                hand(level, &text);
+                assert_eq!(
+                    captured_warnings_mentioning(&text),
+                    if wanted { vec![text.clone()] } else { vec![] },
+                    "{level}"
+                );
+            }
+        }
+
+        /// Once installed, a `log::warn!` anywhere in the binary is captured, and only lines holding the needle are returned.
+        #[test]
+        fn an_installed_capture_returns_the_warnings_holding_the_needle_only() {
+            install_warn_capture();
+            log::warn!("warn_log installed: one");
+            log::warn!("warn_log installed: two");
+            assert_eq!(
+                captured_warnings_mentioning("warn_log installed: one"),
+                vec!["warn_log installed: one".to_string()]
+            );
+            assert!(captured_warnings_mentioning("warn_log never said").is_empty());
+        }
+    }
+}

@@ -23,7 +23,7 @@ scenarios:
     postgres: { test: pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates }
     mysql:    { test: cdc_resume_from_missing_binlog_fails_loudly_not_silently }
     mssql:    { test: mssql_cdc_resume_past_retention_errors_not_a_silent_gap }
-    mongo:    { na: "an oplog-rolled-past resume token surfaces the driver's ChangeStreamHistoryLost directly (rivet does not swallow it — src/source/mongo/cdc.rs); forcing an oplog rollover live is impractical (documented NA in cdc_conformance_gate.rs). The adjacent corrupt-checkpoint case IS tested: roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor" }
+    mongo:    { na: "an oplog-rolled-past resume token surfaces the driver's ChangeStreamHistoryLost directly (rivet does not swallow it — crates/rivet-source/src/source/mongo/cdc.rs); forcing an oplog rollover live is impractical (documented NA in cdc_conformance_gate.rs). The adjacent corrupt-checkpoint case IS tested: roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor" }
     oracle:   { test: oracle_cdc_resume_past_log_retention_fails_loudly }
 
   - id: cdc_unroutable_configured_table_loud
@@ -180,7 +180,7 @@ scenarios:
   - id: remote_plaintext_tls_refused
     what: "a remote (non-loopback) plaintext connection with no tls: block → refused on policy (CWE-319), not attempted; loopback plaintext stays allowed"
     postgres: { test: sec_remote_plaintext_pg_is_loud }
-    mysql:    { na: "require_tls_or_loopback is one shared gate reached from every engine's connect path (src/source/mod.rs) — pinned by the PG live test + offline units gate_refuses_remote_plaintext_only" }
+    mysql:    { na: "require_tls_or_loopback is one shared gate reached from every engine's connect path (crates/rivet-source/src/source/mod.rs) — pinned by the PG live test + offline units gate_refuses_remote_plaintext_only" }
     mssql:    { na: "same engine-agnostic TLS gate; pinned once on Postgres" }
     mongo:    { na: "same engine-agnostic TLS gate; pinned once on Postgres" }
     oracle:   { na: "require_tls_or_loopback is the shared gate; oracle::connect calls it first — pinned once on Postgres" }
@@ -209,7 +209,7 @@ scenarios:
     mysql:    { test: mysql_wrong_ca_is_refused }
     mssql:    { test: mssql_wrong_ca_is_refused }
     mongo:    { test: mongo_wrong_ca_is_refused }
-    oracle:   { na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built" }
+    oracle:   { na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built" }
 
   - id: ca_file_is_the_only_trust_anchor
     what: "`tls.ca_file` is the only trust anchor: a server certificate a system-trusted CA signed is refused when ca_file names another CA (libpq sslrootcert semantics); without ca_file the system store decides"
@@ -217,7 +217,7 @@ scenarios:
     mysql:    { test: mysql_system_store_is_not_a_second_anchor }
     mssql:    { test: mssql_system_store_is_not_a_second_anchor }
     mongo:    { test: mongo_system_store_is_not_a_second_anchor }
-    oracle:   { na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built" }
+    oracle:   { na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built" }
 
   - id: uint64_overflow_is_warn_not_bail
     what: "UInt64 > INT64_MAX is NOT a fail-loud condition by design — Parquet holds it losslessly (TypeFidelity::Exact); the divergence is warehouse autoload, a WARN + load-schema note, excluded from --strict's fatal gate"
@@ -247,7 +247,7 @@ scenarios:
     what: "an unresolved ${var} in the config (run / plan / check) → loud error that names --param AND the env var, never a silent empty-string substitution (dogfood MED: the message used to blame only the environment variable)"
     code: [RIVET_CONFIG_SECRET_UNSET]
     postgres: { test: env_var_substitution_missing_var_is_hard_error }
-    mysql:    { na: "config placeholder resolution is engine-agnostic (src/config/resolve.rs::resolve_vars), the same text for every source" }
+    mysql:    { na: "config placeholder resolution is engine-agnostic (crates/rivet-config/src/config/resolve.rs::resolve_vars), the same text for every source" }
     mssql:    { na: "same engine-agnostic resolver" }
     mongo:    { na: "same engine-agnostic resolver" }
     oracle:   { na: "same engine-agnostic resolver" }
@@ -264,7 +264,7 @@ scenarios:
   - id: cdc_ndjson_binary_lossless
     what: "a genuinely-binary column (bytea / uuid / GUID bytes) in CDC NDJSON stdout → lossless PG-style hex (\\x…), never a silent from_utf8_lossy U+FFFD replacement that destroys the bytes (dogfood MED)"
     postgres: { test: to_json_bytes_are_lossless_utf8_verbatim_binary_hex }
-    mysql:    { na: "the NDJSON Bytes renderer is engine-agnostic (src/source/cdc/value.rs::to_json), shared by every CDC adapter — pinned once" }
+    mysql:    { na: "the NDJSON Bytes renderer is engine-agnostic (crates/rivet-source/src/source/cdc/value.rs::to_json), shared by every CDC adapter — pinned once" }
     mssql:    { na: "same shared to_json Bytes path" }
     mongo:    { na: "same shared to_json Bytes path" }
     oracle:   { na: "same shared to_json Bytes path (engine-agnostic) — pinned once" }
@@ -273,7 +273,7 @@ scenarios:
     what: "a PostgreSQL-state `rivet load` whose lease keeper cannot connect (the state role's connection limit is spent) → RIVET_STATE_LEASE_KEEPER_UNAVAILABLE on every cycle, no warehouse table, no lease row and no ledger row; never LOAD OK under a lease nothing renews"
     code: [RIVET_STATE_LEASE_KEEPER_UNAVAILABLE]
     postgres: { test: a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads }
-    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (src/state/load_lease.rs) — pinned once" }
+    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (crates/rivet-state/src/state/load_lease.rs) — pinned once" }
     mssql:    { na: "same source-agnostic load path" }
     mongo:    { na: "same source-agnostic load path" }
     oracle:   { na: "same source-agnostic load path" }

@@ -11,9 +11,25 @@
 # `cargo test` suite the mutation gate runs — so a body-stub mutant on them is
 # uncatchable HERE by construction (the parsers they call ARE mutation-covered
 # via their normal code paths).
+# 2026-12-14: every package of the workspace is mutated (`--workspace` in CI and pr_ready, ADR-0044 step 1), and
+# every mutant runs the tests of every package, as each did when rivet-core was part of the one crate.
+# 2026-12-15: a pull_request's mutants run in the packages its diff affects and test those packages (`--test-package`, ADR-0044 step 8).
+test_workspace = true
+
 exclude_globs = [
     "src/fuzz.rs",
-    # src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
+    # 2026-12-14: the two files of the scenario harness package, test code that no gate mutated before `--workspace` reached it.
+    "tests/scenarios/src/leftover.rs",
+    "tests/scenarios/src/lib.rs",
+    # 2026-12-14: the rivet-core testkit modules and test-only `types` tables were `#[cfg(test)]` (never mutated); the `testkit` feature only reopens them to tests above rivet-core.
+    "crates/rivet-core/src/skip_log.rs",
+    "crates/rivet-core/src/test_arrow.rs",
+    "crates/rivet-core/src/test_budget.rs",
+    "crates/rivet-core/src/test_num.rs",
+    "crates/rivet-core/src/test_stub.rs",
+    "crates/rivet-core/src/types/characterization.rs",
+    "crates/rivet-core/src/types/kind_doc.rs",
+    # crates/rivet-core/src/test_hook.rs is TEST INSTRUMENTATION: every primitive is env-gated
     # (RIVET_TEST_PANIC_AT / _ERROR_AT / _PAUSE_AT) and a no-op in production,
     # and the code that READS the env is exercised only by the LIVE
     # fault-injection suites — not by the `--lib --bins` run this gate does, so
@@ -26,9 +42,16 @@ exclude_globs = [
     # The panic/exit/error primitives are guarded the same way by the whole
     # crash-injection suite: a hook that stops firing leaves those tests unable
     # to construct their crash and they fail on "the run succeeded".
-    "src/test_hook.rs",
-    # 2026-11-12: src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
-    "src/seeded.rs",
+    "crates/rivet-core/src/test_hook.rs",
+    # 2026-11-12: crates/rivet-core/src/seeded.rs is compiled only with feature `seeded`; dev/seeded/recall.py grades it (switches off gives 0 CAUGHT).
+    "crates/rivet-core/src/seeded.rs",
+    # 2026-12-17: the rivet-source fake MySQL server was `#[cfg(test)]` (never mutated); the `testkit` feature only reopens it to tests above rivet-source (ADR-0044 step 3).
+    "crates/rivet-source/src/source/mysql/fake_server.rs",
+    # 2026-12-17: `cargo mutants` skips only a plain `cfg(test)` module, not `cfg(any(test, feature = "testkit"))`; these four test helpers are named by file instead of one `exclude_re` row per function (ADR-0044 step 3).
+    "crates/rivet-source/src/connect/postgres/wire_recorder.rs",
+    "crates/rivet-source/src/source/catalog/scripted.rs",
+    "crates/rivet-source/src/source/keyset_key/samples.rs",
+    "crates/rivet-source/src/source/value_checksum/samples.rs",
 ]
 
 exclude_re = [
@@ -64,25 +87,7 @@ exclude_re = [
     # `a_skipped_run_on_s3_leaves_no_live_running_marker`.
     "replace Destination::remove -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 
-    # The `escaped` guard in `split_qualified_ident` (src/source/postgres/cdc.rs):
-    # `b'"' if in_quotes && next == b'"'`. Stubbing the guard to `false` is
-    # EQUIVALENT, and the argument is short enough to check rather than trust.
-    #
-    # With the guard off, every quote toggles `in_quotes`. The two quotes of an
-    # escaped pair are ADJACENT, so toggling twice returns to the state the skip
-    # would have preserved — the two versions can only disagree at the position
-    # BETWEEN them, and that position always holds a quote, never the `.` the walk
-    # is looking for. Checked on the malformed case too (an odd number of quotes,
-    # e.g. `"a"".t`): both reach the end without splitting and hand the whole
-    # string to `unquote_ident`.
-    #
-    # So no input distinguishes them, which is what `exclude_re` is for. Noted
-    # because the tell of a WRONG exclusion here is an operator-shaped entry that
-    # should have been a function: this one is a semantic identity, not a decision
-    # someone declined to test. The escape flag's other three failure modes ARE
-    # graded — `the_qualifier_walk_treats_a_doubled_quote_as_an_escape_not_a_
-    # terminator` goes RED on the flag never clearing, the lookahead inverted, and
-    # the flag never set.
+    # 2026-08-24: equivalent: with the guard off an escaped quote pair toggles `in_quotes` twice, so nothing the function returns differs.
     "replace match guard in_quotes && qual.as_bytes\\(\\).get\\(i \\+ 1\\) == Some\\(&b'\"'\\) with false in split_qualified_ident",
     # The two chunk-CHECKPOINT runners' whole-body stubs. Both are live-only by
     # construction (they need a real source, a destination and a state DB, so the
@@ -161,8 +166,8 @@ exclude_re = [
     # 2026-12-10: the Ok(1) stub of mysql_run_export skips the same export loop as Ok(0); stub run by hand with RIVET_ORACLE_MYSQL_URL set, live_slot memory_within_budget mysql fails "the delivered rows differ from the source"; closes when the loop is split into offline-reachable parts.
     "replace mysql_run_export -> Result<usize> with Ok\\(1\\)",
     # 2026-12-11: the mssql first batch feeds the cap rule; both stubs run by hand on the live stand, RED in a_memory_budget_logs_the_cap_line_over_the_probe_rows_mssql (Ok(None) delivers 0 of 1200 rows; `<` emits no first batch so no `memory cap:` line, left: 0 right: 1); closes with an offline SQL Server fake.
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace emit_mssql_batch -> Result<Option<FirstBatch>> with Ok\\(None\\)$",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace >= with < in <impl Source for MssqlSource>::export$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace emit_mssql_batch -> Result<Option<FirstBatch>> with Ok\\(None\\)$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace >= with < in <impl Source for MssqlSource>::export$",
     # run_plan_command (pipeline/plan_cmd.rs) is the whole `rivet plan` command:
     # it builds a StateStore, opens a real source per export, runs preflight and
     # the cost model, and emits artifacts — unkillable OFFLINE. It entered the
@@ -291,24 +296,6 @@ exclude_re = [
     # `(Ok(()), Default::default())` is CAUGHT under `--lib --bins` by
     # a_reusable_plan_extracts_on_every_replay_from_the_stored_cursor and
     # only_an_exit_zero_apply_of_the_same_plan_answers_a_replay.
-    # 2026-11-05 scan_tables arms open a live connection; witness: init_schema_flag_filters_to_schema.
-    "delete match arm \"postgres\" in scan_tables",
-    # 2026-11-05 witness: init_mysql_schema_wide_discovers_seeded_table.
-    "delete match arm \"mysql\" in scan_tables",
-    # 2026-11-05 witness: init_mssql_schema_wide_discovers_seeded_table.
-    "delete match arm \"mssql\" in scan_tables",
-    # 2026-11-05 witness: init_mongo_schema_wide_lists_collections_in_rivets_order.
-    "delete match arm \"mongo\" in scan_tables",
-    # 2026-11-05 witness: init_oracle_schema_wide_discovers_seeded_table.
-    "delete match arm \"oracle\" in scan_tables",
-    # 2026-11-05 witness: init_discover_names_the_oracle_table_scope.
-    "delete match arm \"oracle\" in init_discovery_json",
-    # 2026-11-05 introspect_single_table arms open a live connection; witness: an_init_generated_config_keysets_a_number_19_key_past_i64.
-    "delete match arm \"oracle\" in introspect_single_table",
-    # 2026-11-05 witness: init_scaffolds_no_keyset_key_for_a_binary16_primary_key_mysql.
-    "delete match arm \"mysql\" in introspect_single_table",
-    # 2026-11-05 witness: init_scaffolds_no_keyset_key_for_a_datetime2_7_primary_key_mssql.
-    "delete match arm \"mssql\" in introspect_single_table",
     # density_probe (init/mysql.rs, init/postgres.rs) takes a live DB connection
     # (mysql::PooledConn / postgres::Client) to run MIN/MAX + the windowed COUNTs
     # — unkillable OFFLINE (the --in-diff gate has no DB). Its DECISION logic is
@@ -363,7 +350,7 @@ exclude_re = [
     # a live MongoDB, so its whole-fn `Ok(())` stub is unkillable under `--lib
     # --bins`. Its DECISION is unit-tested (missing_collection_refusal). Stub
     # proven live-killed 2026-10-08 (stub applied, cells run, source restored):
-    # it fails plan_refuses_a_collection_that_does_not_exist_mongo and
+    # it fails plan_refuses_a_table_that_does_not_exist_mongo and
     # check_refuses_a_collection_that_does_not_exist_as_run_does_mongo.
     "replace MongoSession::require_collection -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # NOTE the `$`: cargo-mutants names a mutant `<path>:<line>:<col>: <what> in
@@ -485,32 +472,10 @@ exclude_re = [
     # the same test also RED against the list-parse mutant and the un-addressed
     # refusal. MySQL guard disabled -> roast_mysql_cdc_refuses_a_truncate_instead_of_
     # silently_diverging FAILS, and again against the un-addressed variant.
-    # ── `src/source/cdc/mod.rs` live-only bodies (bucket 3, 2026-08-27) ──────────
-    #
-    # Three bodies that open a real source, a real destination or both, so a
-    # `--lib` run reports every mutant in them MISSED whatever the assertions say.
-    # Each was measured by hand — the stub applied, the LIVE CDC suite run, then
-    # reverted — rather than argued from the code:
+    # ── `crates/rivet-source/src/source/cdc/mod.rs` live-only bodies (bucket 3, 2026-08-27) ──────────
     #
     #   run_capture                -> (vec![], Ok(()))  ⇒  99 of 108 live tests FAIL
     #   CdcSchemaResolver::resolve -> Ok(vec![])        ⇒  65 fail
-    #   ensure_anchor, Mysql arm deleted                ⇒   6 fail, led by
-    #                                                      cdc_initial_snapshot_covers_
-    #                                                      preexisting_rows_then_streams
-    #   ensure_anchor              -> Ok(())            ⇒   2 fail, led by
-    #                                                      pg_initial_snapshot_vanished_
-    #                                                      slot_fails_loudly_not_recreates
-    #
-    # NOT excluded, deliberately: `delete match arm .. in CdcSchemaResolver::connect`.
-    # It is plausibly covered by the same 65 that `resolve` is, and plausible is not
-    # measured — an exclusion whose oracle was reasoned rather than run is the thing
-    # this block exists to avoid. It stays MISSED until someone runs it.
-    #
-    # And one precision the same session paid for: `cargo mutants --list` shows
-    # CANDIDATES, not results. `replace CdcSchemaResolver::connect -> Result<Self>
-    # with Ok(Default::default())` appears there and is UNVIABLE — the type has no
-    # `Default` — so it was never a survivor at all. Verify an exclusion MATCHED
-    # against `--list`; never read a `--list` entry as a finding.
     #
     # The DECISIONS these bodies used to hold have been lifted out and are graded
     # offline — `pins_log_for_reader`, `tx_cap_from_env`,
@@ -521,8 +486,6 @@ exclude_re = [
     # ceiling so a decision cannot quietly move back in.
     "replace run_capture -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     "replace CdcSchemaResolver<'s>::resolve -> Result<Vec<crate::types::TypeMapping>>",
-    "replace SourceType::ensure_anchor -> Result<\\(\\)>",
-    "delete match arm .* in SourceType::ensure_anchor",
     "replace PgChangeStream::fill -> Result",
     "replace MysqlChangeStream::fill -> Result",
     # The two slot-advancing bodies of the same live-only reader: each runs
@@ -551,13 +514,13 @@ exclude_re = [
     "replace PgChangeStream::check_configured_tables_are_routable -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace PgChangeStream::advance_slot -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     "replace refuse_a_slot_another_reader_advanced -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "^src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
+    "^crates/rivet-source/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
     # 2026-12-10 mssql read_columns reads the grants catalog on a live client; stub run by hand (Ok(None) RED in 10 of 13 live_cdc_column_grants_mssql cells, led by live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql; the Some(.., Default::default()) stubs do not compile).
-    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
+    "^crates/rivet-source/src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace read_columns -> Result<Option<\\(String, String, ReadableColumns\\)>> with .*$",
     # 2026-12-10 mssql read_columns: the empty-columns filter; `delete !` run by hand (RED in the same 10 of 13 cells).
-    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: delete ! in read_columns$",
+    "^crates/rivet-source/src/source/mssql/column_grants\\.rs:\\d+:\\d+: delete ! in read_columns$",
     # 2026-12-05 publication::observe reads pg_publication on a live Client; witness: lib cell live_a_publication_is_created_verified_and_a_drift_is_repaired_by_the_message, CAUGHT under the Ok(None) stub.
-    "^src/source/postgres/publication\\.rs:\\d+:\\d+: replace observe -> Result<Option<ObservedPublication>> with .*$",
+    "^crates/rivet-source/src/source/postgres/publication\\.rs:\\d+:\\d+: replace observe -> Result<Option<ObservedPublication>> with .*$",
     # 2026-12-06 live catalog reads of the PG reader, in the diff only because #1379 qualifies their casts with pg_catalog; each body stub is MISSED on origin/main under --lib --bins and CAUGHT by a cargo-mutants live run on PG16 over live_suite cells: pg_retention_warnings_on by roast_pg_cdc_run_warns_about_an_abandoned_slot_pinning_wal; nullable_through_views by nullable_cursor_is_refused_postgres, a_view_over_a_nullable_cursor_is_refused_postgres and coalesce_over_a_nullable_cursor_delivers_postgres; introspect_pg_on by a_source_answers_every_method_postgres; pg_fetch_numeric_catalog_hints by chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint and time_window_resolves_numeric_via_base_catalog_hint.
     "replace pg_retention_warnings_on -> Vec<String> with ",
     "replace nullable_through_views -> Result<Option<bool>> with ",
@@ -566,32 +529,32 @@ exclude_re = [
     # 2026-10-31 #728: `note_statement` only sets `in_transaction` and `grants_pending`, both live-only; the live_cdc_column_grants:: cells kill its stub.
     "replace MysqlChangeStream::note_statement with \\(\\)",
     # 2026-11-18 readable_columns: live catalog read; witness live_cdc_column_grants::a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns \\-> Result<Vec<String>> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns \\-> Result<Vec<String>> with .*$",
     # 2026-11-18 readable_columns_of: live catalog read; witness live_cdc_column_grants::a_column_grant_account_delivers_no_hidden_column_by_name_or_value_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns_of \\-> Result<HashMap<String, ReadableColumns>> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace readable_columns_of \\-> Result<HashMap<String, ReadableColumns>> with .*$",
     # 2026-11-18 resolve_grants: live catalog read; witness live_cdc_column_grants::a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace resolve_grants \\-> Result<HashMap<String, ReadableColumns>> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace resolve_grants \\-> Result<HashMap<String, ReadableColumns>> with .*$",
     # 2026-11-18 MysqlKeys::relation: live catalog read; witness live_cdc_column_grants::a_declared_key_the_account_cannot_read_is_refused_by_code_before_anything_is_written_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::relation \\-> Result<String> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::relation \\-> Result<String> with .*$",
     # 2026-11-18 MysqlKeys::primary_key: live catalog read; witness live_cdc_column_grants::a_primary_key_the_account_cannot_read_is_refused_by_code_with_the_remedy_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::primary_key \\-> Result<Vec<String>> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::primary_key \\-> Result<Vec<String>> with .*$",
     # 2026-11-18 MysqlKeys::denies: live catalog read; witness live_cdc_column_grants::a_column_grant_account_is_refused_without_the_policy_or_without_the_key_mysql (RED in the 2026-11-15 stub run).
-    "^src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::denies \\-> Result<bool> with .*$",
+    "^crates/rivet-source/src/source/mysql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MysqlKeys<'_>>::denies \\-> Result<bool> with .*$",
     # readable_columns: a stream method over the live `readable` map; stub run by hand 2026-11-19 (5 cells RED, led by live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for PgChangeStream>::readable_columns -> Option<ReadableColumns> with None$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for PgChangeStream>::readable_columns -> Option<ReadableColumns> with None$",
     # Probe::select_of prepares the projected select on a live client; stub runs by hand 2026-11-19: "xyzzy" 7 cells RED, empty live_cdc_column_grants_postgres::a_bit_column_is_refused_when_the_role_reads_it_and_never_looked_at_when_it_may_not_in_cdc_postgres.
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace Probe<'a>::select_of -> Result<String> with .*$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace Probe<'a>::select_of -> Result<String> with .*$",
     # refuse_grants_moved_since_resolved re-reads the grants on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace refuse_grants_moved_since_resolved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace refuse_grants_moved_since_resolved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # PgChangeStream::parse reads a wire row of a live slot; stub run by hand 2026-11-19 (6 cells RED, led by live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::parse -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::parse -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # PgChangeStream::refuse_grants_moved re-reads the grants after each peek on a live client; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_revoke_during_a_run_is_refused_by_code_and_the_next_run_delivers_the_row_without_the_column_in_cdc_postgres RED).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::refuse_grants_moved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::refuse_grants_moved -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # PgChangeStream::next_spooled replays a spilled tail of a live slot; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_spilled_transaction_delivers_no_hidden_column_in_cdc_postgres timed out, never passed).
-    "^src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::next_spooled -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
+    "^crates/rivet-source/src/source/postgres/cdc\\.rs:\\d+:\\d+: replace PgChangeStream::next_spooled -> Result<Option<ChangeEvent>> with Ok\\(None\\)$",
     # denied_by_server reads a server's typed 42501 verdict, which only a live server can raise; stub runs by hand 2026-11-19 (live_cdc_column_grants_postgres::a_sealed_plan_applied_after_a_revoke_is_refused_by_code_with_the_replan_remedy_in_batch_postgres RED for both).
-    "^src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace denied_by_server -> Option<String> with None$",
-    "^src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace == with != in denied_by_server$",
+    "^crates/rivet-source/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace denied_by_server -> Option<String> with None$",
+    "^crates/rivet-source/src/source/postgres/column_grants\\.rs:\\d+:\\d+: replace == with != in denied_by_server$",
     # grants_projection reads the readable columns on a live client; stub runs by hand 2026-11-19 (None, empty and "xyzzy" each RED in live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres).
     "^src/preflight/postgres\\.rs:\\d+:\\d+: replace grants_projection -> Result<Option<String>> with .*$",
     # check_postgres connects once and diagnoses each export; stub run by hand 2026-11-19 (live_cdc_column_grants_postgres::a_column_grant_role_delivers_no_hidden_column_by_name_or_value_in_cdc_postgres RED on the check output).
@@ -605,25 +568,9 @@ exclude_re = [
     # 2026-12-09 same witness as the postgres entry above: cursor_min moved on this engine under the flipped == in its diagnose.
     "^src/preflight/oracle\\.rs:\\d+:\\d+: replace == with != in diagnose_oracle$",
     # 2026-10-31 #728: pre-existing arm, killed only by live cell a_prepared_xa_branch_is_never_published_by_another_transactions_commit (proven RED 2026-10-31).
-    "^src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
+    "^crates/rivet-source/src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::XaPrepareLogEvent\\(_\\)\\) in MysqlChangeStream::fill$",
 
-    # `split_top_level_commas` (src/source/postgres/cdc.rs): dropping the
-    # `in_quotes && next == '"'` guard on the escaped-quote arm cannot change what
-    # the function RETURNS, and the reason is arithmetic rather than aesthetic.
-    #
-    # With the guard, a doubled quote is consumed as one unit: zero toggles of
-    # `in_quotes`. Without it, the pair toggles twice: also zero, net. The two
-    # states can therefore differ only at the byte BETWEEN the pair — which the
-    # guard's own condition proves is a `"`, never a comma, so nothing observes the
-    # difference before they re-converge.
-    #
-    # NOT argued into the file: proven by exhaustive search over every string up to
-    # length 7 on the alphabet `",.ax` — 97 655 inputs, ZERO differing outputs. The
-    # SIBLING mutant on the same line (`replace + with -`, the lookahead reading
-    # backward) differs on 5 580 of them, shortest witness `"",`, and is graded by
-    # `a_truncate_is_recognised_across_a_relation_list_and_refused_only_for_ours` with a
-    # name ending in an escaped quote (`"a"""`) — so this exclusion is scoped to the
-    # guard alone and does not blanket the line.
+    # 2026-08-25: equivalent: exhaustive search over every string up to length 7 on `",.ax` found zero differing outputs.
     "replace match guard in_quotes .* in split_top_level_commas",
     # Bitwise-equivalent (round-10 triage): LOCK_EX and LOCK_NB share no bits,
     # so `|`→`^` yields the identical value — no witness input exists.
@@ -654,61 +601,61 @@ exclude_re = [
     # from the recipe must land in the spec).
     "replace capture_and_record -> Result<\\(\\)>",
     # 2026-12-12: the Catalog type_mappings stub (Ok(vec![])) reads the live server; run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{mysql,mongo,oracle} and live_cursor_admission::nullable_cursor_is_refused_postgres; closes never.
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::type_mappings -> .* with Ok\\(vec!\\[\\]\\)$",
     # 2026-12-12: MssqlSource::described_nullable reads sp_describe_first_result_set; run by hand, GREEN unmutated and RED in live_cursor_admission::nullable_cursor_is_refused_mssql (Ok(None), Ok(Some(false)), `==` to `!=`), not_null_cursor_delivers_once_mssql (Ok(Some(true))) and an_aliased_expression_over_a_nullable_column_delivers_mssql (guard to true); closes never.
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace MssqlSource::described_nullable -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace == with != in MssqlSource::described_nullable$",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with true in MssqlSource::described_nullable$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace MssqlSource::described_nullable -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace == with != in MssqlSource::described_nullable$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with true in MssqlSource::described_nullable$",
     # 2026-12-12: the `seeded!(.., true, false)` match guard is `false` in the shipped build, so the stub to false is the code as shipped; dev/seeded/recall.py grades the switch; closes never.
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with false in MssqlSource::described_nullable$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace match guard seeded!\\( \"cursor-nullability-not-traced-to-its-source-column\", true, false \\) with false in MssqlSource::described_nullable$",
     # 2026-12-12: Source::source_type of the Oracle and SQL Server sources, run by hand with the stub None, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (`the engine it reads`); closes never.
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::source_type -> .* with None$",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::source_type -> .* with None$",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::source_type -> .* with None$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::source_type -> .* with None$",
     # 2026-12-12: the Oracle and SQL Server sources' own reads of the live server, run by hand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{oracle,mssql} (introspect_for_chunking, export, query_scalar) and the same cell, which also runs the bounded scalar read (query_scalar_within, all four); closes never.
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar_within -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$",
-    # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::an_oracle_sub_microsecond_key_is_refused_into_clickhouse; closes never.
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Source for MssqlSource>::introspect_for_chunking -> .* with Ok\\(Default::default\\(\\)\\)$",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::export -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Source for OracleSource>::query_scalar_within -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Source for OracleSource>::query_scalar_within$",
+    # 2026-12-12: the Oracle describe-driven finer-than-microsecond column read, run by hand with `==` to `!=`, GREEN unmutated and RED in live_load_key_admission::a_sub_microsecond_key_is_refused_into_clickhouse_oracle; closes never.
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace == with != in <impl Catalog for OracleSource>::finer_than_microsecond_columns$",
     # 2026-12-12: the Catalog adapters' live reads (primary_key, readable_columns, column_nullable, finer_than_microsecond_columns, finer_than_microsecond_in_query, native_column_types) read the live server; each stub run by hand on the devbox stand, GREEN unmutated and RED in live_source_conformance::a_source_answers_every_method_{postgres,mysql,mssql,oracle,mongo}; the stubs equal to the shipped body (Ok(vec![]) for Ok(Vec::new()) in finer_than_microsecond_* of postgres, mysql and mongo, and in native_column_types of postgres, mongo, oracle and mssql) are equivalent; closes never.
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::primary_key -> ",
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::readable_columns -> ",
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::column_nullable -> ",
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::finer_than_microsecond_columns -> ",
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::finer_than_microsecond_in_query -> ",
-    "^src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::native_column_types -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::primary_key -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::readable_columns -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::column_nullable -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::finer_than_microsecond_columns -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::finer_than_microsecond_in_query -> ",
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::native_column_types -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::primary_key -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::readable_columns -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::column_nullable -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::finer_than_microsecond_columns -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::finer_than_microsecond_in_query -> ",
-    "^src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::native_column_types -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::primary_key -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::readable_columns -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::column_nullable -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_columns -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_in_query -> ",
-    "^src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::native_column_types -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::primary_key -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::readable_columns -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::column_nullable -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_columns -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_in_query -> ",
-    "^src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::native_column_types -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::primary_key -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::readable_columns -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::column_nullable -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source/src/source/postgres/mod\\.rs:\\d+:\\d+: replace <impl Catalog for PostgresSource>::native_column_types -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::primary_key -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::readable_columns -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::column_nullable -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MysqlSource>::native_column_types -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::primary_key -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::readable_columns -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::column_nullable -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source/src/source/mssql/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MssqlSource>::native_column_types -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::primary_key -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::readable_columns -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::column_nullable -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source/src/source/oracle/mod\\.rs:\\d+:\\d+: replace <impl Catalog for OracleSource>::native_column_types -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::primary_key -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::readable_columns -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::column_nullable -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_columns -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::finer_than_microsecond_in_query -> ",
+    "^crates/rivet-source/src/source/mongo/mod\\.rs:\\d+:\\d+: replace <impl Catalog for MongoSource>::native_column_types -> ",
     # 2026-12-12: the SQL Server column-grant key catalog, run by hand with each primary_key stub, GREEN unmutated and RED in live_cdc_column_grants_mssql::a_column_grant_login_is_refused_for_a_capture_wider_than_its_grant_or_a_missing_key_mssql; closes never.
-    "^src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
+    "^crates/rivet-source/src/source/mssql/column_grants\\.rs:\\d+:\\d+: replace <impl KeyCatalog for MssqlKeys<.*>>::primary_key -> ",
     # Binlog framing inside the live-only `MysqlChangeStream::fill` (already
     # excluded above): the commit-marker close and the rows-event arm. `true`
     # never defers a past-bound commit (until_current open-bound tests), `false`
@@ -716,7 +663,7 @@ exclude_re = [
     "replace MysqlChangeStream::close_transaction_at -> bool",
     "delete match arm Some\\(EventData::RowsEvent\\(re\\)\\) in MysqlChangeStream::fill",
     # 2026-11-19: the table-map arm only fills the cache the rows arm reads; without it no row is captured. Live: mysql_cdc_enum_set_labels_match_the_snapshot.
-    "^src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::TableMapEvent\\(tme\\)\\) in MysqlChangeStream::fill$",
+    "^crates/rivet-source/src/source/mysql/cdc\\.rs:\\d+:\\d+: delete match arm Some\\(EventData::TableMapEvent\\(tme\\)\\) in MysqlChangeStream::fill$",
     # `mysql_checks` (preflight/cdc_health.rs) is doctor's MySQL glue: it opens a
     # connection, reads SHOW GLOBAL VARIABLES / SHOW BINARY LOGS and pushes the verdicts
     # of the pure `mysql_binlog_config_verdict` / checkpoint graders (unit-tested). Its
@@ -734,7 +681,7 @@ exclude_re = [
     # `MysqlChangeStream::refuse_absent_tables_on` prepares the schema probe's statement for
     # each table on a live connection before a first run's anchor; the verdict is
     # `table_probe_refusal` (unit-tested). Its `Ok(())` stub is born MISSED offline. Live:
-    # live_operator_contract::a_refused_cdc_run_on_a_missing_table_leaves_no_checkpoint_mysql,
+    # live_operator_contract::a_refused_cdc_run_leaves_no_checkpoint_mysql,
     # RED against the stub (2026-10-08: "cdc-checkpoint: .../cdc.ckpt added", the refusal grade).
     "replace MysqlChangeStream::refuse_absent_tables_on -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # `PgChangeStream::refuse_unmet_prerequisites_on` is the same glue on PostgreSQL: it
@@ -1087,18 +1034,46 @@ exclude_re = [
     # 2026-12-10: the `n > 0 && seeded!(last-row-of-a-batch-written-twice, true, false)` tail of on_batch_inner is `&& false` in the shipped build, so the operator swaps on its `>` and on `n - 1` are true equivalents there; dev/seeded/recall.py grades the switch (CAUGHT) with the seeded build reading both. Anchored to the two operators in on_batch_inner; closes never.
     "replace > with .* in ExportSink::on_batch_inner$",
     "replace - with .* in ExportSink::on_batch_inner$",
-    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
+    # 2026-12-10: arm_chunk_write_fault only reaches the process-global `chunk_write` test hook, which crates/rivet-core/src/test_hook.rs (wholesale excluded) arms from RIVET_TEST_TRANSIENT_ONCE; the `Ok(())` stub is RED by hand on live_chunked_recovery::a_retried_chunk_write_does_not_count_its_rows_twice (the retry never happens, `retry 1/` is absent); closes never.
     "replace arm_chunk_write_fault -> Result<\\(\\)> with Ok\\(\\(\\)\\)$",
     # 2026-12-11: MssqlChangeStream::readable_count reads the live catalog, unkillable under --lib --bins; stubs None, Some(0), Some(1) run by hand on the devbox stand are RED on live_cdc_column_grants_mssql::a_column_grant_login_delivers_no_hidden_column_by_name_or_value_mssql, and Some(0), Some(1) also on mssql_cdc_resume_captures_only_new_changes
-    "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",
+    "^crates/rivet-source/src/source/mssql/cdc\\.rs:\\d+:\\d+: replace MssqlChangeStream::readable_count -> Option<usize> with (None|Some\\(0\\)|Some\\(1\\))$",
     # 2026-12-11: MssqlChangeStream::resolved_identity reads the live capture instance, unkillable under --lib --bins; None is RED by hand on live_cdc_mssql::mssql_cdc_schema_probe_follows_the_capture_instance_not_the_default_schema and the four Some stubs on mssql_cdc_resume_captures_only_new_changes
-    "^src/source/mssql/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for MssqlChangeStream>::resolved_identity -> Option<\\(String, String\\)> with (None|Some\\(.*\\))$",
+    "^crates/rivet-source/src/source/mssql/cdc\\.rs:\\d+:\\d+: replace <impl ChangeStream for MssqlChangeStream>::resolved_identity -> Option<\\(String, String\\)> with (None|Some\\(.*\\))$",
     # 2026-12-11: type_mappings_on describes a statement on a live MySQL connection, unkillable under --lib --bins; the Ok(vec![]) stub is RED by hand on live_cursor_admission::nullable_cursor_is_refused_mysql and live_keyset_key_type::keyset_key_types_the_cursor_reads_deliver_the_seeded_ids_mysql
-    "^src/source/mysql/mod\\.rs:\\d+:\\d+: replace type_mappings_on -> Result<Vec<crate::types::TypeMapping>> with Ok\\(vec!\\[\\]\\)$",
+    "^crates/rivet-source/src/source/mysql/mod\\.rs:\\d+:\\d+: replace type_mappings_on -> Result<Vec<crate::types::TypeMapping>> with Ok\\(vec!\\[\\]\\)$",
     # 2026-12-11: OracleChangeStream::fill reads LogMiner on a live connection, unkillable under --lib --bins; Ok(false) is RED by hand on live_cdc_oracledb::oracle_cdc_resume_captures_only_new_changes and Ok(true) spins the run at 100% CPU on the same cell until killed
-    "^src/source/oracle/cdc\\.rs:\\d+:\\d+: replace OracleChangeStream::fill -> Result<bool> with Ok\\((true|false)\\)$",
+    "^crates/rivet-source/src/source/oracle/cdc\\.rs:\\d+:\\d+: replace OracleChangeStream::fill -> Result<bool> with Ok\\((true|false)\\)$",
     # 2026-12-13: child_reaper::handle is the SIGTERM/SIGINT handler, unkillable under --lib --bins; its stub is RED by hand on live_cli_flags::parallel_processes_sigterm_reaps_children_no_orphans
     "replace child_reaper::handle with \\(\\)$",
     # 2026-12-13: child_reaper::install_once installs that handler, unkillable under --lib --bins; its stub is RED by hand on the same live cell
     "replace child_reaper::install_once with \\(\\)$",
+    # 2026-12-14: the rivet-core items behind the `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code.
+    "replace assert_coded with \\(\\)$",
+    "replace AdcCredentials::user_for_test -> Self with ",
+    "replace AdcCredentials::user_at_for_test -> Self with ",
+    "replace isolated_loader_for_test -> AdcUserTokenLoader with ",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace set with \\(\\)$",
+    "^crates/rivet-core/src/host_env\\.rs:\\d+:\\d+: replace remove with \\(\\)$",
+    "replace assert_engine_only_rows_are_declared with \\(\\)$",
+    "replace assert_rows_are_declared with \\(\\)$",
+    "replace == with != in assert_rows_are_declared$",
+    "in <impl PartialEq<&str> for TargetType>::eq$",
+    "replace <impl PartialEq<&str> for TargetType>::eq -> bool with ",
+    # 2026-12-16: the rivet-config and rivet-state items behind their `testkit` feature were `#[cfg(test)]` (never mutated); they are test helpers, not product code (ADR-0044 step 2).
+    "replace sample_export -> ExportConfig with ",
+    "replace RunJournal::push_test_chunk_span with \\(\\)$",
+    "in RunJournal::push_test_chunk_span$",
+    "replace Governor::with_intervals -> Self with ",
+    "replace QualityTracker::issues -> Vec<QualityIssue> with ",
+    "replace StateStore::forget_lease_stop_mark -> Result<\\(\\)> with ",
+    "replace StateStore::postgres_for_test -> Option<Self> with ",
+    "delete ! in StateStore::postgres_for_test$",
+    "replace LoadLease<'a>::kept_for_test -> Self with ",
+    "replace LoadLease<'a>::lose_for_test with \\(\\)$",
+    "replace RunShape::names -> std::collections::BTreeSet<String> with ",
+    "replace StateStore::exec_for_test with \\(\\)$",
+    "replace StateStore::find_in_progress_chunk_run -> ",
+    "replace StateStore::harm_rows_for_test -> Vec<\\(String, i64\\)> with ",
+    "in StateStore::harm_rows_for_test$",
 ]

@@ -7,6 +7,7 @@
 use crate::common::*;
 use arrow::array::AsArray;
 use arrow::datatypes::{DataType, Decimal128Type, Int32Type, Int64Type};
+use rivet::config::SourceType;
 
 const NULLABLE: Refused = Refused::by_code("RIVET_PLAN_CURSOR_NULLABLE", 5);
 const UNSUPPORTED: Refused = Refused::by_code("RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED", 5);
@@ -433,59 +434,9 @@ fn a_view_over_a_nullable_cursor_is_refused(engine: SqlEngine) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
-fn nullable_cursor_is_refused_postgres() {
-    nullable_cursor_is_refused(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn nullable_cursor_is_refused_mysql() {
-    nullable_cursor_is_refused(SqlEngine::Mysql);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn nullable_cursor_is_refused_mssql() {
-    nullable_cursor_is_refused(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn nullable_cursor_is_refused_oracle() {
-    nullable_cursor_is_refused(SqlEngine::Oracle);
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn unrenderable_cursor_is_refused_postgres() {
-    unrenderable_cursor_is_refused(SqlEngine::Pg);
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn unrenderable_cursor_is_refused_mysql() {
-    unrenderable_cursor_is_refused(SqlEngine::Mysql);
-}
-
-#[test]
 #[ignore = "live: requires docker compose mysql"]
 fn a_mysql_time_cursor_delivers_each_row_once_mysql() {
     a_mysql_time_cursor_delivers_each_row_once();
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn unrenderable_cursor_is_refused_mssql() {
-    unrenderable_cursor_is_refused(SqlEngine::Mssql);
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live: requires docker compose oracle"]
-fn unrenderable_cursor_is_refused_oracle() {
-    unrenderable_cursor_is_refused(SqlEngine::Oracle);
 }
 
 #[test]
@@ -687,3 +638,65 @@ fn a_stored_cursor_on_another_column_is_refused_oracle() {
 fn a_stored_cursor_on_another_destination_is_refused_oracle() {
     a_stored_cursor_the_config_no_longer_matches_is_refused(SqlEngine::Oracle, Drift::Destination);
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn nullable_cursor_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    nullable_cursor_is_refused(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn nullable_cursor_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    nullable_cursor_is_refused(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn nullable_cursor_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    nullable_cursor_is_refused(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn nullable_cursor_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    nullable_cursor_is_refused(sql(SourceType::Oracle))
+}
+
+#[test]
+#[ignore = "live: requires docker compose postgres"]
+fn unrenderable_cursor_is_refused_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    unrenderable_cursor_is_refused(sql(SourceType::Postgres))
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql"]
+fn unrenderable_cursor_is_refused_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    unrenderable_cursor_is_refused(sql(SourceType::Mysql))
+}
+
+#[test]
+#[ignore = "live: requires docker compose mssql"]
+fn unrenderable_cursor_is_refused_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    unrenderable_cursor_is_refused(sql(SourceType::Mssql))
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn unrenderable_cursor_is_refused_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    unrenderable_cursor_is_refused(sql(SourceType::Oracle))
+}
+
+// @generated end

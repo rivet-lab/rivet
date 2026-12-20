@@ -17,20 +17,25 @@ use crate::error_code_ratchet::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
 
-// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^src/
-// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^src/
+// ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^[^#[:space:]]+\.rs::
+// ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^[^#[:space:]]+\.rs::
 
 /// Name and defining file of every enum whose variants name an engine.
 const ENGINE_ENUMS: &[(&str, &str)] = &[
-    ("SourceType", "src/engine.rs"),
-    ("CdcEngineOpts", "src/source/cdc/mod.rs"),
+    ("SourceType", "crates/rivet-core/src/engine.rs"),
+    ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
     ("SourceEngine", "src/load/cdc.rs"),
-    ("NanosSource", "src/types/mod.rs"),
-    ("SqlEngine", "src/sql/dialect.rs"),
+    ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
+    ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
 
-/// The dialect module and the capability seam: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
-const ENGINE_INTERFACE_HOMES: &[&str] = &["src/sql/dialect.rs", "src/config/capability.rs"];
+/// The dialect module, the capability seam and the engine assembly: the shared files whose engine matches are the engine interface itself, not a decision in shared code.
+const ENGINE_INTERFACE_HOMES: &[&str] = &[
+    "crates/rivet-core/src/sql/dialect.rs",
+    "crates/rivet-config/src/config/capability.rs",
+    "src/engines.rs",
+    "tests/common/readiness.rs",
+];
 
 /// The dispatch enum whose variants name the per-engine source directories and the engines every other enum is compared to.
 const ENGINE_ENUM_OF_DIRS: &str = "SourceType";
@@ -120,11 +125,14 @@ fn cfg_is_test(m: &Meta) -> bool {
                 false
             }
         }
-        Meta::NameValue(_) => false,
+        Meta::NameValue(nv) => {
+            nv.path.is_ident("feature")
+                && matches!(&nv.value, syn::Expr::Lit(l) if matches!(&l.lit, syn::Lit::Str(s) if s.value() == "testkit"))
+        }
     }
 }
 
-/// Whether the attributes make the item test-only.
+/// Whether the attributes make the item test-only: `cfg(test)`, or the rivet-core `testkit` feature no release build turns on.
 fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         a.path().is_ident("test")
@@ -193,6 +201,7 @@ fn parse_items_skipping_test_mods(input: syn::parse::ParseStream) -> syn::Result
     }
     Ok(syn::File {
         shebang: None,
+        frontmatter: None,
         attrs,
         items,
     })
@@ -210,10 +219,11 @@ fn parse_product(file: &str, text: &str) -> syn::File {
     ast
 }
 
-/// Every product file of `src/` with its crate-relative path and text, from the one read `product_texts` makes.
+/// Every product file of `src/` and `crates/` with its repo-relative path and text, from the one read `product_texts` makes per tree.
 fn product_sources() -> Vec<(String, String)> {
-    product_texts("src")
+    ["src", "crates"]
         .into_iter()
+        .flat_map(product_texts)
         .map(|(path, text)| (rel(&path), text))
         .collect()
 }
@@ -240,6 +250,16 @@ fn engine_enums_of(sources: &[(String, String)]) -> Vec<EngineEnum> {
     engine_enums(&parse_where(sources, |r| {
         ENGINE_ENUMS.iter().any(|(_, home)| *home == r)
     }))
+}
+
+/// The engine module names under `source`: the variants of the dispatch enum, lower-cased, read from its definition in `sources`.
+pub(crate) fn engine_module_names(sources: &[(String, String)]) -> Vec<String> {
+    engine_enums_of(sources)
+        .iter()
+        .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
+        .flat_map(|e| e.variants.iter())
+        .map(|v| v.to_lowercase())
+        .collect()
 }
 
 /// A file with every `enum_with_all! { enum .. }` invocation read as the enum it declares.
@@ -545,6 +565,15 @@ fn unique_join(labels: &[String]) -> String {
     seen.join("|")
 }
 
+/// The pattern of a match arm beneath its guard, and the guard.
+fn arm_pat(a: &syn::Arm) -> (&Pat, Option<&Expr>) {
+    if let Pat::Guard(g) = &a.pat {
+        (&g.pat, Some(&g.guard))
+    } else {
+        (&a.pat, None)
+    }
+}
+
 /// The tuple patterns an arm pattern is or holds at its top.
 fn tuple_cases(p: &Pat) -> Vec<&PatTuple> {
     {
@@ -684,7 +713,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     /// The tuple positions at which any arm names an engine variant.
     fn engine_positions(&self, arms: &[syn::Arm]) -> Vec<usize> {
         let mut at: Vec<usize> = Vec::new();
-        for t in arms.iter().flat_map(|a| tuple_cases(&a.pat)) {
+        for t in arms.iter().flat_map(|a| tuple_cases(arm_pat(a).0)) {
             for (k, e) in t.elems.iter().enumerate() {
                 if !self.pat_hits(e).is_empty() && !at.contains(&k) {
                     at.push(k);
@@ -785,7 +814,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
         };
         let ty = type_name(&i.self_ty);
         let label = match &i.trait_ {
-            Some((_, path, _)) => format!("{ty} as {}", trait_label(path)),
+            Some((path, _)) => format!("{ty} as {}", trait_label(path)),
             None => ty,
         };
         self.self_enums.push(owner);
@@ -795,7 +824,7 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
 
     fn visit_expr_match(&mut self, i: &'ast ExprMatch) {
         self.visit_expr(&i.expr);
-        let hits: Vec<Vec<String>> = i.arms.iter().map(|a| self.pat_hits(&a.pat)).collect();
+        let hits: Vec<Vec<String>> = i.arms.iter().map(|a| self.pat_hits(arm_pat(a).0)).collect();
         let positions = self.engine_positions(&i.arms);
         let mut enums: Vec<String> = hits
             .iter()
@@ -808,10 +837,11 @@ impl<'ast> Visit<'ast> for Reader<'_, '_> {
             if !h.is_empty() {
                 self.push("arm", &unique_join(h));
             }
-            if !enums.is_empty() && self.engine_wild(&arm.pat, &positions) {
+            let (pat, guard) = arm_pat(arm);
+            if !enums.is_empty() && self.engine_wild(pat, &positions) {
                 self.push("wildcard", &enums.join("|"));
             }
-            if let Some((_, g)) = &arm.guard {
+            if let Some(g) = guard {
                 self.visit_expr(g);
             }
             self.visit_expr(&arm.body);
@@ -926,7 +956,7 @@ fn engine_dirs(enums: &[EngineEnum]) -> Vec<String> {
         .iter()
         .filter(|e| e.name == ENGINE_ENUM_OF_DIRS)
         .flat_map(|e| e.variants.iter())
-        .map(|v| format!("src/source/{}/", v.to_lowercase()))
+        .map(|v| format!("crates/rivet-source/src/source/{}/", v.to_lowercase()))
         .collect()
 }
 
@@ -1160,7 +1190,7 @@ impl<'ast> Visit<'ast> for ShapeReader<'_> {
                 implements: i
                     .trait_
                     .as_ref()
-                    .and_then(|(_, p, _)| p.segments.last().map(|s| s.ident.to_string())),
+                    .and_then(|(p, _)| p.segments.last().map(|s| s.ident.to_string())),
                 methods: i
                     .items
                     .iter()
@@ -1763,6 +1793,7 @@ fn bare(t: SourceType) -> u8 { match t { Mysql => 1, _ => 2 } }
 fn tup(t: SourceType, n: u8) -> u8 { match (t, n) { (SourceType::Mysql, _) => 1, (_, _) => 2 } }
 fn tail(t: SourceType, n: u8) -> u8 { match (n, t) { (1, SourceType::Mysql) => 1, (2, _) => 2, _ => 3 } }
 fn orw(t: SourceType) -> u8 { match t { SourceType::Mongo | _ => 1 } }
+fn grd(t: SourceType, c: bool) -> u8 { match t { SourceType::Mysql if c => 1, x if x == SourceType::Mongo => 2, _ => 3 } }
 fn cfg_arm(t: SourceType) -> u8 { match t { #[cfg(test)] SourceType::Mysql => 1, _ => 2 } }
 fn le(o: SourceType) -> u8 { let SourceType::Postgres = o else { return 0; }; 1 }
 mod inner { fn deep(t: SourceType) -> bool { t == SourceType::Mysql } }
@@ -1806,6 +1837,10 @@ fn the_reader_counts_engine_branches_and_not_comments_strings_or_test_code() {
         "tail: wildcard SourceType",
         "orw: arm SourceType::Mongo",
         "orw: wildcard SourceType",
+        "grd: arm SourceType::Mysql",
+        "grd: wildcard SourceType",
+        "grd: compare SourceType::Mongo",
+        "grd: wildcard SourceType",
         "le: compare SourceType::Postgres",
         "inner::deep: compare SourceType::Mysql",
         "mac: arg SourceType::Mysql",

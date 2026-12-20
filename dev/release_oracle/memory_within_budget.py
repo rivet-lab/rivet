@@ -31,7 +31,8 @@ from .guarantees import _ENV, ENGINES, MIB, RSS_CEILING_MIB, over_ceiling
 __all__ = ["verify_memory_within_budget"]
 
 SCEN = "memory_within_budget"
-TABLE = "wide_rows"
+SEED_TABLES = ("wide_rows",)
+TABLE = SEED_TABLES[0]
 ROWS = 200
 BLOCK_TAIL = "abcdefghijklmnopqrstuvwx"
 REPEATS = 32768
@@ -62,16 +63,16 @@ class Leg:
 
 @lru_cache(maxsize=1)
 def probe_rows() -> int:
-    """`PROBE_BATCH_SIZE` as the product declares it in src/sql/dialect.rs."""
-    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "src/sql/dialect.rs").read_text())
+    """`PROBE_BATCH_SIZE` as the product declares it in crates/rivet-core/src/sql/dialect.rs."""
+    m = re.search(r"const PROBE_BATCH_SIZE: usize = (\d+);", (ROOT / "crates/rivet-core/src/sql/dialect.rs").read_text())
     if not m:
-        raise RuntimeError("src/sql/dialect.rs declares no PROBE_BATCH_SIZE")
+        raise RuntimeError("crates/rivet-core/src/sql/dialect.rs declares no PROBE_BATCH_SIZE")
     return int(m[1])
 
 
 def profile_budgets() -> set[int]:
-    """The `batch_size_memory_mb` every tuning profile sets by itself, read from src/tuning/profile.rs."""
-    product = (ROOT / "src/tuning/profile.rs").read_text().split("#[cfg(test)]")[0]
+    """The `batch_size_memory_mb` every tuning profile sets by itself, read from crates/rivet-config/src/tuning/profile.rs."""
+    product = (ROOT / "crates/rivet-config/src/tuning/profile.rs").read_text().split("#[cfg(test)]")[0]
     return {int(n) for n in re.findall(r"batch_size_memory_mb: Some\((\d+)\)", product)}
 
 

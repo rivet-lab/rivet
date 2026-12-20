@@ -36,11 +36,14 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from . import property_no_secret_in_output_known
+    from . import property_no_secret_in_output_known, readiness
     from .core import Ledger, SkipCause, Status, rivet_bin
 except ImportError:  # pragma: no cover
     import property_no_secret_in_output_known  # type: ignore
+    import readiness  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dev.pytools.engine_keys import source_keys  # noqa: E402
 
 __all__ = ["verify_credential_never_reaches_a_sink"]
 
@@ -220,7 +223,7 @@ REDIRECT_ENV_NAME = re.compile(r"ENDPOINT|_HOST$|_ADDR$")
 def product_redirect_env() -> list[str]:
     """Environment variables `src/` reads by a literal name that move where an authenticated request goes, tests and test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
         found.update(n for n in ENV_READ.findall(p.read_text(errors="replace")) if REDIRECT_ENV_NAME.search(n) and not n.startswith("RIVET_TEST_"))
@@ -249,7 +252,7 @@ def bigquery_spellings() -> list[str]:
 def product_secret_env() -> list[str]:
     """Secret-looking environment variables `src/` reads by a literal name, tests and the test seams left out."""
     found: set[str] = set()
-    for p in (REPO / "src").rglob("*.rs"):
+    for p in (q for d in ("src", "crates") for q in (REPO / d).rglob("*.rs")):
         if "tests" in p.parts or p.name.startswith("tests") or p.name == "test_hook.rs":
             continue
         for name in ENV_READ.findall(p.read_text(errors="replace")):
@@ -1339,11 +1342,7 @@ def stand_target(engine: str) -> dict | None:
     port = int(m.group(1)) if m else None
     if port is None:
         return None
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    except OSError:
-        return None
-    return {"port": port}
+    return {"port": port} if readiness.port_up(port) else None
 
 
 def target_for(s: Spec, live: dict[str, dict]) -> dict | None:
@@ -1403,7 +1402,7 @@ def verify_credential_never_reaches_a_sink(led: Ledger, binary: Path | None = No
     resource.setrlimit(resource.RLIMIT_NOFILE, (hard if hard != resource.RLIM_INFINITY else 8192, hard))
     binary = (binary or rivet_bin()).resolve()
     cmds = command_tree(binary)
-    engines, modes = schema_enum("SourceType"), schema_enum("ExportMode")
+    engines, modes = list(source_keys()), schema_enum("ExportMode")
     dests, loads = schema_enum("DestinationType"), schema_enum("LoadTargetKind")
     live = {e: t for e in SCHEME if live_tier and (t := stand_target(e)) is not None}
     state_cm: contextlib.AbstractContextManager = contextlib.nullcontext()
@@ -1441,7 +1440,7 @@ def _verify(led: Ledger, binary: Path, cmds: list[Cmd], engines: list[str], mode
                         f"wrong-password against a real {e} server is NOT GRADED: " + ("no stand answers for it" if live_tier else "live tier off"), cause=SkipCause.ENV)
     for scenario, why in (
             ("warehouse-load-snowflake", "the Snowflake load error path after staging is NOT GRADED: the API endpoint is built from the account name with no override and the cloud quota is never touched"),
-            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded"),
+            ("gcp-secret-resolved", "the resolved Secret Manager value reaching a sink is NOT GRADED: the endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs:14) with no mock seam and the stand holds no Google project; the fetch-fail and token paths are graded"),
             ("state-tls-success", "state over TLS success is NOT GRADED: the stand postgres runs ssl=off; the sslmode=require error path is graded"),
             ("oracle-cdc-events", "Oracle CDC with events is NOT GRADED: this stage has no cell that drives it")):
         led.skipped("-", "-", f"no_secret_in_output/{scenario}", "-", why, cause=SkipCause.ENV)

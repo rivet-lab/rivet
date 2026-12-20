@@ -3,6 +3,7 @@
 use chrono::{NaiveDate, Utc};
 
 use crate::config::DestinationConfig;
+use crate::config::destination::Placeholder;
 
 /// Substitution context shared by every command that resolves destination prefixes.
 #[derive(Debug, Clone)]
@@ -56,26 +57,21 @@ impl PlaceholderContext {
 
 /// Apply placeholder substitution to a single string.
 pub fn apply(s: &str, ctx: &PlaceholderContext) -> String {
-    let mut out = s
-        .replace("{export}", &ctx.export_name)
-        .replace("{table}", &ctx.export_name);
-    if let Some(date) = ctx.date {
-        out = out.replace("{date}", &date.format("%Y-%m-%d").to_string());
-    }
-    if let Some(rid) = &ctx.run_id {
-        out = out.replace("{run_id}", rid);
-    }
-    out
+    Placeholder::ALL
+        .iter()
+        .fold(s.to_string(), |out, p| match value(*p, ctx) {
+            Some(v) => out.replace(p.token(), &v),
+            None => out,
+        })
 }
 
-/// The text of `template` around the placeholders [`apply`] substitutes, in order; `None` when it holds none.
-pub fn literal_parts(template: &str) -> Option<Vec<String>> {
-    const CUT: &str = "\u{0}";
-    let cut = ["{date}", "{export}", "{table}", "{run_id}"]
-        .iter()
-        .fold(template.to_string(), |t, token| t.replace(token, CUT));
-    cut.contains(CUT)
-        .then(|| cut.split(CUT).map(str::to_string).collect())
+/// The text `ctx` gives `placeholder`; `None` leaves the token as written.
+fn value(placeholder: Placeholder, ctx: &PlaceholderContext) -> Option<String> {
+    match placeholder {
+        Placeholder::Export | Placeholder::Table => Some(ctx.export_name.clone()),
+        Placeholder::Date => ctx.date.map(|d| d.format("%Y-%m-%d").to_string()),
+        Placeholder::RunId => ctx.run_id.clone(),
+    }
 }
 
 /// Substitute **only** the `{partition}` token in `destination.path` / `destination.prefix` with a Hive-style `col=value` segment.
@@ -122,16 +118,14 @@ mod tests {
         )
     }
 
+    /// Every placeholder the state reads around is one `apply` substitutes, and no other token is.
     #[test]
-    fn literal_parts_are_the_text_around_each_substituted_placeholder() {
-        let own = |p: &[&str]| Some(p.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            literal_parts("runs/{date}/{export}/x/{table}{run_id}"),
-            own(&["runs/", "/", "/x/", "", ""])
-        );
-        assert_eq!(literal_parts("{date}"), own(&["", ""]));
-        assert_eq!(literal_parts("runs/{partition}/{unknown}/"), None);
-        assert_eq!(literal_parts("runs/plain/"), None);
+    fn apply_substitutes_exactly_the_placeholders_the_state_reads_around() {
+        let ctx = ctx_on("2026-05-21", "orders").with_run_id("r1");
+        for p in Placeholder::ALL {
+            assert_ne!(apply(p.token(), &ctx), p.token(), "{p:?}");
+        }
+        assert_eq!(apply("{partition}", &ctx), "{partition}");
     }
 
     #[test]

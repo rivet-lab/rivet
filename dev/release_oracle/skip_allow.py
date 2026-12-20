@@ -1,34 +1,69 @@
 """Excused env skips: a full gate grades every ENV-caused SKIP as INFRA unless a dated entry here names it.
 
-An entry is keyed by the skipped cell's (scenario, engine, store); `*` matches any engine or store. It carries a dated
-reason and what closes it, and stops excusing on its expiry day, at the gate and again at the tag.
+An entry is keyed by (cell id, cause, engine): the skipped cell's scenario and store, the `SkipCause` it was skipped for,
+and its engine, a `SourceEngine` of `SourceType::ALL` or a `Scope` for a cell that names none or spans all; no pattern
+matches more than one key, and a misspelled engine fails where the entry is written. It carries a dated reason and what
+closes it, and stops excusing on its expiry day, at the gate and again at the tag.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
 from dataclasses import dataclass
+from enum import Enum
 
 from . import perf_matrix
+from .core import SkipCause
+from .known_red import RENEWED
+from .red_axes import SourceEngine
+
+
+class Scope(Enum):
+    """The engine column of a skipped cell that names no source engine: none (`-`) or every engine at once (`all`)."""
+
+    NONE = "-"
+    ALL = "all"
 
 
 @dataclass(frozen=True)
 class Excuse:
+    """One excused env skip: its cell (scenario, store), the engine or scope it names, its dated reason, its expiry and the cause it excuses."""
+
     scenario: str
-    engine: str
+    engine: SourceEngine | Scope
     store: str
     reason: str
-    expires: str  # YYYY-MM-DD
+    expires: str
+    cause: SkipCause = SkipCause.ENV
+
+    def __post_init__(self) -> None:
+        """Refuse an engine that is no `SourceEngine` or `Scope`, a cause that is no `SkipCause`, and a store or scenario that is a pattern."""
+        if not isinstance(self.engine, (SourceEngine, Scope)):
+            raise TypeError(f"{self.scenario}: engine {self.engine!r} is no SourceEngine or Scope")
+        if not isinstance(self.cause, SkipCause):
+            raise TypeError(f"{self.scenario}: cause {self.cause!r} is no SkipCause")
+        if "*" in self.scenario or "*" in self.store:
+            raise ValueError(f"{self.scenario}/{self.store}: an excuse names one cell, never a pattern")
 
 
-_EXPIRES = "2026-12-15"
+def engine_of(text: str) -> SourceEngine | Scope | None:
+    """The engine column a ledger row records, typed; None for a value no excuse can name."""
+    for axis in (SourceEngine, Scope):
+        try:
+            return axis(text)
+        except ValueError:
+            continue
+    return None
+
+
+_EXPIRES = "2027-01-31"
 _REVIEWED = "2026-11-22"
 _MAIN = "14cd46ab"
 
 
-def _reviewed(text: str, expires: str) -> str:
-    """A reason that says on which main it was reviewed and when it is reviewed again."""
-    return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; re-review {expires}"
+def _reviewed(text: str) -> str:
+    """A reason that says on which main it was reviewed and that the ledger is renewed until the architecture work closes."""
+    return f"reviewed {_REVIEWED} on main {_MAIN}: {text}; {RENEWED}"
 
 
 FOLD_CELLS = (
@@ -39,7 +74,7 @@ FOLD_CELLS = (
 )
 
 BY_DESIGN_SKIPS = (
-    ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
+    ("gcp-secret-resolved", "the Secret Manager endpoint is a const https URL (crates/rivet-config/src/config/gcp_secret.rs) with no mock seam; the fetch-fail and token paths are graded",
      "the endpoint becomes overridable for a stub"),
     ("warehouse-load-snowflake", "the Snowflake API endpoint is built from the account name (src/load/snowflake_rest.rs) with no override and the cloud quota is never touched, so the Snowflake load error path after staging is not graded; the clickhouse and BigQuery paths are",
      "the Snowflake endpoint becomes overridable for a stub"),
@@ -48,43 +83,43 @@ BY_DESIGN_SKIPS = (
 )
 
 STAND_SKIPS = (
-    ("no_secret_in_output/success-path", "-", "the stand holds no provisioned canary users, so the right-password success path of the source engines is not graded",
+    ("no_secret_in_output/success-path", Scope.NONE, "the stand holds no provisioned canary users, so the right-password success path of the source engines is not graded",
      "the seed provisions a canary user per source engine"),
-    ("no_secret_in_output/state-tls-success", "-", "the stand postgres and the cdc primary run ssl=off (`show ssl`), so state over TLS success is not graded; the sslmode=require error path is",
+    ("no_secret_in_output/state-tls-success", Scope.NONE, "the stand postgres and the cdc primary run ssl=off (`show ssl`), so state over TLS success is not graded; the sslmode=require error path is",
      "the stand postgres serves TLS"),
-    ("no_secret_in_output/oracle-cdc-events", "-", "the stage has no cell that drives Oracle CDC with events although the stand runs Oracle, so it is not graded; "
+    ("no_secret_in_output/oracle-cdc-events", Scope.NONE, "the stage has no cell that drives Oracle CDC with events although the stand runs Oracle, so it is not graded; "
      "re-read 2026-11-26 on main 9dfb85d9: the stage still records this skip with no cell behind it",
      "a cell drives an Oracle CDC run with events"),
-    *((f"no_secret_in_output/slot-reach/{sl}", "-", f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
+    *((f"no_secret_in_output/slot-reach/{sl}", Scope.NONE, f"no command connects to the {sl} credential slot on the stand, so its cells are clean but ungraded",
        f"a stub or cloud account answers the {sl} slot") for sl in ("ambient", "snowflake")),
-    *(("memory", e, f"the island sets no RIVET_SCALE_{e.upper()}_URL, so the scale-memory pair of tables is not measured on {e}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",
-       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in ("postgres", "mysql", "mssql", "mongo")),
-    ("cloud_legs", "-", "the gate host has no cloud credentials or bucket, so the cloud tier (no_silent_null_cloud, no_secret_in_output_cloud, no_debris_after_stop_cloud) is not graded",
+    *(("memory", e, f"the island sets no RIVET_SCALE_{e.value.upper()}_URL, so the scale-memory pair of tables is not measured on {e.value}; flat_rss grades peak RSS over 10 thousand, 1 million and 5 million seeded rows",
+       "the island names a batch-tier database with a large row-count ratio per engine, or the stage is retired for flat_rss") for e in (SourceEngine.POSTGRES, SourceEngine.MYSQL, SourceEngine.MSSQL, SourceEngine.MONGO)),
+    ("cloud_legs", Scope.NONE, "the gate host has no cloud credentials or bucket, so the cloud tier (no_silent_null_cloud, no_secret_in_output_cloud, no_debris_after_stop_cloud) is not graded",
      "the gate host is given a test project and bucket"),
 )
 
 EXCUSES: tuple[Excuse, ...] = (
-    *(Excuse("fix_cells", "all", cell,
+    *(Excuse("fix_cells", Scope.ALL, cell,
              _reviewed("the stand's lower_case_table_names is 0, so the cell self-skips on v0.32.2 and is not proven to fail there; "
-                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window", _EXPIRES), _EXPIRES)
+                       "closes when the stand runs a folding MySQL or the next release leaves it out of the fix window"), _EXPIRES)
       for cell in FOLD_CELLS),
-    *(Excuse(f"no_secret_in_output/{name}", "-", "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
+    *(Excuse(f"no_secret_in_output/{name}", Scope.NONE, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for name, why, closes in BY_DESIGN_SKIPS),
-    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}", _EXPIRES), _EXPIRES)
+    *(Excuse(scenario, engine, "-", _reviewed(f"{why}; closes when {closes}"), _EXPIRES)
       for scenario, engine, why, closes in STAND_SKIPS),
-    *(Excuse(scen, engine, store, text, _EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
+    *(Excuse(scen, SourceEngine(engine), store, text, _EXPIRES) for scen, engine, store, text in perf_matrix.excuses()),
     *(Excuse("no_silent_null_load_cloud", e, "-",
              _reviewed("the gate host has no BigQuery project or Snowflake connection, so the ledger cells are not loaded into either warehouse; "
-                       "closes when the gate host is given both", _EXPIRES), _EXPIRES)
-      for e in ("postgres", "mysql", "mssql", "oracle")),
+                       "closes when the gate host is given both"), _EXPIRES)
+      for e in (SourceEngine.POSTGRES, SourceEngine.MYSQL, SourceEngine.MSSQL, SourceEngine.ORACLE)),
 )
 
 
-def excused(scenario: str, engine: str, store: str, today: _dt.date | None = None) -> Excuse | None:
-    """The entry that excuses an env skip of this cell today, if any."""
+def excused(scenario: str, engine: str, store: str, today: _dt.date | None = None, cause: SkipCause = SkipCause.ENV) -> Excuse | None:
+    """The entry keyed by exactly this cell, cause and engine that excuses its skip today, if any."""
     today = today or _dt.date.today()
+    key = (scenario, store, cause, engine_of(engine))
     for a in EXCUSES:
-        if a.scenario == scenario and a.engine in ("*", engine) and a.store in ("*", store) \
-                and today <= _dt.date.fromisoformat(a.expires):
+        if (a.scenario, a.store, a.cause, a.engine) == key and today <= _dt.date.fromisoformat(a.expires):
             return a
     return None

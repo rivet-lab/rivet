@@ -38,7 +38,7 @@ pub struct TypeReportRow {
     pub cast_sql: Option<String>,
     /// How the column lands against what a load key or order needs of it.
     #[serde(skip)]
-    pub key_landing: crate::preflight::key_admission::KeyLanding,
+    pub key_landing: crate::source::key_landing::KeyLanding,
 }
 
 /// One export's type-report data — or, for a multiplex `tables:` CDC export, ONE TABLE'S (see [`collect_reports`]).
@@ -431,7 +431,7 @@ pub(crate) fn connect_source(
     url: &str,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<Box<dyn source::Source>> {
-    source::connect(
+    crate::engines::connect(
         config.source.source_type,
         url,
         tls,
@@ -567,8 +567,7 @@ fn refuse_captured_units(
 ) -> Result<()> {
     let mode = crate::plan::load_settings::load_mode_of(config, export);
     for unit in units {
-        let Some(load) =
-            crate::plan::load_settings::effective_load(config, export, unit.table.as_deref())
+        let Some(load) = crate::config::load::effective_load(config, export, unit.table.as_deref())
         else {
             continue;
         };
@@ -715,7 +714,7 @@ pub fn report_from_mappings(
                 target_note,
                 autoload_type,
                 cast_sql,
-                key_landing: crate::preflight::key_admission::KeyLanding::of(
+                key_landing: crate::source::key_landing::KeyLanding::of(
                     m,
                     finer_than_microsecond.contains(&m.column_name),
                 ),

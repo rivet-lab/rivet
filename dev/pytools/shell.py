@@ -116,6 +116,16 @@ class Proc:
         return self
 
 
+def failure_report(what: str, proc: "Proc", tail: int = 15) -> str:
+    """One report of a failed process: what ran, its exit code and the last `tail` lines of its stderr (stdout when stderr is empty), masked before it is cut."""
+    if str(ROOT) not in sys.path:
+        sys.path.append(str(ROOT))
+    from dev.release_oracle.cloud_replay import mask
+
+    lines = mask(proc.stderr or proc.stdout).strip().splitlines()[-tail:]
+    return f"{what} FAILED (exit {proc.returncode}):\n" + "\n".join(f"    {ln}" for ln in lines)
+
+
 def run(
     argv: Sequence[str],
     *,
@@ -191,9 +201,9 @@ def docker_exec(container: str, *args: str, stdin: str | None = None, **kw) -> P
     return docker("exec", *flags, container, *args, stdin=stdin, **kw)
 
 
-def mysql_client(*extra: str, user: str = "rivet") -> list[str]:
-    """The stand `mysql` client argv, utf8mb4 so a non-ASCII literal reaches the server as written."""
-    return ["mysql", f"-u{user}", "-privet", "--default-character-set=utf8mb4", *extra]
+def mysql_client(*extra: str, user: str = "rivet", password: str = "rivet") -> list[str]:
+    """The stand `mysql` client argv, utf8mb4 so a non-ASCII literal reaches the server as written; an empty password sends none."""
+    return ["mysql", f"-u{user}", *([f"-p{password}"] if password else []), "--default-character-set=utf8mb4", *extra]
 
 
 def capture(

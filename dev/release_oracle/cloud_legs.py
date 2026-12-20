@@ -92,7 +92,7 @@ R_SF_CLOUD = ("no secret, check-versus-load or debris cell drives a Snowflake lo
               "by no_silent_null_load_cloud, read back by DuckDB's Snowflake client")
 R_NO_RECORDING = "no recording: one real run against the store has never been made because no test bucket and credential exist"
 R_NO_CREDS = "no cloud credentials: the store has no test bucket or credential in the registry"
-R_SECRET_MANAGER = "the Secret Manager success path has no endpoint override (const ENDPOINT in src/config/gcp_secret.rs) and no test secret exists in the project"
+R_SECRET_MANAGER = "the Secret Manager success path has no endpoint override (const ENDPOINT in crates/rivet-config/src/config/gcp_secret.rs) and no test secret exists in the project"
 WAREHOUSES = {
     "bigquery": Leg("warehouse", store="gcs"),
     "snowflake": Leg("warehouse", store="gcs", offline=R_SF_ENDPOINT, cloud=R_SF_CLOUD),
@@ -115,8 +115,8 @@ SECRET_MANAGER_CELL = ("no_secret_in_output_cloud", "gcp_secret/resolved-value-n
 
 def axes() -> dict:
     """The warehouses and stores read from the product enums; a variant with no leg entry is an error."""
-    wh = nsn._enum_variants("src/config/load.rs", "LoadTarget")
-    st = nsn._enum_variants("src/config/destination.rs", "DestinationType")
+    wh = nsn._enum_variants("crates/rivet-config/src/config/load.rs", "LoadTarget")
+    st = nsn._enum_variants("crates/rivet-config/src/config/destination.rs", "DestinationType")
     for found, table, what in ((wh, WAREHOUSES, "LoadTarget"), (st, STORES, "DestinationType")):
         if set(found) != set(table):
             raise AssertionError(f"{what} variants {sorted(found)} differ from the cloud legs {sorted(table)}: a new variant needs a leg entry")

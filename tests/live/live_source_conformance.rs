@@ -199,7 +199,7 @@ fn conforms(engine: SqlEngine) {
     );
     let (keyless, _keyless) = engine.create("conf_nopk", "a INT");
     let mut source =
-        rivet::source::connect(way.source_type, engine.url(), None, None).expect("connect");
+        rivet::engines::connect(way.source_type, engine.url(), None, None).expect("connect");
     let s = source.as_mut();
     assert_eq!(
         s.source_type(),
@@ -413,7 +413,7 @@ fn a_source_answers_every_method_mongo() {
     let m = MongoTest::connect(MONGO_PORT, &db);
     m.seed_int_id("t", ROWS);
     m.create_empty_collection("none");
-    let mut source = rivet::source::connect(
+    let mut source = rivet::engines::connect(
         SourceType::Mongo,
         &MongoTest::url(MONGO_PORT, &db),
         None,

@@ -182,16 +182,21 @@ mod tests {
     #[test]
     fn a_stored_unserialized_shape_refuses_the_resume_through_the_state_store() {
         let s = crate::state::StateStore::open_in_memory().unwrap();
-        let broken = unserialized_shape();
-        assert!(s.run_shape_changes("e", "r1", &broken).unwrap().is_empty());
-        let changes = s
-            .run_shape_changes("e", "r1", &unserialized_shape())
+        let key = |shape| crate::state::ProgressKey {
+            shape,
+            ..crate::state::ProgressKey::chunked("e", "src")
+        };
+        s.refuse_changed_run_shape(&key(unserialized_shape()), "r1")
             .unwrap();
-        assert_eq!(changes.len(), SHAPING.len(), "{changes:?}");
-        let real = s
-            .run_shape_changes("e", "r1", &test_plan().run_shape())
-            .unwrap();
-        assert_eq!(real.len(), SHAPING.len(), "{real:?}");
+        for now in [unserialized_shape(), test_plan().run_shape()] {
+            let err = s
+                .refuse_changed_run_shape(&key(now), "r1")
+                .expect_err("a stored unserialized shape agrees with no shape");
+            assert_eq!(
+                crate::error::code_of(&err),
+                Some(crate::error::codes::STATE_RUN_SHAPE_CHANGED)
+            );
+        }
     }
 
     #[test]

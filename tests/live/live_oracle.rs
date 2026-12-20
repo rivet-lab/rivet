@@ -468,18 +468,22 @@ fn canon_num_normalises_every_rendering_to_one_form() {
     );
 }
 
-/// The tables `seeds/common/oracle.sql` creates, read from the seed itself.
+/// The tables `seeds/oracle.sql` and the generated `seeds/generated/oracle.sql` create, read from the seeds themselves.
 fn seeded_oracle_tables() -> Vec<String> {
-    include_str!("../../seeds/common/oracle.sql")
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("CREATE TABLE "))
-        .map(|rest| {
-            rest.split([' ', '('])
-                .next()
-                .unwrap_or_default()
-                .to_string()
-        })
-        .collect()
+    [
+        include_str!("../../seeds/oracle.sql"),
+        include_str!("../../seeds/generated/oracle.sql"),
+    ]
+    .iter()
+    .flat_map(|seed| seed.lines())
+    .filter_map(|l| l.trim().strip_prefix("CREATE TABLE "))
+    .map(|rest| {
+        rest.split([' ', '('])
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
+    .collect()
 }
 
 #[test]
@@ -494,7 +498,7 @@ fn the_oracle_seed_lists_every_table_it_creates() {
     );
 }
 
-/// Every table `seeds/common/oracle.sql` creates exports in full: Parquet row count == the database's own `COUNT(*)`.
+/// Every table the Oracle seeds create exports in full: Parquet row count == the database's own `COUNT(*)`.
 #[test]
 #[ignore = "live: requires docker compose oracle + make seed-oracle"]
 fn every_seeded_oracle_table_exports_every_row() {
@@ -2183,7 +2187,7 @@ fn nanosecond_boundary_table() -> OracleTable {
 /// A `timestamp_ns` override on a value past Arrow's nanosecond range is refused by code before any part is written; each remedy the text names delivers the source and a wrong one is walked.
 #[test]
 #[ignore = "live: requires docker compose oracle"]
-fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code() {
+fn a_value_past_the_nanosecond_range_under_the_override_is_refused_by_code_oracle() {
     require_alive(LiveService::Oracle);
     let t = OracleTable::create("ora_tsr", "id NUMBER(10) PRIMARY KEY, t9 TIMESTAMP(9)");
     for row in [

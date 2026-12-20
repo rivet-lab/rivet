@@ -6,6 +6,7 @@
 use crate::check_override_wire::check_and_run_refuse_alike_by;
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
+use rivet::config::SourceType;
 use std::collections::BTreeSet;
 
 const WIRE: Refused<'static> = Refused::by_code("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH", 1);
@@ -217,16 +218,40 @@ fn a_capture_instance_over_part_of_the_table(label: &str) -> (Rig, MssqlCdcTable
     (rig, guard)
 }
 
-#[test]
-#[ignore = "live: requires docker compose mssql (CDC)"]
-fn a_partial_capture_instance_is_refused_by_check_doctor_and_run_mssql() {
-    let _serial = cross_process_serial("mssql_cdc");
-    let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
-    let rig = rig.cdc_line("initial: snapshot");
-    let name = rig.export_name().to_string();
-    let said = prerequisite_refused_alike(&rig, &name);
-    assert!(said.contains("2 of 3 columns"), "{said}");
-    assert_doctor_refuses_and_nothing_was_delivered(&rig);
+/// The operator-contract row `check_doctor_run_refuse_a_partial_cdc_row_image` on the source `kind`.
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(kind: SourceType) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => no_cell(kind),
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let _quiet = quiet_window_guard();
+            let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
+            let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
+            let _image = crate::live_cdc::RowMetadata::set_variable(
+                &root_url,
+                "binlog_row_image",
+                "MINIMAL",
+            );
+            let rig = Rig::mysql_cdc(&t.1)
+                .source_url(&root_url)
+                .cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => {
+            let _serial = cross_process_serial("mssql_cdc");
+            let (rig, _table) = a_capture_instance_over_part_of_the_table("cdcw_part_ms");
+            let rig = rig.cdc_line("initial: snapshot");
+            let name = rig.export_name().to_string();
+            let said = prerequisite_refused_alike(&rig, &name);
+            assert!(said.contains("2 of 3 columns"), "{said}");
+            assert_doctor_refuses_and_nothing_was_delivered(&rig);
+        }
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => no_cell(kind),
+        LiveSource::Mongo => no_cell(kind),
+    }
 }
 
 fn a_full_capture_instance_then_altered(label: &str, alter: &[&str]) -> (Rig, MssqlCdcTable) {
@@ -355,23 +380,6 @@ fn a_column_dropped_after_the_instance_was_created_is_accepted_by_check_and_doct
     let _serial = cross_process_serial("mssql_cdc");
     let (rig, _table) = a_full_capture_instance_then_altered("cdcw_drop_ms", &["DROP COLUMN gone"]);
     a_dropped_column_is_accepted_by_check_doctor_and_run(&rig.cdc_line("initial: snapshot"));
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mysql (:3306, log_bin=ON)"]
-fn a_server_at_a_partial_row_image_is_refused_by_check_doctor_and_run_mysql() {
-    let _quiet = quiet_window_guard();
-    let (root_url, _c, t) = crate::live_cdc::row_metadata_fixture("cdcw_image_my");
-    let _names = crate::live_cdc::RowMetadata::set(&root_url, "FULL");
-    let _image =
-        crate::live_cdc::RowMetadata::set_variable(&root_url, "binlog_row_image", "MINIMAL");
-    let rig = Rig::mysql_cdc(&t.1)
-        .source_url(&root_url)
-        .cdc_line("initial: snapshot");
-    let name = rig.export_name().to_string();
-    let said = prerequisite_refused_alike(&rig, &name);
-    assert!(said.contains("binlog_row_image = MINIMAL"), "{said}");
-    assert_doctor_refuses_and_nothing_was_delivered(&rig);
 }
 
 #[test]
@@ -1091,3 +1099,21 @@ fn a_cdc_export_of_an_xmltype_table_is_refused_as_unmineable() {
     let left = left_parts.into_inner();
     assert!(left.is_empty(), "a refused run left parts: {left:?}");
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn a_partial_cdc_row_image_is_refused_by_check_doctor_and_run_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    a_partial_cdc_row_image_is_refused_by_check_doctor_and_run(SourceType::Mssql)
+}
+
+// @generated end

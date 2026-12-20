@@ -1,6 +1,6 @@
 //! Pure chunk math — no I/O, no database access.
 
-pub(crate) use crate::sql::{strip_select_star_from, strip_simple_projection_from};
+pub(crate) use crate::sql::strip_simple_projection_from;
 
 /// Hard ceiling on range-window count.
 pub const MAX_CHUNK_WINDOWS: u128 = 50_000_000;

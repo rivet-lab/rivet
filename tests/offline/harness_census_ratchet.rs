@@ -1,4 +1,4 @@
-//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families and copied bodies.
+//! Shrink-only census of the harness's hand-written engine axis (ADR-0043 H9): cell macros, engine lists, sibling families, copied bodies and prose na ledger cells.
 //! The measure lives in `dev/pytools/harness_census.py`; this runs it and holds each count under its ceiling.
 
 use std::process::Command;
@@ -6,24 +6,56 @@ use std::process::Command;
 // 5 -> 1 (2026-12-13): ADR-0043 H9 PR 1 folds runner_cells!, phase_cells!, state_cells!, backend_axis! and backend_fn_cell! into cells!.
 const CELL_MACRO_CEILING: u64 = 1; // ratchet-pin: harness-cell-macros (review 2027-02-01)
 
-// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199).
+// 2026-12-13: #1515 derives one engine axis from ALL (200 -> 199). 2026-12-14: a `varies: none` ledger row whose cited body names two engines counts here.
 // 2026-12-14: the type ledger's warehouse legs derive from ExportTarget::ALL (199 -> 198).
-const ENGINE_LIST_CEILING: u64 = 198; // ratchet-pin: harness-engine-lists (review 2027-02-01)
+// 2026-12-14: #1525 removes the typed-seed ENGINES tuple (198 -> 197).
+// 2026-12-16: #1565 keys known-red entries by cell, dropping one engine list (197 -> 196).
+// 2026-12-17: ADR-0043 H14 step 1 puts the default schema per engine in one map, stand_seed.default_schema(), which table_name() and qualifiers() read (196 -> 197); H14 step 2 reads it from the one seed per engine.
+// 2026-12-17: ADR-0043 H14 step 2 joins the stand-verify batch and cdc SQL lists into one list for the one seed (197 -> 195).
+// 2026-12-17: ADR-0043 H7 PR 2, the CI stack lists are read from the stand entries, so a hand engine list goes (195 -> 194).
+const ENGINE_LIST_CEILING: u64 = 193; // ratchet-pin: harness-engine-lists (review 2027-02-01)
 
 // 0 -> 14 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); H9 PR 3 generates the sibling families from the engine axis.
 const SIBLING_FAMILY_CEILING: u64 = 14; // ratchet-pin: harness-sibling-families (review 2027-02-01)
 
 // 0 -> 3528 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); each family folded into one parametrised body lowers it.
-const COPIED_LINE_CEILING: u64 = 3528; // ratchet-pin: harness-copied-lines (review 2027-02-01)
+// 3528 -> 5352 (2026-12-14): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
+// 5352 -> 5344 (2026-12-15): the operator-contract engine cells call one body per row; the mysql and mssql corrupt-checkpoint copies are its arms.
+// 5344 -> 5227 (2026-12-15): ADR-0043 H3 PR 1, the MySQL edge cells declare their needs and no longer read as copies of the Postgres ones.
+// 5227 -> 5199 (2026-12-16): the full-mode --resume cells drop a stale prose assertion and prose comments.
+// 5199 -> 5195 (2026-12-18): prose comments deleted from the live cells the step-3 PR touches.
+// 5195 -> 4850 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, one body per scenario (ADR-0043 H11).
+const COPIED_LINE_CEILING: u64 = 4850; // ratchet-pin: harness-copied-lines (review 2027-02-01)
 
 // 0 -> 1654 (2026-12-13): the census at 2e487284 (ADR-0043 H9 PR 1); the crash and resume share of the copied lines, closes with the crash bodies folded.
-const COPIED_CRASH_LINE_CEILING: u64 = 1654; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+// 1654 -> 1946 (2026-12-13): census now counts body-renamed copies (fns clustered by normalised body, engine read from the body); was hidden.
+// 1918 -> 1597 (2026-12-18): the kill and resume cells of docs/sabotage-matrix.yaml call one body per scenario.
+const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
+// 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
+// 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
+const PROSE_NA_CEILING: u64 = 687; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
 
 // 17 -> 8 (2026-12-14): `BatchRunner::reaches` answers which phases an accepted runner reaches; the na cells left are the pairs `runs_on` refuses.
-const PHASE_NA_CELL_CEILING: u64 = 8; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+// 8 -> 0 (2026-12-15): a runner the capability seam refuses has no cell; the guard derives it from `BatchRunner::needs`.
+const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (review 2027-02-01)
+
+// 1464 -> 1238 (2026-12-15): the 226 engine cells of docs/operator-contract-matrix.yaml are generated by dev/pytools/contract_cells.py (ADR-0043 H9 item 9).
+// 1238 -> 1166 (2026-12-17): the 72 engine cells of docs/cycle-matrix.yaml are generated by dev/pytools/cycle_matrix.py (ADR-0043 H11 PR 2).
+// 1166 -> 1102 (2026-12-17): the 64 engine cells of tests/live/live_state_reset_partition.rs are generated from docs/mode-transition-matrix.yaml by dev/pytools/contract_cells.py (ADR-0043 H11).
+// 1102 -> 943 (2026-12-17): the 159 engine cells of the 38 hand rows of docs/mode-transition-matrix.yaml (tests/live/live_mode_transition.rs) are generated from rows naming `body:` and `args:`.
+// 943 -> 386 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, and the rows other matrices already generate cite them (`cites:`).
+const HAND_CELL_CEILING: u64 = 386; // ratchet-pin: harness-hand-cells (review 2027-02-01)
+
+// 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
+// 2111 -> 1888 (2026-12-17): the 64 generated cells of live_state_reset_partition.rs and the 159 of live_mode_transition.rs are `@generated` regions.
+// 2111 -> 2110 (2026-12-17): ADR-0043 H14 step 2, the deleted seed_mssql fn of dev/pytools/legacy_stand.py.
+// 2110 -> 2109 (2026-12-18): ADR-0043 H14 step 2, the deleted seed_mongo fn of dev/pytools/legacy_stand.py.
+// 1888 -> 1349 (2026-12-18): the generated cells of docs/sabotage-matrix.yaml are `@generated` regions.
+// 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
+const ENGINE_NAMED_FN_CEILING: u64 = 1347; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
@@ -56,8 +88,11 @@ fn the_hand_written_engine_axis_only_shrinks() {
         ("sibling_families", SIBLING_FAMILY_CEILING),
         ("copied_lines", COPIED_LINE_CEILING),
         ("copied_crash_lines", COPIED_CRASH_LINE_CEILING),
+        ("prose_na_cells", PROSE_NA_CEILING),
         ("axis_generic_fns", AXIS_GENERIC_FN_CEILING),
         ("phase_na_cells", PHASE_NA_CELL_CEILING),
+        ("hand_cells", HAND_CELL_CEILING),
+        ("engine_named_fns", ENGINE_NAMED_FN_CEILING),
     ];
     for (key, ceiling) in pins {
         let measured = counts[key]

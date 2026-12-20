@@ -371,6 +371,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
     };
     let Some(dir) = a.output else {
         let mut stream = crate::source::cdc::create_change_stream(
+            crate::engines::of(cdc_cfg.engine.engine()),
             &cdc_cfg,
             crate::source::cdc::PeekBound::Unbounded,
         )?;
@@ -422,7 +423,7 @@ fn dispatch_cdc(a: CdcArgs) -> Result<()> {
             state: None,
             schema_gate: None,
             policy: crate::types::policy::TypePolicy::warn_only(),
-            meta: crate::pipeline::cdc::CaptureMeta::Open(source_type),
+            meta: crate::pipeline::cdc::CaptureMeta::Open(crate::engines::of(source_type)),
         },
         &__cdc_read_bytes,
     )
