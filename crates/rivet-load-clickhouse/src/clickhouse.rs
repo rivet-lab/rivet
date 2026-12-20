@@ -50,7 +50,7 @@ struct ServerRefusal {
 }
 
 /// What a ClickHouse server shows of the loader's database to its user; a refusal holds the code a load's statement gets for the same answer.
-pub(crate) enum DatabaseState {
+pub enum DatabaseState {
     Held,
     Missing(crate::error::Code),
     Denied(crate::error::Code),
@@ -109,7 +109,7 @@ impl ClickhouseLoader {
     }
 
     /// Record every statement this loader runs in `journal`.
-    pub(crate) fn journaled(mut self, journal: crate::load::result::JobJournal) -> Self {
+    pub fn journaled(mut self, journal: crate::load::result::JobJournal) -> Self {
         self.journal = journal;
         self
     }
@@ -127,19 +127,19 @@ impl ClickhouseLoader {
     }
 
     /// Have ClickHouse read each part itself through `collection` (ADR-0035 CH6).
-    pub(crate) fn named_collection(mut self, collection: Option<String>) -> Self {
+    pub fn named_collection(mut self, collection: Option<String>) -> Self {
         self.named_collection = collection;
         self
     }
 
     /// Set the full-load table's `ORDER BY` columns.
-    pub(crate) fn cluster_by(mut self, cols: Vec<String>) -> Self {
+    pub fn cluster_by(mut self, cols: Vec<String>) -> Self {
         self.cluster_by = cols;
         self
     }
 
     /// Partition every table the load creates by `expr`.
-    pub(crate) fn partition_by(mut self, expr: Option<String>) -> Self {
+    pub fn partition_by(mut self, expr: Option<String>) -> Self {
         self.partition_by = expr;
         self
     }
@@ -150,7 +150,7 @@ impl ClickhouseLoader {
     }
 
     /// Mark this loader as writing a CDC change log.
-    pub(crate) fn cdc(mut self, cdc: bool) -> Self {
+    pub fn cdc(mut self, cdc: bool) -> Self {
         self.cdc = cdc;
         self
     }
@@ -285,7 +285,7 @@ impl ClickhouseLoader {
     }
 
     /// What the server says of the loader's database to its user, from the typed exception code of read-only statements.
-    pub(crate) fn database_state(&self) -> Result<DatabaseState> {
+    pub fn database_state(&self) -> Result<DatabaseState> {
         let held = self.number(&format!(
             "SELECT count() FROM system.databases WHERE name = {}",
             literal(&self.database)
@@ -1410,7 +1410,7 @@ fn trim_ch_error(text: &str) -> String {
 
 /// The ClickHouse target.
 #[derive(Debug)]
-pub(crate) struct ClickHouse;
+pub struct ClickHouse;
 
 impl Warehouse for ClickHouse {
     fn label(&self) -> &'static str {
@@ -1504,7 +1504,7 @@ impl Warehouse for ClickHouse {
 }
 
 /// The ClickHouse loader the load and the check both build from a `load:` block.
-pub(crate) fn clickhouse_loader(
+pub fn clickhouse_loader(
     url: &crate::secret::Secret,
     database: &str,
     user: &str,
@@ -1519,7 +1519,7 @@ pub(crate) fn clickhouse_loader(
 }
 
 /// The refusal of a ClickHouse `database` the server does not hold, or holds and hides from the user.
-pub(crate) fn refused_clickhouse_database(
+pub fn refused_clickhouse_database(
     state: DatabaseState,
     database: &str,
     user: &str,

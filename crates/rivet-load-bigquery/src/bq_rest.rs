@@ -27,7 +27,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(1);
 const JOB_POLL_DEADLINE: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// A blocking BigQuery JSON-API client scoped to one project.
-pub(crate) struct BigQueryApi {
+pub struct BigQueryApi {
     project: String,
     /// `jobReference.location` for inserted jobs.
     location: Option<String>,
@@ -108,7 +108,7 @@ impl BigQueryApi {
     }
 
     /// A client whose jobs write `dataset`, so a job it has to fetch by id is polled in that dataset's location.
-    pub(crate) fn for_dataset(
+    pub fn for_dataset(
         project: &str,
         dataset: &str,
         credential: &DestinationCredential,
@@ -139,7 +139,7 @@ impl BigQueryApi {
     }
 
     /// What `datasets.get` says of `dataset`: its resource, no such dataset, or `accessDenied` for this credential.
-    pub(crate) fn dataset_state(&self, dataset: &str) -> Result<Dataset> {
+    pub fn dataset_state(&self, dataset: &str) -> Result<Dataset> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}",
             self.endpoint, self.project
@@ -917,7 +917,7 @@ fn transient_reply(status: u16) -> anyhow::Error {
 }
 
 /// What `datasets.get` answered for one dataset.
-pub(crate) enum Dataset {
+pub enum Dataset {
     Found(Value),
     Missing,
     Denied(String),

@@ -27,6 +27,10 @@ anyhow = "1"
 rivet-config = { path = "crates/rivet-config", version = "=0.34.0" }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0" }
 rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0" }
+rivet-load = { path = "crates/rivet-load", version = "=0.34.0" }
+rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0" }
+rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0" }
+rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0" }
 rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0" }
 # Part-body MD5 (RustCrypto) + base64 to match GCS's `md5Hash` encoding, so
@@ -116,6 +120,10 @@ atoi = "3"
 rivet-config = { path = "crates/rivet-config", version = "=0.34.0", features = ["testkit"] }
 rivet-core = { path = "crates/rivet-core", version = "=0.34.0", features = ["testkit"] }
 rivet-delivery = { path = "crates/rivet-delivery", version = "=0.34.0", features = ["testkit"] }
+rivet-load = { path = "crates/rivet-load", version = "=0.34.0", features = ["testkit"] }
+rivet-load-bigquery = { path = "crates/rivet-load-bigquery", version = "=0.34.0", features = ["testkit"] }
+rivet-load-clickhouse = { path = "crates/rivet-load-clickhouse", version = "=0.34.0", features = ["testkit"] }
+rivet-load-snowflake = { path = "crates/rivet-load-snowflake", version = "=0.34.0", features = ["testkit"] }
 rivet-source = { path = "crates/rivet-source", version = "=0.34.0", default-features = false, features = ["testkit"] }
 rivet-state = { path = "crates/rivet-state", version = "=0.34.0", features = ["testkit"] }
 rivet-scenarios = { path = "tests/scenarios" }
@@ -167,7 +175,7 @@ jemalloc = ["tikv-jemallocator"]
 # The Oracle Database source (`source.type: oracle`).
 oracle = ["dep:rustls", "rivet-core/oracle", "rivet-source/oracle"]
 # Seeded-defect switches read from RIVET_SEED; never built for a release.
-seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-source/seeded", "rivet-state/seeded"]
+seeded = ["rivet-config/seeded", "rivet-core/seeded", "rivet-delivery/seeded", "rivet-load/seeded", "rivet-load-bigquery/seeded", "rivet-load-clickhouse/seeded", "rivet-load-snowflake/seeded", "rivet-source/seeded", "rivet-state/seeded"]
 # Exposes `rivet::fuzz` — thin, panic-only entry points into the untrusted-input
 # parsers (config YAML, the PostgreSQL `test_decoding` text decoder, the MongoDB
 # resume-token BSON decoder) for the cargo-fuzz targets in `fuzz/`. Off by

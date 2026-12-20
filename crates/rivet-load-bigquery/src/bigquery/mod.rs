@@ -1049,7 +1049,7 @@ pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
 
 /// The BigQuery target.
 #[derive(Debug)]
-pub(crate) struct BigQuery;
+pub struct BigQuery;
 
 impl crate::load::target::Warehouse for BigQuery {
     fn label(&self) -> &'static str {
@@ -1140,7 +1140,7 @@ impl crate::load::target::Warehouse for BigQuery {
 }
 
 /// Wire a [`BigQueryLoader`] from a resolved plan's fields — `partition` and `cluster_by` applied ONLY when set.
-pub(crate) fn build_bigquery_loader(
+pub fn build_bigquery_loader(
     project: &str,
     dataset: &str,
     partition: Option<&TablePartition>,
@@ -1158,7 +1158,7 @@ pub(crate) fn build_bigquery_loader(
 }
 
 /// The refusal of a `dataset` the project does not hold, or holds and refuses the credential.
-pub(crate) fn refused_bigquery_dataset(
+pub fn refused_bigquery_dataset(
     found: super::bq_rest::Dataset,
     project: &str,
     dataset: &str,

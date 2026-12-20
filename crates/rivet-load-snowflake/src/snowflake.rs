@@ -153,7 +153,7 @@ impl SnowflakeLoader {
 
 /// Whether a database and schema are shown to a login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place {
+pub enum Place {
     Held,
     NoDatabase,
     NoSchema,
@@ -161,7 +161,7 @@ pub(crate) enum Place {
 
 impl SnowflakeLoader {
     /// Whether `SHOW` lists `database`, then `schema` in it, to this login; both folded to upper case as an unquoted name is.
-    pub(crate) fn place(&self, database: &str, schema: &str) -> Result<Place> {
+    pub fn place(&self, database: &str, schema: &str) -> Result<Place> {
         let (database, schema) = (database.to_uppercase(), schema.to_uppercase());
         if !self.shows(
             &format!("SHOW DATABASES LIKE {}", literal(&database)),
@@ -893,7 +893,7 @@ fn extract_named(value: &serde_json::Value, key: &str) -> Option<u64> {
 
 /// The Snowflake target.
 #[derive(Debug)]
-pub(crate) struct Snowflake;
+pub struct Snowflake;
 
 impl crate::load::target::Warehouse for Snowflake {
     fn label(&self) -> &'static str {
@@ -982,7 +982,7 @@ impl crate::load::target::Warehouse for Snowflake {
 }
 
 /// A Snowflake loader signed in with the configured login, each of which RIVET_SNOWFLAKE_ACCOUNT, _USER, _KEY and _ROLE overrides when set and not blank.
-pub(crate) fn snowflake_login(
+pub fn snowflake_login(
     from_env: &dyn Fn(&str) -> Option<String>,
     account: &str,
     user: &str,
@@ -1001,7 +1001,7 @@ pub(crate) fn snowflake_login(
 }
 
 /// The refusal of a Snowflake database or schema the login cannot see.
-pub(crate) fn missing_snowflake_place(
+pub fn missing_snowflake_place(
     found: Place,
     database: &str,
     schema: &str,

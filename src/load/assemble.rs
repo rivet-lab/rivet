@@ -1,13 +1,47 @@
 //! The target choice: the one place a `load:` block's target names its warehouse, its loader and the check's question (ADR-0044 Rule 7).
 
+use std::sync::Arc;
+
 use anyhow::Result;
 
 use crate::config::load::LoadTarget;
 
-use super::target::Warehouse;
+use super::target::{Targets, Warehouse};
+
+/// The target choice `rivet-load` receives as a value (Rule 7).
+#[derive(Debug)]
+pub struct Assembly;
+
+/// The one target choice, shared by every load a command runs.
+pub fn targets() -> Arc<dyn Targets> {
+    Arc::new(Assembly)
+}
+
+impl Targets for Assembly {
+    fn warehouse_of(&self, target: &LoadTarget) -> &'static dyn Warehouse {
+        warehouse_of(target)
+    }
+
+    fn build_loader(
+        &self,
+        plan: &super::plan::LoadPlan,
+        run_id: &str,
+        journal: &super::result::JobJournal,
+    ) -> Box<dyn super::TargetLoader> {
+        build_loader(plan, run_id, journal)
+    }
+
+    fn ask_warehouse(
+        &self,
+        target: &LoadTarget,
+        credential: &crate::config::DestinationCredential,
+    ) -> Result<Option<super::Missing>> {
+        ask_warehouse(target, credential)
+    }
+}
 
 /// The warehouse `target` names.
-pub(crate) fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
+fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
     match target {
         LoadTarget::Bigquery { .. } => &super::bigquery::BigQuery,
         LoadTarget::Snowflake { .. } => &super::snowflake::Snowflake,
@@ -92,7 +126,7 @@ pub fn build_loader(
 }
 
 /// The question `rivet check` puts to the warehouse `target` names, with the login the load uses.
-pub(super) fn ask_warehouse(
+fn ask_warehouse(
     target: &LoadTarget,
     credential: &crate::config::DestinationCredential,
 ) -> Result<Option<super::Missing>> {
