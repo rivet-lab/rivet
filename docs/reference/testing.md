@@ -297,9 +297,12 @@ Each crate under `crates/` holds exactly the modules the ADR-0044 placement tabl
 in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
 `rivet-source` may reference only its own crate's modules and those of the crates its
 manifest's `[dependencies]` name, directly or through another extracted crate (code and
-test alike). `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
-a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
-pins it with a dated reason.
+test alike). A crate with a facade (`unreachable_pub = "deny"` in its manifest and a `lib.rs` whose
+only `pub mod` is `facade`, ADR-0044 *Crate facades*) holds its modules private and lists what other crates and tests name in
+its `facade` module; the compiler rejects an unlisted `pub` item, and the layer guard reads
+`facade::<module>::Item` as `<module>::Item`. `tests/offline/cross_crate_pub_guard.rs` reads
+every extracted crate without a facade: a `pub` item that no file outside its crate names
+fails unless `PUB_UNNAMED_OUTSIDE` pins it with a dated reason.
 
 ### The release build never turns `testkit` on
 

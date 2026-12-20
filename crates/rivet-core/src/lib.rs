@@ -4,7 +4,7 @@
 #![deny(clippy::disallowed_methods)]
 
 #[macro_use]
-pub mod seeded;
+mod seeded;
 
 /// An uncoded error built from `args` the way `anyhow!` builds it.
 #[cfg(test)]
@@ -45,30 +45,31 @@ macro_rules! test_ensure {
     };
 }
 
-pub mod engine;
-pub mod error;
-pub mod gcp_auth;
-pub mod host_env;
+pub mod facade;
+
+mod engine;
+mod error;
+mod gcp_auth;
+mod host_env;
 #[cfg(any(test, feature = "testkit"))]
-pub mod object_name;
-pub mod redact;
-pub mod resource;
-pub mod scalar;
-pub mod secret;
+mod object_name;
+mod redact;
+mod resource;
+mod scalar;
+mod secret;
 #[cfg(any(test, feature = "testkit"))]
-pub mod skip_log;
-pub mod sql;
+mod skip_log;
+mod sql;
 #[cfg(any(test, feature = "testkit"))]
-pub mod test_arrow;
+mod test_arrow;
 #[cfg(any(test, feature = "testkit"))]
-pub mod test_budget;
-pub mod test_hook;
+mod test_budget;
+mod test_hook;
 #[cfg(any(test, feature = "testkit"))]
+mod test_num;
 #[cfg(any(test, feature = "testkit"))]
-pub mod test_num;
-#[cfg(any(test, feature = "testkit"))]
-pub mod test_stub;
-pub mod types;
-pub mod unreachable;
-pub mod url_text;
-pub mod workers;
+mod test_stub;
+mod types;
+mod unreachable;
+mod url_text;
+mod workers;

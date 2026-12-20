@@ -1,7 +1,7 @@
 //! Property P4: every refusal is coded and names the true cause, graded per code and per engine.
 
 use rivet::config::SourceType;
-use rivet::error::codes;
+use rivet_core::facade::error::codes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};

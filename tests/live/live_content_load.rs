@@ -9,11 +9,11 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::*;
 use rivet::config::SourceType;
-use rivet::error::Result;
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::ColumnOverrides;
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::ColumnOverrides;
 
 /// A sink that counts rows and batch sizes.
 struct LoadSink {
