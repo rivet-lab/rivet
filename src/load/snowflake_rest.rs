@@ -10,9 +10,10 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::bq_rest::{is_transient_status, no_attempt_made, should_back_off, wait_before};
+use super::bq_rest::no_attempt_made;
 use crate::config::snowflake_account::Account;
 use crate::error::codes;
+use crate::error::retry::{is_transient_status, should_back_off, wait_before};
 
 #[cfg(not(test))]
 const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -760,7 +761,7 @@ mod tests {
             crate::load::snowflake::Place::NoDatabase,
             crate::load::snowflake::Place::NoSchema,
         ] {
-            let missing = crate::load::missing_snowflake_place(found, "d", "s").unwrap();
+            let missing = crate::load::snowflake::missing_snowflake_place(found, "d", "s").unwrap();
             assert_eq!(Some(missing.code.id), load);
         }
         assert_eq!(load, Some("RIVET_LOAD_WAREHOUSE_REJECTED"));

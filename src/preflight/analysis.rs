@@ -1,6 +1,7 @@
 use super::HealthVerdict;
 use crate::config::quantity::Knob;
 use crate::config::{ExportConfig, ExportMode};
+pub(crate) use crate::plan::diagnostic::{Severity, Warning};
 
 /// B1: Human-readable strategy name derived from mode + config.
 pub(crate) fn derive_strategy(export: &ExportConfig) -> String {
@@ -619,39 +620,6 @@ pub(crate) fn recommend_parallelism(
             4,
             "very large dataset — cap at 4 to control memory; increase with memory_threshold_mb monitoring",
         ),
-    }
-}
-
-/// Collect all warnings (B3-B6) for an export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Severity {
-    Low,
-    Medium,
-    High,
-}
-
-impl Severity {
-    /// Upper-case label for the text render (`[HIGH]`).
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Severity::Low => "LOW",
-            Severity::Medium => "MEDIUM",
-            Severity::High => "HIGH",
-        }
-    }
-}
-
-/// A preflight `check` warning with its severity.
-#[derive(Debug, Clone, serde::Serialize)]
-pub(crate) struct Warning {
-    pub severity: Severity,
-    pub message: String,
-}
-
-impl Warning {
-    pub(crate) fn new(severity: Severity, message: String) -> Self {
-        Self { severity, message }
     }
 }
 

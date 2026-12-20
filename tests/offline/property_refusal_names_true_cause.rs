@@ -869,9 +869,10 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn literal_codes() -> BTreeSet<String> {
     let mut files = vec![];
     rs_files(&root().join("src"), &mut files);
+    rs_files(&root().join("crates"), &mut files);
     let mut out = BTreeSet::new();
     for f in files {
-        if f.ends_with("src/error.rs") {
+        if f.ends_with("crates/rivet-core/src/error.rs") {
             continue;
         }
         for line in std::fs::read_to_string(&f).expect("read").lines() {
@@ -1652,6 +1653,7 @@ fn raise_sites() -> BTreeMap<String, String> {
     let re = regex::Regex::new(r"`(rivet [^`]*--[a-z][^`]*)`").expect("re");
     let mut files = vec![];
     rs_files(&root().join("src"), &mut files);
+    rs_files(&root().join("crates"), &mut files);
     let mut out = BTreeMap::new();
     for f in files {
         let rel = f
@@ -1935,9 +1937,12 @@ fn missing_code(e: SourceType) -> &'static str {
 
 /// The text classifiers whose needles the word axis names a missing relation after.
 const CLASSIFIERS: &[(&str, &str)] = &[
-    ("src/error/retry.rs", "classify_error"),
+    ("crates/rivet-core/src/error/retry.rs", "classify_error"),
+    (
+        "crates/rivet-core/src/error/source_verdict.rs",
+        "categorize_source_error",
+    ),
     ("src/pipeline/job.rs", "classify_error_message"),
-    ("src/preflight/doctor.rs", "categorize_source_error"),
     ("src/preflight/doctor.rs", "categorize_dest_error"),
 ];
 
@@ -1959,7 +1964,7 @@ fn needles() -> BTreeSet<String> {
     out
 }
 
-/// Whether a name passes the `table:` identifier gate (src/config/export.rs).
+/// Whether a name passes the `table:` identifier gate (crates/rivet-config/src/config/export.rs).
 fn identifier(name: &str) -> bool {
     let mut c = name.chars();
     c.next()

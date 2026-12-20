@@ -2,7 +2,7 @@
 
 use crate::config::{ExportConfig, ExportMode};
 use crate::plan::ExtractionStrategy;
-use crate::preflight::ExportDiagnostic;
+use crate::plan::diagnostic::ExportDiagnostic;
 use crate::tuning::memory::{DEFAULT_MEM_BUDGET_MB, estimate_peak_rss_mb};
 
 /// Tables at or below this row count are a one-shot full copy, not a workload worth a "DEGRADED" warning.
@@ -214,7 +214,7 @@ fn fmt_rows(rows: Option<i64>) -> String {
 mod tests {
     use super::*;
     use crate::config::{ExportMode, FormatType};
-    use crate::preflight::{ExportDiagnostic, HealthVerdict};
+    use crate::plan::diagnostic::{ExportDiagnostic, HealthVerdict};
 
     fn base_export(name: &str) -> ExportConfig {
         crate::config::sample_export(name)

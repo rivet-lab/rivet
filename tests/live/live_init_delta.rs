@@ -66,6 +66,23 @@ fn scaffolded_slot(generated: &str) -> String {
         .to_string()
 }
 
+/// Rewrite the stream slot of the scaffold at `cfg` (one fixed name per schema, shared by every run) to a minted one, and guard it.
+fn remint_slot(cfg: &std::path::Path) -> Slot {
+    let generated = std::fs::read_to_string(cfg).expect("generated config");
+    let slot = unique_name("rivet_init_delta_slot");
+    let rewritten = generated.replacen(
+        &format!("slot: {} ", scaffolded_slot(&generated)),
+        &format!("slot: {slot} "),
+        1,
+    );
+    assert_ne!(
+        rewritten, generated,
+        "the scaffold names its slot:\n{generated}"
+    );
+    std::fs::write(cfg, rewritten).expect("rewrite the generated config");
+    Slot::new(slot)
+}
+
 fn init_ok(args: &[&str]) {
     let out = run_rivet(args);
     assert!(
@@ -811,8 +828,8 @@ fn a_generated_multi_table_cdc_config_takes_every_baseline_then_only_the_delta()
         "--output",
         cfg.to_str().unwrap(),
     ]);
+    let _slot = remint_slot(&cfg);
     let generated = std::fs::read_to_string(&cfg).expect("generated config");
-    let _slot = Slot::new(scaffolded_slot(&generated));
     assert!(
         generated.contains("backfill: auto"),
         "over two tables the scaffold must carry the baseline recipe — that is the \
@@ -1205,9 +1222,7 @@ fn a_generated_cdc_config_drives_run_load_compact_mongo() {
 /// Oracle CDC does not load yet (ADR-0037): init writes no `load:` block even with a
 /// warehouse named, says why, and the config it writes passes `check` and captures the
 /// baseline to Parquet.
-#[test]
-#[ignore = "live: requires the oracle service with LogMiner prerequisites"]
-fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
+pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     let _serial = cross_process_serial("oracle_cdc");
     let t = crate::live_cdc_oracledb::cdc_table(
         "init_cdc_ora",
@@ -1216,12 +1231,12 @@ fn a_generated_oracle_cdc_config_has_no_load_block_and_runs_to_parquet() {
     for op in seed_ops() {
         ora_exec(&op_sql(t.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let init = |dir: &std::path::Path, warehouse: &[&str]| {
         let mut args = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--table",
@@ -1444,7 +1459,7 @@ fn two_configs_oracle() -> TwoConfigSource {
     );
     let name = t.name().to_string();
     let src = CdcSource {
-        url: ORACLE_CDC_URL.into(),
+        url: oracle_cdc_url().into(),
         init_args: vec!["--table".into(), name.clone()],
         apply: Box::new(move |ops| {
             for op in ops {
@@ -1504,8 +1519,9 @@ fn two_existing_configs_on_one_checkpoint_the_first_claims_it(
                 .next()
                 .unwrap()
                 .to_string();
-            b = b.replace(&format!("slot: {slot}"), &format!("slot: {slot}_b"));
-            vec![Slot::new(slot.clone()), Slot::new(format!("{slot}_b"))]
+            let other = unique_name("init_delta_b");
+            b = b.replace(&format!("slot: {slot}"), &format!("slot: {other}"));
+            vec![Slot::new(slot.clone()), Slot::new(other)]
         }
         None => Vec::new(),
     };
@@ -1967,14 +1983,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     for op in seed_ops() {
         ora_exec(&op_sql(ok.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let dir = tempfile::tempdir().expect("config dir");
     let out = run_rivet_in_dir(
         dir.path(),
         &[
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -2030,12 +2046,12 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
         "id NUMBER(18) PRIMARY KEY",
     );
     assert!(long.name().len() > 30, "{}", long.name());
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let schema_args = |mode: Option<&str>| {
         let mut a = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -2052,7 +2068,7 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
     let one_args: Vec<String> = [
         "init",
         "--source",
-        ORACLE_CDC_URL,
+        oracle_cdc_url(),
         "--schema",
         "RIVET",
         "--table",

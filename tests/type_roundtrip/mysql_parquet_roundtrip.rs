@@ -1,5 +1,6 @@
 //! MySQL → Parquet type matrix (live).
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -10,7 +11,7 @@ use super::helpers::{
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn mysql_type_matrix_parquet_roundtrip() {
-    require_alive(LiveService::Mysql);
+    let _mysql = needs::<Mysql>();
 
     let table_name = unique_name("type_rt_my");
     setup_mysql_matrix_table(&table_name);

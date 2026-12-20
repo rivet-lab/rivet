@@ -19,27 +19,30 @@
 pub use arrow;
 
 #[macro_use]
-mod seeded;
+extern crate rivet_core;
+
+pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
-pub mod config;
-pub(crate) mod connect;
-pub(crate) mod engine;
-pub mod error;
+pub use rivet_config::config;
+pub(crate) use rivet_core::engine;
+pub use rivet_core::error;
+pub(crate) use rivet_source::connect;
+pub mod engines;
 pub mod format;
-pub(crate) mod gcp_auth;
+pub(crate) use rivet_core::gcp_auth;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
-pub mod journal;
+pub use rivet_config::journal;
 pub mod load;
 pub mod manifest;
 pub mod pipeline;
-pub mod resource;
-pub mod source;
-pub mod state;
-pub mod tuning;
-pub mod types;
+pub use rivet_config::tuning;
+pub use rivet_core::resource;
+pub use rivet_core::types;
+pub use rivet_source::source;
+pub use rivet_state::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external
 // API contract — same "internal, may change at any patch" disclaimer applies.
@@ -61,6 +64,12 @@ pub(crate) mod destination;
 #[doc(hidden)]
 pub mod destination_for_tests {
     pub use crate::destination::{Destination, ObjectMeta, create_destination};
+}
+/// The engine x capability cells of the seam, read by the docs-matrix guard and the binary cells (not an API).
+#[doc(hidden)]
+pub mod capability_for_tests {
+    pub use crate::config::capability_cells::{CapabilityCell, CellRefusal, capability_cells};
+    pub use crate::pipeline::runner_cells;
 }
 // Public since §5h: the auditor recomputes `_rivet_row_hash` over re-extracted
 // sample rows, and it must do so with THIS function. A reimplementation on the
@@ -98,30 +107,27 @@ pub mod google_auth {
 // Its clap help text indents shell examples, which rustdoc would compile as doctests.
 #[cfg(not(doctest))]
 pub mod cli;
-pub mod enrich;
+pub use rivet_config::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
-// Credential redaction invariant (ADR-0014, v0.7.2 P0.3).  `pub` so the
-// integration test `tests/redaction_invariant.rs` can drive it directly
-// — same "internal, may change at any patch" disclaimer as the rest of
-// the public-by-necessity surface.
-pub(crate) mod host_env;
-pub mod redact;
-pub mod secret;
+pub(crate) use rivet_core::host_env;
+pub use rivet_core::redact;
+pub use rivet_core::secret;
+#[cfg(feature = "seeded")]
+pub(crate) use rivet_core::seeded;
 #[cfg(test)]
-pub(crate) mod skip_log;
+pub(crate) use rivet_core::skip_log;
 #[cfg(test)]
-pub(crate) mod test_arrow;
+pub(crate) use rivet_core::test_arrow;
 #[cfg(test)]
-pub(crate) mod test_budget;
-pub(crate) mod test_hook;
+pub(crate) use rivet_core::test_budget;
+pub(crate) use rivet_core::test_hook;
 #[cfg(test)]
-pub(crate) mod test_num;
+pub(crate) use rivet_core::test_num;
 #[cfg(test)]
-pub(crate) mod test_stub;
-pub(crate) mod unreachable;
-pub(crate) mod url_text;
+pub(crate) use rivet_core::test_stub;
+pub(crate) use rivet_core::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
@@ -133,7 +139,7 @@ pub(crate) mod url_text;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) mod quality;
-pub(crate) mod scalar;
-pub(crate) mod sql;
-pub(crate) mod workers;
+pub(crate) use rivet_config::quality;
+pub(crate) use rivet_core::scalar;
+pub(crate) use rivet_core::sql;
+pub(crate) use rivet_core::workers;

@@ -10,6 +10,7 @@
 
 #![allow(dead_code)]
 
+pub use rivet_scenarios::side::Side;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
@@ -1242,7 +1243,7 @@ pub fn duckdb_dir_csv_rows(dir: &Path) -> i64 {
 /// share it. Render id v1 shipped non-injective in two independent ways and
 /// lived four months behind exactly that arrangement.
 ///
-/// So this rebuilds the canonical image from the SPEC in `src/enrich.rs` —
+/// So this rebuilds the canonical image from the SPEC in `crates/rivet-config/src/enrich.rs` —
 /// presence tag, u32 little-endian length, rendered bytes — in PYTHON, hashes it
 /// with the `xxhash` package, and compares. Different language, different
 /// library, different reading of the spec. The gate has carried this since
@@ -1354,15 +1355,16 @@ print(json.dumps({"checked": len(doc["rows"]), "bad": bad}))
         bad,
         0,
         "{bad} of {checked} rows disagree with the SPEC's canonical image — \
-         rivet's hash and an independent reading of src/enrich.rs differ.\n{}",
+         rivet's hash and an independent reading of crates/rivet-config/src/enrich.rs differ.\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     true
 }
 
-/// One run's verdict: its refusal as `refused[CODE exit N]`, or every delivered row as `op:id` -> its `cols` cells read off the Parquet under `dir`, text as written and a timestamp as `unit:value`.
+/// One run's verdict: its refusal as `Side::refused` prints it for the leg `side`, or every delivered row as `op:id` -> its `cols` cells read off the Parquet under `dir`, text as written and a timestamp as `unit:value`.
 pub fn run_cells(
     run: &std::process::Output,
+    side: Side,
     dir: &Path,
     id_col: &str,
     cols: &[&str],
@@ -1371,14 +1373,8 @@ pub fn run_cells(
     use arrow::datatypes::{DataType, Int64Type};
     if !run.status.success() {
         let err = String::from_utf8_lossy(&run.stderr).to_string();
-        let code = err
-            .split(['[', ']'])
-            .find(|w| w.starts_with("RIVET_"))
-            .unwrap_or("uncoded");
-        return Err(format!(
-            "refused[{code} exit {}]",
-            run.status.code().unwrap_or(-1)
-        ));
+        let code = err.split(['[', ']']).find(|w| w.starts_with("RIVET_"));
+        return Err(side.refused(code, run.status.code()));
     }
     let mut rows = std::collections::BTreeMap::new();
     for b in super::read_all_parts(dir) {

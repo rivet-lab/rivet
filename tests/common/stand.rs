@@ -1,13 +1,18 @@
 //! The stand registry (ADR-0043 S1): one reader of the compose files; addresses come from compose variables, meaning from the `x-stand` mapping, joined to the product enums.
 
+use regex::Regex;
 use rivet::config::load::LoadTarget;
 use rivet::config::{DestinationType, SourceType};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
+
+#[path = "readiness.rs"]
+pub mod readiness;
 
 const LIVE_HEALTH: &str = "health";
 const LOOPBACK: &str = "127.0.0.1";
@@ -46,7 +51,53 @@ labelled_enum! {
         Store => "store",
         Warehouse => "warehouse",
         Validator => "validator",
+        State => "state",
+        Scratch => "scratch",
+        InfraPooler => "infra-pooler",
     }
+}
+
+labelled_enum! {
+    ReadBack {
+        Rows => "rows",
+    }
+}
+
+labelled_enum! {
+    Loader {
+        Init => "init",
+        Replication => "replication",
+        SetupScript => "setup_script",
+    }
+}
+
+impl Role {
+    /// Whether an engine entry of this role holds rows a cell reads, so it names how they arrive.
+    pub const fn holds_rows(self) -> bool {
+        match self {
+            Role::Batch | Role::Cdc | Role::Router => true,
+            Role::Proxy
+            | Role::Pooler
+            | Role::Store
+            | Role::Warehouse
+            | Role::Validator
+            | Role::State
+            | Role::Scratch
+            | Role::InfraPooler => false,
+        }
+    }
+}
+
+/// How the rows a cell reads arrive on an entry: seed files graded by reading back what the server holds, or none (an entry that holds no rows); `loaded_by` names the loader that is not the container's own first boot, and `script` the repo script a `setup_script` loader runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seed {
+    Files {
+        files: Vec<String>,
+        read_back: ReadBack,
+        loaded_by: Loader,
+        script: Option<String>,
+    },
+    NoRows,
 }
 
 labelled_enum! {
@@ -55,6 +106,11 @@ labelled_enum! {
         Lean => "lean",
         Full => "full",
         Mongo => "mongo",
+        CdcScout => "cdc-scout",
+        Reader => "reader",
+        CdcSoak => "cdc-soak",
+        Compat => "compat",
+        MysqlStmt => "mysql-stmt",
     }
 }
 
@@ -190,10 +246,12 @@ impl Role {
     /// The one kind of subject this role may serve.
     pub const fn subject_kind(self) -> SubjectKind {
         match self {
-            Role::Batch | Role::Cdc | Role::Router | Role::Pooler => SubjectKind::Engine,
+            Role::Batch | Role::Cdc | Role::Router | Role::Pooler | Role::State | Role::Scratch => {
+                SubjectKind::Engine
+            }
             Role::Store => SubjectKind::Destination,
             Role::Warehouse => SubjectKind::Warehouse,
-            Role::Proxy | Role::Validator => SubjectKind::Infra,
+            Role::Proxy | Role::Validator | Role::InfraPooler => SubjectKind::Infra,
         }
     }
 }
@@ -293,8 +351,16 @@ pub enum StandError {
         service: String,
         why: String,
     },
+    Stream {
+        service: String,
+        why: String,
+    },
     Source {
         service: String,
+    },
+    Seed {
+        service: String,
+        why: String,
     },
     Template {
         site: String,
@@ -307,6 +373,20 @@ pub enum StandError {
     },
     NotInStand {
         name: String,
+    },
+    Extends {
+        service: String,
+    },
+    Include {
+        file: String,
+    },
+    NoHealthcheck {
+        service: String,
+        file: String,
+    },
+    NoRestart {
+        service: String,
+        file: String,
     },
 }
 
@@ -362,9 +442,18 @@ impl fmt::Display for StandError {
             StandError::SchemeMismatch { service, url } => {
                 write!(f, "{service}: dsn `{url}` is not the subject's URL scheme")
             }
-            StandError::Primary { service, why } => write!(f, "{service}: {why}"),
+            StandError::Primary { service, why } | StandError::Stream { service, why } => {
+                write!(f, "{service}: {why}")
+            }
             StandError::Source { service } => {
                 write!(f, "{service}: only an engine entry can be a source")
+            }
+            StandError::Seed { service, why } => write!(f, "{service}: seed: {why}"),
+            StandError::NoHealthcheck { service, file } => {
+                write!(f, "{file}: service `{service}` has no healthcheck")
+            }
+            StandError::NoRestart { service, file } => {
+                write!(f, "{file}: service `{service}` has no restart policy")
             }
             StandError::Template { site, spec, fault } => {
                 write!(f, "{site}: `{spec}`: {fault}")
@@ -373,6 +462,14 @@ impl fmt::Display for StandError {
                 write!(f, "{file}: line {line} is not `NAME=value`")
             }
             StandError::NotInStand { name } => write!(f, "`{name}` is not a stand entry"),
+            StandError::Extends { service } => write!(
+                f,
+                "{service}: `extends` is not read by the stand reader, so the service's own keys would miss what it inherits"
+            ),
+            StandError::Include { file } => write!(
+                f,
+                "{file}: a top-level `include` is not read by the stand reader, so the services it brings in would be missing"
+            ),
         }
     }
 }
@@ -565,6 +662,113 @@ pub struct ComposeService {
     pub publishes: Vec<Publish>,
     pub project: Option<String>,
     pub file: String,
+    /// Every volume the service mounts, in compose order.
+    pub mounts: Vec<Mount>,
+    /// The healthcheck's test as one text, `None` when the service has none or disables it.
+    pub healthcheck: Option<String>,
+    /// The whole healthcheck mapping with every alias and merge applied, `None` when the service has none.
+    pub healthcheck_spec: Option<Value>,
+    /// The service's entrypoint as one text, `None` when it keeps its image's.
+    pub entrypoint: Option<String>,
+    /// The service's command as one text, `None` when it keeps its image's.
+    pub command: Option<String>,
+    /// The service's environment as one `NAME=value` text per variable, in compose order.
+    pub environment: Vec<String>,
+    /// The services it waits for until they report healthy, in compose order.
+    pub healthy_after: Vec<String>,
+    /// The image repository without its tag or digest, `None` for a service that builds its image.
+    pub image: Option<String>,
+    /// The `image:` value as written, `None` for a service that builds its image.
+    pub image_spec: Option<String>,
+    /// The runtime settings the reader records beside the fields above (`restart`, `user`, `mem_limit` and the like), by key.
+    pub settings: BTreeMap<String, String>,
+    /// The compose keys of the service that no reader line looked at, so nothing here understands them.
+    pub unread: Vec<String>,
+}
+
+/// A volume: the host path as written and the container path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mount {
+    pub source: String,
+    pub target: String,
+}
+
+impl Mount {
+    /// Whether the container path lies at or under an image's init hook (`*-entrypoint-initdb.d`).
+    pub fn is_init(&self) -> bool {
+        self.target.contains("-entrypoint-initdb.d")
+    }
+}
+
+impl ComposeService {
+    /// The volumes the service mounts at or under its image's init hook, in compose order.
+    pub fn init_mounts(&self) -> impl Iterator<Item = &Mount> {
+        self.mounts.iter().filter(|m| m.is_init())
+    }
+
+    /// The host paths, as written, that the service mounts into its image's init hook.
+    pub fn init_seeds(&self) -> Vec<&str> {
+        self.init_mounts().map(|m| m.source.as_str()).collect()
+    }
+
+    /// The mount the image's init hook runs last: of the files directly under the hook, the one whose name sorts last, or the hook directory itself when it is mounted whole.
+    pub fn last_init_mount(&self) -> Option<&Mount> {
+        let hook = |path: &str| path.ends_with("-entrypoint-initdb.d");
+        self.init_mounts()
+            .filter(|m| {
+                hook(&m.target)
+                    || Path::new(&m.target)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .is_some_and(hook)
+            })
+            .max_by(|a, b| a.target.cmp(&b.target))
+    }
+}
+
+/// A compose image string split into repository (registry host and port kept), tag and sha256 digest.
+#[derive(Debug, PartialEq)]
+pub struct ImageRef {
+    pub repo: String,
+    pub tag: Option<String>,
+    pub digest: Option<String>,
+}
+
+/// The image string with every `${VAR:-default}` taken at its default; a variable without a default is an error.
+pub fn expand_image_defaults(image: &str) -> Result<String, String> {
+    static VAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)\}").expect("image variable regex")
+    });
+    let out = VAR.replace_all(image, "$1").into_owned();
+    if out.contains('$') {
+        return Err(format!(
+            "`{image}` has a variable without a default, so no pin can be read from it"
+        ));
+    }
+    Ok(out)
+}
+
+/// Parses `repo[:tag][@sha256:<digest>]`; a colon in the registry part of the repository is a port, not a tag.
+pub fn parse_image_ref(image: &str) -> Result<ImageRef, String> {
+    let (name, digest) = match image.split_once('@') {
+        None => (image, None),
+        Some((name, d)) => match d.strip_prefix("sha256:") {
+            Some(d) => (name, Some(d.to_string())),
+            None => return Err(format!("`{image}` has no `@sha256:` digest")),
+        },
+    };
+    let last = name.rsplit('/').next().unwrap_or(name);
+    let (repo, tag) = match last.split_once(':') {
+        Some((_, t)) => (
+            name[..name.len() - t.len() - 1].to_string(),
+            Some(t.to_string()),
+        ),
+        None => (name.to_string(), None),
+    };
+    if repo.is_empty() {
+        return Err(format!("`{image}` names no repository"));
+    }
+    Ok(ImageRef { repo, tag, digest })
 }
 
 fn scalar(value: &Value) -> Option<String> {
@@ -653,6 +857,66 @@ pub fn parse_entry(service: &str, entry: &Value, lookup: Lookup) -> Result<Publi
     })
 }
 
+/// The compose keys that change nothing a seed or a replication reads, recorded as text and never interpreted.
+const SETTING_KEYS: [&str; 6] = [
+    "hostname",
+    "mem_limit",
+    "platform",
+    "restart",
+    "tmpfs",
+    "user",
+];
+
+/// A service mapping that remembers every key a reader asked for.
+struct Svc<'a> {
+    value: &'a Value,
+    asked: RefCell<BTreeSet<String>>,
+}
+
+impl<'a> Svc<'a> {
+    fn new(value: &'a Value) -> Svc<'a> {
+        Svc {
+            value,
+            asked: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    /// The value of `key`, noting that a reader looked at it.
+    fn get(&self, key: &str) -> Option<&'a Value> {
+        self.asked.borrow_mut().insert(key.to_string());
+        self.value.get(key)
+    }
+
+    /// The keys of the mapping no `get` asked for.
+    fn unread(&self) -> Vec<String> {
+        let asked = self.asked.borrow();
+        self.value
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, _)| k.as_str())
+            .filter(|k| !asked.contains(*k))
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+/// The repository of the service's `image:`, `None` when it builds its image.
+fn image_repo(service: &str, svc: &Svc) -> Result<Option<String>, StandError> {
+    let Some(image) = svc.get("image").and_then(scalar) else {
+        return Ok(None);
+    };
+    let bad = |_| StandError::BadValue {
+        service: service.to_string(),
+        key: "image".to_string(),
+        value: image.clone(),
+    };
+    let parsed = expand_image_defaults(&image)
+        .and_then(|e| parse_image_ref(&e))
+        .map_err(bad)?;
+    Ok(Some(parsed.repo))
+}
+
 fn read_service(
     key: &Value,
     svc: &Value,
@@ -661,6 +925,12 @@ fn read_service(
     lookup: Lookup,
 ) -> Result<ComposeService, StandError> {
     let name = key.as_str().unwrap_or("?");
+    let svc = &Svc::new(svc);
+    if svc.get("extends").is_some() {
+        return Err(StandError::Extends {
+            service: name.to_string(),
+        });
+    }
     let publishes = match svc.get("ports").and_then(Value::as_sequence) {
         Some(ports) => ports
             .iter()
@@ -668,7 +938,7 @@ fn read_service(
             .collect::<Result<Vec<_>, _>>()?,
         None => Vec::new(),
     };
-    Ok(ComposeService {
+    let mut service = ComposeService {
         name: name.to_string(),
         container_name: svc
             .get("container_name")
@@ -682,7 +952,94 @@ fn read_service(
         publishes,
         project,
         file: file.to_string(),
-    })
+        mounts: mounts(svc),
+        entrypoint: svc.get("entrypoint").map(text_of),
+        command: svc.get("command").map(text_of),
+        environment: environment(svc),
+        healthy_after: healthy_after(svc),
+        image: image_repo(name, svc)?,
+        image_spec: svc.get("image").and_then(scalar),
+        healthcheck: health_test(svc.get("healthcheck")),
+        healthcheck_spec: svc.get("healthcheck").cloned(),
+        settings: SETTING_KEYS
+            .iter()
+            .filter_map(|k| Some((k.to_string(), text_of(svc.get(k)?))))
+            .collect(),
+        unread: Vec::new(),
+    };
+    service.unread = svc.unread();
+    Ok(service)
+}
+
+/// A service's environment as `NAME=value` texts, from either the mapping or the list form.
+fn environment(svc: &Svc) -> Vec<String> {
+    match svc.get("environment") {
+        Some(Value::Mapping(vars)) => vars
+            .iter()
+            .filter_map(|(k, v)| Some(format!("{}={}", k.as_str()?, scalar(v).unwrap_or_default())))
+            .collect(),
+        Some(Value::Sequence(vars)) => vars.iter().filter_map(scalar).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The services a service's `depends_on` waits on with `condition: service_healthy`.
+fn healthy_after(svc: &Svc) -> Vec<String> {
+    svc.get("depends_on")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter(|(_, spec)| {
+            spec.get("condition").and_then(Value::as_str) == Some("service_healthy")
+        })
+        .filter_map(|(name, _)| name.as_str().map(str::to_string))
+        .collect()
+}
+
+/// A compose command value as one text: a scalar as it is, a list joined by spaces.
+fn text_of(value: &Value) -> String {
+    value.as_sequence().map_or_else(
+        || scalar(value).unwrap_or_default(),
+        |parts| {
+            parts
+                .iter()
+                .filter_map(scalar)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+    )
+}
+
+/// The test text of a compose `healthcheck:` block; `disable: true` or a `NONE` test defines none.
+fn health_test(block: Option<&Value>) -> Option<String> {
+    let block = block?;
+    if block.get("disable").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let text = text_of(block.get("test")?);
+    (text != "NONE").then_some(text)
+}
+
+/// A service's volumes.
+fn mounts(svc: &Svc) -> Vec<Mount> {
+    let Some(volumes) = svc.get("volumes").and_then(Value::as_sequence) else {
+        return Vec::new();
+    };
+    volumes
+        .iter()
+        .filter_map(|v| match v.as_mapping() {
+            Some(map) => {
+                let get = |k: &str| map.get(Value::String(k.to_string())).and_then(scalar);
+                Some((get("source")?, get("target")?))
+            }
+            None => {
+                let spec = scalar(v)?;
+                let mut parts = spec.split(':');
+                Some((parts.next()?.to_string(), parts.next()?.to_string()))
+            }
+        })
+        .map(|(source, target)| Mount { source, target })
+        .collect()
 }
 
 /// A compose file read: its services and its `x-stand` block, if it has one.
@@ -702,6 +1059,11 @@ pub fn read_file(text: &str, file: &str, lookup: Lookup) -> Result<ComposeFile, 
     for document in serde_yaml_ng::Deserializer::from_str(text) {
         let mut doc = Value::deserialize(document).map_err(yaml)?;
         doc.apply_merge().map_err(yaml)?;
+        if doc.get("include").is_some() {
+            return Err(StandError::Include {
+                file: file.to_string(),
+            });
+        }
         let block = doc.get("x-stand").cloned();
         let project = block
             .as_ref()
@@ -765,6 +1127,8 @@ pub struct Entry {
     pub role: Role,
     pub subject: Subject,
     pub primary_source: bool,
+    /// The cdc source of its engine a stream cell reads.
+    pub stream_source: bool,
     /// The server the harness creates test objects on (the sweep and the live cells read it).
     pub source: bool,
     pub primary: Option<Endpoint>,
@@ -774,7 +1138,9 @@ pub struct Entry {
     pub stacks: Vec<Stack>,
     pub half: Option<String>,
     pub seed_sql: Option<String>,
+    pub seed: Seed,
     pub live: Vec<(String, Probe)>,
+    pub image: Option<String>,
 }
 
 impl Entry {
@@ -833,9 +1199,10 @@ impl Entry {
     }
 }
 
-const ENTRY_KEYS: [&str; 14] = [
+const ENTRY_KEYS: [&str; 16] = [
     "role",
     "primary",
+    "stream",
     "source",
     "engine",
     "destination",
@@ -847,8 +1214,10 @@ const ENTRY_KEYS: [&str; 14] = [
     "stacks",
     "half",
     "seed_sql",
+    "seed",
     "live",
 ];
+const SEED_SUFFIXES: [&str; 3] = [".sql", ".js", "/"];
 
 fn bad(service: &str, key: &str, value: &dyn fmt::Debug) -> StandError {
     StandError::BadValue {
@@ -1089,6 +1458,122 @@ fn stacks_of(f: &Fields) -> Result<Vec<Stack>, StandError> {
     Ok(out)
 }
 
+fn seed_err(service: &str, why: &str) -> StandError {
+    StandError::Seed {
+        service: service.to_string(),
+        why: why.to_string(),
+    }
+}
+
+fn is_seed_path(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.split('/').any(|p| p == ".." || p == ".")
+        && SEED_SUFFIXES.iter().any(|s| path.ends_with(s))
+}
+
+fn is_script_path(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.split('/').any(|p| p == ".." || p == ".")
+        && path.ends_with(".sh")
+}
+
+fn seed_files(service: &str, value: &Value) -> Result<Vec<String>, StandError> {
+    let items = value
+        .as_sequence()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| seed_err(service, "`files` is a non-empty list of seed paths"))?;
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let path = item
+            .as_str()
+            .filter(|p| is_seed_path(p) && !out.iter().any(|o| o == p))
+            .ok_or_else(|| bad(service, "seed.files", item))?;
+        out.push(path.to_string());
+    }
+    Ok(out)
+}
+
+fn seed_of(f: &Fields, role: Role, subject: Subject) -> Result<Seed, StandError> {
+    let name = f.service;
+    let holds_rows = role.holds_rows() && matches!(subject, Subject::Engine(_));
+    let Some(value) = f.get("seed") else {
+        return if holds_rows {
+            Err(seed_err(
+                name,
+                "an engine entry that holds rows names its seed files and read-back",
+            ))
+        } else {
+            Ok(Seed::NoRows)
+        };
+    };
+    if !holds_rows {
+        return Err(seed_err(name, "an entry that holds no rows names no seed"));
+    }
+    let map = value.as_mapping().ok_or_else(|| bad(name, "seed", value))?;
+    for key in map.keys() {
+        if !matches!(
+            key.as_str(),
+            Some("files" | "read_back" | "loaded_by" | "script")
+        ) {
+            return Err(StandError::UnknownKey {
+                service: name.to_string(),
+                key: format!("seed.{key:?}"),
+            });
+        }
+    }
+    let files = map
+        .get("files")
+        .ok_or_else(|| seed_err(name, "names no seed `files`"))
+        .and_then(|v| seed_files(name, v))?;
+    let read_back = map.get("read_back").ok_or_else(|| {
+        seed_err(
+            name,
+            "names no `read_back`, so the loader's exit would be its only grade",
+        )
+    })?;
+    let read_back = read_back
+        .as_str()
+        .and_then(ReadBack::parse)
+        .ok_or_else(|| bad(name, "seed.read_back", read_back))?;
+    let loaded_by = match map.get("loaded_by") {
+        None => Loader::Init,
+        Some(v) => v
+            .as_str()
+            .and_then(Loader::parse)
+            .ok_or_else(|| bad(name, "seed.loaded_by", v))?,
+    };
+    let script = map
+        .get("script")
+        .map(|v| {
+            v.as_str()
+                .filter(|p| is_script_path(p))
+                .map(str::to_string)
+                .ok_or_else(|| bad(name, "seed.script", v))
+        })
+        .transpose()?;
+    match (loaded_by, &script) {
+        (Loader::SetupScript, None) => {
+            return Err(seed_err(
+                name,
+                "`loaded_by: setup_script` names its `script`",
+            ));
+        }
+        (Loader::Init | Loader::Replication, Some(_)) => {
+            return Err(seed_err(
+                name,
+                "only `loaded_by: setup_script` names a `script`",
+            ));
+        }
+        _ => {}
+    }
+    Ok(Seed::Files {
+        files,
+        read_back,
+        loaded_by,
+        script,
+    })
+}
+
 fn live_of(service: &ComposeService, f: &Fields) -> Result<Vec<(String, Probe)>, StandError> {
     let name = service.name.as_str();
     let Some(value) = f.get("live") else {
@@ -1136,6 +1621,16 @@ fn entry_of(
             why: "only a batch engine entry can be the primary source".to_string(),
         });
     }
+    let stream_source = f.flag("stream")?;
+    if stream_source
+        && (role != Role::Cdc || !matches!(subject, Subject::Engine(_)) || !f.flag("source")?)
+    {
+        return Err(StandError::Stream {
+            service: name.to_string(),
+            why: "only a cdc engine entry marked `source: true` can be the stream source"
+                .to_string(),
+        });
+    }
     let source = f.flag("source")?;
     if source && !matches!(subject, Subject::Engine(_)) {
         return Err(StandError::Source {
@@ -1163,6 +1658,7 @@ fn entry_of(
         role,
         subject,
         primary_source,
+        stream_source,
         source,
         primary,
         port_env: f.word("port_env", is_env_name)?.map(str::to_string),
@@ -1171,7 +1667,13 @@ fn entry_of(
         stacks: stacks_of(&f)?,
         half: f.word("half", is_token)?.map(str::to_string),
         seed_sql: f.text("seed_sql")?.map(str::to_string),
+        seed: seed_of(&f, role, subject)?,
         live: live_of(service, &f)?,
+        image: service
+            .image_spec
+            .as_deref()
+            .map(|spec| expand(&format!("{name}.image"), spec, lookup))
+            .transpose()?,
     })
 }
 
@@ -1231,6 +1733,30 @@ pub struct Source<'a> {
     pub dotenv: &'a str,
 }
 
+/// Refuses a service of a stand file that has no healthcheck or no restart policy.
+fn check_containers(file: &str, compose: &ComposeFile) -> Result<(), StandError> {
+    for service in &compose.services {
+        let refuse =
+            |make: fn(String, String) -> StandError| make(service.name.clone(), file.to_string());
+        if service.healthcheck.is_none() {
+            return Err(refuse(|service, file| StandError::NoHealthcheck {
+                service,
+                file,
+            }));
+        }
+        if matches!(
+            service.settings.get("restart").map(String::as_str),
+            None | Some("no" | "false")
+        ) {
+            return Err(refuse(|service, file| StandError::NoRestart {
+                service,
+                file,
+            }));
+        }
+    }
+    Ok(())
+}
+
 fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
     for (at, entry) in entries.iter().enumerate() {
         let before = entries.get(..at).unwrap_or(&[]);
@@ -1267,6 +1793,16 @@ fn check_entries(entries: &[Entry]) -> Result<(), StandError> {
                 why: "a second primary source for the same engine".to_string(),
             });
         }
+        if entry.stream_source
+            && before
+                .iter()
+                .any(|e| e.stream_source && e.subject == entry.subject)
+        {
+            return Err(StandError::Stream {
+                service: entry.service.clone(),
+                why: "a second stream source for the same engine".to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -1298,6 +1834,9 @@ impl Stand {
             let dotenv = parse_dotenv(source.file, source.dotenv)?;
             let lookup = |name: &str| process(name).or_else(|| dotenv.get(name).cloned());
             let compose = read_file(source.text, source.file, &lookup)?;
+            if compose.stand.is_some() {
+                check_containers(source.file, &compose)?;
+            }
             entries.extend(entries_of(source.file, &compose, &lookup)?);
         }
         check_entries(&entries)?;
@@ -1373,6 +1912,17 @@ impl Stand {
                     Subject::Infra => ("infra", ""),
                 };
                 let endpoint = e.primary.as_ref();
+                let seed = match &e.seed {
+                    Seed::Files {
+                        files,
+                        read_back,
+                        loaded_by,
+                        script,
+                    } => {
+                        serde_json::json!({"files": files, "read_back": read_back.label(), "loaded_by": loaded_by.label(), "script": script})
+                    }
+                    Seed::NoRows => serde_json::Value::Null,
+                };
                 (
                     e.service.clone(),
                     serde_json::json!({
@@ -1383,6 +1933,7 @@ impl Stand {
                         "role": e.role.label(),
                         "subject": {kind: name},
                         "primary_source": e.primary_source,
+                        "stream_source": e.stream_source,
                         "source": e.source,
                         "host_port": endpoint.map(|p| p.host_port),
                         "host_port_var": endpoint.and_then(|p| p.host_port_var.clone()),
@@ -1392,7 +1943,9 @@ impl Stand {
                         "stacks": e.stacks.iter().map(|s| s.label()).collect::<Vec<_>>(),
                         "half": e.half,
                         "seed_sql": e.seed_sql,
+                        "seed": seed,
                         "live": e.live.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>(),
+                        "version": e.version().map(|v| v.to_string()),
                     }),
                 )
             })
@@ -1466,6 +2019,21 @@ pub fn repo_files(dir: &Path, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBu
             out.push(path);
         }
     }
+}
+
+/// Every path `git ls-files` lists under `root`: the one file census the offline guards read.
+pub fn tracked_paths(root: &Path) -> Vec<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(root)
+        .output()
+        .expect("git is a prerequisite of this repo's offline guards");
+    assert!(out.status.success(), "git ls-files failed");
+    String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The compose files under `root`, found by name so a new one is graded without a list.

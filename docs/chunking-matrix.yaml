@@ -261,10 +261,10 @@ scenarios:
 
   - id: range_chunk_size_memory_mb
     what: "chunk_size_memory_mb derives the row-count chunk_size from a byte budget"
+    needs: [mode_chunked]
     postgres: { test: stand_chunk_size_memory_mb_postgres }
     mysql:    { test: mysql_chunk_size_memory_mb_derives_chunk_size }
     mssql:    { test: mssql_chunk_size_memory_mb_derives_chunk_size }
-    mongo:    { na: "no byte-budget chunking on Mongo" }
     oracle:   { test: stand_chunk_size_memory_mb_oracle }
 
   - id: range_sparse_gappy_key
@@ -277,35 +277,35 @@ scenarios:
 
   - id: range_crash_resume_checkpoint
     what: "range chunk + chunk_checkpoint: a crash mid-run resumes and re-runs the interrupted chunk at-least-once"
+    needs: [mode_chunked]
     postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mongo:    { na: "Mongo has no SQL-style range chunk; its crash recovery is graded by the batch_crash_after_file_write row of docs/resilience-matrix.yaml" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   # ── other strategies ──────────────────────────────────────────────────────
   - id: chunk_count_n
     what: "chunk_count: N divides the key range into exactly N windows"
+    needs: [mode_chunked]
     postgres: { test: stand_chunk_count_postgres }
     mysql:    { test: stand_chunk_count_mysql }
     mssql:    { test: stand_chunk_count_mssql }
-    mongo:    { na: "Mongo has no chunk_count knob; the analogue is parallel: N _id-range fan-out, covered by mongo_batch_parallel_integer_id_no_loss_or_dup" }
     oracle:   { test: stand_chunk_count_oracle }
 
   - id: chunk_by_days
     what: "chunk_by_days: date-window chunking on a date/timestamp key"
+    needs: [mode_chunked]
     postgres: { test: stand_chunk_by_days_postgres }
     mysql:    { test: stand_chunk_by_days_mysql }
     mssql:    { test: stand_chunk_by_days_mssql }   # found+fixed the MSSQL DATE-scalar bug
-    mongo:    { na: "no date-window chunking on Mongo" }
     oracle:   { test: chunk_by_days_over_a_region_named_tstz_reads_every_row }
 
   - id: chunk_by_days_empty_table
     what: "chunk_by_days over an empty table: exit 0, zero rows, the same _SUCCESS / manifest / journal / file log as the empty table range-chunked on its id"
+    needs: [mode_chunked]
     postgres: { test: stand_empty_table_under_chunk_by_days_postgres }
     mysql:    { test: stand_empty_table_under_chunk_by_days_mysql }
     mssql:    { test: stand_empty_table_under_chunk_by_days_mssql }
-    mongo:    { na: "no date-window chunking on Mongo" }
     oracle:   { test: stand_empty_table_under_chunk_by_days_oracle }
 
   - id: snapshot_full
@@ -318,10 +318,10 @@ scenarios:
 
   - id: incremental_cursor
     what: "mode: incremental — WHERE cursor > last_value, re-run picks up only new rows"
+    needs: [mode_incremental]
     postgres: { test: incremental_third_run_picks_up_newly_inserted_rows }
     mysql:    { test: mysql_incremental_third_run_picks_up_newly_inserted_rows }
     mssql:    { test: mssql_incremental_third_run_picks_up_newly_inserted_rows }
-    mongo:    { na: "Mongo has no SQL cursor-column incremental; keyset resume fills this role" }
     oracle:   { test: an_incremental_timestamp_cursor_resumes_past_the_last_row }
 
   # ── guards / refusals ─────────────────────────────────────────────────────
@@ -367,27 +367,27 @@ scenarios:
 
   - id: guard_stale_low_estimate_keeps_chunked
     what: "mode: chunked over a table larger than chunk_size whose catalog estimate is stale and at most chunk_size is range-chunked by check and by run: the one-pass downgrade is confirmed by a read of at most chunk_size + 1 rows"
+    needs: [mode_chunked]
     postgres: { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_postgres }
     mysql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mysql }
     mssql:    { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_mssql }
-    mongo:    { na: "chunked mode is refused for a Mongo collection before the planner reads an estimate" }
     oracle:   { test: a_stale_low_estimate_does_not_run_chunked_as_one_pass_oracle }
 
   # ── plans that ended in exit 0 and zero rows over a non-empty source ───────
   - id: range_query_aliases_chunk_column
     what: "query: aliases another column to the chunk column's name (SELECT legacy_id AS id ...) → the range is read from the query's own output, not the base table's column"
+    needs: [mode_chunked]
     postgres: { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_postgres }
     mysql:    { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_mysql }
     mssql:    { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_mssql }
-    mongo:    { na: "chunked mode is rejected for MongoDB at config validation; there is no SQL projection" }
     oracle:   { test: a_query_that_aliases_the_chunk_column_delivers_its_rows_oracle }
 
   - id: range_query_non_ascii_text
     what: "query: holds a non-ASCII character before its outer FROM (a literal, a comment) → the planner reads the projection as text without cutting a character, and the export delivers the rows and the literal of the same query spelled in ASCII"
+    needs: [mode_chunked]
     postgres: { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_postgres }
     mysql:    { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_mysql }
     mssql:    { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_mssql }
-    mongo:    { na: "chunked mode is rejected for MongoDB at config validation; there is no SQL projection" }
     oracle:   { test: a_chunked_query_holding_non_ascii_text_delivers_its_rows_oracle }
 
   - id: keyset_parallel_incremental_narrow_int_key
@@ -401,7 +401,7 @@ scenarios:
   - id: guard_probe_value_of_unreadable_type
     what: "a planner probe (range bound, keyset boundary or ceiling) whose non-NULL value the adapter cannot read is refused naming the type, never taken for an empty table"
     postgres: { test: a_probe_value_of_an_unreadable_type_is_refused_by_name_postgres }
-    mysql:    { na: "query_scalar reads the text protocol: every non-NULL scalar arrives as bytes whatever its type, so no per-type reader can miss (src/source/mysql/mod.rs)" }
-    mssql:    { na: "scalar_to_string has an arm per ColumnData kind and renders any other kind through Debug; no arm returns None for a value (src/source/mssql/mod.rs)" }
+    mysql:    { na: "query_scalar reads the text protocol: every non-NULL scalar arrives as bytes whatever its type, so no per-type reader can miss (crates/rivet-source/src/source/mysql/mod.rs)" }
+    mssql:    { na: "scalar_to_string has an arm per ColumnData kind and renders any other kind through Debug; no arm returns None for a value (crates/rivet-source/src/source/mssql/mod.rs)" }
     mongo:    { na: "query_scalar answers only the reconcile COUNT; Mongo has no SQL probes" }
-    oracle:   { na: "cell_text dispatches on the column kind and propagates decode errors; it has no fall-through that returns None for a value (src/source/oracle/mod.rs)" }
+    oracle:   { na: "cell_text dispatches on the column kind and propagates decode errors; it has no fall-through that returns None for a value (crates/rivet-source/src/source/oracle/mod.rs)" }

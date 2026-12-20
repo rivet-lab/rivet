@@ -1443,7 +1443,7 @@ fn mssql_cdc_case_only_table_mismatch_must_not_silently_drop_events() {
          change rows never left the change table, so the checkpoint advanced past events that \
          were never captured. `MssqlChangeStream::open` reads identity from the catalog; the sink \
          routes with the raw config string through the byte-exact `table_matches` \
-         (src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
+         (crates/rivet-source/src/source/cdc/sink.rs:220), and nothing compares the two. SQL Server's default \
          collation is case-insensitive, so every other layer accepted the name."
     );
 }
@@ -2262,14 +2262,7 @@ fn mssql_cdc_reads_changes_from_a_readable_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
     for port in [PRIMARY, SECONDARY] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the availability group is not up on :{port} (dev/mssql-ag/setup.sh)"
-        );
+        require_open(port, "the availability group (dev/mssql-ag/setup.sh)");
     }
     let wait = |sql: &str, want: i64| {
         for _ in 0..120 {
@@ -2333,23 +2326,11 @@ fn wait_on(port: u16, sql: &str, want: i64) {
     panic!("fixture: `{sql}` on :{port} never reached {want}");
 }
 
-/// Assert a SQL Server is listening on `port`, naming the stand service when it is not.
-fn require_port(port: u16, what: &str) {
-    assert!(
-        std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_ok(),
-        "fixture: {what} is not up on :{port}"
-    );
-}
-
 #[test]
 #[ignore = "live+gate-only: requires docker compose mssql-cdc :1434 and the replica-profile AG primary :1440"]
 fn mssql_checkpoint_from_another_database_is_refused() {
     const OTHER: u16 = 1440;
-    require_port(
+    require_open(
         OTHER,
         "the availability group primary (dev/mssql-ag/setup.sh)",
     );
@@ -2476,8 +2457,8 @@ fn mssql_checkpoint_on_a_database_restored_from_backup_is_refused() {
 fn mssql_checkpoint_follows_a_failover_to_the_secondary() {
     const PRIMARY: u16 = 1440;
     const SECONDARY: u16 = 1441;
-    require_port(PRIMARY, "the availability group primary");
-    require_port(SECONDARY, "the availability group secondary");
+    require_open(PRIMARY, "the availability group primary");
+    require_open(SECONDARY, "the availability group secondary");
     let table = unique_name("cdc_failover");
     let ci = format!("dbo_{table}");
     mssql_exec_on(
@@ -2799,7 +2780,13 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         .cdc("until_current: true")
         .export_line(declared);
     let out = rig.out_dir();
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["t7"]);
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["t7"],
+    );
     assert!(
         snapshot.as_ref().is_ok_and(|m| m.len() == 1),
         "the in-range row is delivered: {snapshot:?}"
@@ -2808,16 +2795,20 @@ fn mssql_datetime2_past_the_nanosecond_range_is_one_refusal_on_batch_and_cdc() {
         "INSERT INTO dbo.{table} VALUES (2, '9999-12-31 23:59:59.9999999')"
     ));
     wait_for_capture(&ci, 2);
-    let want = Err("refused[RIVET_SOURCE_VALUE_UNREPRESENTABLE exit 5]".to_string());
-    assert_eq!(run_cells(&rig.run(), &out, "id", &["t7"]), want, "stream");
+    let want = |side: Side| Err(side.refused(Some("RIVET_SOURCE_VALUE_UNREPRESENTABLE"), Some(5)));
+    assert_eq!(
+        run_cells(&rig.run(), Side::Stream, &out, "id", &["t7"]),
+        want(Side::Stream),
+        "stream"
+    );
     let batch_out = tempfile::tempdir().unwrap();
     let batch = Rig::mssql_batch(&table)
         .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
     assert_eq!(
-        run_cells(&batch.run(), batch_out.path(), "id", &["t7"]),
-        want,
+        run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]),
+        want(Side::Batch),
         "batch"
     );
 }
@@ -2847,18 +2838,24 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .cdc("initial: snapshot")
         .cdc("until_current: true")
         .export_line(declared);
-    let streamed = run_cells(&rig.run(), &rig.out_dir(), "id", &["t7"]);
+    let streamed = run_cells(&rig.run(), Side::Stream, &rig.out_dir(), "id", &["t7"]);
     assert_eq!(
         streamed,
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a pending baseline is refused by code"
     );
     let stream_only = Rig::mssql_cdc(&table, &ci)
         .cdc("until_current: true")
         .export_line(declared);
     assert_eq!(
-        run_cells(&stream_only.run(), &stream_only.out_dir(), "id", &["t7"]),
-        Err("refused[RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH exit 1]".to_string()),
+        run_cells(
+            &stream_only.run(),
+            Side::Stream,
+            &stream_only.out_dir(),
+            "id",
+            &["t7"]
+        ),
+        Err(Side::Stream.refused(Some("RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH"), Some(1))),
         "a datetime2 declared text on a stream-only export is refused by code"
     );
     let batch_out = tempfile::tempdir().unwrap();
@@ -2866,7 +2863,7 @@ fn mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cd
         .source_url(mssql_cdc_url())
         .dest_path(batch_out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), batch_out.path(), "id", &["t7"]);
+    let batched = run_cells(&batch.run(), Side::Batch, batch_out.path(), "id", &["t7"]);
     assert_eq!(
         batched,
         Ok(std::collections::BTreeMap::from([(

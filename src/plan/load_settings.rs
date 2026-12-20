@@ -81,14 +81,7 @@ pub(crate) fn overlay(
     section.overlay(export, table)
 }
 
-/// [`overlay`] against the config's shared `load:` block; `None` when there is none.
-pub fn effective_load(
-    config: &crate::config::Config,
-    export: &crate::config::ExportConfig,
-    table: Option<&str>,
-) -> Option<LoadSection> {
-    config.load.as_ref().map(|s| overlay(s, export, table))
-}
+pub use crate::config::load::effective_load;
 
 /// The key each of `tables` declares under this export's `load:` settings; a table whose key is `auto` has none.
 pub fn declared_keys(

@@ -83,7 +83,7 @@ jobs:
             | grep '^>' | awk '{print $2}' || true)
           FAIL=0
           for key in $NEW_KEYS; do
-            if ! git grep -q -- "$key" -- tests/ src/config/tests/; then
+            if ! git grep -q -- "$key" -- tests/ crates/rivet-config/src/config/tests/; then
               echo "::error::new config key '$key' has no test naming it — add a test covering the key AND its interaction with at least one crash/empty/second-run case"
               FAIL=1
             fi
@@ -153,6 +153,46 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - name: Clippy without the optional oracle driver
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
+      - name: The seeded-recall build compiles (every seed switch, as the nightly recall builds it)
+        run: cargo check --workspace --all-targets --features seeded
+      - name: The ast-grep rules with the pinned ast-grep (make lint-ast)
+        run: |
+          python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep
+          make lint-ast AST_GREP="$RUNNER_TEMP/ast-grep/ast-grep"
+
+  affected:
+    name: Affected crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      packages: ${{ steps.select.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.94"
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: uv
+      - name: The workspace packages a pull request affects; every other event runs the workspace (ADR-0044 step 8)
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "packages=--workspace" >> "$GITHUB_OUTPUT"
+            echo "::notice::$EVENT runs the whole workspace"
+            exit 0
+          fi
+          base=$(python3 .github/scripts/mutants_gate.py base)
+          packages=$(uv run --no-project python -m dev.pytools.affected_crates --base "$base" --format nextest --explain)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "::notice::the test shards run: cargo nextest run $packages"
 
   # Mutation PR gate (docs/mutation-plan.md): mutate ONLY the lines this PR
   # changed and run the lib suite against each mutant. A missed mutant in your
@@ -191,6 +231,9 @@ jobs:
       shard_n: ${{ steps.plan.outputs.shard_n }}
       held: ${{ steps.plan.outputs.held }}
       outcome: ${{ steps.plan.outcome }}
+      packages: ${{ steps.affected.outputs.packages }}
+      mutants_scope: ${{ steps.affected.outputs.mutants }}
+      hash_globs: ${{ steps.hashed.outputs.globs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -238,18 +281,37 @@ jobs:
       # header). A hit therefore removes RE-runs (an infra flake, a docs-only
       # push, a rebase onto a main that did not touch src/ or tests/), never
       # the first grading of a change.
+      - name: The Rust sources the outcomes key hashes (every workspace member)
+        id: hashed
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          globs=$(python3 -m dev.pytools.affected_crates --format hashfiles)
+          { echo "globs<<HASH_GLOBS_EOF"; echo "$globs"; echo "HASH_GLOBS_EOF"; } >> "$GITHUB_OUTPUT"
       - name: Restore mutation outcomes
         if: steps.scope.outputs.code == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(steps.hashed.outputs.globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       # Prebuilt binaries: `cargo install` compiled cargo-mutants from source
       # on every cold cache (68s on PR #314).
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: steps.scope.outputs.code == 'true'
         with:
-          tool: cargo-mutants,cargo-llvm-cov
+          tool: cargo-mutants,cargo-llvm-cov,uv
+      - name: The workspace packages this diff affects (ADR-0044 step 8)
+        id: affected
+        if: steps.scope.outputs.code == 'true'
+        env:
+          BASE_SHA: ${{ steps.scope.outputs.base }}
+        run: |
+          set -euo pipefail
+          packages=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format nextest --explain)
+          mutants=$(uv run --no-project python -m dev.pytools.affected_crates --base "$BASE_SHA" --format mutants)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          echo "mutants=$mutants" >> "$GITHUB_OUTPUT"
+          echo "::notice::mutants scope: $mutants"
       # WHAT CAN THE OFFLINE SUITE EVEN REACH? Measured once, so the run below
       # can spend its budget on mutants it is able to kill.
       #
@@ -287,7 +349,7 @@ jobs:
         run: |
           set -euo pipefail
           rustup component add llvm-tools-preview
-          cargo llvm-cov --lib --bins --json --output-path cov.json
+          cargo llvm-cov --workspace --lib --bins --json --output-path cov.json
           python3 .github/scripts/mutants_classify.py reach cov.json fn-extents.tsv
       - name: Plan the graded set
         id: plan
@@ -295,8 +357,11 @@ jobs:
         env:
           BASE_SHA: ${{ steps.scope.outputs.base }}
           READY: ${{ contains(github.event.pull_request.labels.*.name, env.MUTANTS_READY_LABEL) }}
+          MUTANTS_SCOPE: ${{ steps.affected.outputs.mutants }}
         run: |
           set -euo pipefail
+          read -ra SCOPE <<< "$MUTANTS_SCOPE"
+          [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
           # Everything this step decides is PUBLISHED, because the job's
           # `continue-on-error: true` means no other job can observe its exit
           # code. `state` is which branch of the budget guard was taken;
@@ -316,7 +381,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants "${SCOPE[@]}" --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               say state tool-error
               say result tool-error
@@ -353,7 +418,7 @@ jobs:
           if [ -s fn-extents.tsv ]; then
             REACH=measured
             python3 "$CLASSIFY" partition diff-list.txt --extents fn-extents.tsv \
-              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src
+              --p1 p1.txt --p2 p2.txt --drop-p1 drop-p1.txt --drop-p2 drop-p2.txt --src src,crates
           else
             REACH=unmeasured
             python3 "$CLASSIFY" partition diff-list.txt \
@@ -491,14 +556,25 @@ jobs:
       # cargo-mutants builds in a COPY of the tree; `--copy-target` hands that
       # copy these cached dependencies, so the baseline compiles only rivet
       # (the cold 294s baseline build on PR #314 was mostly dependencies).
-      - name: Build the dependencies the mutants reuse
-        run: cargo test --lib --bins --no-run
       - name: Mutate shard ${{ matrix.shard }}
         env:
           SHARD_N: ${{ needs.mutants-plan.outputs.shard_n }}
           MATRIX_SHARD: ${{ matrix.shard }}
+          PACKAGES: ${{ needs.mutants-plan.outputs.packages }}
+          MUTANTS_SCOPE: ${{ needs.mutants-plan.outputs.mutants_scope }}
         run: |
           set -euo pipefail
+          read -ra PKGS <<< "$PACKAGES"
+          read -ra SCOPE <<< "$MUTANTS_SCOPE"
+          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
+          [ "${#SCOPE[@]}" -gt 0 ] || SCOPE=(--workspace)
+          SUITE=(--lib --bins)
+          cargo nextest run "${PKGS[@]}" "${SUITE[@]}" --no-run
+          start=$(date +%s)
+          cargo nextest run "${PKGS[@]}" "${SUITE[@]}"
+          took=$(( $(date +%s) - start ))
+          TIMEOUT=$(( took * 5 > 20 ? took * 5 : 20 ))
+          echo "the unmutated workspace suite every mutant runs took ${took}s: test timeout ${TIMEOUT}s"
           DROP_P2=()
           while IFS= read -r pat; do DROP_P2+=(--exclude-re "$pat"); done < drop-p2.txt
           # --lib AND --bins: src/cli and src/init once lived only in the binary
@@ -506,8 +582,8 @@ jobs:
           # binary links the library, --bins adds an empty harness — kept so the
           # scope never silently narrows if a module moves back.
           rc=0
-          cargo mutants --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
-            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest -- --lib --bins || rc=$?
+          cargo mutants "${SCOPE[@]}" --in-diff pr.diff ${DROP_P2[@]+"${DROP_P2[@]}"} \
+            --shard "${MATRIX_SHARD}/$SHARD_N" --sharding round-robin --copy-target=true -j 2 --test-tool nextest --timeout "$TIMEOUT" -- "${SUITE[@]}" || rc=$?
           mkdir -p mutants.out
           echo "$rc" > mutants.out/rc
           echo "shard ${MATRIX_SHARD}/$SHARD_N: cargo-mutants exit $rc"
@@ -660,7 +736,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mutants-cache
-          key: mutants-outcomes-v3-${{ hashFiles('src/**/*.rs', 'tests/**/*.rs', 'Cargo.lock', '.cargo/mutants.toml') }}
+          key: mutants-outcomes-v3-${{ hashFiles(needs.mutants-plan.outputs.hash_globs, 'Cargo.lock', '.cargo/mutants.toml') }}
       - name: Publish this run's verdict
         id: report
         if: always()
@@ -764,7 +840,7 @@ jobs:
           # plain-text exclusion patterns match nothing. That failed this job
           # on 2026-08-14 with all 18 entries reported dead. The checker also
           # strips ANSI defensively; this is the belt.
-          cargo mutants --list --no-config --colors=never > mutants-corpus.txt
+          cargo mutants --workspace --list --no-config --colors=never > mutants-corpus.txt
           python3 .github/scripts/mutants_exclusions.py mutants-corpus.txt
       # Did the exclusions eat this PR's own diff? The UNFILTERED list is the
       # discriminator: zero mutants is the CORRECT answer for a diff that
@@ -787,8 +863,8 @@ jobs:
           # failure ends the step, which is the whole difference between "the
           # tool found nothing" and "the tool broke". The counting below runs on
           # files that a SUCCESSFUL invocation wrote.
-          cargo mutants --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
-          cargo mutants --in-diff pr.diff --list --colors=never > diff-graded.txt
+          cargo mutants --workspace --in-diff pr.diff --list --no-config --colors=never > diff-all.txt
+          cargo mutants --workspace --in-diff pr.diff --list --colors=never > diff-graded.txt
           all=$(grep -c . diff-all.txt || true)
           graded=$(grep -c . diff-graded.txt || true)
           echo "graded=$graded" >> "$GITHUB_OUTPUT"
@@ -868,7 +944,7 @@ jobs:
           list_into() {  # list_into <outfile> <extra cargo-mutants args...>
             local out="$1"; shift
             local rc=0
-            cargo mutants --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
+            cargo mutants --workspace --in-diff pr.diff "$@" --list --colors=never > "$out" || rc=$?
             if [ "$rc" -ne 0 ]; then
               state tool-error
               echo "::error::cargo mutants --list failed (exit $rc) while auditing the untiered subset ($*) — this gate cannot tell 'no mutants' from 'the tool broke', and refuses to report the reassuring one."
@@ -1226,6 +1302,7 @@ jobs:
   test:
     name: Tests (shard ${{ matrix.part }})
     runs-on: ubuntu-latest
+    needs: affected
     strategy:
       fail-fast: false
       matrix:
@@ -1243,7 +1320,13 @@ jobs:
         with:
           tool: cargo-nextest@0.9.138,uv
       - name: Offline suite, one hash partition
-        run: cargo nextest run --all-targets --profile pr --partition hash:${{ matrix.part }}
+        env:
+          PACKAGES: ${{ needs.affected.outputs.packages }}
+        run: |
+          set -euo pipefail
+          read -ra PKGS <<< "$PACKAGES"
+          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
+          cargo nextest run "${PKGS[@]}" --all-targets --profile pr --partition hash:${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -1269,7 +1352,7 @@ jobs:
       - uses: ./.github/actions/free-disk
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: uv
+          tool: cargo-nextest@0.9.138,uv
       - name: Invariant tests (semantic gate)
         if: ${{ !cancelled() }}
         run: cargo test --test invariants --test journal_invariants
@@ -1293,6 +1376,9 @@ jobs:
         run: |
           cargo build --bin rivet
           python3 -m dev.pytools.docgen --check
+      - name: Every test a ledger, seed, gate list or nextest filter names is in the nextest listing
+        if: ${{ !cancelled() }}
+        run: python3 dev/pytools/named_cells.py
 
   tests-verdict:
     name: Tests

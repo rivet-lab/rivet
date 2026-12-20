@@ -67,7 +67,7 @@ pub(crate) fn run_with_reconnect(
             std::thread::sleep(Duration::from_millis(backoff));
         }
 
-        let mut src = match source::create_source(&plan.source) {
+        let mut src = match crate::engines::create_source(&plan.source) {
             Ok(mut s) => {
                 if let (Some(collection), Some(incarnation)) = (
                     crate::sql::strip_select_star_from(&plan.base_query),
@@ -354,8 +354,8 @@ pub(crate) fn attach_connect_hint(
     e: anyhow::Error,
     source: &crate::config::SourceConfig,
 ) -> anyhow::Error {
-    let category = crate::preflight::categorize_source_error(&e);
-    match crate::preflight::source_error_hint(category, &e, &source.source_type) {
+    let category = crate::error::categorize_source_error(&e);
+    match crate::error::source_error_hint(category, &e, &source.source_type) {
         Some(hint) => e.context(format!("{category} — {hint}")),
         None => e,
     }

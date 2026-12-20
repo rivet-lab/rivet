@@ -17,17 +17,17 @@ fn engines() -> Vec<String> {
 
 #[test]
 fn the_hook_primitives_are_the_ones_the_scanner_knows() {
-    let text = std::fs::read_to_string(root().join("src/test_hook.rs")).unwrap();
+    let text = std::fs::read_to_string(root().join("crates/rivet-core/src/test_hook.rs")).unwrap();
     let in_code: BTreeSet<String> = text
         .lines()
-        .filter_map(|l| l.strip_prefix("pub(crate) fn maybe_"))
+        .filter_map(|l| l.strip_prefix("pub fn maybe_"))
         .map(|l| format!("maybe_{}", l.split('(').next().unwrap()))
         .collect();
     let known: BTreeSet<String> = Kind::ALL.iter().map(|k| k.function().to_string()).collect();
     let extra: Vec<_> = in_code.difference(&known).collect();
     assert!(
         extra.is_empty(),
-        "src/test_hook.rs has primitive(s) {extra:?} that no_debris_after_stop has no Kind for: a new way to stop a run is a new axis value"
+        "crates/rivet-core/src/test_hook.rs has primitive(s) {extra:?} that no_debris_after_stop has no Kind for: a new way to stop a run is a new axis value"
     );
     let gone: Vec<_> = known.difference(&in_code).collect();
     assert!(
@@ -154,13 +154,14 @@ fn the_crash_phase_axis_is_the_unit_phase_enum() {
 
 #[test]
 fn the_engine_axis_is_the_source_type_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/engine.rs", "SourceType")
-        .iter()
-        .map(|v| match v.as_str() {
-            "Postgres" => "pg".to_string(),
-            other => other.to_lowercase(),
-        })
-        .collect();
+    let scanned: BTreeSet<String> =
+        enum_variants(&root(), "crates/rivet-core/src/engine.rs", "SourceType")
+            .iter()
+            .map(|v| match v.as_str() {
+                "Postgres" => "pg".to_string(),
+                other => other.to_lowercase(),
+            })
+            .collect();
     let declared: BTreeSet<String> = ENGINES.iter().map(|e| e.to_string()).collect();
     assert_eq!(scanned, declared, "ENGINES must be the SourceType variants");
     let sql: BTreeSet<String> = enum_variants(&root(), "tests/common/sql_engine.rs", "SqlEngine")
@@ -196,10 +197,14 @@ fn a_shape_reaches_only_the_engines_that_can_run_it() {
 
 #[test]
 fn every_export_mode_has_a_shape() {
-    let modes: BTreeSet<String> = enum_variants(&root(), "src/config/export.rs", "ExportMode")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let modes: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/export.rs",
+        "ExportMode",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let shaped: BTreeSet<String> = Shape::ALL.iter().map(|s| s.mode().to_string()).collect();
     let none: Vec<_> = modes.difference(&shaped).collect();
     assert_eq!(
@@ -274,7 +279,7 @@ fn the_scanner_reads_literals_formats_and_calls_across_lines() {
         std::fs::write(p, text).unwrap();
     };
     w(
-        "src/test_hook.rs",
+        "crates/rivet-core/src/test_hook.rs",
         "//! | `named_by_variable` | x | y |\n//! | `after_page:{N}` | x | y |\n",
     );
     w(
@@ -419,10 +424,14 @@ fn the_python_oracle_passes_its_own_self_test() {
 
 #[test]
 fn the_warehouse_axis_is_the_load_target_enum() {
-    let scanned: BTreeSet<String> = enum_variants(&root(), "src/config/load.rs", "LoadTarget")
-        .iter()
-        .map(|v| snake(v))
-        .collect();
+    let scanned: BTreeSet<String> = enum_variants(
+        &root(),
+        "crates/rivet-config/src/config/load.rs",
+        "LoadTarget",
+    )
+    .iter()
+    .map(|v| snake(v))
+    .collect();
     let declared: BTreeSet<String> = Warehouse::ALL
         .iter()
         .map(|w| w.label().to_string())

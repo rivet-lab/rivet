@@ -105,14 +105,7 @@ fn cdc_types_round_trip_through_duckdb_and_clickhouse() {
     // seconds locally); validate it when the server is reachable — which it always
     // is on nightly's Linux runner. The DuckDB oracle above already covers the core
     // "an external engine reads the CDC parquet correctly" claim.
-    let reachable = std::net::TcpStream::connect_timeout(
-        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
-            .expect("clickhouse address")
-            .next()
-            .expect("clickhouse address"),
-        std::time::Duration::from_secs(1),
-    )
-    .is_ok();
+    let reachable = tcp_open(clickhouse_http_addr());
     if reachable {
         let rel = container.trim_start_matches("/work/");
         let cj = clickhouse_run_sql_json(&format!(
@@ -288,14 +281,7 @@ fn cdc_full_surface_cross_oracle_matches_literals() {
         ),
     ];
 
-    let ch_alive = std::net::TcpStream::connect_timeout(
-        &std::net::ToSocketAddrs::to_socket_addrs(crate::common::clickhouse_http_addr())
-            .expect("clickhouse address")
-            .next()
-            .expect("clickhouse address"),
-        std::time::Duration::from_secs(1),
-    )
-    .is_ok();
+    let ch_alive = tcp_open(clickhouse_http_addr());
     for (name, duck, ch, want) in metrics {
         for (side, dir_host, dir_cont) in [
             ("cdc", &cdc_dir, format!("{container}/cdc")),

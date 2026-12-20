@@ -9,8 +9,7 @@
 //!   MySQL `DATETIME`/ `TIMESTAMP` with Rivet `SET time_zone = '+00:00'`),
 //! - binary round-trip (`BYTEA` / `BLOB`; MySQL `BINARY(n)` + charset 63),
 //! - canonical UUID-ish text (`Uuid` PG / fixed-width UTF-8 char on MySQL),
-//! - combined demo table **`rivet_type_matrix`**: one Parquet covers decimals, µs timestamps,
-//!   binary, Utf8 UUID + JSON/`attrs`.
+//! - a combined table of its own: one Parquet covers decimals, µs timestamps, binary, Utf8 UUID and JSON.
 //!
 //! Live tests require `docker compose up -d` (Postgres + MySQL as applicable). Each test is `#[ignore]`.
 #![forbid(unsafe_code)]
@@ -702,7 +701,6 @@ exports:
 fn mysql_golden_fixed_binary_four_is_arrow_binary_not_utf8() {
     require_alive(LiveService::Mysql);
 
-    // Matches `BINARY(4)` in `dev/mysql/init.sql`: protocol often reports STRING + charset 63.
     let expect: &[u8] = &[0x00, 0xff, 0x01, 0x23];
     let table_name = unique_name("golden_fixed4");
     let mut c = mysql_connect();

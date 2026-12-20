@@ -43,6 +43,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
+from dev.pytools.workspace import is_product, product_src
+
 from . import stand_health
 from .core import ROOT, Ledger, SkipCause, run
 
@@ -71,7 +73,7 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "a94c9b19",
         "2026-11-25: control: every id once under the budget, green before and after the fix by design; the cancel cells of #1073 are red on 0.33.0; closes when the baseline moves past 0.33.0",
     ),
-    "an_oracle_sub_microsecond_key_is_refused_into_clickhouse": (
+    "a_sub_microsecond_key_is_refused_into_clickhouse_oracle": (
         "f6c8d093",
         "2026-11-25: the fix edits only the helper's argument; the table export already refused on 0.33.0 and the query export cell of #1081 is red there; closes when the baseline moves past 0.33.0",
     ),
@@ -99,7 +101,7 @@ GREEN_ON_PREV: dict[str, tuple[str, str]] = {  # ratchet-pin: fix-cells-green-on
         "7bdbad7d",
         "2026-12-04: control: 0.33.0 already delivered this key at nanoseconds under the timestamp_ns override; the default-precision cells of #1083 are red there; closes when the baseline moves past 0.33.0",
     ),
-    "an_mssql_sub_microsecond_key_declared_timestamp_is_refused_into_clickhouse": (
+    "a_sub_microsecond_key_is_refused_into_clickhouse_mssql": (
         "7bdbad7d",
         "2026-12-04: control: the declared microsecond landing keeps the refusal 0.33.0 gave by default; the undeclared cells of #1083 are red there; closes when the baseline moves past 0.33.0",
     ),
@@ -132,11 +134,11 @@ NO_LIVE_CELL: dict[str, tuple[str, str]] = {
     ),
     "696d5b20": (
         "a_columns_override_on_the_blob_columns_is_refused_or_read_never_ignored",
-        "2026-11-25: #1044 lib test in src/source/mongo/mod.rs pins the override wiring, no live cell; closes when a live Mongo cell runs a blob-column override or the baseline moves past 0.33.0",
+        "2026-11-25: #1044 lib test in crates/rivet-source/src/source/mongo/mod.rs pins the override wiring, no live cell; closes when a live Mongo cell runs a blob-column override or the baseline moves past 0.33.0",
     ),
     "b61f7dc8": (
         "a_corrupt_source_is_refused_as_corrupt",
-        "2026-11-25: #1087 lib test in src/state/copy.rs, no live cell; closes when a live cell copies a corrupt SQLite state or the baseline moves past 0.33.0",
+        "2026-11-25: #1087 lib test in crates/rivet-state/src/state/copy.rs, no live cell; closes when a live cell copies a corrupt SQLite state or the baseline moves past 0.33.0",
     ),
 }
 
@@ -183,13 +185,18 @@ def touched(before: str, after: str) -> set[str]:
     return {name for name, body in tests_in(after).items() if was.get(name) != body}
 
 
+def product_fix(subject: str, files: list[str], roots: tuple[str, ...]) -> bool:
+    """True for a `fix` commit that touches a file under any product source root."""
+    return bool(FIX.match(subject)) and any(is_product(f, roots) for f in files)
+
+
 def fixes(tag: str) -> list[tuple[str, str, list[str]]]:
-    """(full sha, subject, files) of every `fix` commit since `tag` that touches `src/`."""
-    out = []
+    """(full sha, subject, files) of every `fix` commit since `tag` that touches a workspace member's `src/`."""
+    out, roots = [], product_src(ROOT)
     for line in git("log", "--no-merges", "--reverse", "--format=%H%x02%s", f"{tag}..HEAD").splitlines():
         sha, subject = line.split("\x02", 1)
         files = git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).split()
-        if FIX.match(subject) and any(f.startswith("src/") for f in files):
+        if product_fix(subject, files, roots):
             out.append((sha, subject, files))
     return out
 
@@ -230,8 +237,8 @@ def uncelled(fixed: list[tuple[str, str, list[str]]], kept: list[tuple[str, str,
 
 
 def test_fns() -> set[str]:
-    """Every `fn name(` under src/ and tests/."""
-    return {n for d in ("src", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
+    """Every `fn name(` under src/, crates/ and tests/."""
+    return {n for d in ("src", "crates", "tests") for f in (ROOT / d).rglob("*.rs") for n in re.findall(r"\bfn (\w+)\(", f.read_text())}
 
 
 def grade_uncelled(missing: list[tuple[str, str]], ledger: dict[str, tuple[str, str]], fns: set[str], tag: str) -> list[tuple[str, str, str]]:
@@ -356,6 +363,9 @@ def _self_test() -> None:
     after = before.replace("assert!(x);", "assert_eq!(x, 1);") + '\n#[test]\n#[ignore = "live"]\npub fn added() {\n    if a {\n        b();\n    }\n}\n'
     assert set(tests_in(after)) == {"kept", "edited", "added"}, tests_in(after)
     assert touched(before, after) == {"edited", "added"} and touched("", before) == {"kept", "edited"}
+    roots = product_src(ROOT)
+    assert all(product_fix("fix(state): x", [f"{r}a.rs"], roots) for r in roots) and "crates/rivet-state/src/" in roots, roots
+    assert not product_fix("fix(state): x", ["tests/a.rs", "docs/a.md"], roots) and not product_fix("docs: x", ["src/a.rs"], roots)
     assert FIX.match("fix(cdc): x") and FIX.match("fix: x") and not FIX.match("fixture: x") and not FIX.match("test(fix): x")
     cells = {"red": "a1 fix(x): one", "green": "a1 fix(x): one", "control": "b2 fix(y): two", "skipped": "b2 fix(y): two", "gone": "b2 fix(y): two"}
     on_prev = {"red": "FAIL", "green": "PASS", "control": "LEAK", "skipped": "PASS"}

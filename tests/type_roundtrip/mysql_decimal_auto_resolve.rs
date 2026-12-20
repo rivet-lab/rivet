@@ -1,13 +1,6 @@
-//! Regression: MySQL DECIMAL columns resolve their precision/scale from the
-//! wire column definition — no `columns:` override needed — matching
-//! PostgreSQL's catalog-hint path.
-//!
-//! Before, [src/source/mysql/arrow_convert.rs] mapped DECIMAL/NEWDECIMAL to
-//! `Unsupported` (a stale comment claimed the mysql crate didn't expose
-//! precision/scale on `Column`). In fact `column_length()` is the display
-//! width and `decimals()` is the scale, so `derive_decimal_ps` recovers exact
-//! `(p, s)`. Verified live against DECIMAL(18,2)/(20,6)/(10,2)/(8,0)/UNSIGNED.
+//! Regression: MySQL DECIMAL columns resolve their precision and scale from the wire column definition, with no `columns:` override.
 
+use crate::common::need::{Mysql, needs};
 use crate::common::*;
 
 use super::helpers::{MysqlCleanup, read_parquet_batches, setup_mysql_matrix_table};
@@ -17,7 +10,7 @@ use arrow::datatypes::DataType;
 #[test]
 #[ignore = "live: requires docker compose mysql"]
 fn mysql_decimal_resolves_precision_scale_without_override() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("type_rt_my_decauto");
     setup_mysql_matrix_table(&table_name);
@@ -30,7 +23,7 @@ fn mysql_decimal_resolves_precision_scale_without_override() {
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: >-
@@ -41,7 +34,8 @@ exports:
       type: local
       path: {path}
 "#,
-        path = out_dir.path().display()
+        path = out_dir.path().display(),
+        mysql_url = mysql.url(),
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
 

@@ -143,7 +143,7 @@ pub(super) fn run_cdc_export(
         .unwrap_or_else(|| std::path::Path::new("."));
     let rss_before = crate::resource::get_rss_mb();
     let rss_sampler = crate::resource::RssPeakSampler::start(rss_before, 100);
-    let mut meta = meta.or_else(|| crate::source::create_source(&config.source).ok());
+    let mut meta = meta.or_else(|| crate::engines::create_source(&config.source).ok());
     let server_context = meta.as_mut().and_then(|s| s.server_context());
     let harm = super::job::HarmBracket::open_on(meta.as_deref_mut());
     let result = run_cdc_inner(
@@ -400,23 +400,23 @@ pub(super) fn resolve_grants(config: &Config, export: &ExportConfig) -> Result<O
     if seeded!("column-grants-boundary-unsaid", false, true) {
         log::info!(
             "{}",
-            crate::source::columns_from_grants_boundary(config.source.source_type)
+            crate::engines::of(config.source.source_type).columns_from_grants_boundary()
         );
     }
     let declared = crate::plan::load_settings::declared_keys(config, export, &tables);
     let secret = config.source.resolve_url()?;
-    crate::source::resolve_column_grants(
-        config.source.source_type,
-        secret.expose(),
-        config.source.tls.as_ref(),
-        &tables,
-        &declared,
-        export
-            .cdc
-            .as_ref()
-            .and_then(|c| c.capture_instance.as_deref()),
-    )
-    .map(Some)
+    crate::engines::of(config.source.source_type)
+        .resolve_column_grants(
+            secret.expose(),
+            config.source.tls.as_ref(),
+            &tables,
+            &declared,
+            export
+                .cdc
+                .as_ref()
+                .and_then(|c| c.capture_instance.as_deref()),
+        )
+        .map(Some)
 }
 
 /// One captured table's baseline leg before its state is read: the label, the relation its read names, its destination.
@@ -550,7 +550,7 @@ pub(crate) fn refuse_unmet_prerequisites(config: &Config, export: &ExportConfig)
     let cdc = export.cdc.clone().unwrap_or_default();
     let (tables, _) = cdc_tables(export)?;
     let url = config.source.resolve_url()?;
-    config.source.source_type.refuse_unmet_prerequisites(
+    crate::engines::of(config.source.source_type).refuse_unmet_cdc_prerequisites(
         url.expose(),
         config.source.tls.as_ref(),
         &tables,
@@ -679,14 +679,14 @@ pub(super) fn initial_snapshot_pending(
     let recipes = crate::config::resolve_backfill(export, &config.exports)
         .map_err(|why| crate::error::coded(crate::error::codes::CONFIG_CDC_SHAPE_INVALID, why))?;
 
-    engine.ensure_anchor(
-        url.expose(),
-        &slot,
-        cdc.capture_instance.as_deref(),
-        ckpt_path.as_deref(),
+    crate::engines::of(engine).ensure_cdc_anchor(&crate::source::engine_interface::CdcAnchor {
+        url: url.expose(),
+        slot: &slot,
+        capture_instance: cdc.capture_instance.as_deref(),
+        checkpoint: ckpt_path.as_deref(),
         tls,
         prior,
-    )?;
+    })?;
     state.record_captured_tables(&capture, &capture_dest)?;
 
     let anchor_pos = ckpt_path
@@ -943,7 +943,7 @@ fn run_cdc_inner(
                 .then(|| crate::load::plan::resolved_partition(config, export, Some(t)))
                 .flatten()
                 .and_then(|s| crate::source::cdc::partition_guard::PartitionGuard::of(&s.form)),
-            key: crate::load::plan::effective_load(config, export, Some(t))
+            key: crate::config::load::effective_load(config, export, Some(t))
                 .and_then(|l| l.pk.declared()),
         })
         .collect();
@@ -1006,7 +1006,7 @@ fn run_cdc_inner(
             state: Some(state),
             schema_gate: Some(&schema_gate),
             meta: meta.map_or(
-                CaptureMeta::Open(config.source.source_type),
+                CaptureMeta::Open(crate::engines::of(config.source.source_type)),
                 CaptureMeta::Lent,
             ),
             policy: crate::types::policy::TypePolicy::from_strict(strict),
@@ -1808,6 +1808,22 @@ mod tests {
             parse("").unwrap().exports[0].cdc.clone().unwrap().initial,
             None,
             "omitted is its own third state — capture changes only, no anchor step"
+        );
+    }
+
+    /// The synthesized leg is the ONE case where the infix name does mean a family.
+    #[test]
+    fn the_synthesized_snapshot_leg_takes_its_parents_family() {
+        let export = crate::config::sample_export("orders_cdc");
+        let leg = synth_snapshot_export_for_test(&export, "orders", "orders");
+        assert_eq!(
+            leg.snapshot_parent.as_deref(),
+            Some("orders_cdc"),
+            "the leg must RECORD its parent, not leave it to be re-derived"
+        );
+        assert!(
+            leg.name.contains(crate::manifest::SNAPSHOT_LEG_INFIX),
+            "sanity: the leg is the infix-named export"
         );
     }
 

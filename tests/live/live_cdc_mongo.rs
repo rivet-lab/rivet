@@ -1059,14 +1059,7 @@ fn mongo_cdc_captures_a_dotted_collection_without_swallowing_its_sibling() {
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_streams_changes_from_a_secondary() {
     for port in [27022u16, 27023] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the rs2 replica set is not up on :{port}"
-        );
+        require_open(port, "the rs2 replica set");
     }
     require_alive(LiveService::DuckDb);
     let db = unique_name("cdc_secondary");
@@ -1119,14 +1112,7 @@ fn op_doc_ids(batches: &[arrow::record_batch::RecordBatch]) -> Vec<(String, Stri
 #[ignore = "live: requires docker compose --profile replica up -d mongo-rs2-a mongo-rs2-b"]
 fn mongo_cdc_follows_a_failover_to_another_replica_set_member() {
     for port in [27022u16, 27023] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the rs2 replica set is not up on :{port}"
-        );
+        require_open(port, "the rs2 replica set");
     }
     let db = unique_name("cdc_failover");
     let primary = MongoTest::connect(27022, &db);
@@ -1297,28 +1283,12 @@ fn mongo_cdc_cli_a_capped_run_leaves_its_remainder_to_the_next_run() {
 }
 
 /// Apply one engine-neutral write to a collection.
-fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
+pub(crate) fn mongo_churn(m: &MongoTest, coll: &str, op: Churn) {
     match op {
         Churn::Insert(id) => m.insert_many(coll, vec![mongodb::bson::doc! { "_id": id, "v": id }]),
         Churn::Update(id) => m.upsert_set(coll, id, "v", "99"),
         Churn::Delete(id) => m.delete_one(coll, id),
     }
-}
-
-#[test]
-#[ignore = "live: requires docker compose up -d mongo-rs"]
-fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let db = unique_name("cdc_rejoin");
-    let m = MongoTest::connect(mongo_rs_port(), &db);
-    let _g = MongoDbGuard {
-        port: mongo_rs_port(),
-        db: db.clone(),
-    };
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
-        ["a", "b", "c"],
-        &mut |t, op| mongo_churn(&m, t, op),
-    );
 }
 
 #[test]

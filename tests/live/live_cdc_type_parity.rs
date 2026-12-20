@@ -55,6 +55,34 @@ struct Ledger {
     rows: Vec<Row>,
 }
 
+/// A row's render: each key it names, a `null` included, overrides what its delivery determines (`renders:`), as the rig oracle merges them.
+fn render(r: &serde_yaml_ng::Value, base: &serde_yaml_ng::Value) -> Render {
+    let s = |v: &serde_yaml_ng::Value| v.as_str().map(str::to_string);
+    let k = |key: &str| r.get(key).map_or_else(|| s(&base[key]), s);
+    Render {
+        source: k("source"),
+        duck: k("duck"),
+        server: k("server"),
+        canon: k("canon"),
+    }
+}
+
+#[test]
+fn a_render_key_set_to_null_drops_the_delivery_render() {
+    let yaml = |t: &str| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(t).unwrap();
+    let base = yaml("{source: 'RAWTOHEX({c})', duck: 'upper(hex({c}))'}");
+    let long_raw = render(&yaml("{source: null}"), &base);
+    assert_eq!(
+        long_raw.source, None,
+        "LONG RAW cannot take RAWTOHEX (ORA-00997)"
+    );
+    assert_eq!(long_raw.duck.as_deref(), Some("upper(hex({c}))"));
+    assert_eq!(
+        render(&serde_yaml_ng::Value::Null, &base).source.as_deref(),
+        Some("RAWTOHEX({c})")
+    );
+}
+
 /// The ledger's rows for `engine` whose `cdc:` verdict is `exact`, graded alike in both modes; a row the change stream refuses is graded by the release oracle's CDC grid.
 fn ledger(engine: &str) -> Ledger {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/type-capability-matrix.yaml");
@@ -66,16 +94,6 @@ fn ledger(engine: &str) -> Ledger {
         v.as_sequence()
             .map(|l| l.iter().map(|x| s(x).expect("string")).collect())
             .unwrap_or_default()
-    };
-    // A row's own render keys override what its delivery determines (`renders:`).
-    let render = |r: &serde_yaml_ng::Value, base: &serde_yaml_ng::Value| {
-        let k = |key: &str| s(&r[key]).or_else(|| s(&base[key]));
-        Render {
-            source: k("source"),
-            duck: k("duck"),
-            server: k("server"),
-            canon: k("canon"),
-        }
     };
     let rows = e["rows"]
         .as_sequence()
@@ -1254,6 +1272,7 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
         ("float64", "2.25"),
         ("interval", "P1Y2M3DT4H5M6.5S"),
         ("round_micros", "2026-01-15 13:45:30.1266667"),
+        ("tagged_number", "\u{1f}1E+2"),
     ];
     assert_eq!(
         samples.map(|(c, _)| c),
@@ -1263,6 +1282,27 @@ fn grade_column_excuses_only_the_declared_defect_class_and_flags_stale_markers()
     for (how, v) in samples {
         assert!(canon(&s(v), &s(how)).is_some(), "{how}");
     }
+    let tagged = |v: &str| canon(&s(v), &s("tagged_number"));
+    assert_ne!(
+        tagged("007"),
+        tagged("7"),
+        "a varchar variant compares as its exact text"
+    );
+    assert_ne!(
+        tagged("1e2"),
+        tagged("100"),
+        "a varchar variant compares as its exact text"
+    );
+    assert_eq!(
+        tagged("\u{1f}1E+2"),
+        tagged("100"),
+        "a float variant compares by value"
+    );
+    assert_eq!(
+        tagged("\u{1f}1E-07"),
+        tagged("0.0000001"),
+        "a float variant compares by value"
+    );
 }
 
 /// Every stage of one engine, read by one DuckDB session (the source by its client when DuckDB cannot attach it), against the ledger and each other; returns every violation.

@@ -1,10 +1,10 @@
 //! no_debris_after_stop axes (no debris after a stop, and a re-run equals an uninterrupted run): every axis is read from the code, never typed here.
-//! Hooks come from `src/` call sites and the `src/test_hook.rs` table, engines and modes from their enums; per-value data is a `match` with no `_` arm.
+//! Hooks come from `src/` call sites and the `crates/rivet-core/src/test_hook.rs` table, engines and modes from their enums; per-value data is a `match` with no `_` arm.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-/// A `src/test_hook.rs` primitive.
+/// A `crates/rivet-core/src/test_hook.rs` primitive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     PanicAt,
@@ -29,7 +29,7 @@ impl Kind {
         Kind::BlockAt,
     ];
 
-    /// The primitive's function name in `src/test_hook.rs`.
+    /// The primitive's function name in `crates/rivet-core/src/test_hook.rs`.
     pub fn function(self) -> &'static str {
         match self {
             Kind::PanicAt => "maybe_panic_at",
@@ -291,10 +291,13 @@ pub fn family_of(rel: &str) -> Option<Family> {
         ("src/pipeline/chunked/", Family::Chunked),
         ("src/pipeline/keyset.rs", Family::Keyset),
         ("src/pipeline/cdc/", Family::Cdc),
-        ("src/source/mysql/cdc.rs", Family::MysqlCdc),
+        (
+            "crates/rivet-source/src/source/mysql/cdc.rs",
+            Family::MysqlCdc,
+        ),
         ("src/load/", Family::Load),
         ("src/pipeline/mongo_parallel.rs", Family::Mongo),
-        ("src/source/postgres/", Family::PgSource),
+        ("crates/rivet-source/src/source/postgres/", Family::PgSource),
     ];
     TABLE
         .iter()
@@ -355,6 +358,7 @@ pub fn phase_reach_sites(root: &Path) -> BTreeSet<(String, String, String)> {
     .expect("fn pattern");
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
+    rs_files(&root.join("crates"), &mut files);
     let mut out = BTreeSet::new();
     for f in files {
         let rel = f
@@ -426,6 +430,7 @@ pub fn phase_families_from_code(
     }
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
+    rs_files(&root.join("crates"), &mut files);
     let texts: Vec<(String, String)> = files
         .iter()
         .filter_map(|f| {
@@ -584,9 +589,10 @@ fn first_literal(text: &str, at: usize) -> Option<(String, bool)> {
     ))
 }
 
-/// The names of the `src/test_hook.rs` doc table (`//! | \`name\` | ...`), `:{N}` stripped.
+/// The names of the `crates/rivet-core/src/test_hook.rs` doc table (`//! | \`name\` | ...`), `:{N}` stripped.
 pub fn documented(root: &Path) -> BTreeSet<String> {
-    let text = std::fs::read_to_string(root.join("src/test_hook.rs")).expect("read test_hook.rs");
+    let text = std::fs::read_to_string(root.join("crates/rivet-core/src/test_hook.rs"))
+        .expect("read test_hook.rs");
     text.lines()
         .filter_map(|l| l.strip_prefix("//! | `"))
         .filter_map(|l| l.split('`').next())
@@ -598,6 +604,7 @@ pub fn documented(root: &Path) -> BTreeSet<String> {
 pub fn hooks(root: &Path) -> Vec<Hook> {
     let mut files = vec![];
     rs_files(&root.join("src"), &mut files);
+    rs_files(&root.join("crates"), &mut files);
     files.sort();
     let mut found: BTreeSet<Hook> = BTreeSet::new();
     let mut texts = vec![];
@@ -607,7 +614,7 @@ pub fn hooks(root: &Path) -> Vec<Hook> {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
-        if rel == "src/test_hook.rs" {
+        if rel == "crates/rivet-core/src/test_hook.rs" {
             continue;
         }
         let text = std::fs::read_to_string(f).expect("read a source file");
@@ -883,11 +890,15 @@ impl Axis {
                 .iter()
                 .map(|w| w.label().to_string())
                 .collect(),
-            Axis::Mutation => enum_variants(root, "src/source/cdc/mod.rs", "ChangeOp")
-                .iter()
-                .map(|v| snake(v))
-                .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
-                .collect(),
+            Axis::Mutation => enum_variants(
+                root,
+                "crates/rivet-source/src/source/cdc/mod.rs",
+                "ChangeOp",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .chain(SCHEMA_MUTATIONS.iter().map(|m| m.to_string()))
+            .collect(),
             Axis::Refusal => codes_of_kind(root, "busy"),
             Axis::RunEnd => vec!["failure_webhook".into()],
             Axis::Entry => enum_variants(root, "src/cli/args.rs", "Commands")
@@ -895,7 +906,7 @@ impl Axis {
                 .map(|v| snake(v))
                 .filter(|v| v != "run")
                 .collect(),
-            Axis::State => enum_variants(root, "src/state/mod.rs", "StateRef")
+            Axis::State => enum_variants(root, "crates/rivet-state/src/state/mod.rs", "StateRef")
                 .iter()
                 .map(|v| snake(v))
                 .filter(|v| v != "sqlite")
@@ -910,13 +921,15 @@ impl Axis {
                     vec![]
                 }
             }
-            Axis::Destination => {
-                enum_variants(root, "src/config/destination.rs", "DestinationType")
-                    .iter()
-                    .map(|v| snake(v))
-                    .filter(|v| v != "local")
-                    .collect()
-            }
+            Axis::Destination => enum_variants(
+                root,
+                "crates/rivet-config/src/config/destination.rs",
+                "DestinationType",
+            )
+            .iter()
+            .map(|v| snake(v))
+            .filter(|v| v != "local")
+            .collect(),
         }
     }
 

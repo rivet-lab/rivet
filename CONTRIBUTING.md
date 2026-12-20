@@ -38,8 +38,7 @@ make fix-dry ARGS="--hunt target/hunt/<dir> --classes C1"   # plan a fix round (
 branch, and the PR rules (`dev/pytools/pr_ready.py`), which the `PR rules`
 workflow enforces on the PR itself:
 
-- commit messages and the PR title/body are English, carry no `Co-Authored-By` /
-  `Claude-Session` trailer, and never put fix/close/resolve before `#N` (write `see #N`);
+- commit messages and the PR title/body are English, and never put fix/close/resolve before `#N` (write `see #N`);
 - a raised ratchet pin (any line or block marked `ratchet-pin:`) is named in a
   `## Ratchets raised` section of the PR body, on a line that carries the pin name, its step right after the name
   (`name +N` or `name old -> new` with `old` the base value), a date `YYYY-MM-DD` and a short reason; the PR rules
@@ -77,7 +76,7 @@ With the hooks enabled:
   regenerates the JSON schema + reference docs and stages them into your commit
   (`git add -u schemas docs`), and runs cargo deny check when installed — bypass with
   `git commit --no-verify`.
-- **`commit-msg`** strips attribution trailers and refuses Cyrillic or a closing
+- **`commit-msg`** refuses Cyrillic or a closing
   keyword before `#N` in the message.
 - **`post-merge`** trims the worktree's own `target/` after a merge (also after a
   conflicted merge finished with `git commit`, through `post-commit`): `cargo clean`
@@ -151,7 +150,7 @@ make test-live                           # sweep stale fixtures, then run offlin
 ```
 
 A killed live run (slow-timeout / Ctrl-C) skips the per-test table cleanup, so `make test-live` first
-runs `make sweep-test-db` to drop any `<prefix>_<pid>_<counter>` object (tables, PostgreSQL slots, Mongo
+runs `make sweep-test-db` to drop any `<prefix>_<pid>r<counter>` object (tables, PostgreSQL slots, Mongo
 databases and collections) whose `<pid>` is no longer running, on every source in `dev/stand/registry.yaml`.
 It is safe to run by hand anytime, even beside a live run: a running process's objects are never touched.
 `make sweep-test-cloud` also drops leftover disposable BigQuery datasets (`rivet_tmp_*`), only with `RIVET_WAREHOUSE_LIVE=bigquery|all` (the release gate sweeps with `make sweep-test-cloud-gate`); run it only when

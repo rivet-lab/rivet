@@ -26,16 +26,7 @@
 # per scenario so they are a standing obligation rather than a test someone
 # remembered to write.
 #
-# ── How a scenario is verified ───────────────────────────────────────────────
-#
-# `dev/pytools/scenario_artifacts.py` runs each scenario against the CANONICAL
-# GOLDEN SEED (`seeds/common/<engine>.sql` — the same fixture the release oracle
-# uses, so a scenario cannot drift onto hand-made data the way an ad-hoc test
-# does), then snapshots EVERY artifact class and compares it to the `expect`
-# block below.
-#
 # Snapshot covers, after every scenario, without exception:
-#
 #   meta-DB     run_status, export_metrics, chunk_run, chunk_task, file_log,
 #               load_run, loaded_source_run
 #   prefix      *.parquet, manifest-<run_id>.json (by status), manifest.json,

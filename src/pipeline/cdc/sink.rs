@@ -802,9 +802,9 @@ fn column_cells(
             image_cell(e, i, &m.column_name, schema_names, memo)
                 .map(|v| {
                     let fixed = match fix {
-                        Some(fix) => fix
-                            .apply_with(v, wire_labels(e, &m.column_name), &e.table)
-                            .map_err(|r| value::CellRefusal::refused(row, v, r))?,
+                        Some(fix) => {
+                            fix.apply_cell(row, v, wire_labels(e, &m.column_name), &e.table)?
+                        }
                         None => v.clone(),
                     };
                     Ok(match iso {
@@ -2242,9 +2242,7 @@ mod tests {
     /// `flush` warns once per column with the count of MySQL zero dates it wrote as NULL, and stays silent when it nulled none.
     #[test]
     fn flush_warns_with_the_count_of_zero_dates_it_nulled_and_is_silent_otherwise() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let names =
             |col: &str| -> std::sync::Arc<[String]> { std::sync::Arc::from(vec![col.to_string()]) };

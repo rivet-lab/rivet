@@ -756,8 +756,9 @@ def self_test() -> int:
         ([rec(verdict="NOT RELEASABLE"), rec(), rec(gate="release-oracle", verdict="NOT RELEASABLE")], None),
         ([rec(skipped_env=[["load", "mongo", "gcs"]])], "no excuse in skip_allow.py: load/mongo/gcs"),
         ([rec(skipped_env=[["load", "mongo", "gcs"], ["x", "pg", "-"]])], "skipped 2 cell(s)"),
-        ([rec(skipped_env=[["fixture", "pg", "-"]])], None),
-        ([rec(skipped_env=[["expired", "pg", "-"]])], "no excuse in skip_allow.py: expired/pg/-"),
+        ([rec(skipped_env=[["fixture", "postgres", "-"]])], None),
+        ([rec(skipped_env=[["fixture", "pg", "-"]])], "no excuse in skip_allow.py: fixture/pg/-"),
+        ([rec(skipped_env=[["expired", "postgres", "-"]])], "no excuse in skip_allow.py: expired/postgres/-"),
         ([rec(skipped_env=None)], "no skipped_env list"),
         ([rec(skipped_env=[["a", "b"]])], "no skipped_env list"),
         ([rec(skipped_env="load/mongo/gcs")], "no skipped_env list"),
@@ -779,8 +780,8 @@ def self_test() -> int:
 
     kept = skip_allow.EXCUSES
     skip_allow.EXCUSES = (
-        skip_allow.Excuse("fixture", "*", "*", "self-test fixture", "2999-01-01"),
-        skip_allow.Excuse("expired", "*", "*", "self-test fixture", "2000-01-01"),
+        skip_allow.Excuse("fixture", skip_allow.SourceEngine.POSTGRES, "-", "self-test fixture", "2999-01-01"),
+        skip_allow.Excuse("expired", skip_allow.SourceEngine.POSTGRES, "-", "self-test fixture", "2000-01-01"),
     )
     with tempfile.TemporaryDirectory() as d:
         for i, (lines, want) in enumerate(cases):

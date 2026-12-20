@@ -159,7 +159,7 @@ open); the excluded tail is deferred to the next run's resume, never lost) or
 config, `create_change_stream`, and every adapter's `open` — it used to travel
 as three differently-aliased bools (`bound_at_open`, `non_block`,
 `until_current`). The termination contract lives on this enum's doc
-(`src/source/cdc/mod.rs`). _Avoid_: bounded flag, non-block mode, until-current
+(`crates/rivet-source/src/source/cdc/mod.rs`). _Avoid_: bounded flag, non-block mode, until-current
 mode (as a type name — `until_current` remains the user-facing config key).
 
 ## Scheduler contract (ADR-0039)
@@ -218,6 +218,15 @@ One answer per registry entry to "can a cell use this now": the compose
 healthcheck is the definition, and each entry adds what a TCP accept does not
 show (standby replay, shard routers, pool backends, the identity of the server
 behind the port). _Avoid_: liveness, reachable, up.
+
+**Seed**:
+What an entry holds before a cell runs, named by the entry: seed files (native SQL, or
+`seeds/mongo.js` for Mongo) and a read-back. _Avoid_: fixture (a fixture is a cell's own object), init script.
+
+**Read-back**:
+The grade of a seed: the rows each seeded table holds on the server, counted by the
+engine's client, against the rows derived from the seed files. A loader's exit status
+is not a grade. _Avoid_: verify, smoke check.
 
 **Preflight**:
 The gate's check, before the first cell, of the entries the selected cells need.

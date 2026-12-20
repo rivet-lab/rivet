@@ -87,13 +87,11 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         .iter()
         .map(|v| v.as_str().unwrap_or("").to_string())
         .collect();
-    // DERIVED, like the flags above and like cdc_evidence's engine columns: every
-    // `src/source/<engine>/cdc.rs` in the tree. `assert_eq!(len, 4)` was a
-    // typed-in count — a fifth CDC engine would have arrived with no column
-    // asking about it (matrix audit, 2026-08-29).
     let derived_engines: BTreeSet<String> = {
         let mut out = BTreeSet::new();
-        for entry in std::fs::read_dir(repo_root().join("src/source")).expect("read src/source") {
+        for entry in std::fs::read_dir(repo_root().join("crates/rivet-source/src/source"))
+            .expect("read crates/rivet-source/src/source")
+        {
             let path = entry.expect("dir entry").path();
             if path.join("cdc.rs").is_file()
                 && let Some(name) = path.file_name().and_then(|n| n.to_str())
@@ -107,7 +105,7 @@ fn every_cdc_cli_flag_has_a_row_and_every_engine_a_cell() {
         engines.iter().cloned().collect::<BTreeSet<_>>(),
         derived_engines,
         "the matrix's declared engines disagree with the set DERIVED from \
-         src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
+         crates/rivet-source/src/source/*/cdc.rs — a ledger whose columns are typed in cannot notice \
          a new engine"
     );
     for r in rows(&m) {
@@ -155,7 +153,11 @@ fn every_na_states_the_structural_reason() {
 #[test]
 fn every_test_cell_cites_a_test_that_exists() {
     let mut defined = BTreeSet::new();
-    let mut stack = vec![repo_root().join("tests"), repo_root().join("src")];
+    let mut stack = vec![
+        repo_root().join("tests"),
+        repo_root().join("src"),
+        repo_root().join("crates"),
+    ];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
