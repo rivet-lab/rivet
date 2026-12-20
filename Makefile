@@ -18,10 +18,14 @@ LIVE_ALL = python3 dev/pytools/live_slot.py --slots $(LIVE_SLOTS) --all --
 pr-ready:  ## Everything a PR must pass before it is opened; paste the summary block into the PR body. ARGS=--fast skips mutants (reported NOT RUN); ARGS='--body FILE' grades the PR body's declarations.
 	. ./.githooks/repo-venv && python3 dev/pytools/pr_ready.py run $(ARGS)
 
+AST_GREP ?= ast-grep
+AST_GREP_FILES = git ls-files -z --cached --others --exclude-standard | grep -zE '\.rs$$|^(tests|benches|examples|fuzz)/|(^|/)src/'
+
 .PHONY: lint-ast
-lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's valid/invalid tests, then a scan where any match fails.
-	ast-grep test --skip-snapshot-tests
-	ast-grep scan --error --error=no-suppress-all
+lint-ast:  ## The ast-grep rules in lint/ast-grep/rules (sgconfig.yml): each rule's tests, then a scan of every graded file git lists, read as Rust whatever its extension (no ignore file hides one; a symlink fails, ast-grep does not read through it).
+	$(AST_GREP) test --skip-snapshot-tests
+	$(AST_GREP_FILES) | xargs -0 sh -c 'for f; do if [ -L "$$f" ]; then echo "$$f: a symlink to Rust code, which ast-grep does not read: commit the file itself" >&2; exit 1; fi; done' sh
+	$(AST_GREP_FILES) | xargs -0 sh -c 'for f; do [ -f "$$f" ] && printf "%s\0" "$$f"; done; exit 0' sh | xargs -0 $(AST_GREP) scan --error --error=no-suppress-all
 
 HUNT = python3 -m dev.pytools.hunt $(if $(LENS),--lens "$(LENS)",) $(if $(RULES),--rules "$(RULES)",) $(ARGS)
 

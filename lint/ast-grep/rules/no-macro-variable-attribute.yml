@@ -37,14 +37,14 @@ utils:
                   not:
                     matches: trivia
   word:
-    regex: '^[A-Za-z_][A-Za-z0-9_]*$'
+    regex: '^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$'
   head-token:
     any:
       - matches: word
       - regex: '^::$'
   cfg-body:
     has:
-      regex: '^cfg$'
+      regex: '^(?:r#)?cfg$'
       follows:
         regex: '^\[$'
         stopBy:
@@ -92,6 +92,33 @@ utils:
                 stopBy:
                   not:
                     matches: trivia
+      - has:
+          regex: '^\$$'
+          follows:
+            regex: '^\[$'
+            stopBy:
+              not:
+                matches: trivia
+          precedes:
+            matches: word
+            stopBy:
+              not:
+                matches: trivia
+            precedes:
+              regex: '^:$'
+              stopBy:
+                not:
+                  matches: trivia
+              precedes:
+                matches: word
+                stopBy:
+                  not:
+                    matches: trivia
+                precedes:
+                  regex: '^\]$'
+                  stopBy:
+                    not:
+                      matches: trivia
   name-value:
     has:
       regex: '^=$'
@@ -110,20 +137,46 @@ utils:
                   - matches: trivia
                   - regex: '^\[$'
           - follows:
-              regex: '^(?:allow|warn|expect|deny|forbid|cfg_attr)$'
+              regex: '^(?:r#)?(?:allow|warn|expect|deny|forbid|cfg_attr)$'
               stopBy:
                 not:
                   matches: trivia
-rule:
-  matches: attribute-body
-  has:
-    stopBy: end
+  variable:
     any:
       - kind: metavariable
-      - kind: token_repetition
-      - kind: token_repetition_pattern
-  not:
-    any:
-      - matches: cfg-body
-      - matches: lone-capture
-      - matches: name-value
+      - kind: ERROR
+        regex: '^\$$'
+rule:
+  any:
+    - matches: attribute-body
+      has:
+        stopBy: end
+        any:
+          - matches: variable
+          - kind: token_repetition
+          - kind: token_repetition_pattern
+      not:
+        any:
+          - matches: cfg-body
+          - matches: lone-capture
+          - matches: name-value
+    - matches: variable
+      inside:
+        kind: token_tree
+        stopBy: neighbor
+      any:
+        - follows:
+            regex: '^#$'
+            stopBy:
+              not:
+                matches: trivia
+        - follows:
+            regex: '^!$'
+            stopBy:
+              not:
+                matches: trivia
+            follows:
+              regex: '^#$'
+              stopBy:
+                not:
+                  matches: trivia

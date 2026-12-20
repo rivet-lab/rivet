@@ -1,7 +1,7 @@
 id: no-path-attribute
 language: rust
 severity: error
-message: "#[path] in product code: declare the module where it lives under its own src/"
+message: "#[path] or #![path] in product code: declare the module where it lives under its own src/"
 files:
   - "**/*.rs"
   - "**/src/**"
@@ -19,17 +19,28 @@ utils:
     any:
       - kind: token_tree
       - kind: token_tree_pattern
-  outer-attribute-tree:
+  attribute-tree:
     matches: tree
     regex: '^\['
-    follows:
-      regex: '^#$'
-      stopBy:
-        not:
-          matches: trivia
+    any:
+      - follows:
+          regex: '^#$'
+          stopBy:
+            not:
+              matches: trivia
+      - follows:
+          regex: '^!$'
+          stopBy:
+            not:
+              matches: trivia
+          follows:
+            regex: '^#$'
+            stopBy:
+              not:
+                matches: trivia
 rule:
   kind: identifier
-  regex: '^path$'
+  regex: '^(?:r#)?path$'
   precedes:
     regex: '^=$'
     stopBy:
@@ -40,14 +51,16 @@ rule:
         kind: attribute
         stopBy: neighbor
         inside:
-          kind: attribute_item
+          any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
     - follows:
         regex: '^\[$'
         stopBy:
           not:
             matches: trivia
       inside:
-        matches: outer-attribute-tree
+        matches: attribute-tree
         stopBy: neighbor
     - follows:
         regex: '^,$'
@@ -59,7 +72,7 @@ rule:
         stopBy: neighbor
         follows:
           kind: identifier
-          regex: '^cfg_attr$'
+          regex: '^(?:r#)?cfg_attr$'
           stopBy:
             not:
               matches: trivia
@@ -67,4 +80,5 @@ rule:
           stopBy: end
           any:
             - kind: attribute_item
-            - matches: outer-attribute-tree
+            - kind: inner_attribute_item
+            - matches: attribute-tree

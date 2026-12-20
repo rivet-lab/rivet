@@ -1146,10 +1146,11 @@ def named_cells_verdict() -> tuple[str, str]:
 
 
 def lint_ast() -> tuple[str, str]:
-    """(verdict, line) of `make lint-ast`, read from its exit code only."""
-    if shutil.which("ast-grep") is None:
-        return "NOT RUN", "ast-grep is not on PATH (cargo install ast-grep --locked --version 0.51.3)"
-    rc = subprocess.run(["make", "-s", "lint-ast"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    """(verdict, line) of `make lint-ast` with the pinned ast-grep; NOT RUN when it is absent or not the pin."""
+    exe, why = lint_tools.verified("ast-grep")
+    if exe is None:
+        return "NOT RUN", f"{why} ({lint_tools.INSTALL})"
+    rc = subprocess.run(["make", "-s", "lint-ast", f"AST_GREP={exe}"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
 
 
@@ -1439,17 +1440,6 @@ def self_test() -> int:
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {}.get) == ["src/a.rs: cannot read the file to grade its attributes"]
 
     for name, text in {
-        "meta forwarded": "macro_rules! q {\n    ($a:meta, $i:item) => { #[$a] $i };\n}\n",
-        "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
-        "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
-        "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
-        "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
-        "lint level as a name-value head": "macro_rules! q { ($x:literal) => { #[allow = $x] fn f() {} }; }\n",
-        "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
-        "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
-    }.items():
-        assert graded("src/a.in", text) and graded("tests/t.in", text) and not graded("src/a.in", text, on=False), f"a macro variable in an attribute is refused: {name}"
-    for name, text in {
         "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
         "ignore reason": "macro_rules! q { ($t:ident, $why:literal) => { #[test]\n#[ignore = $why]\nfn $t() {} }; }\n",
@@ -1657,9 +1647,10 @@ def self_test() -> int:
         "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
         "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
         "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
-        "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+        "raw string path": '#[path = r"../gen/m.txt"]\nmod m;\n',
+        "inner path": 'mod m {\n    #![path = "../gen/m.txt"]\n}\n',
     }.items():
-        assert graded("src/a.in", text) and not graded("src/a.in", text, on=False), f"a non-.rs src/ file must refuse a pointer: {name}"
+        assert graded("tests/t.rs", text) and graded("tests/t.in", text) and not graded("tests/t.rs", text, on=False), f"test code must refuse a pointer no graded root holds: {name}"
     pointers = {
         "include outside": 'include!("../gen/x.in");\n',
         "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
@@ -1706,13 +1697,6 @@ def self_test() -> int:
         "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",
     }.items():
         assert graded("src/a.rs", text) and graded("tests/t.rs", text), f"must be refused: {name}"
-    for name, text in {
-        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
-        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
-        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
-        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
-    }.items():
-        assert graded("src/a.in", text) and graded("tests/t.in", text), f"a non-.rs file must refuse: {name}"
     for name, text in {
         "const array holding an item": "#[expect(clippy::as_conversions)]\nconst _: [(); 1] = [{\n    impl S { fn a() {} }\n    ()\n}];\n",
         "unsafe const block": "#[expect(clippy::as_conversions)]\nconst _: () = unsafe {\n    impl S { fn a() {} }\n};\n",
