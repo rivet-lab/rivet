@@ -6,6 +6,7 @@ from __future__ import annotations
 import gc
 import posixpath
 import re
+import sys
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -518,3 +519,14 @@ def violations(path: str, text: str, added: set[int], denied: frozenset[str], li
             if why:
                 out.append(f"{path}:{attr.start}: {why}")
     return out
+
+
+def main(argv: list[str]) -> int:
+    """Print the NUL-separated paths read from stdin that `graded` accepts (the file set `make lint-ast` scans)."""
+    paths = sys.stdin.buffer.read().decode().split("\0")
+    sys.stdout.write("".join(p + "\0" for p in paths if p and graded(p)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
