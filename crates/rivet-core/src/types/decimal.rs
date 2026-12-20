@@ -26,7 +26,7 @@ use arrow::datatypes::i256;
 /// # Examples
 ///
 /// ```ignore
-/// use rivet::types::decimal::decimal_str_to_scaled_i128;
+/// use rivet_core::facade::types::decimal::decimal_str_to_scaled_i128;
 /// assert_eq!(decimal_str_to_scaled_i128("123.45",  2), Some(12345));
 /// assert_eq!(decimal_str_to_scaled_i128("0.10",    2), Some(10));
 /// assert_eq!(decimal_str_to_scaled_i128("-1.23",   2), Some(-123));

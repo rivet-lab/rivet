@@ -106,13 +106,6 @@ forms:
       snowflake: CAST(x AS TIMESTAMP_NTZ(9))   # TIMESTAMP_TZ(9) when zoned
       clickhouse: parseDateTime64BestEffort(x, 9)   # holds 1677..2262 only
       duckdb: CAST(x AS TIMESTAMP_NS)
-  time_of_day_offset:
-    renderer: time_of_day_offset
-    recover:
-      bigquery: text
-      snowflake: text
-      clickhouse: text
-      duckdb: text                      # TIMETZ drops the offset
   time_beyond_day:
     renderer: time_beyond_day
     recover:
@@ -148,13 +141,6 @@ forms:
       snowflake: TO_BINARY(x, 'HEX')
       clickhouse: unhex(x)
       duckdb: unhex(x)
-  bit_string:
-    renderer: bit_string
-    recover:
-      bigquery: text
-      snowflake: text
-      clickhouse: text
-      duckdb: CAST(x AS BITSTRING)
   inet_text:
     renderer: engine-produced
     recover:

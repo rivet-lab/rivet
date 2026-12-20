@@ -45,7 +45,7 @@ fn mongo(page: &str) -> String {
 fn code_of(yaml: &str) -> Option<&'static str> {
     Config::from_yaml(yaml)
         .err()
-        .map(|e| rivet_core::error::error_code(&e).expect("a coded refusal"))
+        .map(|e| rivet_core::facade::error::error_code(&e).expect("a coded refusal"))
 }
 
 #[test]

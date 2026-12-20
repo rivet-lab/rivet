@@ -123,8 +123,8 @@ fn write_project(dir: &Path, port: u16) {
     let id = rivet::state::LoadSpecColumn {
         name: "id".into(),
         source_type: "int8".into(),
-        rivet_type: rivet::types::RivetType::Int64,
-        fidelity: rivet::types::TypeFidelity::Exact,
+        rivet_type: rivet_core::facade::types::RivetType::Int64,
+        fidelity: rivet_core::facade::types::TypeFidelity::Exact,
         nullable: false,
         warnings: Vec::new(),
         finer_than_microsecond: false,
