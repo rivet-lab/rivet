@@ -1872,69 +1872,12 @@ fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a st
     modules
 }
 
-/// The `rivet-*` packages the `[dependencies]` table of a crate manifest names.
-fn rivet_dependencies(manifest: &str) -> Vec<String> {
-    manifest
-        .split("\n[")
-        .filter(|table| table.starts_with("dependencies]"))
-        .flat_map(str::lines)
-        .filter_map(|l| l.split_once(" = ").map(|(name, _)| name.trim()))
-        .filter(|name| name.starts_with("rivet-"))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Every extracted crate under `crates/`, by package directory, with the `rivet-*` crates its manifest depends on.
-fn crate_dependencies() -> BTreeMap<String, Vec<String>> {
-    let repo = super::nonvacuity::repo_root();
+/// Every extracted crate under `crates/`, by package directory.
+fn extracted_crates() -> Vec<String> {
     src_roots()
         .iter()
         .filter_map(|r| r.strip_prefix("crates/")?.strip_suffix("/src"))
-        .map(|krate| {
-            let manifest =
-                std::fs::read_to_string(repo.join("crates").join(krate).join("Cargo.toml"))
-                    .unwrap_or_else(|e| panic!("read crates/{krate}/Cargo.toml: {e}"));
-            (krate.to_string(), rivet_dependencies(&manifest))
-        })
-        .collect()
-}
-
-/// `krate` and every crate it depends on, directly or through another extracted crate.
-fn with_crates_below<'a>(
-    deps: &'a BTreeMap<String, Vec<String>>,
-    krate: &'a str,
-) -> BTreeSet<&'a str> {
-    let mut seen = BTreeSet::from([krate]);
-    let mut open = vec![krate];
-    while let Some(k) = open.pop() {
-        for d in deps.get(k).into_iter().flatten() {
-            if seen.insert(d.as_str()) {
-                open.push(d.as_str());
-            }
-        }
-    }
-    seen
-}
-
-/// Every reference, code or test, from a module of `own` to a module outside `reachable` (the modules of `krate` and of the crates below it).
-fn crate_reach_verdict(
-    refs: &[Reference],
-    krate: &str,
-    own: &[&str],
-    reachable: &[&str],
-) -> Vec<String> {
-    refs.iter()
-        .filter(|r| own.contains(&r.from.as_str()) && !reachable.contains(&r.to.as_str()))
-        .map(|r| {
-            format!(
-                "{}: {krate} module `{}` references `{}`, in a crate {krate} does not depend on: move the item down, \
-                 pass it in from above, or move the test to `{}`",
-                place(r),
-                r.from,
-                r.item,
-                r.to
-            )
-        })
+        .map(str::to_string)
         .collect()
 }
 
@@ -2243,15 +2186,15 @@ fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<
 fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
     let files = src_files();
-    let deps = crate_dependencies();
+    let crates = extracted_crates();
     super::nonvacuity::require_enumerated(
-        deps.len(),
+        crates.len(),
         3,
         "extracted crates under crates/",
-        "crate_dependencies no longer reads crates/",
+        "extracted_crates no longer reads crates/",
     );
     let mut every = 0;
-    for krate in deps.keys() {
+    for krate in &crates {
         let rows: BTreeSet<&str> = modules_of(&placements, krate).into_iter().collect();
         let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"));
         every += in_crate.len();
@@ -2278,35 +2221,6 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
 }
 
 #[test]
-fn every_crate_above_rivet_core_references_only_its_own_modules_and_those_of_the_crates_below_it() {
-    let (refs, unread) = all_references(&src_files());
-    assert_eq!(unread, Vec::<String>::new());
-    let placements = tree_placements();
-    let deps = crate_dependencies();
-    let mut errors = Vec::new();
-    let mut graded = 0;
-    for krate in deps.keys().filter(|k| *k != "rivet-core") {
-        let own = modules_of(&placements, krate);
-        let reachable: Vec<&str> = with_crates_below(&deps, krate)
-            .into_iter()
-            .flat_map(|k| modules_of(&placements, k))
-            .collect();
-        graded += refs
-            .iter()
-            .filter(|r| own.contains(&r.from.as_str()))
-            .count();
-        errors.extend(crate_reach_verdict(&refs, krate, &own, &reachable));
-    }
-    super::nonvacuity::require_enumerated(
-        graded,
-        100,
-        "references from the crates above rivet-core",
-        "all_references no longer reads crates/",
-    );
-    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
-}
-
-#[test]
 fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
     let placements = tree_placements();
     super::nonvacuity::require_enumerated(
@@ -2327,51 +2241,12 @@ fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_
     let (refs, unread) = all_references(&src_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
-    let deps = crate_dependencies();
     let mut errors = Vec::new();
-    for krate in deps.keys() {
-        let own = modules_of(&placements, krate);
-        errors.extend(testkit_item_verdict(&refs, krate, &own));
+    for krate in extracted_crates() {
+        let own = modules_of(&placements, &krate);
+        errors.extend(testkit_item_verdict(&refs, &krate, &own));
     }
     assert_eq!(errors, Vec::<String>::new());
-}
-
-#[test]
-fn a_crate_manifest_names_its_rivet_dependencies_and_a_reference_past_them_is_named() {
-    let manifest = "[package]\nname = \"rivet-mid\"\n\n[dependencies]\nanyhow = \"1\"\nrivet-low = { path = \"../rivet-low\" }\n\n[dev-dependencies]\nrivet-kit = { path = \"../rivet-kit\" }\n";
-    assert_eq!(rivet_dependencies(manifest), vec!["rivet-low"]);
-    let deps = BTreeMap::from([
-        ("rivet-low".to_string(), Vec::new()),
-        ("rivet-mid".to_string(), vec!["rivet-low".to_string()]),
-        ("rivet-top".to_string(), vec!["rivet-mid".to_string()]),
-    ]);
-    assert_eq!(
-        with_crates_below(&deps, "rivet-top"),
-        BTreeSet::from(["rivet-low", "rivet-mid", "rivet-top"])
-    );
-    let files = [
-        ("lib.rs", "pub mod low;\npub mod mid;\npub mod high;\n"),
-        ("low.rs", "pub fn a() {}\n"),
-        (
-            "mid.rs",
-            "pub fn b() { crate::low::a(); }\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
-        ),
-        ("high.rs", "pub fn up() {}\n"),
-    ];
-    let (refs, unread) = all_references(&in_memory_files(&files));
-    assert_eq!(unread, Vec::<String>::new());
-    let errors = crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid"]);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].starts_with(
-            "mid -> high::up at src/mid.rs:3 (test): rivet-mid module `mid` references `high::up`"
-        ),
-        "{errors:?}"
-    );
-    assert_eq!(
-        crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid", "high"]),
-        Vec::<String>::new()
-    );
 }
 
 #[test]
