@@ -20,3 +20,7 @@ pub(crate) use rivet_core::test_hook;
 pub(crate) use rivet_core::unreachable;
 pub(crate) use rivet_config::tuning;
 pub(crate) use rivet_core::redact;
+#[cfg(test)]
+pub(crate) use rivet_core::test_arrow;
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use rivet_core::test_stub;

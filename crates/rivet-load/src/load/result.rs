@@ -107,7 +107,7 @@ struct Journal {
 
 impl JobJournal {
     /// A journal for a target that names its jobs (`true`) or not.
-    pub(crate) fn new(names_jobs: bool) -> Self {
+    pub fn new(names_jobs: bool) -> Self {
         JobJournal {
             names_jobs,
             ..JobJournal::default()
@@ -130,7 +130,7 @@ impl JobJournal {
     }
 
     /// The jobs recorded so far.
-    pub(crate) fn jobs(&self) -> Vec<WarehouseJob> {
+    pub fn jobs(&self) -> Vec<WarehouseJob> {
         self.journal().jobs.clone()
     }
 

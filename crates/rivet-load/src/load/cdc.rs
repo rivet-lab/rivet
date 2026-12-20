@@ -82,7 +82,7 @@ impl From<SourceEngine> for CompactOrder {
 
 impl CompactOrder {
     /// The complete `ORDER BY` clause of the winner-picking `ROW_NUMBER`.
-    pub(crate) fn order_by(&self, warehouse: &dyn Warehouse) -> String {
+    pub fn order_by(&self, warehouse: &dyn Warehouse) -> String {
         match self {
             CompactOrder::Cdc(engine) => {
                 let baseline_last = (seeded!(
@@ -137,7 +137,7 @@ pub fn meta_column_specs(warehouse: &dyn Warehouse) -> Vec<TargetColumnSpec> {
         .collect()
 }
 
-fn meta_spec(name: &str, ty: TargetType) -> TargetColumnSpec {
+pub fn meta_spec(name: &str, ty: TargetType) -> TargetColumnSpec {
     TargetColumnSpec {
         column_name: name.into(),
         autoload_type: ty.clone(),
@@ -243,7 +243,7 @@ fn touched_values_sql(
 const KEY_ARRAY_BYTES: u64 = 700_000;
 
 /// The script-variable element type for a key column's warehouse type.
-fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
+pub fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
     let TargetType::BigQuery(t) = target_type else {
         return None;
     };

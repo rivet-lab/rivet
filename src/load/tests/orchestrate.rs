@@ -2945,7 +2945,7 @@ mod live_only_decisions {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
-        let mut keyless = load::plan::test_plan(LoadMode::Cdc, "gs://b/p/");
+        let mut keyless = crate::load::tests::test_plan(LoadMode::Cdc, "gs://b/p/");
         keyless.pk.clear();
         assert_eq!(
             code(require_pk(&keyless, "cdc").unwrap_err()),
@@ -3100,7 +3100,7 @@ mod live_only_decisions {
 
     /// A resolved plan, so a test can vary the ONE field it is about.
     fn plan_at(mode: LoadMode, gcs_prefix: &str) -> LoadPlan {
-        load::plan::test_plan(mode, gcs_prefix)
+        crate::load::tests::test_plan(mode, gcs_prefix)
     }
 
     /// An fs-backed store over `dir`, standing in for the bucket.

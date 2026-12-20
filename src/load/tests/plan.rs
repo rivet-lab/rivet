@@ -1989,10 +1989,10 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     /// Only a ClickHouse CDC log partitioned by something other than a creation stamp warns.
     #[test]
     fn a_clickhouse_change_log_warns_when_its_partition_column_can_move() {
-        let ch = crate::load::assemble::warehouse_of(
+        let ch = crate::load::targets().warehouse_of(
             &load_with("clickhouse", serde_json::json!({})).target,
         );
-        let bq = crate::load::assemble::warehouse_of(
+        let bq = crate::load::targets().warehouse_of(
             &load_with("bigquery", serde_json::json!({})).target,
         );
         let key = |c: &str| PartitionKey::Time {
@@ -2081,7 +2081,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
 
     #[test]
     fn hourly_partitions_outlive_the_table_without_a_short_expiry() {
-        let bq = crate::load::assemble::warehouse_of(
+        let bq = crate::load::targets().warehouse_of(
             &load_with("bigquery", serde_json::json!({})).target,
         );
         let hourly = |column: Option<&str>| PartitionKey::Time {
@@ -2110,7 +2110,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(!hourly_partitions_outlive_the_table(bq, &daily, None));
         assert_eq!(HOURLY_LIFETIME_DAYS, 416);
         for other in ["snowflake", "clickhouse"] {
-            let target = crate::load::assemble::warehouse_of(
+            let target = crate::load::targets().warehouse_of(
                 &load_with(other, serde_json::json!({})).target,
             );
             assert!(

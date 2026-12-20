@@ -582,8 +582,8 @@ fn typed_cell(kind: &CellKind, cell: &Value) -> Value {
 }
 
 /// A loopback Snowflake that answers from a script, for the tests of every layer above it.
-#[cfg(test)]
-pub(crate) mod stand {
+#[cfg(any(test, feature = "testkit"))]
+pub mod stand {
     use super::{Account, Context, KeyPairSigner, SnowflakeApi};
     use crate::secret::Secret;
     use std::io::{BufRead, BufReader, Read, Write};

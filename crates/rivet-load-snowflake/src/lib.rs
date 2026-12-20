@@ -19,3 +19,9 @@ pub(crate) use rivet_delivery::destination;
 pub(crate) use rivet_source::source;
 pub(crate) use rivet_core::test_hook;
 pub(crate) use rivet_core::unreachable;
+#[cfg(test)]
+pub(crate) use rivet_config::enrich;
+#[cfg(test)]
+pub(crate) use rivet_core::skip_log;
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use rivet_core::test_stub;

@@ -84,8 +84,8 @@
 //! back to `gcloud auth print-access-token` — a TOKEN, not the transport; see
 //! `bq_rest::mint_token_via_gcloud_cli`.
 
-use crate::load::TargetLoader;
 use super::bq_rest::BigQueryApi;
+use crate::load::TargetLoader;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::types::target::{BqType, TargetColumnSpec, TargetType};
 use anyhow::{Context as _, Result};

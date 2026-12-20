@@ -218,7 +218,11 @@ impl BigQueryApi {
     }
 
     /// What `dataset.table` names, from `tables.get`: metadata, no query job.
-    pub(crate) fn object_kind(&self, dataset: &str, table: &str) -> Result<crate::load::ObjectKind> {
+    pub(crate) fn object_kind(
+        &self,
+        dataset: &str,
+        table: &str,
+    ) -> Result<crate::load::ObjectKind> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}",
             self.endpoint, self.project
@@ -2312,8 +2316,8 @@ mod tests {
 }
 
 /// The BigQuery client a [`Stand`] answers, over the shared scripted HTTP stand.
-#[cfg(test)]
-pub(crate) mod stand {
+#[cfg(any(test, feature = "testkit"))]
+pub mod stand {
     use super::{Auth, BigQueryApi};
     use crate::secret::Secret;
     pub(crate) use crate::test_stub::http::{Seen, Stand, json};

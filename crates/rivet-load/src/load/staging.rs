@@ -150,7 +150,7 @@ pub(super) fn prefix_has_active_run(
 
 /// Whether `cleanup_source` actually deletes a prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CleanupVerdict {
+pub enum CleanupVerdict {
     /// `cleanup_source` is off — no delete, and nothing to announce.
     NotRequested,
     /// Cleanup was requested but a run is writing into the prefix.
@@ -245,7 +245,7 @@ fn join_key(dir: &str, name: &str) -> String {
 
 /// What `cleanup_source` deletes: plain keys now, and a directory's canonical `manifest.json` and `_SUCCESS` only while that manifest still describes a cleaned run.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Cleanup {
+pub struct Cleanup {
     pub(super) keys: Vec<String>,
     canonical_dirs: Vec<String>,
     runs: std::collections::HashSet<String>,

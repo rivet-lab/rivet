@@ -13,12 +13,12 @@ pub mod orchestrate;
 pub mod part_lists;
 pub mod part_pos;
 pub mod partition_budget;
-mod pin;
+pub mod pin;
 pub mod plan;
 pub(crate) mod pool;
 pub mod reconcile;
 pub mod result;
-mod staging;
+pub mod staging;
 pub mod target;
 pub mod target_range;
 
@@ -916,7 +916,7 @@ fn append_preflight(
 }
 
 /// Turn a table an earlier whole-table load left at the view's name into `<table>__changes` by renaming it.
-pub(crate) fn adopt_full_load_table(
+pub fn adopt_full_load_table(
     loader: &dyn TargetLoader,
     table: &str,
     specs: &[TargetColumnSpec],

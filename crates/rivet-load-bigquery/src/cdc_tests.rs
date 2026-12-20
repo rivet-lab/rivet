@@ -1,6 +1,8 @@
 //! The compaction SQL of the shared CDC builders, graded under BigQuery's dialect.
 
 use rivet_load::load::cdc::*;
+use rivet_load::load::cdc::{key_array_type, meta_spec};
+use crate::types::target::{BqType, TargetColumnSpec};
 use rivet_load::load::target::Warehouse;
 
 #[cfg(test)]
@@ -33,6 +35,7 @@ mod compact_tests {
             "only a BigQuery type declares a BigQuery script variable"
         );
         let s = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -108,6 +111,7 @@ mod compact_tests {
     fn the_compaction_script_renames_the_live_buffer_away_before_it_merges() {
         let script = |rename| {
             compact_script_sql(
+                &crate::bigquery::BigQuery,
                 "p.d.t",
                 "p.d.t__changes__merging",
                 rename,
@@ -160,6 +164,7 @@ mod compact_tests {
     #[test]
     fn the_compaction_script_probes_merges_by_day_list_and_drops_in_one_job() {
         let s = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -231,6 +236,7 @@ mod compact_tests {
         );
 
         let own = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -249,6 +255,7 @@ mod compact_tests {
         );
 
         let plain = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -272,6 +279,7 @@ mod compact_tests {
         );
 
         let utc = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -292,6 +300,7 @@ mod compact_tests {
         );
 
         let hostile = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.my-orders",
             "p.d.my-orders__changes",
             None,
@@ -350,6 +359,7 @@ mod compact_tests {
 
     fn plan(key: Option<&PartitionKey>, p: &CompactProbe) -> Vec<String> {
         plan_compact_merges(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &specs(),
@@ -496,6 +506,7 @@ mod compact_tests {
         );
 
         let err = plan_compact_merges(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &specs(),
@@ -515,6 +526,7 @@ mod compact_tests {
             "{err}"
         );
         let err = plan_compact_merges(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &specs(),
@@ -611,6 +623,7 @@ mod compact_tests {
     #[test]
     fn compact_merge_flags_deletes_and_prunes_both_sides_by_constants() {
         let sql = compact_merge_sql(
+            &crate::bigquery::BigQuery,
             "p.d.orders",
             "p.d.orders__changes",
             &["id", "v", "created_at"],
@@ -658,6 +671,7 @@ mod compact_tests {
     #[test]
     fn compact_merge_of_null_partition_rows_is_unbounded() {
         let sql = compact_merge_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
@@ -717,6 +731,7 @@ mod compact_tests {
     fn the_probe_normalises_time_keys_to_dates_and_reads_ranges_as_is() {
         let pk = ["id".to_string()];
         let t = compact_probe_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t__changes",
             "p.d.t",
             &pk,
@@ -736,6 +751,7 @@ mod compact_tests {
             "a time key reads the span inside the partitioned days: {t}"
         );
         let ts = compact_probe_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t__changes",
             "p.d.t",
             &pk,
@@ -747,19 +763,36 @@ mod compact_tests {
             ts.contains("SELECT DATE(`created_at`, 'UTC') AS v FROM `p.d.t__changes` UNION ALL SELECT DATE(__rivet_t.`created_at`, 'UTC') FROM `p.d.t` AS __rivet_t"),
             "{ts}"
         );
-        let r = compact_probe_sql("p.d.t__changes", "p.d.t", &pk, Some("bucket"), None, false);
+        let r = compact_probe_sql(
+            &crate::bigquery::BigQuery,
+            "p.d.t__changes",
+            "p.d.t",
+            &pk,
+            Some("bucket"),
+            None,
+            false,
+        );
         assert!(
             r.contains("SELECT `bucket` AS v FROM `p.d.t__changes` UNION ALL SELECT __rivet_t.`bucket` FROM `p.d.t` AS __rivet_t")
                 && !r.contains("DATE(")
                 && !r.contains("in_lo"),
             "{r}"
         );
-        let n = compact_probe_sql("p.d.t__changes", "p.d.t", &pk, None, None, false);
+        let n = compact_probe_sql(
+            &crate::bigquery::BigQuery,
+            "p.d.t__changes",
+            "p.d.t",
+            &pk,
+            None,
+            None,
+            false,
+        );
         assert!(
             n.contains("'' AS lo") && n.contains("0 AS null_keys"),
             "{n}"
         );
         let own = compact_probe_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t__changes",
             "p.d.t",
             &pk,
@@ -802,9 +835,10 @@ mod compact_column_tests {
         let specs = vec![
             meta_spec("id", BqType::Int64.into()),
             meta_spec("created_at", BqType::DateTime.into()),
-            flag_spec(&crate::load::bigquery::BigQuery),
+            flag_spec(&crate::bigquery::BigQuery),
         ];
         let plans = plan_compact_merges(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &specs,
@@ -826,11 +860,12 @@ mod compact_column_tests {
     /// The scripted MERGE carries the DATA columns only.
     #[test]
     fn the_compaction_script_merges_data_columns_only() {
-        let mut specs = meta_column_specs(&crate::load::bigquery::BigQuery);
+        let mut specs = meta_column_specs(&crate::bigquery::BigQuery);
         specs.push(meta_spec("id", BqType::Int64.into()));
         specs.push(meta_spec("v", BqType::Int64.into()));
-        specs.push(flag_spec(&crate::load::bigquery::BigQuery));
+        specs.push(flag_spec(&crate::bigquery::BigQuery));
         let s = compact_script_sql(
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             None,
@@ -869,11 +904,10 @@ mod compact_order_tests {
     /// The compaction and the current-state view must rank ONE key the same way, or a compacted base and a view over the same rows disagree about which is latest.
     #[test]
     fn the_cursor_order_is_the_one_the_incremental_view_ranks_by() {
-        let order =
-            CompactOrder::Cursor("updated_at".into()).order_by(&crate::load::bigquery::BigQuery);
+        let order = CompactOrder::Cursor("updated_at".into()).order_by(&crate::bigquery::BigQuery);
         assert_eq!(order, "`updated_at` IS NOT NULL DESC, `updated_at` DESC");
         let view = inc_dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
@@ -883,13 +917,13 @@ mod compact_order_tests {
             view.contains(&order),
             "the view must rank by the same order: {view}"
         );
-        let cdc = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery);
+        let cdc = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery);
         assert!(
             cdc.contains("__pos") && cdc.ends_with("DESC"),
             "a stream ranks by its log position: {cdc}"
         );
         assert_eq!(
-            CompactOrder::from(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery),
+            CompactOrder::from(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery),
             cdc
         );
     }
@@ -907,9 +941,10 @@ mod compact_flag_tests {
             meta_spec("v", BqType::Int64.into()),
         ];
         let mut flagged = data.clone();
-        flagged.push(flag_spec(&crate::load::bigquery::BigQuery));
+        flagged.push(flag_spec(&crate::bigquery::BigQuery));
         let build = |specs: &[TargetColumnSpec]| {
             compact_script_sql(
+                &crate::bigquery::BigQuery,
                 "p.d.t",
                 "p.d.t__changes",
                 None,
@@ -945,4 +980,3 @@ mod compact_flag_tests {
         );
     }
 }
-

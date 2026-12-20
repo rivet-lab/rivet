@@ -6,7 +6,7 @@ use parquet::file::metadata::ParquetMetaData;
 use crate::destination::gcs::GcsStore;
 use crate::types::target::{TemporalKind, ValueRange};
 
-pub(crate) const FOOTER_READERS: usize = 8;
+pub const FOOTER_READERS: usize = 8;
 
 pub(crate) type Ranges = [(TemporalKind, ValueRange)];
 
