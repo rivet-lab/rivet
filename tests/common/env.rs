@@ -7,9 +7,8 @@
 
 #![allow(dead_code)]
 
-use super::stand;
-use std::net::TcpStream;
-use std::time::Duration;
+use super::{need, stand};
+use rivet::config::SourceType;
 
 // ─── Live service endpoints (match docker-compose.yaml) ────────────────────
 
@@ -19,6 +18,12 @@ pub const POSTGRES_USER: &str = "rivet";
 pub const POSTGRES_PASSWORD: &str = "rivet";
 pub const POSTGRES_DB: &str = "rivet";
 pub const POSTGRES_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5432/rivet";
+
+/// [`POSTGRES_URL`], recorded as the cell driving Postgres.
+pub fn postgres_url() -> &'static str {
+    super::drove(SourceType::Postgres);
+    POSTGRES_URL
+}
 
 /// A spelling of 127.0.0.1 that rivet reads as a remote host and every resolver maps back to it.
 pub const REMOTE_SPELLING_OF_LOOPBACK: &str = "127.1";
@@ -37,16 +42,9 @@ pub fn remote_spelling_of_loopback(url: &str) -> String {
 /// Optional: tests using it SKIP when the stand is down (see `pg_modern_alive`).
 pub const POSTGRES_MODERN_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5518/rivet";
 
-/// Is the optional PG 17+ stand reachable? Unlike [`require_alive`], a missing
-/// stand is not a failure — `dev/stand` is opt-in (`make stand-up`), so a test
-/// that needs a modern catalog reports SKIPPED instead of failing a developer
-/// who only brought up the main stack.
+/// Whether the opt-in PG 18 stand is up: a closed port skips, a stranger or an unanswered port panics naming it.
 pub fn pg_modern_alive() -> bool {
-    tcp_alive(
-        "127.0.0.1",
-        stand_port("pg18-batch"),
-        Duration::from_millis(500),
-    )
+    need::opt_in_alive(stand::stand(), "pg18-batch")
 }
 
 /// Same Postgres as `POSTGRES_URL` but routed through Toxiproxy on :15432.
@@ -74,21 +72,22 @@ pub const PGBOUNCER_URL: &str = "postgresql://rivet:rivet@127.0.0.1:6432/rivet";
 pub const MYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:3306/rivet";
 pub const MYSQL_TOXI_URL: &str = "mysql://rivet:rivet@127.0.0.1:13306/rivet";
 
-/// SQL Server (`service: mssql`, port :1433). The `sa` login + dev password
-/// match `docker-compose.yaml`; the `rivet` database is seeded by
-/// `dev/mssql/init.sql` (piped through sqlcmd by the live-test setup).
+/// SQL Server (`service: mssql`, port :1433), the `rivet` database seeded by `seeds/mssql.sql`.
 pub const MSSQL_URL: &str = "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:1433/rivet";
 
 /// The CDC-configured engines (`cdc` profile), their URLs read from the stand registry entries of `postgres-cdc`, `mysql-cdc`, `mssql-cdc`.
 pub fn postgres_cdc_url() -> &'static str {
+    super::drove(SourceType::Postgres);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("postgres-cdc"))
 }
 pub fn mysql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mysql);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("mysql-cdc"))
 }
 pub fn mssql_cdc_url() -> &'static str {
+    super::drove(SourceType::Mssql);
     static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     URL.get_or_init(|| stand_url("mssql-cdc"))
 }
@@ -100,6 +99,26 @@ fn stand_url(service: &str) -> String {
         Ok(None) => panic!("{service}: the stand entry carries no dsn"),
         Err(e) => panic!("{e}"),
     }
+}
+
+/// The login of the compose service `service`: the text between `://` and `@` of its DSN.
+fn login_of(service: &str) -> String {
+    let url = stand_url(service);
+    let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+    rest.rsplit_once('@').map_or_else(
+        || panic!("{service}: the stand dsn has no login"),
+        |(login, _)| login.to_string(),
+    )
+}
+
+/// The DSN of the compose service `service` logged in as `login`, an account the stand serves besides the entry's own.
+fn stand_url_with_login(service: &str, login: &str) -> String {
+    let url = stand_url(service);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        panic!("{service}: the stand dsn has no scheme");
+    };
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    format!("{scheme}://{login}@{host}")
 }
 
 /// The `cdc-standby` profile (`python3 -m dev.pytools.cdc_stand standby`): a PostgreSQL 16
@@ -129,11 +148,17 @@ pub const PROXYSQL_URL: &str = "mysql://rivet:rivet@127.0.0.1:6033/rivet";
 /// MySQL whose server time zone is `+03:00` (`mysql-tz`, :3397). Opt in: `docker compose --profile tz up -d proxysql-tz`.
 pub const MYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:3397/rivet";
 
-/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`, :3317), gtid OFF.
-pub const MYSQL_RESET_URL: &str = "mysql://rivet:rivet@127.0.0.1:3317/rivet";
+/// MySQL CDC server only the `RESET MASTER` cells use (`mysql-reset`), gtid OFF, as the `mysql` entry's login.
+pub fn mysql_reset_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url_with_login("mysql-reset", &login_of("mysql")))
+}
 
-/// Root on [`MYSQL_RESET_URL`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
-pub const MYSQL_RESET_ROOT_URL: &str = "mysql://root:rivet@127.0.0.1:3317/rivet";
+/// Root on [`mysql_reset_url`]'s server, for `RESET MASTER` and `FLUSH BINARY LOGS`.
+pub fn mysql_reset_root_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| stand_url("mysql-reset"))
+}
 
 /// ProxySQL in front of `mysql-tz` that answers every `SET time_zone` with OK and never forwards it (`proxysql-tz`, :6097).
 pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
@@ -144,6 +169,7 @@ pub const PROXYSQL_TZ_URL: &str = "mysql://rivet:rivet@127.0.0.1:6097/rivet";
 /// the proxy and can be cut / delayed mid-scan. Proxy is created on demand with
 /// `ensure_toxi_proxy("mongo", 27019, "mongo:27017")`.
 pub fn mongo_toxi_url(db: &str) -> String {
+    super::drove(SourceType::Mongo);
     // serverSelectionTimeoutMS bounds how long a connect waits on a dead upstream
     // (the `..._fails_cleanly..` test) — 5s is well above the ~600ms mid-scan
     // outage window the recovery test needs to survive.
@@ -158,15 +184,24 @@ pub const ORACLE_URL: &str = "oracle://rivet:rivet@127.0.0.1:1521/FREEPDB1";
 /// The `rivet` user in LATIN1PDB, the stand's WE8ISO8859P1 database in the `oracle-latin1` service;
 /// `RIVET_TEST_ORACLE_LATIN1_URL` points it elsewhere.
 pub fn oracle_latin1_url() -> String {
+    super::reach_second_service(SourceType::Oracle, "oracle-latin1");
     std::env::var("RIVET_TEST_ORACLE_LATIN1_URL")
         .unwrap_or_else(|_| "oracle://rivet:rivet@127.0.0.1:1531/LATIN1PDB".to_string())
 }
 /// The common LogMiner user (`dev/oracle/init/02-logminer.sh`), connected to the PDB it captures.
-pub const ORACLE_CDC_URL: &str = "oracle://c%23%23rivetcdc:rivet@127.0.0.1:1521/FREEPDB1";
+pub fn oracle_cdc_url() -> &'static str {
+    static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    URL.get_or_init(|| {
+        let login = login_of("oracle");
+        let password = login.split_once(':').map_or("", |(_, p)| p);
+        stand_url_with_login("oracle", &format!("c%23%23rivetcdc:{password}"))
+    })
+}
 pub const MONGO_URL: &str = "mongodb://127.0.0.1:27017";
 pub const MONGO_RS_URL: &str = "mongodb://127.0.0.1:27018/?directConnection=true";
 /// The `mongo-rs` stand's URL on the port the stand chose.
 pub fn mongo_rs_url() -> String {
+    super::drove(SourceType::Mongo);
     format!(
         "mongodb://127.0.0.1:{}/?directConnection=true",
         mongo_rs_port()
@@ -174,6 +209,7 @@ pub fn mongo_rs_url() -> String {
 }
 /// The `mongo-auth-rs` stand's URL for `user` on `db`; its root account is `root:rootpass`.
 pub fn mongo_auth_rs_url(user: &str, password: &str, db: &str) -> String {
+    super::drove(SourceType::Mongo);
     let port = stand_port("mongo-auth-rs");
     format!(
         "mongodb://{user}:{password}@127.0.0.1:{port}/{db}?authSource=admin&directConnection=true"
@@ -198,12 +234,16 @@ fn stand_port(service: &str) -> u16 {
 }
 
 /// The least-privilege read-only login on the auth-enabled `mongo-auth` service
-/// (:27020, created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
+/// (created by dev/mongo/init-auth.js). `read` on `harmdb` only — no
 /// `clusterMonitor`, so `serverStatus` (the source-harm probe) is denied. For the
 /// harm-permission test: the export must succeed, the harm counters just absent.
 pub fn mongo_auth_reader_url() -> String {
-    "mongodb://reader:readpass@127.0.0.1:27020/harmdb?authSource=harmdb&directConnection=true"
-        .to_string()
+    super::drove(SourceType::Mongo);
+    let (user, password) = ("reader", "readpass");
+    let port = stand_port("mongo-auth");
+    format!(
+        "mongodb://{user}:{password}@127.0.0.1:{port}/harmdb?authSource=harmdb&directConnection=true"
+    )
 }
 
 pub const MINIO_ENDPOINT: &str = "http://127.0.0.1:9000";
@@ -442,67 +482,34 @@ pub fn make_shared_world_readable() {
         .status();
 }
 
-// ─── Live-gate: fast reachability probe ────────────────────────────────────
-
-/// Attempt a TCP connect with a short timeout.  Returns `true` if reachable.
-fn tcp_alive(host: &str, port: u16, timeout: Duration) -> bool {
-    format!("{host}:{port}")
-        .parse::<std::net::SocketAddr>()
-        .ok()
-        .is_some_and(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-/// Fail fast with an actionable message if the docker-compose stack is not
-/// reachable.  Called at the top of every live test so the failure mode is
-/// "cannot connect to postgres on :5432 — did you run `docker compose up -d`?"
-/// rather than a driver timeout screen-full of noise.
+/// Stop the test with the need declaration's down text unless the stand entry behind `service` is ready.
 pub fn require_alive(service: LiveService) {
-    let (host, port, hint) = service.addr();
-    let Some(port) = port else {
-        require_docker_healthy(&host, &hint);
-        return;
-    };
-    if !tcp_alive(&host, port, Duration::from_millis(500)) {
-        panic!(
-            "live test requires {service:?} reachable on {host}:{port}.\n\
-             hint: {hint}\n\
-             run `docker compose up -d` in the project root first."
-        );
+    let (entry, at) = service.reach();
+    let at = at.as_ref().map(|(host, port)| (host.as_str(), *port));
+    need::require_entry(&format!("{service:?}"), entry, at);
+    if matches!(service, LiveService::Postgres) {
+        need::require_no_shadowing_schema(POSTGRES_URL);
     }
 }
 
-/// Fail naming the compose `service` when nothing listens where `url` points.
+/// Stop the test unless the stand entry `service` is ready where `url` points.
 pub fn require_url_reachable(url: &str, service: &str) {
+    let entry = stand::stand().entry(service).ok();
     let target = url.rsplit_once('@').map_or(url, |(_, t)| t);
     let hostport = target.split(['/', '?']).next().unwrap_or_default();
-    let alive = std::net::ToSocketAddrs::to_socket_addrs(hostport)
-        .ok()
-        .and_then(|mut a| a.next())
-        .is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500)).is_ok());
-    if !alive {
-        panic!(
-            "live test requires the `{service}` compose service reachable at {hostport} ({url}).\n\
-             hint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
-        );
-    }
-}
-
-fn require_docker_healthy(container: &str, hint: &str) {
-    let output = std::process::Command::new("docker")
-        .args(["inspect", "-f", "{{.State.Health.Status}}", container])
-        .output();
-    let status = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        Ok(o) => format!(
-            "docker inspect failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        ),
-        Err(e) => format!("docker not available: {e}"),
+    let Some((host, port)) = hostport
+        .rsplit_once(':')
+        .and_then(|(h, p)| Some((h, p.parse().ok()?)))
+    else {
+        panic!("{url} names no host:port for the `{service}` stand entry");
     };
-    if status != "healthy" {
+    let readiness = match entry {
+        Some(entry) => entry.readiness_at(host, port),
+        None => stand::readiness::outside_registry(service, host, port),
+    };
+    if let stand::readiness::Readiness::Down(down) = readiness {
         panic!(
-            "live test requires `{container}` healthy (got {status:?}).\n\
-             hint: {hint}; wait for the healthcheck."
+            "live test requires the `{service}` compose service at {hostport}: {down}.\nhint: `docker compose up -d {service}`; the CI stacks do not start it, so the test is `live+gate-only`."
         );
     }
 }
@@ -621,25 +628,23 @@ impl LiveService {
         all
     };
 
-    /// The host, port and start hint the stand registry gives this service; `None` port when it is probed by container health.
-    fn addr(self) -> (String, Option<u16>, String) {
+    /// The stand entry behind this service and the host and port it is reached at; `None` when it is probed by container health.
+    fn reach(self) -> (&'static stand::Entry, Option<(String, u16)>) {
         let name = format!("{self:?}");
         let registry = stand::stand();
         let (entry, _) = match registry.live(&name) {
             Ok(found) => found,
             Err(e) => panic!("{name}: {e}"),
         };
-        let hint = entry.start_hint();
         if let LiveService::ClickHouse = self {
-            let (host, port) = clickhouse_http_addr()
+            let at = clickhouse_http_addr()
                 .rsplit_once(':')
                 .and_then(|(h, p)| Some((h.to_string(), p.parse().ok()?)))
                 .unwrap_or_else(|| panic!("RIVET_TEST_CLICKHOUSE_URL names host:port"));
-            return (host, Some(port), hint);
+            return (entry, Some(at));
         }
         match registry.live_addr(&name) {
-            Ok(Some((host, port))) => (host, Some(port), hint),
-            Ok(None) => (entry.container.clone(), None, hint),
+            Ok(at) => (entry, at),
             Err(e) => panic!("{name}: {e}"),
         }
     }

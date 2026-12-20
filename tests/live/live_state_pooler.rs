@@ -15,7 +15,7 @@ fn through_the_pooler(db: &ScratchStateDb) -> String {
 #[test]
 #[ignore = "live: requires postgres + postgres-state + pgbouncer-state (profile pool)"]
 fn two_runs_of_one_export_through_a_transaction_pooler_never_both_proceed() {
-    if std::net::TcpStream::connect("127.0.0.1:6433").is_err() {
+    if !tcp_open("127.0.0.1:6433") {
         skip_live(
             "pgbouncer-state (:6433) is down — docker compose --profile pool up -d pgbouncer-state",
         );
@@ -71,7 +71,7 @@ fn two_runs_of_one_export_through_a_transaction_pooler_never_both_proceed() {
 #[test]
 #[ignore = "live: requires postgres + postgres-state + pgbouncer-state (profile pool)"]
 fn a_run_killed_on_this_host_does_not_block_the_next_one() {
-    if std::net::TcpStream::connect("127.0.0.1:6433").is_err() {
+    if !tcp_open("127.0.0.1:6433") {
         skip_live(
             "pgbouncer-state (:6433) is down — docker compose --profile pool up -d pgbouncer-state",
         );

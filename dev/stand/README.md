@@ -40,17 +40,23 @@ Every published host port and every credential in a stand DSN is a compose varia
 
 The live cells read the Mongo replica set at `RIVET_TEST_MONGO_RS_PORT` (default 27018, the
 canonical compose `mongo-rs`). The version is the stand's choice: point the variable at a CDC
-instance of this stand and the same test body runs on that server.
+instance of this stand, name that server's version in `MONGO_VERSION`, and the same test body runs on it.
 
 ```bash
 docker compose --profile cdc up -d --wait mongo44-cdc mongo50-cdc mongo80-cdc
-RIVET_TEST_MONGO_RS_PORT=27208 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
+MONGO_VERSION=4.4 RIVET_TEST_MONGO_RS_PORT=27204 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
   --run-ignored all -E 'test(live_clickhouse_load::a_mongo_)'      # 27204 = 4.4, 27205 = 5.0, 27208 = 8.0
 docker compose --profile cdc rm -sf -v mongo44-cdc mongo50-cdc mongo80-cdc
 ```
 
-Each cell prints `mongo-server: <version>` so the run shows what it ran on. Port 27017 to 27020
-on a machine with a tunnel to another host may belong to that host: read the printed version.
+Every cell asks the entry who answers on the port (`buildInfo`, before any login) and refuses to run when the answer is not
+the entry's version, graded STAND-DOWN:
+
+```text
+stand entry `mongo-rs` is DOWN: 127.0.0.1:27018 answers as <version>, the entry is <version>: another server holds the port (a tunnel or a stale container)
+```
+
+Port 27017 to 27020 on a machine with a tunnel to another host belongs to that host, and the refusal names it.
 
 The sharded cluster (two shards, a config server and `mongos` on 27991, every data directory a
 tmpfs) is the canonical compose profile `shard`; `MONGO_VERSION` picks the image:
@@ -66,25 +72,19 @@ The cells read the sharded cluster at `RIVET_TEST_MONGO_SHARD_PORT` (default 279
 
 ## Seeds (`seeds/`)
 
-- `common/{postgres,mysql,mssql}.sql` — users **50k**, orders **200k**,
-  events **500k**. Every value is a pure function of the row number `n`
-  (modulo arithmetic from fixed epochs), so all six SQL instances hold the
-  **same rows**; `stand-verify` asserts identical count/sum tuples (sums in
-  integer cents to dodge client decimal formatting).
-- `mongo_seed.py` (host python3, stdlib only) — deterministic Extended-JSON
-  generator; `stand-up` pipes it into `mongoimport` inside each mongo container.
-  Heavy perf collections `orders` 200k + `events` 500k docs on the batch
-  instances (same shape/volume class; Mongo is volume-parity, not
-  row-parity). `$numberInt`/`$numberLong` wrappers pin identical BSON types
-  on every mongo version — no JS seed files, the shells don't get a vote.
-- `cdc/*` — same schemas + formulas, 10 rows per table; MySQL variant also
-  grants REPLICATION SLAVE/CLIENT; enabling MSSQL CDC (`sp_cdc_enable_db`)
-  is left to tests (the Agent is running).
+- `seeds/{postgres,mysql,mssql}.sql` — the one seed per SQL engine, mounted at first boot by every
+  container of the engine in both compose files: users, orders and events of 150000 rows each.
+  Every value is a pure function of the row number, so the instances of an engine hold the
+  same rows; `stand-verify` asserts identical count/sum tuples (sums in integer cents to dodge
+  client decimal formatting) for PostgreSQL and MySQL, and for SQL Server in a group of its own.
+- `seeds/mongo.js` (and `seeds/wide_rows/mongo.js` on the root `mongo` container), the one Mongo
+  seed, a mongosh script of deterministic documents: users, orders, content_items (5000) and
+  events of 150000 each. It runs at first boot of every Mongo container (`*.js` in
+  `docker-entrypoint-initdb.d`; the `mongos` router, which has no initdb, runs it from its
+  entrypoint once the shards are added). `RIVET_SEED_SIZES` (JSON) overrides the collection sizes.
 
-PG / MySQL seed on FIRST boot of an empty volume
-(`docker-entrypoint-initdb.d`); MSSQL (no initdb hook) and ALL Mongo
-instances (CDC ones have no PRIMARY during initdb) are seeded by `stand-up`,
-idempotently.
+Every container seeds itself on the FIRST boot of an empty volume and reports healthy only once its seed
+is loaded; `python3 -m dev.pytools.stand_seed --read-back-seeded` grades what the server holds.
 
 ## Notes
 

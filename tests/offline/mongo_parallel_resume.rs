@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 use mongodb::bson::{Document, doc};
 
-#[path = "../../src/source/mongo/fake_server.rs"]
+#[path = "../../crates/rivet-source/src/source/mongo/fake_server.rs"]
 mod fake_server;
 
 use fake_server::FakeMongo;

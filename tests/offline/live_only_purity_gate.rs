@@ -113,10 +113,28 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/load/bigquery/mod.rs::append_changelog", 0, 0, 1, 0),
     ("src/load/bigquery/mod.rs::compact", 0, 0, 0, 1),
     ("src/load/bigquery/mod.rs::rebuild_changelog", 0, 0, 0, 1),
-    ("src/source/mysql/cdc.rs::fill", 0, 0, 3, 0),
-    ("src/source/postgres/cdc.rs::fill", 1, 1, 3, 1),
+    (
+        "crates/rivet-source/src/source/mysql/cdc.rs::fill",
+        0,
+        0,
+        3,
+        0,
+    ),
+    (
+        "crates/rivet-source/src/source/postgres/cdc.rs::fill",
+        1,
+        1,
+        3,
+        1,
+    ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
-    ("src/source/mssql/cdc.rs::fill", 0, 0, 1, 0),
+    (
+        "crates/rivet-source/src/source/mssql/cdc.rs::fill",
+        0,
+        0,
+        1,
+        0,
+    ),
     // ── the export RUNNERS ───────────────────────────────────────────────
     // The three big-table runners each own their execution loop, and each loop
     // is dense with pagination/plan arithmetic. These are the ceilings most
@@ -127,16 +145,46 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Excluded 2026-09-27 at their existing decisions (catalog-row parsing, the
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
-    ("src/source/mssql/mod.rs::introspect_mssql_on", 0, 0, 1, 0),
-    ("src/source/oracle/mod.rs::export_within_budget", 1, 0, 1, 1),
+    (
+        "crates/rivet-source/src/source/mssql/mod.rs::introspect_mssql_on",
+        0,
+        0,
+        1,
+        0,
+    ),
+    (
+        "crates/rivet-source/src/source/oracle/mod.rs::export_within_budget",
+        1,
+        0,
+        1,
+        1,
+    ),
     // Excluded 2026-10-06 (its Ok(vec![]) stub only) at its existing per-column refusals; shrink as they are extracted.
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
-    ("src/source/oracle/cdc.rs::resolve_tables", 0, 0, 0, 0),
+    (
+        "crates/rivet-source/src/source/oracle/cdc.rs::resolve_tables",
+        0,
+        0,
+        0,
+        0,
+    ),
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
-    ("src/source/mssql/mod.rs::export", 2, 1, 1, 4),
+    (
+        "crates/rivet-source/src/source/mssql/mod.rs::export",
+        2,
+        1,
+        1,
+        4,
+    ),
     // The Postgres release of a state lease (heartbeat stop + row delete): glue.
-    ("src/state/load_lease.rs::drop", 0, 0, 0, 0),
+    (
+        "crates/rivet-state/src/state/load_lease.rs::drop",
+        0,
+        0,
+        0,
+        0,
+    ),
     // `run_with_reconnect`'s row is GONE: its whole-function exclusion was lifted
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
@@ -193,9 +241,21 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // contract than this ceiling, which existed because they could not be.
     ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
     ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
-    ("src/source/postgres/mod.rs::pg_run_export", 0, 0, 1, 2),
+    (
+        "crates/rivet-source/src/source/postgres/mod.rs::pg_run_export",
+        0,
+        0,
+        1,
+        2,
+    ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
-    ("src/source/mysql/mod.rs::mysql_run_export", 1, 0, 1, 2),
+    (
+        "crates/rivet-source/src/source/mysql/mod.rs::mysql_run_export",
+        1,
+        0,
+        1,
+        2,
+    ),
     // 2026-12-13: the bare `replace run_chunked_*_checkpoint` exclusions became visible when the gate and live_only_cov.py moved to one reader; entered at their existing counts, closes when the decisions move to named predicates.
     (
         "src/pipeline/chunked/parallel_checkpoint.rs::run_chunked_parallel_checkpoint",
@@ -209,6 +269,14 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
         0,
         3,
+        0,
+    ),
+    // 2026-12-16: a test helper that was `#[cfg(test)]` (never mutated) and is now behind the rivet-state `testkit` feature; its skip check is test code (ADR-0044 step 2).
+    (
+        "crates/rivet-state/src/state/run_status_store.rs::postgres_for_test",
+        0,
+        0,
+        1,
         0,
     ),
 ]; // ratchet-pin: end
@@ -742,7 +810,10 @@ fn fn_names(b: &[char]) -> HashSet<String> {
 
 /// Every `<path>::<fn>` site a whole-function exclusion covers, with its decision counts.
 fn graded_sites() -> BTreeMap<String, Decisions> {
-    let files = super::source_tree::files("src", "rs");
+    let files: Vec<&std::path::PathBuf> = super::source_tree::files("src", "rs")
+        .iter()
+        .chain(super::source_tree::files("crates", "rs"))
+        .collect();
     super::nonvacuity::require_enumerated(
         files.len(),
         60,
@@ -822,19 +893,6 @@ fn graded_sites() -> BTreeMap<String, Decisions> {
 // ── the guards ───────────────────────────────────────────────────────────
 
 /// A live-only body decides nothing the offline gate has not been shown.
-///
-/// RED-proven twice, mutant applied to the PRODUCT and reverted:
-///
-/// * `let _mutant = true && false;` into the clean body of
-///   `refuse_compressed_binlog` — fails with
-///   `src/source/mysql/cdc.rs::refuse_compressed_binlog: and=1 … — NOT in the
-///   ratchet at all`;
-/// * `let _mutant = if 1 > 0 {…}` into the LISTED body of
-///   `run_with_reconnect` — fails with `cmp=2 > ceiling … cmp=1`.
-///
-/// Also RED against a mutant in the GATE: stubbing [`blank_noncode`] to
-/// `src.to_string()` (the `runner_frame_gate` defect — a lint that grades its
-/// own doc comments) fails this test and the scanner's own test together.
 #[test]
 fn live_only_bodies_decide_only_through_named_predicates() {
     let baseline: BTreeMap<&str, Decisions> = BASELINE

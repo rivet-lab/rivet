@@ -18,7 +18,7 @@ pub(crate) fn scaffold_strategy(info: &TableInfo) -> String {
 }
 
 /// The FULL scaffold decision `rivet init` writes.
-pub(crate) fn scaffold_full(info: &TableInfo, engine: &str) -> String {
+pub(crate) fn scaffold_full(info: &TableInfo, engine: crate::config::SourceType) -> String {
     match info.suggest_mode() {
         "chunked" => {
             let size = info.suggest_chunk_size();
@@ -91,7 +91,11 @@ mod tests {
         }
     }
 
-    const ENGINES: [&str; 3] = ["postgres", "mysql", "mssql"];
+    const ENGINES: [crate::config::SourceType; 3] = [
+        crate::config::SourceType::Postgres,
+        crate::config::SourceType::Mysql,
+        crate::config::SourceType::Mssql,
+    ];
     fn narrow(rows: i64) -> i64 {
         rows * 64
     }
@@ -154,7 +158,7 @@ mod tests {
         ];
         for (info, want) in keyset_cases {
             for eng in ENGINES {
-                assert_eq!(&scaffold_full(info, eng), want, "keyset on {eng}");
+                assert_eq!(&scaffold_full(info, eng), want, "keyset on {eng:?}");
             }
         }
 
@@ -206,7 +210,7 @@ mod tests {
         ];
         for (info, want) in range_narrow {
             for eng in ENGINES {
-                assert_eq!(&scaffold_full(info, eng), want, "range-chunk on {eng}");
+                assert_eq!(&scaffold_full(info, eng), want, "range-chunk on {eng:?}");
             }
         }
         let unindexed = tbl(
@@ -218,7 +222,7 @@ mod tests {
             assert_eq!(
                 scaffold_full(&unindexed, eng),
                 "full",
-                "unindexed key on {eng}"
+                "unindexed key on {eng:?}"
             );
         }
 
@@ -228,15 +232,15 @@ mod tests {
             vec![ix("k", "bigint"), c("v", "int", false)],
         );
         assert_eq!(
-            scaffold_full(&big_wide, "mysql"),
+            scaffold_full(&big_wide, crate::config::SourceType::Mysql),
             "chunked(k, size=1000000, parallel=1, checkpoint)"
         );
         assert_eq!(
-            scaffold_full(&big_wide, "postgres"),
+            scaffold_full(&big_wide, crate::config::SourceType::Postgres),
             "chunked(k, size=1000000, parallel=4, checkpoint)"
         );
         assert_eq!(
-            scaffold_full(&big_wide, "mssql"),
+            scaffold_full(&big_wide, crate::config::SourceType::Mssql),
             "chunked(k, size=1000000, parallel=4, checkpoint)"
         );
 
@@ -252,7 +256,7 @@ mod tests {
             assert_eq!(
                 scaffold_full(&inc, eng),
                 "incremental(updated_at)",
-                "incremental on {eng}"
+                "incremental on {eng:?}"
             );
         }
 
@@ -280,7 +284,7 @@ mod tests {
         ];
         for info in full_cases {
             for eng in ENGINES {
-                assert_eq!(scaffold_full(info, eng), "full", "full on {eng}");
+                assert_eq!(scaffold_full(info, eng), "full", "full on {eng:?}");
             }
         }
     }

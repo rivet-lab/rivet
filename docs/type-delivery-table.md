@@ -8,10 +8,10 @@ One row per delivering ledger row: the source native type, the Arrow type batch 
 
 | engine | delivering rows | matrix-only rows | rows with a defect | empty cells |
 | --- | --- | --- | --- | --- |
-| postgres | 103 | 0 | 0 | 0 |
-| mysql | 82 | 0 | 0 | 0 |
-| mssql | 55 | 0 | 0 | 0 |
-| oracle | 57 | 0 | 0 | 0 |
+| postgres | 106 | 0 | 0 | 0 |
+| mysql | 89 | 0 | 0 | 0 |
+| mssql | 63 | 0 | 0 | 0 |
+| oracle | 74 | 0 | 0 | 0 |
 | mongo | 20 | 0 | 0 | 0 |
 
 No cell is empty.
@@ -123,6 +123,9 @@ No cell is empty.
 | postgres | `POINT[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT(5)[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | postgres | `BIT VARYING[]` | `server_text` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| postgres | `NUMERIC(18,6)` | `Decimal128(18, 6)` | `exact` | `Nullable(Decimal(18, 6))` | `NUMERIC` | `NUMBER(18,6)` |
+| postgres | `NUMERIC(20,6)` | `Decimal128(20, 6)` | `exact` | `Nullable(Decimal(20, 6))` | `NUMERIC` | `NUMBER(20,6)` |
+| postgres | `NUMERIC(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
 | mysql | `VARCHAR(200)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `VARCHAR(20)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `DECIMAL(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |
@@ -205,6 +208,13 @@ No cell is empty.
 | mysql | `MULTIPOINT` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTILINESTRING` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mysql | `MULTIPOLYGON` | `hex_wkb` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `DECIMAL(18,6)` | `Decimal128(18, 6)` | `exact` | `Nullable(Decimal(18, 6))` | `NUMERIC` | `NUMBER(18,6)` |
+| mysql | `DECIMAL(20,6)` | `Decimal128(20, 6)` | `exact` | `Nullable(Decimal(20, 6))` | `NUMERIC` | `NUMBER(20,6)` |
+| mysql | `VARCHAR(36)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARCHAR(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARCHAR(500)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mysql | `VARBINARY(8)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mysql | `TINYINT(1)` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
 | mssql | `BIGINT` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
 | mssql | `DECIMAL(18,4)` | `Decimal128(18, 4)` | `exact` | `Nullable(Decimal(18, 4))` | `NUMERIC` | `NUMBER(18,4)` |
 | mssql | `BIT` | `Boolean` | `exact` | `Nullable(Bool)` | `BOOL` | `BOOLEAN` |
@@ -260,6 +270,14 @@ No cell is empty.
 | mssql | `HIERARCHYID` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `GEOMETRY` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | mssql | `GEOGRAPHY` | `hex_bytes` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `DECIMAL(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |
+| mssql | `DECIMAL(20,6)` | `Decimal128(20, 6)` | `exact` | `Nullable(Decimal(20, 6))` | `NUMERIC` | `NUMBER(20,6)` |
+| mssql | `DECIMAL(10,2)` | `Decimal128(10, 2)` | `exact` | `Nullable(Decimal(10, 2))` | `NUMERIC` | `NUMBER(10,2)` |
+| mssql | `NVARCHAR(100)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NVARCHAR(200)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `NVARCHAR(500)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| mssql | `VARBINARY(8)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| mssql | `VARBINARY(64)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | oracle | `NUMBER` | `decimal_plain` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `NUMBER(38,10)` | `Decimal128(38, 10)` | `exact` | `Nullable(Decimal(38, 10))` | `BIGNUMERIC` | `NUMBER(38,10)` |
 | oracle | `NUMBER(9)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
@@ -317,6 +335,23 @@ No cell is empty.
 | oracle | `VECTOR(3, FLOAT32)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VECTOR(2, FLOAT64)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
 | oracle | `VECTOR(2, INT8)` | `Utf8` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `NUMBER(1)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| oracle | `NUMBER(3)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| oracle | `NUMBER(4)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| oracle | `NUMBER(5)` | `Int32` | `exact` | `Nullable(Int32)` | `INT64` | `NUMBER(38,0)` |
+| oracle | `NUMBER(10)` | `Int64` | `exact` | `Nullable(Int64)` | `INT64` | `NUMBER(38,0)` |
+| oracle | `NUMBER(20)` | `Decimal128(20, 0)` | `exact` | `Nullable(Decimal(20, 0))` | `NUMERIC` | `NUMBER(20,0)` |
+| oracle | `NUMBER(18,2)` | `Decimal128(18, 2)` | `exact` | `Nullable(Decimal(18, 2))` | `NUMERIC` | `NUMBER(18,2)` |
+| oracle | `NUMBER(20,6)` | `Decimal128(20, 6)` | `exact` | `Nullable(Decimal(20, 6))` | `NUMERIC` | `NUMBER(20,6)` |
+| oracle | `INTERVAL DAY(0) TO SECOND(6)` | `iso8601_duration` | `refuse:RIVET_SOURCE_CDC_TABLE_UNSUPPORTED` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(1)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(5)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(36)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(50)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(200)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `VARCHAR2(500)` | `Utf8` | `exact` | `Nullable(String)` | `STRING` | `TEXT` |
+| oracle | `RAW(4)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
+| oracle | `RAW(8)` | `Binary` | `exact` | `Nullable(String)` | `BYTES` | `BINARY` |
 | mongo | `double` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
 | mongo | `int` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |
 | mongo | `long` | `arrow.json` | `exact` | `Nullable(String)` | `JSON` | `VARIANT` |

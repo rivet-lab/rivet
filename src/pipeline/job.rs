@@ -390,7 +390,7 @@ impl<'a> MetaConn<'a> {
     pub(super) fn open(cfg: &'a crate::config::SourceConfig) -> Self {
         Self {
             cfg,
-            src: crate::source::create_source(cfg).ok(),
+            src: crate::engines::create_source(cfg).ok(),
         }
     }
 
@@ -406,7 +406,7 @@ impl<'a> MetaConn<'a> {
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => crate::source::create_source(self.cfg)
+            None => crate::engines::create_source(self.cfg)
                 .map_err(|e| crate::pipeline::single::attach_connect_hint(e, self.cfg))?,
         };
         Ok(self.src.insert(src).as_mut())
@@ -422,7 +422,7 @@ impl<'a> MetaConn<'a> {
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         self.src = None;
-        let fresh = crate::source::create_source(self.cfg)?;
+        let fresh = crate::engines::create_source(self.cfg)?;
         Ok(self.src.insert(fresh).as_mut())
     }
 }
@@ -544,7 +544,7 @@ fn pg_temp_bytes_warning(
 
 /// Snapshot the broader source-harm counters for the run's source engine.
 pub(super) fn harm_snapshot(source: &crate::config::SourceConfig) -> Option<Vec<(String, i64)>> {
-    crate::source::create_source(source).ok()?.harm_counters()
+    crate::engines::create_source(source).ok()?.harm_counters()
 }
 
 /// Per-metric delta (`after - before`, floored at 0) for counters present in both snapshots.
@@ -1451,7 +1451,7 @@ fn execute_resolved_plan(
             let e = crate::source::column_grants::code_a_revoked_column(
                 e,
                 &plan.export_name,
-                plan.source.columns_from_grants(),
+                crate::engines::grants_of(&plan.source),
                 tail.cdc_leg,
             );
             Err(crate::source::code_a_missing_relation(
@@ -1784,7 +1784,7 @@ fn run_export_job_inner(
                 return (Err(e), summary);
             }
         };
-        let mut meta = crate::source::create_source(&config.source).ok();
+        let mut meta = crate::engines::create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
             config,
             export,
@@ -4526,9 +4526,7 @@ mod tests {
     /// The count is read on the held connection and compared with the committed parts' rows.
     #[test]
     fn the_reconcile_count_is_read_on_the_held_connection_and_compared_with_what_was_committed() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let source = unreachable_source();
         let reconciled = |export: &str,
@@ -4644,9 +4642,7 @@ mod tests {
     /// One WARN per nulled column, each naming the column and its count.
     #[test]
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
         assert_eq!(

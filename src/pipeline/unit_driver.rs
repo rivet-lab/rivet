@@ -1,5 +1,6 @@
 //! **Layer: Execution** - the read-unit driver (ADR-0042 D1): the one order a unit is read, sealed and committed in.
 
+use crate::config::capability::EngineCapabilities as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;
 
@@ -87,6 +88,21 @@ macro_rules! define_batch_runner {
                 }
             }
         }
+
+/// Every engine x runner cell, keyed `<engine>_<runner>` as a matrix's `runners:` names it; the engine column itself is the default runner.
+pub fn runner_cells() -> Vec<(String, crate::config::capability_cells::CapabilityCell)> {
+    SourceType::ALL
+        .into_iter()
+        .flat_map(|engine| {
+            BatchRunner::ALL.iter().map(move |runner| {
+                (
+                    format!("{}_{}", engine.label(), runner.label()),
+                    crate::config::capability_cells::cell(engine, runner.needs()),
+                )
+            })
+        })
+        .collect()
+}
     };
 }
 
@@ -143,18 +159,22 @@ impl BatchRunner {
         }
     }
 
-    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
-    pub fn runs_on(self, source: SourceType) -> bool {
-        let answers = |mode| source.refusal(Capability::Mode(mode)).is_none();
+    /// The capability the runner's mode needs.
+    pub(crate) fn needs(self) -> Capability {
         match self {
             BatchRunner::Single | BatchRunner::KeysetSequential | BatchRunner::KeysetParallel => {
-                answers(ExportMode::Full)
+                Capability::Mode(ExportMode::Full)
             }
             BatchRunner::ChunkedSequential
             | BatchRunner::ChunkedParallel
             | BatchRunner::ChunkedSequentialCheckpoint
-            | BatchRunner::ChunkedParallelCheckpoint => answers(ExportMode::Chunked),
+            | BatchRunner::ChunkedParallelCheckpoint => Capability::Mode(ExportMode::Chunked),
         }
+    }
+
+    /// Whether the engine has this runner: the capability seam answers the runner's mode on it.
+    pub fn runs_on(self, source: SourceType) -> bool {
+        source.refusal(self.needs()).is_none()
     }
 
     /// Whether a run of this runner in `mode` that writes a row reaches `phase`.

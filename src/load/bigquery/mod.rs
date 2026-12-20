@@ -467,9 +467,8 @@ impl TargetLoader for BigQueryLoader {
         uris: &[String],
         _pk: &[String],
     ) -> Result<u64> {
-        use crate::load::cdc::Warehouse;
         self.check_cluster_by()?;
-        let mut full = crate::load::cdc::meta_column_specs(Warehouse::BigQuery);
+        let mut full = crate::load::cdc::meta_column_specs(&crate::load::bigquery::BigQuery);
         full.extend(
             specs
                 .iter()
@@ -562,7 +561,7 @@ impl TargetLoader for BigQueryLoader {
             .collect();
         let keys: Vec<&str> = pk.iter().map(String::as_str).collect();
         let sql = crate::load::cdc::absent_as_deleted_sql(
-            crate::load::cdc::Warehouse::BigQuery,
+            &crate::load::bigquery::BigQuery,
             &self.fqtn(table),
             &self.fqtn(&changes),
             &columns,
@@ -573,8 +572,8 @@ impl TargetLoader for BigQueryLoader {
         Ok(self.count_rows(&changes)?.saturating_sub(before))
     }
 
-    fn warehouse(&self) -> crate::load::cdc::Warehouse {
-        crate::load::cdc::Warehouse::BigQuery
+    fn warehouse(&self) -> &'static dyn crate::load::target::Warehouse {
+        &crate::load::bigquery::BigQuery
     }
 
     fn compact(
@@ -1034,4 +1033,145 @@ pub(crate) fn augment_partition_limit(e: anyhow::Error) -> anyhow::Error {
         );
     }
     e
+}
+
+/// The BigQuery target.
+#[derive(Debug)]
+pub(crate) struct BigQuery;
+
+impl crate::load::target::Warehouse for BigQuery {
+    fn label(&self) -> &'static str {
+        "BigQuery"
+    }
+
+    fn except_keyword(&self) -> &'static str {
+        "EXCEPT"
+    }
+
+    fn quote_fqtn(&self, fqtn: &str) -> String {
+        format!("`{fqtn}`")
+    }
+
+    fn quote_ident(&self, col: &str) -> String {
+        format!("`{col}`")
+    }
+
+    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String> {
+        engine
+            .order_row()
+            .sql(crate::source::cdc::order::Dialect::BigQuery)
+    }
+
+    fn sorts_null_first_descending(&self) -> bool {
+        false
+    }
+
+    fn meta_types(&self) -> (TargetType, TargetType) {
+        (BqType::String.into(), BqType::Int64.into())
+    }
+
+    fn flag_type(&self) -> TargetType {
+        BqType::Bool.into()
+    }
+
+    fn shape_unverified_note(&self, fqtn: &str) -> String {
+        crate::load::target::no_shape_control_note(self, fqtn)
+    }
+
+    fn keeps_a_full_table_as_baseline(&self) -> bool {
+        true
+    }
+
+    fn partition_expr(
+        &self,
+        export: &str,
+        spec: &crate::config::load::PartitionSpec,
+        column_type: &dyn Fn(&str) -> Result<TargetType>,
+    ) -> Result<(PartitionKey, String)> {
+        partition_expr(export, &spec.form, column_type)
+    }
+
+    fn cluster_limit(&self) -> Option<usize> {
+        Some(MAX_CLUSTER_COLUMNS)
+    }
+
+    fn unclusterable(&self, t: &TargetType) -> Option<&'static str> {
+        (!clusterable(t)).then_some(
+            "INT64, NUMERIC, BIGNUMERIC, STRING, BOOL, DATE, DATETIME, TIMESTAMP, GEOGRAPHY and RANGE",
+        )
+    }
+
+    fn dedups_within_a_partition_only(&self) -> bool {
+        false
+    }
+
+    fn caps_partitions_per_table(&self) -> bool {
+        true
+    }
+
+    fn orchestrated_ranges(
+        &self,
+    ) -> &'static [(
+        crate::types::target::TemporalKind,
+        crate::types::target::ValueRange,
+    )] {
+        &crate::types::target::BIGQUERY_TEMPORAL_RANGES
+    }
+
+    fn refuses_null_lists(&self) -> bool {
+        true
+    }
+
+    fn asks_with_the_destination_credential(&self) -> bool {
+        true
+    }
+}
+
+/// Wire a [`BigQueryLoader`] from a resolved plan's fields — `partition` and `cluster_by` applied ONLY when set.
+pub(crate) fn build_bigquery_loader(
+    project: &str,
+    dataset: &str,
+    partition: Option<&TablePartition>,
+    clustering: &Clustering,
+    run_id: &str,
+) -> BigQueryLoader {
+    let mut l = BigQueryLoader::new(project, dataset).run_id(run_id);
+    if let Some(part) = partition {
+        l = l.partition(part.clone());
+    }
+    if !clustering.columns().is_empty() || clustering.is_written() {
+        l.clustering = clustering.clone();
+    }
+    l
+}
+
+/// The refusal of a `dataset` the project does not hold, or holds and refuses the credential.
+pub(crate) fn refused_bigquery_dataset(
+    found: super::bq_rest::Dataset,
+    project: &str,
+    dataset: &str,
+) -> Option<crate::load::Missing> {
+    match found {
+        super::bq_rest::Dataset::Found(_) => None,
+        super::bq_rest::Dataset::Missing => Some(crate::load::Missing {
+            code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+            text: format!(
+                "BigQuery dataset `{project}:{dataset}` does not exist, so `rivet load` would \
+                 fail its first job with `Not found: Dataset`; rivet does not create datasets. \
+                 Create it in the location of the staging bucket (`bq mk -d {project}:{dataset}`), \
+                 then re-run `rivet check`"
+            ),
+        }),
+        super::bq_rest::Dataset::Denied(_) => Some(crate::load::Missing {
+            code: crate::load::warehouse_http_code(403),
+            text: format!(
+                "BigQuery dataset `{project}:{dataset}` refuses this credential (`datasets.get` \
+                 answered `accessDenied`), so `rivet load` would be refused on its first request \
+                 with `Access Denied`; the dataset is not missing and `bq mk` is not the remedy. Grant the \
+                 credential's principal `roles/bigquery.dataEditor` on the dataset (it holds \
+                 `bigquery.datasets.get` and `bigquery.tables.create`) and `roles/bigquery.jobUser` \
+                 on the project, then re-run `rivet check`"
+            ),
+        }),
+    }
 }

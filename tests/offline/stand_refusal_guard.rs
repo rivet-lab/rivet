@@ -2,7 +2,7 @@
 
 use super::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
 
-const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\nservices:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
+const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: {files: [seeds/postgres.sql], read_back: rows}\nservices:\n  pg:\n    image: x\n    restart: unless-stopped\n    healthcheck: {test: [CMD, \"true\"]}\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
 
 type Expect = Box<dyn Fn(&E) -> bool>;
 
@@ -154,10 +154,55 @@ fn text_keys_and_flags_refuse_what_is_not_theirs() {
         (
             "entry not a map",
             with(
-                "    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n",
+                "    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
                 "    pg: batch\n",
             ),
             is(|e| matches!(e, E::BadValue { key, .. } if key == "(entry)")),
+        ),
+    ]);
+}
+
+#[test]
+fn a_service_that_extends_another_is_refused_not_read_half() {
+    let extends: fn(&E) -> bool = |e| matches!(e, E::Extends { service } if service == "pg");
+    refused(vec![
+        (
+            "extends a service",
+            with(
+                "    image: x\n",
+                "    image: x\n    extends: {service: base}\n",
+            ),
+            is(extends),
+        ),
+        (
+            "extends a file",
+            with(
+                "    image: x\n",
+                "    extends:\n      file: other.yaml\n      service: base\n",
+            ),
+            is(extends),
+        ),
+    ]);
+}
+
+#[test]
+fn a_top_level_include_is_refused_not_ignored() {
+    let include: fn(&E) -> bool = |e| matches!(e, E::Include { file } if file == "fixture.yaml");
+    refused(vec![
+        (
+            "include a file",
+            format!("include:\n  - other.yaml\n{GOOD}"),
+            is(include),
+        ),
+        (
+            "include a mapping",
+            format!("include:\n  - path: other.yaml\n{GOOD}"),
+            is(include),
+        ),
+        (
+            "include through a merge",
+            format!("x-inc: &inc\n  include: [other.yaml]\n<<: *inc\n{GOOD}"),
+            is(include),
         ),
     ]);
 }
@@ -187,7 +232,7 @@ fn a_missing_block_part_is_refused_by_its_error() {
         ),
         (
             "missing services",
-            "x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n".to_string(),
+            "x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n    restart: unless-stopped\n    healthcheck: {test: [CMD, \"true\"]}\n".to_string(),
             is(|e| matches!(e, E::MissingKey { key, .. } if key == "services")),
         ),
         (
@@ -269,6 +314,11 @@ fn a_role_serves_one_kind_of_subject_and_the_dsn_speaks_the_subject_scheme() {
             "infra with a dsn",
             with("role: batch\n      engine: postgres", "role: validator"),
             is(scheme),
+        ),
+        (
+            "infra-pooler serving an engine",
+            with("role: batch", "role: infra-pooler"),
+            is(role_subject),
         ),
     ]);
 }
@@ -380,7 +430,7 @@ fn entries_that_collide_are_refused_across_the_stand() {
     assert!(matches!(twice, Err(E::Duplicate { .. })), "{twice:?}");
     let live = |name: &str, variant: &str| {
         format!(
-            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
+            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      seed: {{files: [seeds/postgres.sql], read_back: rows}}\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    restart: unless-stopped\n    healthcheck: {{test: [CMD, \"true\"]}}\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
             name.to_uppercase()
         )
     };
@@ -396,6 +446,16 @@ fn entries_that_collide_are_refused_across_the_stand() {
     };
     let both = Stand::parse(&[("a.yaml", &primary("pa")), ("b.yaml", &primary("pb"))]);
     assert!(matches!(both, Err(E::Primary { .. })), "{both:?}");
+    let stream = |name: &str| {
+        live(name, "Pg")
+            .replace(
+                "      role: batch\n",
+                "      role: cdc\n      source: true\n      stream: true\n",
+            )
+            .replace("live: {Pg: 5432}", &format!("live: {{V{name}: 5432}}"))
+    };
+    let two = Stand::parse(&[("a.yaml", &stream("pa")), ("b.yaml", &stream("pb"))]);
+    assert!(matches!(two, Err(E::Stream { .. })), "{two:?}");
     let gated = |name: &str| {
         live(name, "Pg").replace(
             "live: {Pg: 5432}",
@@ -414,12 +474,178 @@ fn entries_that_collide_are_refused_across_the_stand() {
             is(|e| matches!(e, E::Primary { .. })),
         ),
         (
+            "stream on a batch entry",
+            add("source: true\n      stream: true"),
+            is(|e| matches!(e, E::Stream { .. })),
+        ),
+        (
+            "stream on a cdc entry that is no source",
+            add("stream: true").replace("role: batch", "role: cdc"),
+            is(|e| matches!(e, E::Stream { .. })),
+        ),
+        (
             "source on a store entry",
             add("source: true")
                 .replace("role: batch", "role: store")
                 .replace("engine: postgres", "destination: s3")
                 .replace("postgresql://rivet@{addr}/rivet", "http://{addr}"),
             is(|e| matches!(e, E::Source { .. })),
+        ),
+    ]);
+}
+
+/// An engine entry that holds rows names its seed files and a read-back; one that holds none names no seed.
+#[test]
+fn an_entry_with_no_seed_or_no_read_back_is_refused() {
+    let seed = |text: &str| {
+        with(
+            "      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
+            text,
+        )
+    };
+    let files = "      seed: {files: [seeds/generated/postgres.sql], read_back: rows}\n";
+    let stand = parse(&seed(files)).expect("an entry with seed files and a read-back parses");
+    assert_eq!(
+        stand.entry("pg").expect("entry").seed,
+        stand::Seed::Files {
+            files: vec!["seeds/generated/postgres.sql".to_string()],
+            read_back: stand::ReadBack::Rows,
+            loaded_by: stand::Loader::Init,
+            script: None,
+        }
+    );
+    assert_eq!(
+        parse(GOOD).expect("good").entry("pg").expect("entry").seed,
+        stand::Seed::Files {
+            files: vec!["seeds/postgres.sql".to_string()],
+            read_back: stand::ReadBack::Rows,
+            loaded_by: stand::Loader::Init,
+            script: None,
+        }
+    );
+    let replicated = seed(
+        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: replication}\n",
+    );
+    assert!(matches!(
+        parse(&replicated)
+            .expect("a named loader parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::Files {
+            loaded_by: stand::Loader::Replication,
+            ..
+        }
+    ));
+    let scripted = seed(
+        "      seed: {files: [seeds/postgres.sql], read_back: rows, loaded_by: setup_script, script: dev/a.sh}\n",
+    );
+    assert!(matches!(
+        parse(&scripted)
+            .expect("a setup loader with its script parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::Files {
+            loaded_by: stand::Loader::SetupScript,
+            script: Some(ref script),
+            ..
+        } if script == "dev/a.sh"
+    ));
+    let no_rows = seed("").replace("role: batch", "role: pooler").replace(
+        "      seed: {files: [seeds/postgres.sql], read_back: rows}\n",
+        "",
+    );
+    assert_eq!(
+        parse(&no_rows)
+            .expect("a pooler parses")
+            .entry("pg")
+            .expect("entry")
+            .seed,
+        stand::Seed::NoRows
+    );
+    let seed_err: fn(&E) -> bool = |e| matches!(e, E::Seed { service, .. } if service == "pg");
+    refused(vec![
+        ("no seed", seed(""), is(seed_err)),
+        (
+            "no read-back",
+            seed("      seed: {files: [seeds/generated/postgres.sql]}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("read_back"))),
+        ),
+        (
+            "no files",
+            seed("      seed: {read_back: rows}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("files"))),
+        ),
+        (
+            "empty files",
+            seed("      seed: {files: [], read_back: rows}\n"),
+            is(seed_err),
+        ),
+        (
+            "unknown read-back",
+            seed("      seed: {files: [a.sql], read_back: hash}\n"),
+            bad("seed.read_back"),
+        ),
+        (
+            "unknown loader",
+            seed("      seed: {files: [a.sql], read_back: rows, loaded_by: magic}\n"),
+            bad("seed.loaded_by"),
+        ),
+        (
+            "a setup loader without its script",
+            seed("      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("script"))),
+        ),
+        (
+            "a script on a loader that runs none",
+            seed("      seed: {files: [a.sql], read_back: rows, script: dev/a.sh}\n"),
+            is(|e| matches!(e, E::Seed { why, .. } if why.contains("script"))),
+        ),
+        (
+            "a script out of the repo",
+            seed(
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: ../a.sh}\n",
+            ),
+            bad("seed.script"),
+        ),
+        (
+            "a script that is no shell file",
+            seed(
+                "      seed: {files: [a.sql], read_back: rows, loaded_by: setup_script, script: dev/a.py}\n",
+            ),
+            bad("seed.script"),
+        ),
+        (
+            "a path out of the repo",
+            seed("      seed: {files: [../a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "an absolute path",
+            seed("      seed: {files: [/a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "not a seed file",
+            seed("      seed: {files: [a.txt], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "a file named twice",
+            seed("      seed: {files: [a.sql, a.sql], read_back: rows}\n"),
+            bad("seed.files"),
+        ),
+        (
+            "an unknown seed key",
+            seed("      seed: {files: [a.sql], read_back: rows, hash: x}\n"),
+            is(|e| matches!(e, E::UnknownKey { key, .. } if key.starts_with("seed."))),
+        ),
+        ("a seed word", seed("      seed: generated\n"), bad("seed")),
+        (
+            "a seed on an entry that holds no rows",
+            GOOD.replace("role: batch", "role: pooler"),
+            is(seed_err),
         ),
     ]);
 }
@@ -548,4 +774,43 @@ fn a_name_the_stand_does_not_hold_is_refused_as_not_in_stand() {
         stand.entry("ghost")
     );
     assert!(stand.entry("pg").is_ok());
+}
+
+/// A service of a stand file with no healthcheck or no restart policy is refused naming it, entry or not.
+#[test]
+fn a_container_without_a_healthcheck_or_a_restart_policy_is_refused_naming_it() {
+    let health = "    healthcheck: {test: [CMD, \"true\"]}\n";
+    let restart = "    restart: unless-stopped\n";
+    let extra = |body: &str| format!("{GOOD}  grafana:\n    image: y\n{body}");
+    let no_health = |service: &'static str| -> Expect {
+        Box::new(move |e| matches!(e, E::NoHealthcheck { service: s, .. } if s == service))
+    };
+    let no_restart = |service: &'static str| -> Expect {
+        Box::new(move |e| matches!(e, E::NoRestart { service: s, .. } if s == service))
+    };
+    refused(vec![
+        ("no healthcheck", with(health, ""), no_health("pg")),
+        (
+            "healthcheck disabled",
+            with(health, "    healthcheck: {disable: true}\n"),
+            no_health("pg"),
+        ),
+        ("no restart policy", with(restart, ""), no_restart("pg")),
+        (
+            "restart no",
+            with(restart, "    restart: \"no\"\n"),
+            no_restart("pg"),
+        ),
+        (
+            "a service that is no entry",
+            extra(restart),
+            no_health("grafana"),
+        ),
+        (
+            "a service that is no entry, restart",
+            extra(health),
+            no_restart("grafana"),
+        ),
+    ]);
+    parse(&extra(&format!("{restart}{health}"))).expect("a service with both parses");
 }

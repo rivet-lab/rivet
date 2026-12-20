@@ -16,7 +16,7 @@ engines:
   postgres:
     driver: postgres
     url: "postgresql://rivet:rivet@127.0.0.1:%PORT%/rivet"
-    seed: seeds/common/postgres.sql
+    seed: seeds/postgres.sql
     # Three versions, not seven: OLDEST supported, primary target, NEWEST. Seven
     # postgres versions were ~57% of the matrix's cells and every one of them
     # graded the same engine-level golden (docs/release-gate-matrix.yaml keys
@@ -28,16 +28,9 @@ engines:
       - { tag: "16", image: "postgres:16.14@sha256:f8e2cc2a36ddb8700e639570f0bc70d0c1495951ba61df903a015dc87db07d02", port: 55016 }
       - { tag: "18", image: "postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a", port: 55018 }
   mysql:
-    # 5.7 is NOT in the list below — this note claimed it was "IN as of
-    # 2026-08-30" and nothing ever added the row (corrected 2026-09-20). What
-    # 2026-08-30 actually established is that the BLOCKER is gone: the note used
-    # to say the seed needed a recursive CTE and so was 8.0+ only, which
-    # seeds/common/mysql.sql contradicts in its own header ("no CTEs / window
-    # functions; numbers come from a digits cross-join"). So 5.7 can be added —
-    # it is a supported version the gate does not exercise, not an impossible one.
     driver: mysql
     url: "mysql://rivet:rivet@127.0.0.1:%PORT%/rivet"
-    seed: seeds/common/mysql.sql
+    seed: seeds/mysql.sql
     versions:
       - { tag: "8.0", image: "mysql:8.0.46@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b", port: 55080 }
       - { tag: "8.4", image: "mysql:8.4.13@sha256:a0225d1ea6631c8bc2385dc4c2faba17bbf1834ecf369e1659a9a382bd8d5dd7", port: 55084 }
@@ -52,13 +45,13 @@ engines:
     driver: mssql
     url: "sqlserver://sa:Rivet_Passw0rd!@127.0.0.1:%PORT%/rivet"
     tls: accept_invalid_certs
-    seed: seeds/common/mssql.sql
+    seed: seeds/mssql.sql
     versions:
       - { tag: "2022", image: "mcr.microsoft.com/mssql/server:2022-CU25-ubuntu-22.04@sha256:e07b9699a2b749969f19d86563ceeea22bd3a69f7f1db85a8d1ac4bdaf0c6f56", port: 55022 }
   mongo:
     driver: mongo
     url: "mongodb://127.0.0.1:%PORT%/rivet"
-    seed: seeds/mongo_seed.py
+    seed: seeds/mongo.js
     versions:
       - { tag: "4.4", image: "mongo:4.4.30-focal@sha256:4be76f674fc4b27859816811b8baa3c51830eb1dbf4ca81a51e26b79edd662ef", port: 55044 }
       - { tag: "5",   image: "mongo:5.0.31-focal@sha256:54bcd8da3ea5eec561b68c605046c55c6b304387dc4c2bf5b3a5f5064fbb7495",   port: 55005 }
@@ -79,7 +72,7 @@ engines:
     # registry image needs an account sign-in and license acceptance (not attempted).
     driver: oracle
     url: "oracle://rivet:rivet@127.0.0.1:%PORT%/FREEPDB1"
-    seed: seeds/common/oracle.sql
+    seed: seeds/oracle.sql
     versions:
       - { tag: "23-free", image: "gvenzl/oracle-free:23-slim-faststart@sha256:f5ff19033860d662c821cb04eb10483fa94f14f78eae252d054291ea07028093", port: 55023 }
 

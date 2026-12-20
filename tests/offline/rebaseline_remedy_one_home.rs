@@ -4,8 +4,14 @@ use std::path::{Path, PathBuf};
 
 /// The one remedy allowed to say `re-snapshot` in its own words: a `columns:` override fix, whose stream position is intact.
 const OWN_WORDING: &[(&str, &str)] = &[
-    ("src/error.rs", "CDC: then re-snapshot the table)"),
-    ("src/source/cdc/value.rs", "then re-snapshot \\"),
+    (
+        "crates/rivet-core/src/error.rs",
+        "CDC: then re-snapshot the table)",
+    ),
+    (
+        "crates/rivet-source/src/source/cdc/value.rs",
+        "then re-snapshot \\",
+    ),
 ];
 
 /// Every `.rs` file under `dir`.
@@ -24,6 +30,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn own_rebaseline_wordings(root: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("crates"), &mut files);
     let mut hits = Vec::new();
     for f in files {
         let text = std::fs::read_to_string(&f).expect("read a source file");

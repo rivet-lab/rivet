@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::config::SourceConfig;
 use crate::plan::ResolvedRunPlan;
-use crate::source::{self, Source};
+use crate::source::Source;
 
 /// The collection and incarnation a pinned pool's new sources read under.
 type Pin<'p> = (&'p str, String);
@@ -47,9 +47,9 @@ impl<'p> SourcePool<'p> {
     /// A new source, never an idle one.
     pub(crate) fn open(&self) -> Result<Box<dyn Source>> {
         match &self.opening {
-            Opening::Plain => source::create_source(self.cfg),
+            Opening::Plain => crate::engines::create_source(self.cfg),
             Opening::Connecting(pin) => {
-                let mut src = source::create_source(self.cfg)
+                let mut src = crate::engines::create_source(self.cfg)
                     .map_err(|e| super::single::attach_connect_hint(e, self.cfg))?;
                 if let Some((collection, incarnation)) = pin {
                     seeded!(

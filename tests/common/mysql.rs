@@ -7,12 +7,13 @@
 
 use super::env::MYSQL_URL;
 use super::unique_name;
+use rivet::config::SourceType;
 
 /// The longest account name MySQL accepts.
 pub const MYSQL_USER_MAX: usize = 32;
 
-/// The longest `_<pid>_<n>` suffix `unique_name` appends: a 7-digit Linux pid and a 6-digit counter.
-const UNIQUE_SUFFIX_MAX: usize = "_4194304_999999".len();
+/// The longest `_<pid>r<n>` suffix `unique_name` appends: a 7-digit Linux pid and a 6-digit counter.
+const UNIQUE_SUFFIX_MAX: usize = "_4194304r999999".len();
 
 /// A unique MySQL account name; the prefix must leave room for the widest suffix, so no pid or counter can overflow the server's limit.
 pub fn mysql_user_name(prefix: &str) -> String {
@@ -25,12 +26,14 @@ pub fn mysql_user_name(prefix: &str) -> String {
 
 /// Open a fresh MySQL connection to the primary instance.
 pub fn mysql_connect() -> mysql::PooledConn {
+    super::drove(SourceType::Mysql);
     let pool = mysql::Pool::new(MYSQL_URL).expect("mysql pool");
     pool.get_conn().expect("connect to mysql")
 }
 
 /// A connection as the batch server's `root`: SET GLOBAL needs SYSTEM_VARIABLES_ADMIN, which `rivet` lacks.
 pub fn mysql_root_connect() -> mysql::PooledConn {
+    super::drove(SourceType::Mysql);
     let pool = mysql::Pool::new(MYSQL_URL.replace("rivet:rivet@", "root:rivet@").as_str())
         .expect("mysql root pool");
     pool.get_conn().expect("connect to mysql as root")

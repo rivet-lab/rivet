@@ -20,6 +20,11 @@ fn text(path: &[&str]) -> &'static str {
         .unwrap_or_else(|| panic!("dev/stand/registry.yaml has no string at {path:?}"))
 }
 
+/// The one object-name grammar `unique_name` mints in and the sweeps read owners from.
+pub fn stand_object_name() -> &'static str {
+    text(&["object_name"])
+}
+
 /// The compose registry's entry of a stand service (`postgres`, `mongo-rs`, ...).
 fn entry(service: &str) -> &'static super::stand::Entry {
     match super::stand::stand().entry(service) {

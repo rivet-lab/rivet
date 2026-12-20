@@ -1,27 +1,4 @@
-# Source conformance matrix — every method of the `Source` trait (src/source/mod.rs),
-# per engine, called DIRECTLY on a live source.
-#
-# Why it exists: a unit mutation sweep of src/source (2026-10-12/13, 4268 mutants)
-# left 101 survivors that replace the whole body of a `Source` method with a
-# constant (`harm_counters` 38, `primary_key` 18, `query_scalar` 18,
-# `server_context` 17, `sample_governor_pressure` 13, ...), in all five engines
-# alike. No live test called these methods; they were reached only through the
-# CLI, where a constant answer often changes nothing an assertion reads.
-#
-# The cells of one row share ONE test body (tests/live/live_source_conformance.rs,
-# `conforms`): what an engine answers its own way is a field of `Ways` there, so a
-# new engine or a new method cannot be covered on one engine and forgotten on
-# another. MongoDB reads documents, not SQL, and has its own body.
-#
-# A cell is EXACTLY one of:
-#   test: <fn>  — the live test that calls the method on this engine.
-#   na:   <why> — the method has no meaning on this engine.
-#   gap:  <why> — it should be tested here and is not.
-#
-# Differences this ledger made visible and pins as they are (not judged here):
-#   * a result with no row hands the sink the query's columns on SQL Server and
-#     Oracle, no column on PostgreSQL, and both in turn on MySQL;
-#   * the catalog gives a row size (`avg_row_bytes`) on PostgreSQL and MySQL only.
+# Source conformance matrix: every method of the `Source` trait (crates/rivet-source/src/source/mod.rs), per engine, called directly on a live source.
 
 axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]

@@ -176,30 +176,12 @@ seed → export those env vars → invoke `python3 -m dev.pytools.e2e`.
 
 ## Engine-specific notes
 
-### MySQL 5.7 — window functions
+### MySQL 5.7 — one seed
 
-The view `orders_sparse_for_export` used by the chunked-sparse demo queries
-uses `ROW_NUMBER() OVER (...)`, which is only available from MySQL 8.0. The
-`dev/mysql/init.sql` seeding script creates this view; when 5.7 runs the same
-script it fails at container bootstrap with
-
-```
-ERROR 1064 (42000) at line 104: You have an error in your SQL syntax …
-near '(ORDER BY id) AS chunk_rownum FROM orders_sparse' at line 5
-```
-
-Rivet ships a dedicated `dev/mysql/init_57.sql` (identical schema minus the
-view) and `docker-compose.yaml` mounts it for the `mysql-57` service. The
-`seed` binary detects the server version via `SELECT VERSION()` and
-short-circuits the `CREATE OR REPLACE VIEW` when the server reports `5.x`:
-
-```
-  note: MySQL 5.7.44 has no window functions — skipping `orders_sparse_for_export` view
-```
-
-All other schema (tables, indexes, JSON columns) works unchanged on 5.7.8+.
-No production YAML depends on `orders_sparse_for_export`; it's only used by
-the chunked-sparse demo.
+`seeds/mysql.sql` is the one MySQL seed for every MySQL container, 5.7 and 8.x. It uses no window
+functions and no CTEs: the view `orders_sparse_for_export` ranks rows with a correlated `COUNT`, and
+the row numbers come from a digits cross join. The `mysql-57` service of `docker-compose.yaml` mounts
+the same file as `mysql` and `mysql-cdc`.
 
 ### MySQL 5.7 — arm64 hosts (Apple Silicon)
 

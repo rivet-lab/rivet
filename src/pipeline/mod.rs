@@ -53,11 +53,13 @@ pub(crate) mod source_pool;
 pub(crate) mod split;
 mod summary;
 mod unit_driver;
-pub use unit_driver::{BatchRunner, UnitPhase};
+pub use unit_driver::{BatchRunner, UnitPhase, runner_cells};
 pub(crate) mod validate;
 mod validate_cmd;
 pub(crate) mod validate_manifest;
+mod validate_positions;
 pub(crate) mod validate_source;
+mod value_readback;
 
 pub use apply_cmd::run_apply_command;
 pub use cli::{

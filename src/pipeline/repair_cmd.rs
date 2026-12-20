@@ -10,7 +10,6 @@ use crate::plan::{
     ExtractionStrategy, ReconcileReport, RepairAction, RepairOutcome, RepairPlan, RepairReport,
     ResolvedRunPlan,
 };
-use crate::source;
 use crate::state::StateStore;
 
 use super::RunSummary;
@@ -178,7 +177,7 @@ fn execute_repair(
     let dest = crate::destination::create_destination(&plan.destination)?;
     require_finished_export(plan, state, config_path, &*dest)?;
 
-    let mut src = source::create_source(&plan.source)?;
+    let mut src = crate::engines::create_source(&plan.source)?;
     let mut summary = RunSummary::new(plan);
 
     let mut repaired: Vec<(i64, Vec<ManifestPart>)> = Vec::new();
@@ -1079,7 +1078,7 @@ mod tests {
         );
         let dest = crate::destination::create_destination(&dest_cfg(&f.exp())).unwrap();
         assert!(
-            crate::source::value_checksum::validate_manifest_checksums(&*dest, "")
+            crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "")
                 .unwrap()
                 .is_none()
         );

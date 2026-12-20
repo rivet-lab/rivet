@@ -23,6 +23,7 @@ use super::source_pool::{SourcePool, worker_pin};
 use super::unit_driver::{PageSpec, commit_page_debris, drive_page};
 use super::{RunSummary, key_space::Axis};
 use crate::config::IncrementalCursorMode;
+use crate::config::capability::EngineCapabilities as _;
 use crate::error::Result;
 use crate::plan::{ExtractionStrategy, IncrementalCursorPlan, KeysetPlan, ResolvedRunPlan};
 use crate::source::Source;

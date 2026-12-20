@@ -86,7 +86,7 @@ from pathlib import Path
 from ..pytools import registry
 from .core import (Ledger, SkipCause, cell_gate, cell_parallel, container_for_port, docker_exec,
                    have, port_of, run, rivet)
-from . import scenarios, stand_health
+from . import readiness, scenarios
 
 # The gate's own bucket — the SAME derivation blessed_flow uses, because this
 # module had the same defect blessed_flow's comment records having fixed: a
@@ -132,7 +132,7 @@ DATE_COLUMN = {"users": "created_at", "orders": "ordered_at", "content_items": "
 #
 # `applies` keeps a scenario off a table it cannot run rather than letting it
 # fail as if the product were broken: date windows need a timestamp column, and
-# Mongo refuses `mode: chunked` (validate_source_modes, src/config/mod.rs).
+# Mongo refuses `mode: chunked` (validate_source_modes, crates/rivet-config/src/config/mod.rs).
 # Mongo's keyset is `source.mongo.page_size`: sequential with `resume` (a
 # continued-key export) and the `_id`-range reader with `parallel`.
 SCENARIOS: dict[str, dict] = {
@@ -601,7 +601,7 @@ def sc_blessed_path(
         ids = _run_ids(work)
         idlist = ", ".join(f"'{r}'" for r in ids) if ids else "''"
         scoped = {
-            # export_metrics DOES have a run_id (src/state/metrics.rs) — scope all three
+            # export_metrics DOES have a run_id (crates/rivet-state/src/state/metrics.rs) — scope all three
             # by run_id, not a watermark: under the parallel gate a concurrent sibling
             # 'blessed' cell inserts id>mark rows on the shared ledger, so the watermark
             # counted a sibling and an export_metrics-specific regression passed. run_id
@@ -852,7 +852,7 @@ def verify_blessed_path(
                     tasks.append((t, name, "gcs", "", "gcs/sq"))
     else:
         led.skipped(engine, tag, "blessed:store", "gcs", f"{engine} {tag} · gcs — store not up", cause=SkipCause.ENV,
-                    target=stand_health.store_target("gcs"))
+                    target=readiness.store_target("gcs"))
 
     # The warehouse cycle runs on ONE table per engine, deliberately: it costs a
     # real GCS round-trip and a BigQuery job, and what it proves — that a foreign

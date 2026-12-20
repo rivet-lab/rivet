@@ -50,10 +50,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER]",
-        R_CODES,
-    ),
-    (
         "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_CODES,
     ),
@@ -75,10 +71,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     ),
     (
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER]",
         R_CODES,
     ),
     (
@@ -273,7 +265,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/engine.rs", "SourceType")
+    enum_idents("crates/rivet-core/src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())
@@ -284,7 +276,7 @@ fn engines() -> Vec<SourceType> {
 
 /// Every export mode, read from `ExportMode` and deserialised through its own serde.
 fn modes() -> Vec<ExportMode> {
-    enum_idents("src/config/export.rs", "ExportMode")
+    enum_idents("crates/rivet-config/src/config/export.rs", "ExportMode")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<ExportMode>(&snake(v))
@@ -295,7 +287,7 @@ fn modes() -> Vec<ExportMode> {
 
 /// Every warehouse target, read from `ExportTarget` and parsed through its own parser.
 fn targets() -> Vec<ExportTarget> {
-    enum_idents("src/types/target.rs", "ExportTarget")
+    enum_idents("crates/rivet-core/src/types/target.rs", "ExportTarget")
         .iter()
         .map(|v| {
             ExportTarget::parse(&v.to_lowercase()).unwrap_or_else(|| panic!("ExportTarget::{v}"))
@@ -1196,7 +1188,10 @@ fn the_axes_come_from_the_code() {
             "DestinationType::{ty}: a new destination; give it a rig in dest_rig"
         );
     }
-    assert_eq!(enum_idents("src/config/load.rs", "LoadTargetKind").len(), 3);
+    assert_eq!(
+        enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
+        3
+    );
     let leaves = config_leaves("/nonexistent.yaml");
     assert!(
         leaves.iter().any(|(l, _)| l == "state finish-run"),
@@ -1857,7 +1852,7 @@ fn run_cdc_scenario_cell(
 
 /// Every type rivet maps a source column to, read from `RivetType`.
 fn source_types() -> Vec<String> {
-    enum_idents("src/types/rivet_type.rs", "RivetType")
+    enum_idents("crates/rivet-core/src/types/rivet_type.rs", "RivetType")
 }
 
 type Native = Option<(&'static str, &'static str)>;
@@ -2059,7 +2054,7 @@ fn run_type_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTyp
 /// Every spelling `parse_type_str` accepts by name: the first literal of each arm, and `<name>(12,3)` for each prefix form.
 fn override_spellings() -> Vec<String> {
     let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/override_type.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/override_type.rs"),
     )
     .expect("read override_type.rs");
     let body = &text[text.find("fn parse_type_str").expect("parse_type_str")..];
@@ -2415,7 +2410,10 @@ const DESTS: &[&str] = &["Local", "S3", "Gcs", "Azure", "Stdout"];
 
 /// Every destination type, read from `DestinationType`.
 fn destination_types() -> Vec<String> {
-    enum_idents("src/config/destination.rs", "DestinationType")
+    enum_idents(
+        "crates/rivet-config/src/config/destination.rs",
+        "DestinationType",
+    )
 }
 
 /// The rig over `table` writing to destination `ty`, with the env it needs.
@@ -2497,7 +2495,7 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
 
 /// A NOT_GRADED row per warehouse adapter of `load:`, read from `LoadTargetKind`.
 fn emit_load_rows(rows: &mut Vec<String>) {
-    for k in enum_idents("src/config/load.rs", "LoadTargetKind") {
+    for k in enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind") {
         emit(
             rows,
             &format!("any/full/load-{}/-/load-run", k.to_lowercase()),
