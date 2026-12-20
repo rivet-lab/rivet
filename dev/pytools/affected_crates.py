@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -16,18 +17,20 @@ from typing import NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 FORMATS = ("names", "nextest", "mutants", "hashfiles")
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
-MANIFEST_ENV = ("CARGO_MANIFEST_DIR", "CARGO_WORKSPACE_DIR")
-ALL_OUTSIDE = "ALL (outside every package's source roots)"
+ALL_BUILD = "ALL (a build input of every package)"
+TOOL_INPUTS = ("Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", ".config/nextest.toml")
+SELECTOR = "dev.pytools.affected_crates"
 
 Git = Callable[[list[str]], str]
 
 
 class Workspace(NamedTuple):
-    """The members, the paths each one owns, what each one depends on, and the repo paths each one reads."""
+    """The members, the paths each one owns, what each one depends on, the repo paths each one reads, and the repo paths every package is built or run from."""
 
     regions: dict[str, set[str]]
     deps: dict[str, set[str]]
     reads: dict[str, set[str]]
+    wide: set[str]
 
 
 def shell(argv: list[str], cwd: Path = ROOT) -> str:
@@ -57,18 +60,79 @@ def regions_of(packages: list[dict], root: Path) -> dict[str, set[str]]:
     return out
 
 
-def resolved(literal: str, bases: Iterable[Path], root: Path, manifest: Path) -> set[str]:
-    """The existing repo paths `literal` names from any of `bases`, leaving out the root and the dirs above `manifest`."""
+PATH_CALL = re.compile(r'(?:\.join|Path::new|PathBuf::from|File::open|read_to_string|read_dir|read|metadata|canonicalize|exists|is_file|is_dir|current_dir|include_str!|include_bytes!|include!)\(\s*&?\s*("(?:[^"\\\n]|\\.)*")\s*\)')
+SHIFT = re.compile(r"(?:\.\.?/?)+")
+MODULE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+FILE_LIKE = re.compile(r"[^/]*\.\w+")
+
+
+def path_shaped(lit: str) -> bool:
+    """`lit` names more than one path segment or a file with an extension, so it is a path wherever it appears."""
+    return "/" in lit.strip("/") or bool(FILE_LIKE.fullmatch(lit))
+
+
+def placeholder_free(lit: str) -> str:
+    """`lit` cut before its first `{` placeholder, whole segments only, and without a leading `/`."""
+    head = lit.split("{")[0]
+    if "{" in lit and not head.endswith("/"):
+        head = head.rpartition("/")[0]
+    return head.strip("/")
+
+
+def resolved(lit: str, bases: Iterable[Path], root: Path, manifest: Path) -> set[str]:
+    """The existing repo paths `lit` names from any of `bases`, or the `.py` file or package a dotted module name names; the root and the dirs above `manifest` are left out."""
+    rel = placeholder_free(lit)
     out = set()
     for base in bases:
-        q = Path(os.path.normpath(base / literal))
-        if q.exists() and q.is_relative_to(root) and not manifest.is_relative_to(q):
-            out.add(q.relative_to(root).as_posix())
+        for cand in ({rel, rel.replace(".", "/") + ".py", rel.replace(".", "/")} if MODULE.fullmatch(rel) else {rel}):
+            q = Path(os.path.normpath(base / cand)) if cand else base
+            if cand and q.exists() and q.is_relative_to(root) and not manifest.is_relative_to(q):
+                out.add(q.relative_to(root).as_posix())
+    return out
+
+
+def literals(text: str) -> tuple[set[str], set[str]]:
+    """`(string literals, the ones that are the argument of a path-taking call or macro)` in Rust `text`; a literal with whitespace is not a path."""
+    def unquote(raw: str) -> str:
+        """The literal's text without its quotes."""
+        return raw[1:-1]
+
+    called = {unquote(m) for m in PATH_CALL.findall(text)}
+    every = {m for line in text.splitlines() for m in LITERAL.findall(line)} | set(LITERAL.findall(text))
+    return {x for x in every if x and not any(c.isspace() for c in x)}, {x for x in called if x and not any(c.isspace() for c in x)}
+
+
+def python_reads(files: Iterable[str], root: Path) -> set[str]:
+    """The repo files the Python `files` import and the repo paths their string literals name, followed through the imports."""
+    out: set[str] = set()
+    todo = list(files)
+    while todo:
+        rel = todo.pop()
+        path = root / rel
+        if rel in out or not path.is_file() or path.suffix != ".py":
+            continue
+        out.add(rel)
+        try:
+            tree = ast.parse(path.read_text(errors="replace"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and path_shaped(node.value) and not any(c.isspace() for c in node.value):
+                names = [node.value]
+            for n in names:
+                for hit in resolved(n, (root, path.parent), root, root):
+                    out.add(hit)
+                    todo.append(hit)
     return out
 
 
 def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
-    """The repo paths the member's Rust sources name as string literals; `.` when a file builds a path from the manifest dir, whatever else it names."""
+    """The repo paths the member's Rust sources open: path arguments and path-shaped literals resolved from the manifest dir and from the dirs a `..` literal in the file reaches, `include_*!` paths from the file, dotted Python modules, and what the Python files read."""
     manifest = Path(package["manifest_path"]).parent
     out: set[str] = set()
     for own in owned:
@@ -77,15 +141,18 @@ def reads_of(package: dict, owned: set[str], root: Path) -> set[str]:
         for f in files:
             if f.suffix != ".rs" or not f.is_file():
                 continue
-            text = f.read_text(errors="replace")
-            named = set()
-            for lit in {*LITERAL.findall(text), *(m for line in text.splitlines() for m in LITERAL.findall(line))}:
-                if lit and not any(c.isspace() for c in lit):
-                    named |= resolved(lit, (f.parent, manifest, root), root, manifest)
-            if any(e in text for e in MANIFEST_ENV):
-                named.add(".")
-            out |= named
-    return out
+            every, called = literals(f.read_text(errors="replace"))
+            bases = [manifest, *(Path(os.path.normpath(manifest / x)) for x in every if x.strip("/") and SHIFT.fullmatch(x))]
+            for lit in every:
+                if lit in called or path_shaped(lit) or MODULE.fullmatch(lit):
+                    out |= resolved(lit, (f.parent, *bases) if lit in called else bases, root, manifest)
+    return out | python_reads({r for r in out if r.endswith(".py")}, root)
+
+
+def build_inputs(root: Path) -> set[str]:
+    """The repo paths a change to which can alter any package: cargo's, rustup's and nextest's own config paths, and each top-level `Makefile` or workflow that runs the selector."""
+    runners = [p for p in [root / "Makefile", *sorted((root / ".github/workflows").glob("*.y*ml"))] if p.is_file() and SELECTOR in p.read_text(errors="replace")]
+    return {*TOOL_INPUTS, *(p.relative_to(root).as_posix() for p in runners)}
 
 
 def workspace(metadata: dict) -> Workspace:
@@ -97,7 +164,7 @@ def workspace(metadata: dict) -> Workspace:
     deps = {p["name"]: {by_dir[Path(d["path"])] for d in p["dependencies"] if Path(d.get("path") or "/nonexistent-dir") in by_dir} for p in packages}
     regions = regions_of(packages, root)
     reads = {p["name"]: reads_of(p, regions[p["name"]], root) for p in packages}
-    return Workspace(regions, deps, reads)
+    return Workspace(regions, deps, reads, build_inputs(root))
 
 
 def load_graph(at: Path = ROOT) -> Workspace:
@@ -119,30 +186,32 @@ def dependents(seeds: set[str], deps: dict[str, set[str]]) -> set[str]:
     return out
 
 
-def select(changed: Iterable[str], regions: dict[str, set[str]], deps: dict[str, set[str]], reads: dict[str, set[str]]) -> tuple[set[str], dict[str, str]]:
-    """`(selected packages, file -> its packages or the reason it selects all)` for the changed files."""
+def select(changed: Iterable[str], regions: dict[str, set[str]], deps: dict[str, set[str]], reads: dict[str, set[str]], wide: set[str]) -> tuple[set[str], dict[str, str]]:
+    """`(selected packages, file -> its packages, or the reason it selects all)` for the changed files; a file nothing owns or reads selects none."""
     why: dict[str, str] = {}
     seeds: set[str] = set()
     for path in changed:
-        own = owner(path, regions)
-        if own is None:
-            why[path] = ALL_OUTSIDE
+        if any(under(path, w) for w in wide):
+            why[path] = ALL_BUILD
             continue
-        hit = {own} | {p for p, rs in reads.items() if any(under(path, r) for r in rs)}
+        own = owner(path, regions)
+        hit = ({own} if own else set()) | {p for p, rs in reads.items() if any(under(path, r) for r in rs)}
         seeds |= hit
-        why[path] = ",".join(sorted(hit))
+        why[path] = ",".join(sorted(hit)) or "none"
     if any(v.startswith("ALL") for v in why.values()):
         return set(regions), why
     return dependents(seeds, deps), why
 
 
 def render(selected: set[str], every: set[str], fmt: str) -> str:
-    """The selection as package names, nextest arguments or cargo-mutants arguments; all or none is the whole workspace."""
+    """The selection as package names, nextest arguments or cargo-mutants arguments; every package is the whole workspace and none is empty."""
     names = sorted(selected)
     if fmt == "names":
         return "\n".join(names)
-    if not names or selected == every:
+    if selected == every:
         return "--workspace"
+    if not names:
+        return ""
     flags = " ".join(f"-p {n}" for n in names)
     return flags if fmt == "nextest" else f"{flags} --test-package {','.join(names)}"
 
@@ -207,8 +276,6 @@ def fixture_workspace(tmp: Path, crates: dict[str, list[str]]) -> None:
 
 VERIFIER_ALL = (
     ".config/nextest.toml",
-    "clippy.toml",
-    "deny.toml",
     "Makefile",
     "docs/reference/errors.md",
     "docs/type-mapping.md",
@@ -225,12 +292,11 @@ VERIFIER_ALL = (
 
 
 def grade_verifier(g: Grader) -> None:
-    """On this workspace every file the #1543 verifier named selects every package, and a file under a crate that builds a manifest-dir path selects every package."""
+    """On this workspace every file the #1543 verifier named that a build or a test reads selects every package."""
     ws = load_graph()
     every = sorted(ws[0])
     for f in VERIFIER_ALL:
         g.expect(f"workspace: {f} selects every package", sorted(select([f], *ws)[0]), every)
-    g.expect("workspace: a file rivet-core builds paths to selects every package", sorted(select(["tests/live_suite.rs"], *ws)[0]), every)
 
 
 def grade_selection(g: Grader) -> None:
@@ -238,22 +304,24 @@ def grade_selection(g: Grader) -> None:
     regions = {"rivet-cli": {"src", "tests", "build.rs"}, "rivet-core": {"crates/rivet-core"}, "rivet-scenarios": {"tests/scenarios"}}
     deps = {"rivet-cli": {"rivet-core", "rivet-scenarios"}, "rivet-core": set(), "rivet-scenarios": {"rivet-cli"}}
     reads = {"rivet-cli": set(), "rivet-core": {"docs/type-mapping.md", "src/net"}, "rivet-scenarios": set()}
-    pick = lambda *files: sorted(select(files, regions, deps, reads)[0])
+    wide = {"Cargo.lock", "Cargo.toml", ".cargo", "rust-toolchain", ".config/nextest.toml", "Makefile", ".github/workflows/ci.yml"}
+    pick = lambda *files: sorted(select(files, regions, deps, reads, wide)[0])
     every = sorted(regions)
     cli = ["rivet-cli", "rivet-scenarios"]
     g.expect("a rivet-core change selects rivet-core and its dependents", pick("crates/rivet-core/src/error.rs"), every)
     g.expect("a src/ change selects rivet-cli and its dependents, not rivet-core", pick("src/load/mod.rs"), cli)
     g.expect("a tests/scenarios change selects rivet-scenarios and its dependents", pick("tests/scenarios/src/lib.rs"), cli)
     g.expect("the root build.rs target is rivet-cli's", pick("build.rs"), cli)
-    for f in ("Cargo.lock", "Cargo.toml", ".cargo/mutants.toml", "rust-toolchain", ".github/workflows/ci.yml", ".config/nextest.toml", "Makefile", "docs/x.md", "srcx/a.rs"):
-        g.expect(f"{f}, outside every source root, selects every package", pick(f), every)
+    for f in ("Cargo.lock", "Cargo.toml", ".cargo/mutants.toml", "rust-toolchain", ".github/workflows/ci.yml", ".config/nextest.toml", "Makefile"):
+        g.expect(f"{f}, a build input, selects every package", pick(f), every)
+    for f in ("docs/x.md", "srcx/a.rs", "deny.toml", "changelog.d/x.md"):
+        g.expect(f"{f}, which no package owns or reads, selects none", pick(f), [])
     g.expect("a file rivet-core reads selects rivet-core", pick("docs/type-mapping.md"), every)
     g.expect("a file under a dir rivet-core reads selects rivet-core", pick("src/net/tcp.rs"), every)
     g.expect("a member's own Cargo.toml selects that member", pick("tests/scenarios/Cargo.toml"), cli)
     g.expect("a prefix of a member dir is not that member", owner("crates/rivet-core-extra/src/lib.rs", regions), None)
-    g.expect("a reader of . reads every file", sorted(select(["tests/x.rs"], regions, deps, {**reads, "rivet-core": {"."}})[0]), every)
     rootless = {"a": {"crates/a"}, "b": {"crates/b"}}
-    g.expect("a file outside every package selects every package", sorted(select(["docs/x.md"], rootless, {"a": set(), "b": set()}, {})[0]), ["a", "b"])
+    g.expect("a file outside every package selects none", sorted(select(["docs/x.md"], rootless, {"a": set(), "b": set()}, {}, set())[0]), [])
     g.expect("a dependency chain is closed transitively", sorted(dependents({"a"}, {"a": set(), "b": {"a"}, "c": {"b"}, "d": set()})), ["a", "b", "c"])
 
 
@@ -265,7 +333,7 @@ def grade_render(g: Grader) -> None:
     g.expect("mutants subset tests the selected packages", render({"b", "a"}, every, "mutants"), "-p a -p b --test-package a,b")
     g.expect("nextest all", render(every, every, "nextest"), "--workspace")
     g.expect("mutants all", render(every, every, "mutants"), "--workspace")
-    g.expect("nothing selected runs the workspace", render(set(), every, "nextest"), "--workspace")
+    g.expect("nothing selected renders to nothing", render(set(), every, "nextest"), "")
 
 
 def grade_hashfiles(g: Grader) -> None:
@@ -300,11 +368,10 @@ def grade_cargo(g: Grader) -> None:
         (tmp / "crates/b/src/lib.rs").write_text('fn f() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name()) }\n')
         ws = load_graph(tmp)
         g.expect("cargo: an include_str! path is read by its crate", ws.reads["throwaway"], {"docs/x.md"})
-        g.expect("cargo: a manifest-dir path with no named file reads everything", ws.reads["b"], {"."})
-        g.expect("cargo: a change in a reads-everything crate's neighbour selects it", sorted(select(["crates/throwaway/src/lib.rs"], *ws)[0]), ["b", "throwaway"])
+        g.expect("cargo: a manifest-dir path with no named file reads nothing", ws.reads["b"], set())
         (tmp / "crates/throwaway/src/lib.rs").write_text('const X: &str = include_str!("../../../docs/x.md");\nconst Y: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/a/src/lib.rs");\n')
         ws = load_graph(tmp)
-        g.expect("cargo: a built path beside a named path still reads everything", ws.reads["throwaway"], {".", "docs/x.md"})
+        g.expect("cargo: a concat! path from the manifest dir is read beside an include_str! path", ws.reads["throwaway"], {"crates/a/src/lib.rs", "docs/x.md"})
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         fixture_workspace(tmp, {"a": []})
@@ -315,7 +382,7 @@ def grade_cargo(g: Grader) -> None:
         ws = load_graph(tmp)
         g.expect("cargo: a root package owns only its targets' dirs", ws.regions["top"], {"src", "tests"})
         g.expect("cargo: a root package source selects it", sorted(select(["src/lib.rs"], *ws)[0]), ["top"])
-        g.expect("cargo: a root file outside its targets selects all", sorted(select(["docs/x.md"], *ws)[0]), ["a", "top"])
+        g.expect("cargo: a root file outside its targets that nothing reads selects none", sorted(select(["docs/x.md"], *ws)[0]), [])
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         fixture_workspace(tmp, {"a": [], "b": []})
