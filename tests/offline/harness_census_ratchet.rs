@@ -49,6 +49,7 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 1166 -> 1102 (2026-12-17): the 64 engine cells of tests/live/live_state_reset_partition.rs are generated from docs/mode-transition-matrix.yaml by dev/pytools/contract_cells.py (ADR-0043 H11).
 // 1102 -> 943 (2026-12-17): the 159 engine cells of the 38 hand rows of docs/mode-transition-matrix.yaml (tests/live/live_mode_transition.rs) are generated from rows naming `body:` and `args:`.
 // 943 -> 386 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, and the rows other matrices already generate cite them (`cites:`).
+// 386 -> 387 (2026-12-20): parallel_keyset_crash_recovery_mongo, the Mongo crash-recovery cell of #1541; closes when scenario cells are generated per engine (ADR-0042).
 const HAND_CELL_CEILING: u64 = 387; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.
@@ -57,7 +58,8 @@ const HAND_CELL_CEILING: u64 = 387; // ratchet-pin: harness-hand-cells (review 2
 // 2110 -> 2109 (2026-12-18): ADR-0043 H14 step 2, the deleted seed_mongo fn of dev/pytools/legacy_stand.py.
 // 1888 -> 1349 (2026-12-18): the generated cells of docs/sabotage-matrix.yaml are `@generated` regions.
 // 1349 -> 1347 (2026-12-19): merge of main into the H14 step 2 branch; the merged tree measures 1347.
-const ENGINE_NAMED_FN_CEILING: u64 = 1347; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
+// 1347 -> 1348 (2026-12-20): parallel_keyset_crash_recovery_mongo, the Mongo crash-recovery cell of #1541; closes when scenario cells are generated per engine (ADR-0042).
+const ENGINE_NAMED_FN_CEILING: u64 = 1348; // ratchet-pin: harness-engine-named-fns (review 2027-02-01)
 
 /// Run the census tool with `args`, returning its stdout.
 fn census(args: &[&str]) -> String {
