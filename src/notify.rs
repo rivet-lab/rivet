@@ -92,7 +92,7 @@ pub fn maybe_send(config: Option<&NotificationsConfig>, summary: &RunSummary) {
 fn webhook_url(slack: &crate::config::SlackConfig) -> Option<crate::secret::Secret> {
     match (&slack.webhook_url, &slack.webhook_url_env) {
         (Some(u), _) => Some(u.clone()),
-        (None, Some(env)) => match rivet_env::operator_var(env) {
+        (None, Some(env)) => match crate::host_env::operator_var(env) {
             Ok(u) => Some(crate::secret::Secret::new(u)),
             Err(_) => {
                 log::warn!("slack notification skipped: env var '{}' not set", env);
@@ -258,8 +258,8 @@ mod tests {
             webhook_url_env: Some(name.into()),
             on: vec![NotifyEvent::Failure],
         };
-        rivet_env::set("RIVET_TEST_SLACK_PRESENT", "https://hooks.example/T0/B0/X");
-        rivet_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
+        crate::host_env::set("RIVET_TEST_SLACK_PRESENT", "https://hooks.example/T0/B0/X");
+        crate::host_env::remove("RIVET_TEST_SLACK_NONEXISTENT");
         assert!(
             webhook_url(&slack("RIVET_TEST_SLACK_PRESENT"))
                 .is_some_and(|url| url == "https://hooks.example/T0/B0/X")

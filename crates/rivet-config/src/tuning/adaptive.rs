@@ -486,7 +486,7 @@ impl Governor {
 /// mutating process-global state (`set_var` is `unsafe` on edition 2024 and
 /// races every other test thread in the same binary).
 fn sample_interval_ms_from_env() -> u64 {
-    sample_interval_ms(rivet_env::EnvVar::GovernorIntervalMs.var().ok())
+    sample_interval_ms(crate::host_env::EnvVar::GovernorIntervalMs.var().ok())
 }
 
 /// Resolve the governor's sample cadence from the raw override string.
@@ -1280,7 +1280,7 @@ mod tests {
     #[test]
     fn sample_interval_from_env_defaults_to_the_production_cadence_when_unset() {
         assert!(
-            rivet_env::EnvVar::GovernorIntervalMs.var().is_err(),
+            crate::host_env::EnvVar::GovernorIntervalMs.var().is_err(),
             "precondition: no test in this binary may set RIVET_GOVERNOR_INTERVAL_MS \
              (the live tests set it on a child process)"
         );

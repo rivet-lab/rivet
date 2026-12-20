@@ -1638,7 +1638,7 @@ mod tests {
 
     /// The live Postgres state URL from `RIVET_TEST_STATE_URL`, or why a live cell skips.
     pub(super) fn live_pg_state_url() -> std::result::Result<String, &'static str> {
-        match rivet_env::EnvVar::TestStateUrl.var() {
+        match crate::host_env::EnvVar::TestStateUrl.var() {
             Ok(url) if url.starts_with("postgres") => Ok(url),
             Ok(_) => Err("RIVET_TEST_STATE_URL is not a postgres URL"),
             Err(_) => Err("RIVET_TEST_STATE_URL unset"),
@@ -1930,7 +1930,7 @@ mod tests {
     /// The Postgres ladder's v37: `run_status.plan_id` lands on a populated v36 schema and on a fresh one.
     #[test]
     fn pg_v37_adds_the_applied_plan_to_run_status_on_a_v36_state_and_on_a_fresh_one() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -2050,7 +2050,7 @@ mod tests {
     /// The Postgres ladder's v40: the mark lands on a populated v39 schema, an old row reads NULL, and the ladder replays over it.
     #[test]
     fn pg_v40_adds_the_lease_stop_mark_to_run_status_and_an_old_row_reads_unmarked() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -2351,7 +2351,7 @@ mod tests {
     /// The POSTGRES upgrade path: stage a populated state DB at v18 (before the v19 keyset_range table), then migrate it in place to HEAD and assert v19 lands correctly on the EXISTING db.
     #[test]
     fn pg_upgrade_from_v18_lands_keyset_range_as_bigint_and_keeps_data() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -2424,7 +2424,7 @@ mod tests {
 
     #[test]
     fn pg_v32_replays_over_a_load_spec_table_already_in_its_v32_shape() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -2822,7 +2822,7 @@ mod tests {
     /// The PostgreSQL copy holds every state table with the old version's rows, keys and its own serial sequences.
     #[test]
     fn pg_a_migration_copies_every_state_table_into_a_backup_schema_before_the_first_ddl() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -2967,7 +2967,7 @@ mod tests {
     /// A role that cannot CREATE on the database cannot write the copy.
     #[test]
     fn pg_a_copy_that_cannot_be_written_refuses_the_migration_and_leaves_the_state_as_it_was() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
@@ -3182,7 +3182,7 @@ mod tests {
     /// On a PostgreSQL state behind this build a lease row of a live holder stops the migration by code, naming the holder, with nothing migrated or copied.
     #[test]
     fn pg_a_state_behind_this_build_is_not_migrated_while_a_live_holder_keeps_a_lease_row() {
-        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = crate::host_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {

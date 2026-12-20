@@ -64,7 +64,7 @@ fn injected(message: String, cause: RetryClass) -> anyhow::Error {
 
 fn configured_point() -> Option<&'static str> {
     static CELL: OnceLock<Option<String>> = OnceLock::new();
-    CELL.get_or_init(|| rivet_env::EnvVar::TestPanicAt.var().ok())
+    CELL.get_or_init(|| crate::host_env::EnvVar::TestPanicAt.var().ok())
         .as_deref()
 }
 
@@ -111,7 +111,7 @@ pub fn maybe_exit_at_index(point: &str, index: i64) {
 /// open when the point is reached.
 #[inline]
 pub fn maybe_pause_at(point: &str) {
-    if let Ok(p) = rivet_env::EnvVar::TestPauseAt.var()
+    if let Ok(p) = crate::host_env::EnvVar::TestPauseAt.var()
         && let Some((configured, ms)) = p.rsplit_once(':')
         && configured == point
         && let Ok(ms) = ms.parse::<u64>()
@@ -124,7 +124,7 @@ pub fn maybe_pause_at(point: &str) {
         // writer landed its rows BEFORE the snapshot and the window was
         // pause-shaped but empty). Touching a file turns "the window is open"
         // into a pollable condition instead of a guess.
-        if let Ok(marker) = rivet_env::EnvVar::TestPauseMarker.var() {
+        if let Ok(marker) = crate::host_env::EnvVar::TestPauseMarker.var() {
             let _ = std::fs::write(&marker, point);
         }
         std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -137,7 +137,7 @@ pub fn maybe_pause_at(point: &str) {
 /// no-swallowing contract exists for, and which a healthy stand can never
 /// produce).
 pub fn maybe_fail_at(point: &str) -> crate::error::Result<()> {
-    if let Ok(p) = rivet_env::EnvVar::TestErrorAt.var()
+    if let Ok(p) = crate::host_env::EnvVar::TestErrorAt.var()
         && p == point
     {
         return Err(injected(
@@ -152,7 +152,7 @@ pub fn maybe_fail_at(point: &str) -> crate::error::Result<()> {
 /// names `point` in this process, so a retry of the same export gets past it.
 pub fn maybe_transient_once(point: &str) -> crate::error::Result<()> {
     static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if rivet_env::EnvVar::TestTransientOnce
+    if crate::host_env::EnvVar::TestTransientOnce
         .var()
         .is_ok_and(|p| p == point)
         && !FIRED.swap(true, std::sync::atomic::Ordering::SeqCst)
@@ -176,7 +176,7 @@ pub fn maybe_error_at_index(point: &str, index: i64) -> anyhow::Result<()> {
     fault_at_index(
         point,
         index,
-        rivet_env::EnvVar::TestErrorAt.var().ok().as_deref(),
+        crate::host_env::EnvVar::TestErrorAt.var().ok().as_deref(),
     )
 }
 
@@ -220,10 +220,10 @@ pub fn maybe_panic_at_chunk(point: &str, chunk_index: i64) {
 pub fn maybe_block_at(point: &str) {
     static BLOCK_POINT: OnceLock<Option<String>> = OnceLock::new();
     let configured = BLOCK_POINT
-        .get_or_init(|| rivet_env::EnvVar::TestBlockAt.var().ok())
+        .get_or_init(|| crate::host_env::EnvVar::TestBlockAt.var().ok())
         .as_deref();
     if configured == Some(point) {
-        let ms: u64 = rivet_env::EnvVar::TestBlockMs
+        let ms: u64 = crate::host_env::EnvVar::TestBlockMs
             .var()
             .ok()
             .and_then(|s| s.parse().ok())

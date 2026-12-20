@@ -128,6 +128,7 @@ pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
 pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_env::facade::host_env;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).

@@ -1,6 +1,6 @@
 //! docs/reference/environment.md is rendered from `EnvVar::ALL` (crates/rivet-env/src/host_env.rs).
 
-use rivet_env::EnvVar;
+use rivet_env::facade::host_env::EnvVar;
 
 /// The variable that makes `the_env_table_is_rendered_from_env_var_all` rewrite the page.
 const WRITE_ENV: &str = "RIVET_ENV_TABLE_WRITE";

@@ -1178,7 +1178,7 @@ pub(crate) mod tests {
     #[test]
     fn the_snowflake_login_env_vars_override_the_config_unless_blank() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |var: rivet_env::EnvVar| {
+            move |var: crate::host_env::EnvVar| {
                 pairs
                     .iter()
                     .find(|(k, _)| *k == var.name())
@@ -3676,7 +3676,7 @@ pub(crate) mod tests {
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (Result<()>, Vec<String>) {
         use bq_rest::stand::Stand;
-        rivet_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
+        crate::host_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
         let stand = Stand::start(move |r, _| answer(&r.text));
         let load = format!(
             "load:\n  target: clickhouse\n  url: \"{}\"\n  database: d\n  user: u\n  \

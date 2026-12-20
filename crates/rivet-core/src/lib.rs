@@ -30,3 +30,5 @@ mod types;
 mod unreachable;
 mod url_text;
 mod workers;
+
+pub(crate) use rivet_env::facade::host_env;

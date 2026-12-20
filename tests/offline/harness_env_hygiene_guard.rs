@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use rivet_env::EnvVar;
+use rivet_env::facade::host_env::EnvVar;
 
 use crate::property_no_debris_after_stop::property_no_debris_after_stop_axes::{
     UNIT_PHASE_FILE, phase_hooks_of,

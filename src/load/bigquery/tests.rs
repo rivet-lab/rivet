@@ -870,12 +870,14 @@ fn stand_dataset_and_bucket() -> (String, String) {
     let r: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(include_str!("../../../dev/stand/registry.yaml"))
             .expect("registry");
-    let dataset = rivet_env::EnvVar::BqTestDataset.var().unwrap_or_else(|_| {
-        r["bigquery"]["e2e"]
-            .as_str()
-            .expect("bigquery.e2e")
-            .to_string()
-    });
+    let dataset = crate::host_env::EnvVar::BqTestDataset
+        .var()
+        .unwrap_or_else(|_| {
+            r["bigquery"]["e2e"]
+                .as_str()
+                .expect("bigquery.e2e")
+                .to_string()
+        });
     (
         dataset,
         r["gcs"]["bucket"].as_str().expect("gcs.bucket").to_string(),
@@ -901,7 +903,7 @@ fn export_fixture(loader: &BigQueryLoader, bucket: &str, name: &str, select: &st
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_load_round_trips() {
-    let Ok(project) = rivet_env::EnvVar::BigqueryTestProject.var() else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
@@ -939,11 +941,11 @@ fn bigquery_live_load_round_trips() {
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC (no GCS fixture required)"]
 fn bigquery_rest_transport_live_round_trips_a_query_job() {
-    let Ok(project) = rivet_env::EnvVar::BigqueryTestProject.var() else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
-    let region = rivet_env::EnvVar::BigqueryTestLocation
+    let region = crate::host_env::EnvVar::BigqueryTestLocation
         .var()
         .unwrap_or_else(|_| "US".to_string())
         .to_lowercase();
@@ -1026,7 +1028,7 @@ fn bigquery_rest_transport_live_round_trips_a_query_job() {
 #[test]
 #[ignore = "live: needs a BigQuery project + ADC"]
 fn bigquery_live_cdc_view_dedups_at_least_once() {
-    let Ok(project) = rivet_env::EnvVar::BigqueryTestProject.var() else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, bucket) = stand_dataset_and_bucket();
@@ -1113,7 +1115,7 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT"]
 fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
-    let Ok(project) = rivet_env::EnvVar::BigqueryTestProject.var() else {
+    let Ok(project) = crate::host_env::EnvVar::BigqueryTestProject.var() else {
         return crate::skip_log::skip_live("BIGQUERY_TEST_PROJECT unset");
     };
     let (dataset, _) = stand_dataset_and_bucket();
@@ -1726,7 +1728,7 @@ fn row_count_as(
         ("RIVET_BQ_ACCESS_TOKEN", static_token),
     ];
     for (k, v) in set {
-        rivet_env::set(k, v);
+        crate::host_env::set(k, v);
     }
     let mut plan = crate::load::plan::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
@@ -1738,7 +1740,7 @@ fn row_count_as(
     let loader = crate::load::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
-        rivet_env::remove(k);
+        crate::host_env::remove(k);
     }
     counted
 }

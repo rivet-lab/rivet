@@ -18,3 +18,4 @@ pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_budget;
 pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_env::facade::host_env;

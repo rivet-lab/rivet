@@ -101,7 +101,7 @@ impl ChildEvent {
 
 /// `true` iff `RIVET_IPC_EVENTS` is set to a non-empty value (i.e., this process is a child spawned by a parent that wants events).
 pub fn ipc_events_enabled() -> bool {
-    ipc_events_enabled_from(rivet_env::EnvVar::IpcEvents.var().ok().as_deref())
+    ipc_events_enabled_from(crate::host_env::EnvVar::IpcEvents.var().ok().as_deref())
 }
 
 /// The decision itself, split from the env read so it can be tested.
