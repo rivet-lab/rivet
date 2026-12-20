@@ -168,7 +168,11 @@ mod tests {
             project: String::new(),
             dataset: String::new(),
         };
-        let ranges = |t: &LoadTarget| crate::load::targets().warehouse_of(t).orchestrated_ranges();
+        let ranges = |t: &LoadTarget| {
+            crate::targets::targets()
+                .warehouse_of(t)
+                .orchestrated_ranges()
+        };
         assert_eq!(ranges(&bq).len(), 2);
         assert!(ranges(&sf).is_empty());
         assert!(ranges(&ch).is_empty());

@@ -1604,3 +1604,30 @@ fn a_bad_clustering_list_is_refused_and_the_partition_expression_is_the_plans() 
     };
     assert_eq!(loader.partition(part).partition_expr(), Some("DATE(ts)"));
 }
+
+/// The partition-quota augmentation is the one error-mapping the loader promises by name.
+#[test]
+fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
+    use crate::bq_rest::{JobOutcome, job_failed_message, job_outcome};
+    use serde_json::json;
+    let job = json!({"status": {
+        "state": "DONE",
+        "errorResult": {
+            "reason": "invalidQuery",
+            "message": "Too many partitions produced by query, allowed 4000, \
+                        query produces at least 4200 partitions"
+        }
+    }});
+    let JobOutcome::Failed(detail) = job_outcome(&job) else {
+        panic!("expected a failed job");
+    };
+    assert!(detail.contains("Too many partitions") && detail.contains("4000"));
+    let err = augment_partition_limit(anyhow::anyhow!("{}", job_failed_message("job_x", &detail)));
+    assert!(err.to_string().contains("split the"), "{err}");
+    let chain = format!("{err:#}");
+    assert!(
+        chain.contains("job_x"),
+        "the job id must reach the operator: {chain}"
+    );
+    assert!(chain.contains("Too many partitions"), "{chain}");
+}

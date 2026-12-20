@@ -149,7 +149,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             pool,
             selection: load::plan::Selection { export, table },
             report: load_report(json, summary_output),
-            targets: load::targets(),
+            targets: crate::targets::targets(),
         }),
         Commands::Compact {
             config,
@@ -165,7 +165,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             pool,
             selection: load::plan::Selection { export, table },
             report: load_report(json, summary_output),
-            targets: load::targets(),
+            targets: crate::targets::targets(),
         }),
         Commands::Init {
             source,
@@ -498,7 +498,7 @@ fn dispatch_check(
     )?;
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
-    crate::load::probe_load_target(&cfg, &declared, &crate::load::targets())?;
+    crate::load::probe_load_target(&cfg, &declared, &crate::targets::targets())?;
     if let Some(note) =
         crate::error::values_unread_note(crate::config::any_declares_columns(&declared))
     {

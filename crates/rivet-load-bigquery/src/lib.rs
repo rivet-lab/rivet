@@ -7,9 +7,6 @@ pub(crate) use rivet_core::rivet_bail;
 
 pub mod bigquery;
 pub mod bq_rest;
-#[cfg(test)]
-mod cdc_tests;
-pub mod compaction;
 
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::enrich;

@@ -1,9 +1,9 @@
 //! The warehouse-neutral load driver over the fake loader and each warehouse dialect.
 
+use crate::bq_rest::stand::StandApi as _;
 use crate::destination::gcs::GcsStore;
 use crate::error::Refused;
-use crate::load::bq_rest::stand::StandApi as _;
-use crate::load::{bigquery, snowflake};
+use crate::{bigquery, snowflake};
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use anyhow::Result;
 use rivet_load::load::*;
@@ -88,19 +88,14 @@ fn the_snowflake_login_env_vars_override_the_config_unless_blank() {
 /// ClickHouse's note says what it does compare (the log's partition); the others say nothing is.
 #[test]
 fn the_shape_note_says_what_each_warehouse_compares() {
-    let ch = target::Warehouse::shape_unverified_note(
-        &crate::load::clickhouse::ClickHouse,
-        "d.t__changes",
-    );
+    let ch =
+        target::Warehouse::shape_unverified_note(&crate::clickhouse::ClickHouse, "d.t__changes");
     assert!(
         ch.contains("refuses a change log whose declared partition differs")
             && !ch.contains("no shape control"),
         "{ch}"
     );
-    let sf = target::Warehouse::shape_unverified_note(
-        &crate::load::snowflake::Snowflake,
-        "d.t__changes",
-    );
+    let sf = target::Warehouse::shape_unverified_note(&crate::snowflake::Snowflake, "d.t__changes");
     assert!(sf.contains("has no shape control here"), "{sf}");
 }
 
@@ -318,7 +313,7 @@ impl TargetLoader for FakeLoader {
         Ok(self.rows)
     }
     fn warehouse(&self) -> &'static dyn target::Warehouse {
-        self.dialect.unwrap_or(&crate::load::bigquery::BigQuery)
+        self.dialect.unwrap_or(&crate::bigquery::BigQuery)
     }
     fn flag_absent_from_buffer(
         &self,
@@ -755,7 +750,7 @@ fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
 fn an_adopted_table_is_compared_by_the_exports_columns_without_the_meta_ones() {
     let f = full_load_left(5);
     let mut specs = spec(TargetStatus::Ok);
-    specs.extend(cdc::meta_column_specs(&crate::load::bigquery::BigQuery));
+    specs.extend(cdc::meta_column_specs(&crate::bigquery::BigQuery));
     assert!(adoptable(&f, "t", &specs, Ownership::Own).unwrap());
     assert_eq!(*f.overlap_asked.borrow(), ["id"]);
 }
@@ -888,7 +883,7 @@ fn a_rebaseline_flag_on_a_warehouse_that_never_compacts_is_an_internal_stop() {
             self.0.append_changelog(t, s, u, p)
         }
         fn warehouse(&self) -> &'static dyn target::Warehouse {
-            &crate::load::clickhouse::ClickHouse
+            &crate::clickhouse::ClickHouse
         }
         fn create_view(&self, t: &str, sql: &str) -> Result<()> {
             self.0.create_view(t, sql)
@@ -1029,9 +1024,9 @@ fn appends_over(
 }
 
 const DIALECTS: [&dyn target::Warehouse; 3] = [
-    &crate::load::bigquery::BigQuery,
-    &crate::load::snowflake::Snowflake,
-    &crate::load::clickhouse::ClickHouse,
+    &crate::bigquery::BigQuery,
+    &crate::snowflake::Snowflake,
+    &crate::clickhouse::ClickHouse,
 ];
 
 /// An append never writes a view, a log or another object this ledger has no record of.
@@ -2199,7 +2194,7 @@ fn probed_with(
     status: u16,
     body: &'static str,
 ) -> (Result<()>, usize) {
-    use crate::load::bq_rest::stand::{Stand, json};
+    use crate::bq_rest::stand::{Stand, json};
     let stand = Arc::new(Stand::start(move |_, _| json(status, body)));
     let api = Arc::clone(&stand);
     let ask: Arc<Ask> = Arc::new(move |_, _| {
@@ -2213,7 +2208,7 @@ fn probed_with(
         cfg,
         &cfg.exports,
         TEST_BUDGET,
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
         ask,
     );
     (out, stand.asked("/datasets/d"))
@@ -2234,7 +2229,7 @@ fn counted(
         cfg,
         &cfg.exports,
         TEST_BUDGET,
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
         ask,
     );
     (out, count.load(std::sync::atomic::Ordering::SeqCst))
@@ -2278,8 +2273,8 @@ fn a_held_dataset_passes_and_an_answer_that_cannot_say_is_not_a_refusal() {
 fn a_bigquery_dataset_that_refuses_the_credential_is_refused_with_a_grant_remedy() {
     let (out, asked) = probed_with(&probe_config(BQ_LOAD, None), 403, ACCESS_DENIED_BODY);
     let e = out.unwrap_err();
-    let loaded = crate::load::bq_rest::stand::Stand::start(|_, _| {
-        crate::load::bq_rest::stand::json(403, ACCESS_DENIED_BODY)
+    let loaded = crate::bq_rest::stand::Stand::start(|_, _| {
+        crate::bq_rest::stand::json(403, ACCESS_DENIED_BODY)
     })
     .api()
     .table_metadata("d", "t")
@@ -2390,7 +2385,7 @@ fn a_warehouse_that_never_answers_costs_the_budget_and_is_not_a_refusal() {
         &cfg,
         &cfg.exports,
         std::time::Duration::from_millis(200),
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
         ask,
     );
     assert!(out.is_ok(), "{out:?}");
@@ -2413,7 +2408,7 @@ fn the_budget_is_shared_by_every_question_of_the_check() {
         &cfg,
         &cfg.exports,
         std::time::Duration::from_millis(200),
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
         ask,
     );
     assert!(out.is_ok(), "{out:?}");
@@ -2525,7 +2520,7 @@ fn a_held_clickhouse_database_passes_and_an_answer_that_cannot_say_is_not_a_refu
 fn clickhouse_probed(
     answer: impl Fn(&str) -> (u16, String) + Send + 'static,
 ) -> (Result<()>, Vec<String>) {
-    use crate::load::bq_rest::stand::Stand;
+    use crate::bq_rest::stand::Stand;
     crate::host_env::set("RIVET_CH_PROBE_TEST_PASSWORD", "x");
     let stand = Stand::start(move |r, _| answer(&r.text));
     let load = format!(
@@ -2534,7 +2529,7 @@ fn clickhouse_probed(
         stand.endpoint()
     );
     let cfg = probe_config(&load, None);
-    let out = probe_load_target(&cfg, &cfg.exports, &crate::load::targets());
+    let out = probe_load_target(&cfg, &cfg.exports, &crate::targets::targets());
     let seen = stand.seen();
     assert!(
         seen.iter().all(|r| r.authorization == "Basic dTp4"),

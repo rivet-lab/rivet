@@ -58,7 +58,7 @@ crates/rivet-load/src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::Mo
 crates/rivet-load/src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::Postgres	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/cdc.rs::SourceEngine::order_row: arm SourceEngine::SqlServer	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-crates/rivet-load/src/load/cdc.rs::trusts_buffer_days: compare SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+crates/rivet-load-bigquery/src/bigquery/compaction.rs::trusts_buffer_days: compare SourceEngine::MySql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arg SourceEngine::Mongo	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arg SourceEngine::MySql	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
 crates/rivet-load/src/load/cdc.rs::SourceEngine as TryFrom<SourceType>::try_from: arg SourceEngine::Postgres	2026-12-10 the one derivation of a view from SourceType (ADR-0042 D3); leaves only if SourceType itself is replaced
@@ -126,7 +126,7 @@ src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Oracle	2026-12-08 eng
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Postgres|SqlEngine::Mssql|SqlEngine::Oracle	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::count_sql: arm SqlEngine::Postgres|SqlEngine::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/pipeline/validate_source.rs::not_applicable: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
-src/plan/build.rs::continued_key: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
+crates/rivet-load/src/load_settings.rs::continued_key: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/build.rs::full_strategy: compare SourceType::Mongo	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/build.rs::full_strategy: compare SourceType::Mongo #2	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it
 src/plan/build.rs::implicit_key: compare SourceType::Mysql	2026-12-08 engine decision in shared code; leaves when a trait step, the dialect module or a capability answer takes it

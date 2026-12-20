@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::config::load::LoadTarget;
 
-use super::target::{Targets, Warehouse};
+use crate::load::target::{Targets, Warehouse};
 
 /// The target choice `rivet-load` receives as a value (Rule 7).
 #[derive(Debug)]
@@ -24,10 +24,10 @@ impl Targets for Assembly {
 
     fn build_loader(
         &self,
-        plan: &super::plan::LoadPlan,
+        plan: &crate::load::plan::LoadPlan,
         run_id: &str,
-        journal: &super::result::JobJournal,
-    ) -> Box<dyn super::TargetLoader> {
+        journal: &crate::load::result::JobJournal,
+    ) -> Box<dyn crate::load::TargetLoader> {
         build_loader(plan, run_id, journal)
     }
 
@@ -35,7 +35,7 @@ impl Targets for Assembly {
         &self,
         target: &LoadTarget,
         credential: &crate::config::DestinationCredential,
-    ) -> Result<Option<super::Missing>> {
+    ) -> Result<Option<crate::load::Missing>> {
         ask_warehouse(target, credential)
     }
 }
@@ -43,22 +43,22 @@ impl Targets for Assembly {
 /// The warehouse `target` names.
 fn warehouse_of(target: &LoadTarget) -> &'static dyn Warehouse {
     match target {
-        LoadTarget::Bigquery { .. } => &super::bigquery::BigQuery,
-        LoadTarget::Snowflake { .. } => &super::snowflake::Snowflake,
-        LoadTarget::Clickhouse { .. } => &super::clickhouse::ClickHouse,
+        LoadTarget::Bigquery { .. } => &crate::bigquery::BigQuery,
+        LoadTarget::Snowflake { .. } => &crate::snowflake::Snowflake,
+        LoadTarget::Clickhouse { .. } => &crate::clickhouse::ClickHouse,
     }
 }
 
-/// The one place a resolved plan's [`LoadTarget`] maps to a concrete [`TargetLoader`](super::TargetLoader) adapter.
+/// The one place a resolved plan's [`LoadTarget`] maps to a concrete [`TargetLoader`](crate::load::TargetLoader) adapter.
 pub fn build_loader(
-    plan: &super::plan::LoadPlan,
+    plan: &crate::load::plan::LoadPlan,
     run_id: &str,
-    journal: &super::result::JobJournal,
-) -> Box<dyn super::TargetLoader> {
+    journal: &crate::load::result::JobJournal,
+) -> Box<dyn crate::load::TargetLoader> {
     let load = &plan.load;
     match &load.target {
         LoadTarget::Bigquery { project, dataset } => Box::new(
-            super::bigquery::build_bigquery_loader(
+            crate::bigquery::build_bigquery_loader(
                 project,
                 dataset,
                 plan.partition.as_ref(),
@@ -80,7 +80,7 @@ pub fn build_loader(
             schema,
             storage_integration,
         } => {
-            let mut l = super::snowflake::snowflake_login(
+            let mut l = crate::snowflake::snowflake_login(
                 &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
@@ -107,7 +107,7 @@ pub fn build_loader(
             ca_file,
             allow_plaintext,
         } => Box::new(
-            super::clickhouse::clickhouse_loader(
+            crate::clickhouse::clickhouse_loader(
                 url,
                 database,
                 user,
@@ -119,7 +119,7 @@ pub fn build_loader(
             .named_collection(named_collection.clone())
             .cluster_by(plan.clustering.columns().to_vec())
             .partition_by(plan.partition.as_ref().map(|p| p.expr.clone()))
-            .cdc(plan.mode == super::plan::LoadMode::Cdc)
+            .cdc(plan.mode == crate::load::plan::LoadMode::Cdc)
             .journaled(journal.clone()),
         ),
     }
@@ -129,11 +129,11 @@ pub fn build_loader(
 fn ask_warehouse(
     target: &LoadTarget,
     credential: &crate::config::DestinationCredential,
-) -> Result<Option<super::Missing>> {
+) -> Result<Option<crate::load::Missing>> {
     match target {
         LoadTarget::Bigquery { project, dataset } => {
-            let api = super::bq_rest::BigQueryApi::for_dataset(project, dataset, credential)?;
-            Ok(super::bigquery::refused_bigquery_dataset(
+            let api = crate::bq_rest::BigQueryApi::for_dataset(project, dataset, credential)?;
+            Ok(crate::bigquery::refused_bigquery_dataset(
                 api.dataset_state(dataset)?,
                 project,
                 dataset,
@@ -148,7 +148,7 @@ fn ask_warehouse(
             ca_file,
             allow_plaintext,
         } => {
-            let loader = super::clickhouse::clickhouse_loader(
+            let loader = crate::clickhouse::clickhouse_loader(
                 url,
                 database,
                 user,
@@ -157,7 +157,7 @@ fn ask_warehouse(
                 *allow_plaintext,
                 Default::default(),
             );
-            Ok(super::clickhouse::refused_clickhouse_database(
+            Ok(crate::clickhouse::refused_clickhouse_database(
                 loader.database_state()?,
                 database,
                 user,
@@ -172,14 +172,14 @@ fn ask_warehouse(
             schema,
             ..
         } => {
-            let login = super::snowflake::snowflake_login(
+            let login = crate::snowflake::snowflake_login(
                 &|var| crate::host_env::var(var).ok(),
                 account,
                 user,
                 private_key_path,
                 role.as_deref(),
             );
-            Ok(super::snowflake::missing_snowflake_place(
+            Ok(crate::snowflake::missing_snowflake_place(
                 login.place(database, schema)?,
                 database,
                 schema,

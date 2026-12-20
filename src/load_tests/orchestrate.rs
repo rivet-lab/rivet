@@ -68,7 +68,7 @@ mod load_ledger_tests {
     fn require_pk_error_names_the_export_not_the_table() {
         use load::plan::{CdcLayout, LoadMode, LoadPlan, LoadSection, LoadTarget};
         let plan = LoadPlan {
-            targets: crate::load::targets(),
+            targets: crate::targets::targets(),
             deleted_flag: false,
             renames: Vec::new(),
             rename_warnings: Vec::new(),
@@ -168,9 +168,9 @@ mod load_ledger_tests {
         for l in [Available, Errored, AbsentByDesign] {
             assert_eq!(rebaseline_action(false, l), Proceed);
         }
-        let msg = rebaseline_refusal("p.d.t", &crate::load::bigquery::BigQuery);
+        let msg = rebaseline_refusal("p.d.t", &crate::bigquery::BigQuery);
         assert!(msg.contains("TRUNCATE TABLE `p.d.t__changes`"));
-        let sf = rebaseline_refusal("d.s.t", &crate::load::snowflake::Snowflake);
+        let sf = rebaseline_refusal("d.s.t", &crate::snowflake::Snowflake);
         assert!(
             sf.contains("TRUNCATE TABLE d.s.t__changes;") && !sf.contains("TRUNCATE TABLE `"),
             "the pasted remedy must parse on Snowflake (bare fqtn in the STATEMENT): {sf}"
@@ -269,7 +269,7 @@ mod load_ledger_tests {
             load_id: "L1",
             allow_source_drift: false,
             mode: load::plan::LoadMode::Cdc,
-            loader: Box::new(load::tests::fake_loader(0)),
+            loader: Box::new(crate::load_tests::fake_loader(0)),
             store: crate::destination::gcs::GcsStore::open_fs(&dir.path().display().to_string())
                 .expect("a filesystem-backed store"),
             journal: Default::default(),
@@ -290,7 +290,7 @@ mod load_ledger_tests {
     fn cdc_plan(dir: &tempfile::TempDir, table: &str) -> load::plan::LoadPlan {
         use load::plan::{CdcLayout, LoadMode, LoadPlan, LoadSection, LoadTarget};
         LoadPlan {
-            targets: crate::load::targets(),
+            targets: crate::targets::targets(),
             source_key: String::new(),
             deleted_flag: false,
             renames: Vec::new(),
@@ -762,7 +762,7 @@ mod load_ledger_tests {
         retry.mode = load::plan::LoadMode::Full;
         retry.load_id = "L2";
         retry.loader = Box::new(
-            load::tests::fake_loader(0).with_kind("orders_retry", load::ObjectKind::Table),
+            crate::load_tests::fake_loader(0).with_kind("orders_retry", load::ObjectKind::Table),
         );
         let err = execute_load(
             retry,
@@ -1114,7 +1114,7 @@ mod load_ledger_tests {
         state: &StateStore,
         plan: &load::plan::LoadPlan,
         load_id: &str,
-        fake: load::tests::FakeLoader,
+        fake: crate::load_tests::FakeLoader,
     ) -> Cycle {
         let writes = fake.writes();
         let mut job = cdc_job(dir, state, plan);
@@ -1132,7 +1132,7 @@ mod load_ledger_tests {
         let plan = base_plan(&dir, "first_base");
         stage_run(&dir, "r-base", "full");
         let mut job = cdc_job(&dir, &state, &plan);
-        job.loader = Box::new(load::tests::fake_loader(1));
+        job.loader = Box::new(crate::load_tests::fake_loader(1));
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("the baseline loads");
@@ -1153,7 +1153,7 @@ mod load_ledger_tests {
         stage_run(&dir, "r-base", "full");
         stage_run(&dir, "r-cdc", "cdc");
         let mut job = cdc_job(&dir, &state, &plan);
-        job.loader = Box::new(load::tests::fake_loader(1));
+        job.loader = Box::new(crate::load_tests::fake_loader(1));
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("both legs load");
@@ -1175,7 +1175,7 @@ mod load_ledger_tests {
         finished_row(&state, "r-base");
         stage_run(&dir, "r-base", "full");
         let mut job = cdc_job(&dir, &state, &plan);
-        job.loader = Box::new(load::tests::fake_loader(1));
+        job.loader = Box::new(crate::load_tests::fake_loader(1));
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("the baseline loads");
@@ -1201,7 +1201,7 @@ mod load_ledger_tests {
         stage_run(&dir, "r-base", "full");
         stage_run(&dir, "r-cdc", "cdc");
         let mut job = cdc_job(&dir, &state, &plan);
-        job.loader = Box::new(load::tests::fake_loader(1));
+        job.loader = Box::new(crate::load_tests::fake_loader(1));
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("both legs load");
@@ -1226,7 +1226,7 @@ mod load_ledger_tests {
     /// A base-and-buffer CDC plan over `table` with nothing staged.
     fn base_plan(dir: &tempfile::TempDir, table: &str) -> load::plan::LoadPlan {
         let mut plan = cdc_plan(dir, table);
-        plan.specs = load::tests::spec_ok();
+        plan.specs = crate::load_tests::spec_ok();
         plan.pk = vec!["id".into()];
         plan.layout = load::plan::CdcLayout::BaseAndBuffer;
         plan
@@ -1256,13 +1256,13 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let plan = base_plan(&dir, "empty_base");
         stage_empty_baseline(&dir, "r-base");
-        let first = cdc_base_cycle(&dir, &state, &plan, "L1", load::tests::fake_loader(0));
+        let first = cdc_base_cycle(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(0));
         let again = cdc_base_cycle(
             &dir,
             &state,
             &plan,
             "L2",
-            load::tests::fake_loader(0).with_kind("empty_base", load::ObjectKind::Table),
+            crate::load_tests::fake_loader(0).with_kind("empty_base", load::ObjectKind::Table),
         );
         assert_eq!(
             (first.refusal, first.writes, again.refusal, again.writes),
@@ -1293,7 +1293,7 @@ mod load_ledger_tests {
         loaded_leg(&state, target, "r-base", "keyset", 0);
         loaded_leg(&state, target, "r-stream", "cdc", 7);
         let buffered = || {
-            load::tests::fake_loader(0)
+            crate::load_tests::fake_loader(0)
                 .with_kind(log, Table)
                 .with_rows(log, 5)
         };
@@ -1335,7 +1335,7 @@ mod load_ledger_tests {
             loaded_before(&state, &format!("db.{table}"));
             stage_incremental_run(&dir, "r-1", "2026-10-20T00:00:00Z", None);
             let fake = || {
-                let f = load::tests::fake_loader(1);
+                let f = crate::load_tests::fake_loader(1);
                 if exists {
                     f.with_kind(&table, Table).with_rows(&table, 5)
                 } else {
@@ -1360,7 +1360,7 @@ mod load_ledger_tests {
             loaded_before(&state, &format!("db.{table}"));
             stage_run(&dir, "r-base", "keyset");
             let fake = || {
-                let f = load::tests::fake_loader(1);
+                let f = crate::load_tests::fake_loader(1);
                 if exists {
                     f.with_kind(&table, Table).with_rows(&table, 5)
                 } else {
@@ -1467,7 +1467,7 @@ mod load_ledger_tests {
                 _ => {}
             }
             let job = cdc_job(&dir, &state, &plan);
-            let writes = load::tests::fake_loader(0);
+            let writes = crate::load_tests::fake_loader(0);
             build_missing_base(&plan, job.state, &writes).unwrap();
             wrote.push((case, writes.writes().borrow().clone()));
         }
@@ -1528,7 +1528,7 @@ mod load_ledger_tests {
         state: &StateStore,
         plan: &load::plan::LoadPlan,
         load_id: &str,
-        fake: load::tests::FakeLoader,
+        fake: crate::load_tests::FakeLoader,
     ) -> Cycle {
         let writes = fake.writes();
         let mut job = cdc_job(dir, state, plan);
@@ -1578,7 +1578,7 @@ mod load_ledger_tests {
         let mut plan = cdc_plan(dir, table);
         plan.mode = mode;
         plan.layout = layout;
-        plan.specs = load::tests::spec_ok();
+        plan.specs = crate::load_tests::spec_ok();
         plan.pk = vec!["id".into()];
         plan.cursor_column = Some("id".into());
         plan
@@ -1597,7 +1597,7 @@ mod load_ledger_tests {
         state: &StateStore,
         plan: &load::plan::LoadPlan,
         load_id: &str,
-        fake: load::tests::FakeLoader,
+        fake: crate::load_tests::FakeLoader,
     ) -> Cycle {
         use load::plan::LoadMode;
         let writes = fake.writes();
@@ -1663,7 +1663,7 @@ mod load_ledger_tests {
     ) -> load::plan::LoadPlan {
         let mut plan = cdc_plan(dir, table);
         plan.mode = mode;
-        plan.specs = load::tests::spec_ok();
+        plan.specs = crate::load_tests::spec_ok();
         plan.pk = vec!["id".into()];
         plan.cursor_column = Some("id".into());
         stage_run(dir, "r-1", mode.ledger_str());
@@ -1671,9 +1671,9 @@ mod load_ledger_tests {
     }
 
     const DIALECTS: [&dyn crate::load::target::Warehouse; 3] = [
-        &crate::load::bigquery::BigQuery,
-        &crate::load::snowflake::Snowflake,
-        &crate::load::clickhouse::ClickHouse,
+        &crate::bigquery::BigQuery,
+        &crate::snowflake::Snowflake,
+        &crate::clickhouse::ClickHouse,
     ];
 
     /// A view at `<table>` or a `<table>__changes` this ledger has no record of is refused on every cycle and never written.
@@ -1695,7 +1695,7 @@ mod load_ledger_tests {
                     let log = format!("{table}__changes");
                     let plan = staged_plan(&dir, &table, mode);
                     let fake = || {
-                        let mut f = load::tests::fake_loader(1).speaking(dialect);
+                        let mut f = crate::load_tests::fake_loader(1).speaking(dialect);
                         if let Some(kind) = at_table {
                             f = f.with_kind(&table, kind);
                         }
@@ -1711,7 +1711,7 @@ mod load_ledger_tests {
                             && c.next == load::Ownership::Foreign
                             && c.exit == Some((5, Some("RIVET_LOAD_TARGET_NOT_RIVETS")))
                     };
-                    let freed = load::tests::fake_loader(1).speaking(dialect);
+                    let freed = crate::load_tests::fake_loader(1).speaking(dialect);
                     let third = cycle(&dir, &state, &plan, "L3", freed);
                     let landed = [format!("append {table}"), format!("view {table}")];
                     if !(refused(&first)
@@ -1762,7 +1762,7 @@ mod load_ledger_tests {
                 let plan = plan_of(&dir, &table, LoadMode::Incremental, layout);
                 stage_incremental_run(&dir, "r-delta", "2026-08-21T00:00:00Z", Some("3"));
                 let fake = || {
-                    let mut f = load::tests::fake_loader(1);
+                    let mut f = crate::load_tests::fake_loader(1);
                     if let Some(kind) = at_table {
                         f = f.with_kind(&table, kind);
                     }
@@ -1796,7 +1796,7 @@ mod load_ledger_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = StateStore::open_in_memory().unwrap();
         let plan = staged_plan(&dir, "full_beside_log", load::plan::LoadMode::Full);
-        let beside = load::tests::fake_loader(1).with_kind("full_beside_log__changes", Table);
+        let beside = crate::load_tests::fake_loader(1).with_kind("full_beside_log__changes", Table);
         let landed = cycle(&dir, &state, &plan, "L1", beside);
         assert_eq!(
             (landed.refusal, landed.writes, landed.ledger, landed.next),
@@ -1817,7 +1817,7 @@ mod load_ledger_tests {
             &state,
             &plan,
             "L1",
-            load::tests::fake_loader(1).with_kind("full_foreign", Table),
+            crate::load_tests::fake_loader(1).with_kind("full_foreign", Table),
         );
         assert_eq!(
             (foreign.refusal.as_deref(), foreign.exit, foreign.writes),
@@ -1867,7 +1867,7 @@ mod load_ledger_tests {
         );
         stage_run(&dir, "r-base", "full");
         stage_run(&dir, "r-stream", "cdc");
-        let c = cdc_base_cycle(&dir, &state, &plan, "L1", load::tests::fake_loader(1));
+        let c = cdc_base_cycle(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(1));
         assert_eq!((c.refusal, c.writes, c.next), landed("first_cdc_base"));
 
         let dir = tempfile::tempdir().unwrap();
@@ -1880,7 +1880,7 @@ mod load_ledger_tests {
         );
         stage_incremental_run(&dir, "r-whole", "2026-08-21T00:00:00Z", None);
         stage_incremental_run(&dir, "r-delta", "2026-08-22T00:00:00Z", Some("3"));
-        let c = incremental_cycle(&dir, &state, &plan, "L1", load::tests::fake_loader(1));
+        let c = incremental_cycle(&dir, &state, &plan, "L1", crate::load_tests::fake_loader(1));
         assert_eq!((c.refusal, c.writes, c.next), landed("first_inc_base"));
     }
 
@@ -1897,7 +1897,7 @@ mod load_ledger_tests {
         loaded_before(&state, "db.inc_stale");
         let mut seen = Vec::new();
         for load_id in ["L1", "L2"] {
-            let fake = load::tests::fake_loader(1)
+            let fake = crate::load_tests::fake_loader(1)
                 .with_kind(table, Table)
                 .with_kind(log, Table)
                 .with_rows(log, 5);
@@ -1929,7 +1929,7 @@ mod load_ledger_tests {
                     s,
                     p,
                     "L1",
-                    load::tests::fake_loader(1).with_kind(&p.table, View),
+                    crate::load_tests::fake_loader(1).with_kind(&p.table, View),
                 )
             }),
             ("inc_delta", |d, s, p| {
@@ -1939,7 +1939,7 @@ mod load_ledger_tests {
                     s,
                     p,
                     "L1",
-                    load::tests::fake_loader(1).with_kind(&p.table, View),
+                    crate::load_tests::fake_loader(1).with_kind(&p.table, View),
                 )
             }),
             ("cdc_baseline", |d, s, p| {
@@ -1949,7 +1949,7 @@ mod load_ledger_tests {
                     s,
                     p,
                     "L1",
-                    load::tests::fake_loader(1).with_kind(&p.table, View),
+                    crate::load_tests::fake_loader(1).with_kind(&p.table, View),
                 )
             }),
             ("cdc_stream", |d, s, p| {
@@ -1959,7 +1959,7 @@ mod load_ledger_tests {
                     s,
                     p,
                     "L1",
-                    load::tests::fake_loader(1).with_kind(&p.table, View),
+                    crate::load_tests::fake_loader(1).with_kind(&p.table, View),
                 )
             }),
         ];
@@ -2001,7 +2001,7 @@ mod load_ledger_tests {
         use load::plan::{CdcLayout, LoadMode};
         let vanishing = |dir: &tempfile::TempDir, run: &str| {
             let part = dir.path().join(format!("p/part-{run}.parquet"));
-            load::tests::fake_loader(1).probing(move |_| {
+            crate::load_tests::fake_loader(1).probing(move |_| {
                 let _ = std::fs::remove_file(&part);
             })
         };
@@ -2082,7 +2082,7 @@ mod load_ledger_tests {
         plan.layout = load::plan::CdcLayout::BaseAndBuffer;
         stage_run(&dir, "r-base", "full");
         let pk = ["id".to_string()];
-        let run = |load_id: &'static str, fake: load::tests::FakeLoader| {
+        let run = |load_id: &'static str, fake: crate::load_tests::FakeLoader| {
             let writes = fake.writes();
             let mut job = cdc_job(&dir, &state, &plan);
             job.load_id = load_id;
@@ -2097,12 +2097,12 @@ mod load_ledger_tests {
                 ownership_of(Some(&state), target, "load"),
             )
         };
-        let buffered = load::tests::fake_loader(1)
+        let buffered = crate::load_tests::fake_loader(1)
             .with_kind(table, Table)
             .with_kind(log, Table)
             .with_rows(log, 5);
         let (_, writes, journaled, next) = run("L1", buffered);
-        let dropped = load::tests::fake_loader(1).with_kind(table, Table);
+        let dropped = crate::load_tests::fake_loader(1).with_kind(table, Table);
         let (said, rewrites, _, after) = run("L2", dropped);
         let second = match said.contains("no record of a successful rivet load") {
             true => "refused as foreign".to_string(),
@@ -2138,7 +2138,7 @@ mod load_ledger_tests {
         let pk = ["id".to_string()];
         let mut seen = Vec::new();
         for load_id in ["L1", "L2"] {
-            let fake = load::tests::fake_loader(1)
+            let fake = crate::load_tests::fake_loader(1)
                 .with_kind(table, Table)
                 .with_kind(log, Table)
                 .with_rows(log, 5);
@@ -2172,7 +2172,7 @@ mod load_ledger_tests {
         let state = StateStore::open_in_memory().unwrap();
         let (table, target) = ("killed_full", "db.killed_full");
         let plan = staged_plan(&dir, table, load::plan::LoadMode::Full);
-        let dying = load::tests::fake_loader(1)
+        let dying = crate::load_tests::fake_loader(1)
             .with_kind(table, Table)
             .probing(|_| panic!("KILL: the process dies at the ownership probe"));
         let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2194,7 +2194,7 @@ mod load_ledger_tests {
             &state,
             &plan,
             "L2",
-            load::tests::fake_loader(1).with_kind(table, Table),
+            crate::load_tests::fake_loader(1).with_kind(table, Table),
         );
         let refused_again = second
             .refusal
@@ -2234,7 +2234,7 @@ mod load_ledger_tests {
                 &state,
                 &plan,
                 load_id,
-                load::tests::fake_loader(1).with_kind(table, Table),
+                crate::load_tests::fake_loader(1).with_kind(table, Table),
             );
             let refused = c
                 .refusal
@@ -2362,7 +2362,7 @@ mod load_ledger_tests {
         let mut plan = cdc_plan(&dir, "orders_cleanup_race");
         plan.mode = load::plan::LoadMode::Full;
         plan.load.cleanup_source = true;
-        plan.specs = load::tests::spec_ok();
+        plan.specs = crate::load_tests::spec_ok();
         let prefix = dir.path().join("p");
         finished_row(&state, "r1");
         commit_run(&prefix, "r1", "a.parquet");
@@ -2370,7 +2370,7 @@ mod load_ledger_tests {
         let armed = std::rc::Rc::new(std::cell::Cell::new(false));
         let fired = std::rc::Rc::new(std::cell::Cell::new(0u32));
         let (gate, seen) = (armed.clone(), fired.clone());
-        let fake = load::tests::fake_loader(1).writing(move |_| {
+        let fake = crate::load_tests::fake_loader(1).writing(move |_| {
             if gate.get() {
                 seen.set(seen.get() + 1);
                 commit_run(&racing, "r2", "b.parquet");
@@ -2429,7 +2429,7 @@ mod load_ledger_tests {
             .map(|(id, part)| {
                 (
                     format!("p/manifest-{id}.json"),
-                    load::tests::run_manifest(id, part),
+                    crate::load_tests::run_manifest(id, part),
                 )
             })
             .collect();
@@ -2486,7 +2486,7 @@ mod load_ledger_tests {
             .expect("an fs store");
         let census = vec![(
             "p/manifest-r1.json".to_string(),
-            load::tests::run_manifest("r1", "a.parquet"),
+            crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
@@ -2528,7 +2528,7 @@ mod load_ledger_tests {
             .expect("an fs store");
         let census = vec![(
             "p/manifest.json".to_string(),
-            load::tests::run_manifest("r1", "a.parquet"),
+            crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
@@ -2550,7 +2550,7 @@ mod load_ledger_tests {
             .expect("an fs store");
         let census = vec![(
             "p/manifest-r1.json".to_string(),
-            load::tests::run_manifest("r1", "a.parquet"),
+            crate::load_tests::run_manifest("r1", "a.parquet"),
         )];
         let (cleanup, _lease) =
             cleanup_target_leased(&plan, &store, None, &census, Some(&Default::default()));
@@ -2939,11 +2939,11 @@ mod live_only_decisions {
         );
         for (e, want) in [
             (
-                rebaseline_stop("p.d.t", &crate::load::bigquery::BigQuery),
+                rebaseline_stop("p.d.t", &crate::bigquery::BigQuery),
                 "RIVET_LOAD_REBASELINE_OVER_CHANGES",
             ),
             (
-                snapshot_over_full_table_stop("p.d.t", &crate::load::bigquery::BigQuery),
+                snapshot_over_full_table_stop("p.d.t", &crate::bigquery::BigQuery),
                 "RIVET_LOAD_TARGET_OBJECT_CONFLICT",
             ),
         ] {
@@ -2958,7 +2958,7 @@ mod live_only_decisions {
             panic!("a held table refuses a second taker");
         };
         assert_eq!(code(busy), (Some("RIVET_LOAD_TABLE_BUSY"), 2));
-        let mut keyless = crate::load::tests::test_plan(LoadMode::Cdc, "gs://b/p/");
+        let mut keyless = crate::load_tests::test_plan(LoadMode::Cdc, "gs://b/p/");
         keyless.pk.clear();
         assert_eq!(
             code(require_pk(&keyless, "cdc").unwrap_err()),
@@ -3113,7 +3113,7 @@ mod live_only_decisions {
 
     /// A resolved plan, so a test can vary the ONE field it is about.
     fn plan_at(mode: LoadMode, gcs_prefix: &str) -> LoadPlan {
-        crate::load::tests::test_plan(mode, gcs_prefix)
+        crate::load_tests::test_plan(mode, gcs_prefix)
     }
 
     /// An fs-backed store over `dir`, standing in for the bucket.
@@ -3393,7 +3393,7 @@ mod live_only_decisions {
         );
     }
 
-    pub(super) use crate::load::tests::run_manifest as success_manifest;
+    pub(super) use crate::load_tests::run_manifest as success_manifest;
 
     /// Round-10: a column the staged parquet records but the live source lost must WARN (Snowflake silently omits it.
     #[test]
@@ -3517,12 +3517,12 @@ mod live_only_decisions {
     /// ClickHouse cannot adopt the table under CDC, so its refusal offers only the drop.
     #[test]
     fn a_snapshot_over_a_full_table_offers_only_the_ways_out_the_warehouse_takes() {
-        let bq = snapshot_over_full_table_refusal("p.d.t", &crate::load::bigquery::BigQuery);
+        let bq = snapshot_over_full_table_refusal("p.d.t", &crate::bigquery::BigQuery);
         assert!(
             bq.contains("drop the table") && bq.contains("without `initial: snapshot`"),
             "{bq}"
         );
-        let ch = snapshot_over_full_table_refusal("d.t", &crate::load::clickhouse::ClickHouse);
+        let ch = snapshot_over_full_table_refusal("d.t", &crate::clickhouse::ClickHouse);
         assert!(
             ch.contains("drop the table") && !ch.contains("without `initial"),
             "{ch}"

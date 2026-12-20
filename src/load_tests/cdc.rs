@@ -9,7 +9,7 @@ mod tests {
     #[test]
     fn the_rebaseline_tombstones_are_the_live_base_rows_the_buffer_does_not_hold() {
         let sql = super::absent_as_deleted_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id", "v"],
@@ -27,10 +27,8 @@ mod tests {
 
     use super::*;
 
-    const WAREHOUSES: [&dyn Warehouse; 2] = [
-        &crate::load::bigquery::BigQuery,
-        &crate::load::snowflake::Snowflake,
-    ];
+    const WAREHOUSES: [&dyn Warehouse; 2] =
+        [&crate::bigquery::BigQuery, &crate::snowflake::Snowflake];
     const ENGINES: [SourceEngine; 4] = [
         SourceEngine::MySql,
         SourceEngine::Postgres,
@@ -71,7 +69,7 @@ mod tests {
     #[test]
     fn bigquery_uses_json_value_and_except() {
         let sql = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["id"],
@@ -87,7 +85,7 @@ mod tests {
     #[test]
     fn snowflake_uses_parse_json_and_exclude() {
         let sql = dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "v",
             "c",
             &["id"],
@@ -105,7 +103,7 @@ mod tests {
     #[test]
     fn postgres_zero_pads_each_lsn_half_per_dialect() {
         let bq = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["id"],
@@ -114,7 +112,7 @@ mod tests {
         assert!(bq.contains("[OFFSET(0)],8,'0')"));
         assert!(bq.contains("[OFFSET(1)],8,'0')"));
         let sf = dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "v",
             "c",
             &["id"],
@@ -127,7 +125,7 @@ mod tests {
     #[test]
     fn sqlserver_uses_fixed_width_lsn_directly() {
         let bq = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["id"],
@@ -135,7 +133,7 @@ mod tests {
         );
         assert!(bq.contains("JSON_VALUE(__pos,'$.lsn') DESC, __seq DESC"));
         let sf = dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "v",
             "c",
             &["id"],
@@ -147,7 +145,7 @@ mod tests {
     #[test]
     fn mongo_orders_by_cluster_time_ordinal_then_token_and_partitions_by_id() {
         let bq = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["_id"],
@@ -161,7 +159,7 @@ JSON_VALUE(__pos,'$._data') DESC, __seq DESC"
         ));
         assert!(bq.contains("PARTITION BY `_id`"));
         let sf = dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "v",
             "c",
             &["_id"],
@@ -180,13 +178,13 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     fn mongo_compact_ranks_by_the_same_order_as_the_view() {
         let order = |w| CompactOrder::Cdc(SourceEngine::Mongo).order_by(w);
         assert_eq!(
-            order(&crate::load::bigquery::BigQuery),
+            order(&crate::bigquery::BigQuery),
             "COALESCE(CAST(JSON_VALUE(__pos,'$.ct') AS NUMERIC), -1) DESC, \
 COALESCE(CAST(JSON_VALUE(__pos,'$.ord') AS NUMERIC), -1) DESC, \
 JSON_VALUE(__pos,'$._data') DESC, __seq DESC"
         );
         assert_eq!(
-            order(&crate::load::snowflake::Snowflake),
+            order(&crate::snowflake::Snowflake),
             "__pos IS NOT NULL DESC, \
 COALESCE(PARSE_JSON(__pos):ct::NUMBER(38,0), -1) DESC, \
 COALESCE(PARSE_JSON(__pos):ord::NUMBER(38,0), -1) DESC, \
@@ -226,7 +224,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn identifiers_are_backticked_for_bigquery_and_bare_for_snowflake() {
         let bq = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.orders",
             "p.d.orders__changes",
             &["id"],
@@ -235,7 +233,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         assert!(bq.contains("VIEW `p.d.orders` AS"));
         assert!(bq.contains("FROM `p.d.orders__changes`"));
         let sf = dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "db.sc.orders",
             "db.sc.orders__changes",
             &["id"],
@@ -281,7 +279,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn inc_dedup_view_quotes_identifiers_per_dialect() {
         let bq = inc_dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.o",
             "p.d.o__changes",
             &["id"],
@@ -290,7 +288,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         assert!(bq.contains("VIEW `p.d.o` AS"));
         assert!(bq.contains("FROM `p.d.o__changes`"));
         let sf = inc_dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "db.sc.o",
             "db.sc.o__changes",
             &["id"],
@@ -303,7 +301,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     #[test]
     fn composite_primary_key_partitions_by_all_columns() {
         let sql = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["tenant", "id"],
@@ -314,32 +312,20 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
     #[test]
     fn identifiers_are_quoted_per_dialect_so_a_reserved_word_column_is_safe() {
-        let bq = inc_dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
-            "v",
-            "c",
-            &["order"],
-            "end",
-        );
+        let bq = inc_dedup_view_sql(&crate::bigquery::BigQuery, "v", "c", &["order"], "end");
         assert!(bq.contains("PARTITION BY `order`"), "{bq}");
         assert!(
             bq.contains("ORDER BY `end` IS NOT NULL DESC, `end` DESC"),
             "{bq}"
         );
-        let sf = inc_dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
-            "v",
-            "c",
-            &["order"],
-            "end",
-        );
+        let sf = inc_dedup_view_sql(&crate::snowflake::Snowflake, "v", "c", &["order"], "end");
         assert!(sf.contains("PARTITION BY order"), "{sf}");
         assert!(
             sf.contains("ORDER BY end IS NOT NULL DESC, end DESC"),
             "{sf}"
         );
         let cdc = dedup_view_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "v",
             "c",
             &["a", "b"],
@@ -351,7 +337,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
     /// ClickHouse's current-state view reads the collapsing log with FINAL and flags deletes.
     #[test]
     fn the_clickhouse_view_reads_final_and_flags_deletes() {
-        let sql = crate::load::clickhouse::clickhouse_final_view("d.orders", "d.orders__changes");
+        let sql = crate::clickhouse::clickhouse_final_view("d.orders", "d.orders__changes");
         assert_eq!(
             sql,
             "CREATE OR REPLACE VIEW `d`.`orders` AS\nSELECT * EXCEPT (__op, __pos, __seq, __ver),\n       \
@@ -359,9 +345,9 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
              SETTINGS do_not_merge_across_partitions_select_final = 0"
         );
         let all: [&dyn Warehouse; 3] = [
-            &crate::load::bigquery::BigQuery,
-            &crate::load::snowflake::Snowflake,
-            &crate::load::clickhouse::ClickHouse,
+            &crate::bigquery::BigQuery,
+            &crate::snowflake::Snowflake,
+            &crate::clickhouse::ClickHouse,
         ];
         assert_eq!(
             all.map(|w| w.label()),
@@ -371,7 +357,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
 
     #[test]
     fn meta_column_specs_are_typed_per_warehouse_and_ordered() {
-        let bq = meta_column_specs(&crate::load::bigquery::BigQuery);
+        let bq = meta_column_specs(&crate::bigquery::BigQuery);
         let names: Vec<&str> = bq.iter().map(|s| s.column_name.as_str()).collect();
         assert_eq!(
             names,
@@ -380,7 +366,7 @@ PARSE_JSON(__pos):_data::string DESC, __seq DESC"
         );
         assert_eq!(bq[0].target_type, "STRING");
         assert_eq!(bq[2].target_type, "INT64");
-        let sf = meta_column_specs(&crate::load::snowflake::Snowflake);
+        let sf = meta_column_specs(&crate::snowflake::Snowflake);
         assert_eq!(sf[1].target_type, "VARCHAR");
         assert_eq!(sf[2].target_type, "INTEGER");
     }
@@ -392,7 +378,7 @@ mod replace_compact_tests {
 
     fn script(deleted_flag: bool) -> String {
         replace_compact_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             "DB.SC.orders",
             "DB.SC.orders__changes__merging",
             &["id", "v"],
@@ -476,7 +462,7 @@ mod replace_compact_tests {
             "{s}"
         );
         assert!(!s.contains("QUALIFY"), "{s}");
-        let bq = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::load::bigquery::BigQuery);
+        let bq = CompactOrder::Cdc(SourceEngine::MySql).order_by(&crate::bigquery::BigQuery);
         assert!(
             !bq.contains("IS NOT NULL"),
             "BigQuery's order is unchanged: {bq}"

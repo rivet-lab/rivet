@@ -46,7 +46,7 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
             ),
         )
     });
-    let mut specs = crate::load::tests::spec_ok();
+    let mut specs = crate::load_tests::spec_ok();
     let mut meta = specs[0].clone();
     meta.column_name = "__pos".into();
     specs.push(meta);
@@ -61,7 +61,7 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert_eq!(
         insert,
         crate::load::cdc::absent_as_deleted_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],
@@ -113,7 +113,7 @@ fn api_authorizations(stand: &Stand) -> Vec<String> {
         .collect()
 }
 
-/// `row_count` through [`crate::load::build_loader`] for a GCS destination holding `credentials_file`, with the ambient ADC key and `static_token` in the environment.
+/// `row_count` through [`crate::targets::build_loader`] for a GCS destination holding `credentials_file`, with the ambient ADC key and `static_token` in the environment.
 fn row_count_as(
     stand: &Stand,
     credentials_file: Option<String>,
@@ -129,14 +129,14 @@ fn row_count_as(
     for (k, v) in set {
         crate::host_env::set(k, v);
     }
-    let mut plan = crate::load::tests::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
+    let mut plan = crate::load_tests::test_plan(crate::load::plan::LoadMode::Full, "gs://b/p/");
     plan.destination = crate::config::DestinationConfig {
         destination_type: crate::config::DestinationType::Gcs,
         bucket: Some("b".into()),
         credentials_file,
         ..Default::default()
     };
-    let loader = crate::load::build_loader(&plan, "run", &Default::default());
+    let loader = crate::targets::build_loader(&plan, "run", &Default::default());
     let counted = loader.row_count("orders");
     for (k, _) in set {
         crate::host_env::remove(k);

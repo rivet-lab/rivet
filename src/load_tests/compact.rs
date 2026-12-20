@@ -12,7 +12,7 @@ mod tests {
     /// Compact's pre-merge stops are journaled as refusals, never as failures.
     #[test]
     fn a_compact_stopped_before_the_merge_is_refused_not_failed() {
-        let probe_failed = load::tests::FakeLoader::probe_fails("503 Service Unavailable");
+        let probe_failed = crate::load_tests::FakeLoader::probe_fails("503 Service Unavailable");
         let err = compact_preflight(&probe_failed, "orders", None)
             .expect_err("a metadata probe that will not answer must stop the compact");
         assert_eq!(
@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn the_gate_reads_the_base_only_when_a_buffer_exists() {
-        use load::tests::fake_loader;
+        use crate::load_tests::fake_loader;
         let no_buffer = fake_loader(0);
         assert!(
             compact_gate_of(&no_buffer, "orders", None).is_ok(),
@@ -46,7 +46,7 @@ mod tests {
     fn a_cdc_plan_ranks_by_its_engine_and_any_other_by_its_cursor() {
         use crate::load::cdc::{CompactOrder, SourceEngine};
         use crate::load::plan::LoadMode;
-        use crate::load::tests::test_plan;
+        use crate::load_tests::test_plan;
         let cdc = test_plan(LoadMode::Cdc, "gs://b/");
         assert_eq!(
             compact_order_of(&cdc, Some(SourceEngine::Postgres)).unwrap(),
@@ -146,7 +146,7 @@ mod base_rows_tests {
     /// The base's count after a merge is the loader's own count of it.
     #[test]
     fn the_base_rows_after_a_merge_are_the_loaders_count() {
-        let loader = crate::load::tests::fake_loader_holding("orders", 7);
+        let loader = crate::load_tests::fake_loader_holding("orders", 7);
         assert_eq!(super::base_rows_after(&loader, "orders"), Some(7));
     }
 }

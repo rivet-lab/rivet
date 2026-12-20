@@ -143,3 +143,9 @@ pub(crate) use rivet_config::quality;
 pub(crate) use rivet_core::scalar;
 pub(crate) use rivet_core::sql;
 pub(crate) use rivet_core::workers;
+pub(crate) mod targets;
+#[cfg(test)]
+mod load_tests;
+pub(crate) use rivet_load_bigquery::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::clickhouse;
+pub(crate) use rivet_load_snowflake::snowflake;

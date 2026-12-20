@@ -16,7 +16,7 @@ pub struct RangeBound {
 
 /// `__rivet_t.k = __rivet_s.k AND …` over the key columns.
 fn key_join(pk: &[&str]) -> String {
-    key_equality(&crate::bigquery::BigQuery, "__rivet_t", "__rivet_s", pk)
+    key_equality(&super::BigQuery, "__rivet_t", "__rivet_s", pk)
 }
 
 /// The partition column over every row a compaction can touch, as one column `v`.
@@ -321,7 +321,7 @@ pub fn compact_merge_filtered_sql(
     filter: &MergeFilter,
     deleted_flag: bool,
 ) -> String {
-    let wh = &crate::bigquery::BigQuery;
+    let wh = &super::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
     #[expect(clippy::wildcard_enum_match_arm)]

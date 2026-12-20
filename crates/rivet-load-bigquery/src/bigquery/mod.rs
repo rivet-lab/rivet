@@ -92,6 +92,9 @@ use anyhow::{Context as _, Result};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(test)]
+mod cdc_tests;
+pub mod compaction;
 mod ddl;
 mod shape;
 #[cfg(test)]
@@ -583,7 +586,7 @@ impl TargetLoader for BigQueryLoader {
         pk: &[String],
         order: crate::load::cdc::CompactOrder,
     ) -> Result<crate::load::CompactReport> {
-        use crate::compaction::{
+        use compaction::{
             CompactArm, CompactProbe, compact_arm, compact_probe_sql, compact_script_sql,
             plan_compact_merges,
         };
@@ -658,7 +661,7 @@ impl TargetLoader for BigQueryLoader {
             let script = compact_script_sql(
                 &base,
                 &merging_fqtn,
-                Some(crate::compaction::CompactRename {
+                Some(compaction::CompactRename {
                     from_fqtn: &changes_fqtn,
                     to_bare: &merging,
                 }),
@@ -681,7 +684,7 @@ impl TargetLoader for BigQueryLoader {
         let part_col = key.and_then(PartitionKey::column);
         let time_type = matches!(key, Some(PartitionKey::Time { .. })).then(|| {
             part_col.map_or(BqType::Timestamp.into(), |c| {
-                crate::compaction::column_type_of(specs, c)
+                compaction::column_type_of(specs, c)
             })
         });
         let probe = compact_probe_sql(
@@ -690,7 +693,7 @@ impl TargetLoader for BigQueryLoader {
             pk,
             part_col,
             time_type.as_ref(),
-            crate::compaction::trusts_buffer_days(&order),
+            compaction::trusts_buffer_days(&order),
         );
         let row = self
             .api()?

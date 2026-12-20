@@ -1379,34 +1379,6 @@ mod tests {
         );
     }
 
-    /// The partition-quota augmentation is the one error-mapping the loader promises by name.
-    #[test]
-    fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
-        let job = json!({"status": {
-            "state": "DONE",
-            "errorResult": {
-                "reason": "invalidQuery",
-                "message": "Too many partitions produced by query, allowed 4000, \
-                            query produces at least 4200 partitions"
-            }
-        }});
-        let JobOutcome::Failed(detail) = job_outcome(&job) else {
-            panic!("expected a failed job");
-        };
-        assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-        let err = crate::bigquery::augment_partition_limit(anyhow::anyhow!(
-            "{}",
-            job_failed_message("job_x", &detail)
-        ));
-        assert!(err.to_string().contains("split the"), "{err}");
-        let chain = format!("{err:#}");
-        assert!(
-            chain.contains("job_x"),
-            "the job id must reach the operator: {chain}"
-        );
-        assert!(chain.contains("Too many partitions"), "{chain}");
-    }
-
     /// HTTP-level rejections carry a different envelope than job failures.
     #[test]
     fn http_error_detail_reads_the_api_error_envelope() {

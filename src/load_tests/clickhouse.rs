@@ -4,7 +4,7 @@
 #[test]
 fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
     crate::host_env::set("RIVET_CH_WIRE_TEST_PASSWORD", "x");
-    let mut plan = crate::load::tests::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
+    let mut plan = crate::load_tests::test_plan(crate::load::plan::LoadMode::Cdc, "gs://b/p/");
     plan.load.target = crate::load::plan::LoadTarget::Clickhouse {
         url: "http://127.0.0.1:1".into(),
         database: "d".into(),
@@ -14,7 +14,7 @@ fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
         ca_file: None,
         allow_plaintext: false,
     };
-    let cdc = crate::load::build_loader(&plan, "run", &Default::default());
+    let cdc = crate::targets::build_loader(&plan, "run", &Default::default());
     let err = cdc
         .adopt_as_changelog("t")
         .expect_err("a CDC log cannot adopt a table");
@@ -27,7 +27,7 @@ fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {
         "{err:#}"
     );
     plan.mode = crate::load::plan::LoadMode::Incremental;
-    let inc = crate::load::build_loader(&plan, "run", &Default::default());
+    let inc = crate::targets::build_loader(&plan, "run", &Default::default());
     let err = inc
         .adopt_as_changelog("t")
         .expect_err("nothing listens on :1");

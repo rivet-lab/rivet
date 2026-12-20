@@ -5,7 +5,7 @@ fn build_plans(
     load: &crate::config::load::LoadSection,
     reports: Vec<rivet_load::type_report::ExportTypeReport>,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::build_plans(cfg, load, reports, &crate::load::targets())
+    rivet_load::load::plan::build_plans(cfg, load, reports, &crate::targets::targets())
 }
 
 fn build_plans_keyed(
@@ -21,7 +21,7 @@ fn build_plans_keyed(
         reports,
         keys,
         fit,
-        &crate::load::targets(),
+        &crate::targets::targets(),
     )
 }
 
@@ -38,7 +38,7 @@ fn resolve_keys(
         recorded,
         specs,
         fit,
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
     )
 }
 
@@ -55,7 +55,7 @@ fn resolve_partition(
         mode,
         specs,
         fit,
-        crate::load::targets().as_ref(),
+        crate::targets::targets().as_ref(),
     )
 }
 
@@ -63,7 +63,7 @@ fn plan_loads(
     config_path: &str,
     selection: &crate::load::plan::Selection,
 ) -> anyhow::Result<Vec<crate::load::plan::LoadPlan>> {
-    rivet_load::load::plan::plan_loads(config_path, selection, &crate::load::targets())
+    rivet_load::load::plan::plan_loads(config_path, selection, &crate::targets::targets())
 }
 
 use crate::config::load::HOURLY_LIFETIME_DAYS;
@@ -425,9 +425,9 @@ load:
         for name in ["__op", "__pos", "__seq", "__is_deleted"] {
             let mut clashing = fitted.clone();
             clashing.mode = LoadMode::Cdc;
-            clashing.specs.push(crate::load::cdc::flag_spec(
-                &crate::load::bigquery::BigQuery,
-            ));
+            clashing
+                .specs
+                .push(crate::load::cdc::flag_spec(&crate::bigquery::BigQuery));
             clashing.specs.last_mut().unwrap().column_name = name.to_string();
             let err = clashing.refused().unwrap_err().to_string();
             assert!(
@@ -442,9 +442,9 @@ load:
 
         let mut enriched = fitted.clone();
         enriched.mode = LoadMode::Cdc;
-        enriched.specs.push(crate::load::cdc::flag_spec(
-            &crate::load::bigquery::BigQuery,
-        ));
+        enriched
+            .specs
+            .push(crate::load::cdc::flag_spec(&crate::bigquery::BigQuery));
         enriched.specs.last_mut().unwrap().column_name = crate::enrich::COL_ROW_HASH.to_string();
         enriched
             .refused()
@@ -2062,9 +2062,9 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
     /// Only a ClickHouse CDC log partitioned by something other than a creation stamp warns.
     #[test]
     fn a_clickhouse_change_log_warns_when_its_partition_column_can_move() {
-        let ch = crate::load::targets()
+        let ch = crate::targets::targets()
             .warehouse_of(&load_with("clickhouse", serde_json::json!({})).target);
-        let bq = crate::load::targets()
+        let bq = crate::targets::targets()
             .warehouse_of(&load_with("bigquery", serde_json::json!({})).target);
         let key = |c: &str| PartitionKey::Time {
             column: Some(c.into()),
@@ -2152,7 +2152,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
 
     #[test]
     fn hourly_partitions_outlive_the_table_without_a_short_expiry() {
-        let bq = crate::load::targets()
+        let bq = crate::targets::targets()
             .warehouse_of(&load_with("bigquery", serde_json::json!({})).target);
         let hourly = |column: Option<&str>| PartitionKey::Time {
             column: column.map(String::from),
@@ -2180,7 +2180,7 @@ load: { target: bigquery, project: p, dataset: d, cluster_by: none }
         assert!(!hourly_partitions_outlive_the_table(bq, &daily, None));
         assert_eq!(HOURLY_LIFETIME_DAYS, 416);
         for other in ["snowflake", "clickhouse"] {
-            let target = crate::load::targets()
+            let target = crate::targets::targets()
                 .warehouse_of(&load_with(other, serde_json::json!({})).target);
             assert!(
                 !hourly_partitions_outlive_the_table(target, &hourly(Some("ts")), None),
