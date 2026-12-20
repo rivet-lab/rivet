@@ -1515,14 +1515,14 @@ fn scan_tree(
         .collect();
     let mut root_names: BTreeMap<&str, Option<Vec<String>>> = BTreeMap::new();
     for u in lib.iter().filter(|u| u.base.is_empty()) {
-        let aliases = module_aliases(
-            &u.found.paths.iter().collect::<Vec<_>>(),
-            u.root,
-            &modules,
-            &extern_self,
-        )
-        .unwrap_or_default();
-        for p in u.found.paths.iter().filter(|p| p.ctx.is_empty()) {
+        let paths: Vec<&PathRef> = u
+            .found
+            .paths
+            .iter()
+            .chain(u.found.gated.iter().flat_map(|g| &g.paths))
+            .collect();
+        let aliases = module_aliases(&paths, u.root, &modules, &extern_self).unwrap_or_default();
+        for p in paths.iter().filter(|p| p.ctx.is_empty()) {
             if let Some(name) = &p.bind {
                 root_names.insert(name, resolve_path(p, u.root, &aliases, &modules));
             }
