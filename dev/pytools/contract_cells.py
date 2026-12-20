@@ -585,7 +585,7 @@ def generated(root: Path = ROOT) -> dict[Path, str]:
 
 def owners(root: Path, want: dict[Path, str]) -> dict[str, set[Path]]:
     """Each generator marker and the files its generator writes a region into."""
-    return {BEGIN: set(want), generated_regions.CYCLE: {root / generated_regions.CYCLE_FILE}}
+    return {BEGIN: set(want), generated_regions.CYCLE: {root / generated_regions.CYCLE_FILE}, generated_regions.RULE: {root / generated_regions.RULE_FILE}}
 
 
 def stale(root: Path = ROOT) -> list[str]:
