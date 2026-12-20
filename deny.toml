@@ -53,6 +53,34 @@ confidence-threshold = 0.8
 multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
+deny = [
+    { crate = "rivet-core", wrappers = ["rivet-cli", "rivet-config", "rivet-source", "rivet-source-pg", "rivet-state"] },
+    { crate = "rivet-config", wrappers = ["rivet-cli", "rivet-source", "rivet-source-pg", "rivet-state"] },
+    { crate = "rivet-state", wrappers = ["rivet-cli"] },
+    { crate = "rivet-source", wrappers = ["rivet-cli", "rivet-source-pg"] },
+    { crate = "rivet-source-pg", wrappers = ["rivet-cli"] },
+    { crate = "rivet-cli", wrappers = ["rivet-scenarios"] },
+    { crate = "rivet-scenarios", wrappers = ["rivet-cli"] },
+    { crate = "sqlparser" },
+    { crate = "sql-parse" },
+    { crate = "sqlite3-parser" },
+    { crate = "pg_query" },
+    { crate = "pg_parse" },
+    { crate = "libpg_query-sys" },
+    { crate = "tree-sitter-sql" },
+    { crate = "tree-sitter-sequel" },
+    { crate = "nom-sql" },
+    { crate = "polyglot-sql" },
+    { crate = "databend-common-ast" },
+    { crate = "sql-ast" },
+    { crate = "sql-parser" },
+    { crate = "sqlparse" },
+    { crate = "datafusion-sql" },
+    { crate = "orql" },
+    { crate = "squawk-parser" },
+    { crate = "sqlformat" },
+    { crate = "sql_lexer" },
+]
 skip = [
     { crate = "aes@0.8.4", reason = "older aes held by a dependency pin; baseline 2026-11-04, closes when the tree converges (review 2027-02-04)" },
     { crate = "atoi@2.0.0", reason = "older atoi held by a dependency pin; baseline 2026-11-04, closes when the tree converges (review 2027-02-04)" },

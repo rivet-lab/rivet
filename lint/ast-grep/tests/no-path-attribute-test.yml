@@ -1,0 +1,40 @@
+id: no-path-attribute
+valid:
+  - 'mod a;'
+  - '#[doc = "path"] mod a;'
+  - '#[cfg_attr(all(unix, path = "a"), doc = "x")] mod a;'
+  - 'fn f(path: &str) { let path = path; }'
+  - '#[serde(rename = "path")] struct S { path: String }'
+  - '#[doc /* path = "a.rs" */ = "x"] mod a;'
+  - '#[r#doc = "path"] mod a;'
+  - 'macro_rules! m { () => { let r#path = 1; } }'
+invalid:
+  - '#[path = "a.rs"] mod a;'
+  - '#[path = concat!("a", ".rs")] mod a;'
+  - '#[cfg_attr(unix, path = "a.rs")] mod a;'
+  - '#[cfg_attr(unix, cfg_attr(test, path = "a.rs"))] mod a;'
+  - 'macro_rules! m { () => { #[path = "a.rs"] mod a; } }'
+  - 'macro_rules! m { () => { #[cfg_attr(unix, path = "a.rs")] mod a; } }'
+  - "#[\n    path\n    =\n    \"a.rs\"\n]\nmod a;"
+  - 'macro_rules! m { (#[path = $p:literal] $i:item) => { $i } }'
+  - 'macro_rules! m { ($p:literal) => { #[path = $p] mod a; } }'
+  - "# [path = \"a.rs\"]\nmod a;"
+  - '#[cfg_attr(unix, /* c */ path = "a.rs")] mod a;'
+  - '#[path /* c */ = "a.rs"] mod a;'
+  - "#[cfg_attr(unix, // c\n    path = \"a.rs\")]\nmod a;"
+  - '#[cfg_attr(unix, /* c */ cfg_attr(test, /* c */ path = "a.rs"))] mod a;'
+  - '#[cfg_attr /* c */ (unix, path = "a.rs")] mod a;'
+  - 'macro_rules! m { () => { # /* c */ [ /* c */ path /* c */ = "a.rs"] mod a; } }'
+  - "macro_rules! m { () => { #[cfg_attr(unix, /* c */ cfg_attr(test, // c\n    path = \"a.rs\"))] mod a; } }"
+  - '#[r#path = "a.rs"] mod a;'
+  - 'macro_rules! m { () => { #[r#path = "a.rs"] mod a; } }'
+  - '#[cfg_attr(unix, r#path = "a.rs")] mod a;'
+  - '#[r#cfg_attr(unix, r#path = "a.rs")] mod a;'
+  - 'macro_rules! m { () => { #[cfg_attr(unix, r#path = "a.rs")] mod a; } }'
+  - '#![path = "a.rs"]'
+  - "mod a {\n    #![path = \"x\"]\n}"
+  - "mod a {\n    #![r#path = \"x\"]\n}"
+  - "mod a {\n    #![cfg_attr(unix, path = \"x\")]\n}"
+  - 'macro_rules! m { () => { #![path = "a.rs"] } }'
+  - 'macro_rules! m { () => { # /* c */ ! [path = "a.rs"] } }'
+  - 'macro_rules! m { () => { #![cfg_attr(unix, r#path = "a.rs")] } }'

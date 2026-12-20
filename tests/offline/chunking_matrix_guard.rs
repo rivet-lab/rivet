@@ -1123,7 +1123,7 @@ const NOT_ENUM_KEYED: &[(&str, &str)] = &[
     ),
     (
         "docs/config-validation-matrix.yaml",
-        "columns are the two verdicts a config gets, not an enum",
+        "columns are the two properties of a ConfigRule row, not an enum",
     ),
     (
         "docs/csv-fidelity-matrix.yaml",

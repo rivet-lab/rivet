@@ -428,7 +428,7 @@
       "host_port": 3317,
       "host_port_var": "RIVET_MYSQL_RESET_PORT",
       "port_env": null,
-      "url": "mysql://root:rivet@127.0.0.1:3317",
+      "url": "mysql://root:rivet@127.0.0.1:3317/rivet",
       "gate": "mysql-reset",
       "stacks": [
         "lean",
