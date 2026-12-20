@@ -197,12 +197,6 @@ pub fn gc_orphans(
     Ok((removed, removed_bytes))
 }
 
-/// Is a LIVE run's `running` MARKER manifest present under the prefix.
-#[cfg(any(test, feature = "seeded"))]
-pub(crate) fn has_active_running_manifest(keyed: &[(String, RunManifest)]) -> bool {
-    ManifestCensus::new(keyed).active_running()
-}
-
 /// WHICH runs are still writing under the prefix, per the bucket markers.
 pub fn active_running_run_ids(
     keyed: &[(String, RunManifest)],
@@ -1214,10 +1208,7 @@ mod tests {
 
     #[test]
     fn has_active_running_manifest_true_for_a_lone_running_marker() {
-        assert!(has_active_running_manifest(&[running(
-            "r1",
-            "2026-01-01T00:00:00Z"
-        )]));
+        assert!(ManifestCensus::new(&[running("r1", "2026-01-01T00:00:00Z")]).active_running());
     }
 
     #[test]
@@ -1238,7 +1229,7 @@ mod tests {
             unit("orders#2", ManifestStatus::Success, "2026-01-01T00:00:02Z"),
         ];
         assert!(
-            has_active_running_manifest(&keyed),
+            ManifestCensus::new(&keyed).active_running(),
             "two still-Running split siblings must count as active even when a later-started \
              sibling has already finished — else a cross-host gc deletes their in-flight parts"
         );
@@ -1262,11 +1253,7 @@ mod tests {
 
     #[test]
     fn has_active_running_manifest_false_when_none_is_running() {
-        assert!(!has_active_running_manifest(&[keyed(
-            "k",
-            "r1",
-            "p.parquet"
-        )]));
+        assert!(!ManifestCensus::new(&[keyed("k", "r1", "p.parquet")]).active_running());
     }
 
     #[test]
@@ -1274,10 +1261,7 @@ mod tests {
         let r1 = running("r1", "2026-01-01T00:00:00Z");
         let mut r2 = manifest("r2", 10, Some(10));
         r2.started_at = "2026-01-02T00:00:00Z".into();
-        assert!(!has_active_running_manifest(&[
-            r1,
-            ("base/manifest-r2.json".into(), r2)
-        ]));
+        assert!(!ManifestCensus::new(&[r1, ("base/manifest-r2.json".into(), r2)]).active_running());
     }
 
     #[test]

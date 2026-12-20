@@ -140,7 +140,7 @@ pub fn prefix_has_active_run(
     let manifest_active = match load::reconcile::fetch_manifests_keyed(store, prefix) {
         Ok(keyed) => seeded!(
             "gc-and-cleanup-spare-unlisted-cdc-run",
-            load::reconcile::has_active_running_manifest(&keyed),
+            crate::manifest::census::ManifestCensus::new(&keyed).active_running(),
             !bucket_writers(state, &keyed).is_empty()
         ),
         Err(_) => true,
@@ -369,7 +369,7 @@ pub fn maybe_gc_orphans(
         ledger_active,
         seeded!(
             "gc-and-cleanup-spare-unlisted-cdc-run",
-            load::reconcile::has_active_running_manifest(&keyed),
+            crate::manifest::census::ManifestCensus::new(&keyed).active_running(),
             !bucket_writers(state, &keyed).is_empty()
         ),
     );

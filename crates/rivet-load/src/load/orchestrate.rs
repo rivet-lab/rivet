@@ -359,6 +359,53 @@ fn lease_busy_message(target_fqtn: &str) -> String {
     )
 }
 
+/// The append input of one table's load: its plan, parts, key, expected delta and source cleanup.
+fn append_of<'a>(
+    loader: &'a dyn load::TargetLoader,
+    plan: &'a load::plan::LoadPlan,
+    uris: &'a [String],
+    pk: &'a [String],
+    expected_delta: u64,
+    cleanup: &'a Option<(
+        &'a crate::destination::gcs::GcsStore,
+        load::staging::Cleanup,
+    )>,
+    ownership: load::Ownership,
+) -> load::Append<'a> {
+    load::Append {
+        loader,
+        table: &plan.table,
+        specs: &plan.specs,
+        uris,
+        pk,
+        expected_delta: Some(expected_delta),
+        cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
+        ownership,
+    }
+}
+
+/// [`append_of`] for a load whose parts, delta and ownership are `inputs`.
+fn append_of_inputs<'a>(
+    loader: &'a dyn load::TargetLoader,
+    plan: &'a load::plan::LoadPlan,
+    inputs: &'a LoadInputs,
+    pk: &'a [String],
+    cleanup: &'a Option<(
+        &'a crate::destination::gcs::GcsStore,
+        load::staging::Cleanup,
+    )>,
+) -> load::Append<'a> {
+    append_of(
+        loader,
+        plan,
+        &inputs.uris,
+        pk,
+        inputs.integrity.file_rows,
+        cleanup,
+        inputs.ownership,
+    )
+}
+
 /// Does this invocation have to resolve the source's `__pos` parse ENGINE?
 pub fn needs_source_engine(plans: &[load::plan::LoadPlan]) -> bool {
     plans.iter().any(|p| p.mode == load::plan::LoadMode::Cdc)
@@ -572,12 +619,11 @@ pub fn require_pk<'a>(plan: &'a load::plan::LoadPlan, mode: &str) -> Result<&'a 
             }
             false => format!("is mode: {mode}"),
         };
-        #[expect(clippy::wildcard_enum_match_arm)]
         let why = match plan.load.pk {
             load::plan::KeyColumns::None => {
                 "its `load:` block sets `pk: none`, so name the key there instead (e.g. `pk: [id]`)"
             }
-            _ => {
+            load::plan::KeyColumns::Auto | load::plan::KeyColumns::Columns(_) => {
                 "`rivet run` recorded none (a `query:` export, or a table without one), so \
                  declare it in the export's `load:` block (e.g. `pk: [id]`)"
             }
@@ -1070,8 +1116,7 @@ pub fn execute_load<R>(
     };
     let remaining = remaining_run_ids(&inputs.source_run_ids, &legs.consumed);
     if closing_record_applies(&remaining, &legs.consumed) {
-        #[expect(clippy::as_conversions)]
-        ctx.record_success(&remaining, rows as i64);
+        ctx.record_success(&remaining, i64::try_from(rows).unwrap_or(i64::MAX));
     }
     job.journal
         .consumed(inputs.uris.len(), inputs.source_run_ids.len(), rows);
@@ -1209,19 +1254,16 @@ pub fn load_one_cdc_base(
                     )
                     .as_ref(),
                 );
-                let r = load::run_load_buffer(
-                    load::Append {
-                        loader,
-                        table: &plan.table,
-                        specs: &plan.specs,
-                        uris: &uris,
-                        pk,
-                        expected_delta: Some(integrity.file_rows),
-                        cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
-                        ownership,
-                    },
-                    "CDC",
-                )?;
+                let append = append_of(
+                    loader,
+                    plan,
+                    &uris,
+                    pk,
+                    integrity.file_rows,
+                    &cleanup,
+                    ownership,
+                );
+                let r = load::run_load_buffer(append, "CDC")?;
                 landed.push(r.rows_appended);
                 report = Some(r);
             }
@@ -1615,16 +1657,7 @@ fn load_one_cdc(
                 .as_ref(),
             );
             let report = load::run_load_cdc(
-                load::Append {
-                    loader,
-                    table: &plan.table,
-                    specs: &plan.specs,
-                    uris: &inputs.uris,
-                    pk,
-                    expected_delta: Some(inputs.integrity.file_rows),
-                    cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
-                    ownership: inputs.ownership,
-                },
+                append_of_inputs(loader, plan, inputs, pk, &cleanup),
                 engine,
                 rebuild_changelog,
             )?;
@@ -2001,35 +2034,19 @@ pub fn load_incremental_job(
                     )
                     .as_ref(),
                 );
+                let append = append_of(
+                    loader,
+                    plan,
+                    &uris,
+                    pk,
+                    integrity.file_rows,
+                    &cleanup,
+                    ownership,
+                );
                 let r = if base_and_buffer {
-                    load::run_load_buffer(
-                        load::Append {
-                            loader,
-                            table: &plan.table,
-                            specs: &plan.specs,
-                            uris: &uris,
-                            pk,
-                            expected_delta: Some(integrity.file_rows),
-                            cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
-                            ownership,
-                        },
-                        "incremental",
-                    )?
+                    load::run_load_buffer(append, "incremental")?
                 } else {
-                    load::run_load_incremental(
-                        load::Append {
-                            loader,
-                            table: &plan.table,
-                            specs: &plan.specs,
-                            uris: &uris,
-                            pk,
-                            expected_delta: Some(integrity.file_rows),
-                            cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
-                            ownership,
-                        },
-                        cursor,
-                        rebuild_changelog,
-                    )?
+                    load::run_load_incremental(append, cursor, rebuild_changelog)?
                 };
                 eprintln!("{}", cdc_done_line(&integrity, &r));
                 rows += r.rows_appended;

@@ -1146,11 +1146,12 @@ pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
 
 /// The URI scheme the load layer writes for a destination's parts: `gs`, `s3` or `az`.
 pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
-    #[expect(clippy::wildcard_enum_match_arm)]
     match t {
         crate::config::DestinationType::S3 => "s3",
         crate::config::DestinationType::Azure => "az",
-        _ => "gs",
+        crate::config::DestinationType::Local
+        | crate::config::DestinationType::Gcs
+        | crate::config::DestinationType::Stdout => "gs",
     }
 }
 

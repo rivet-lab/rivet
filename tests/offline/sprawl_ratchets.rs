@@ -67,11 +67,11 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     ("src/init/yaml_scaffold.rs::export_block_lines#1", 242),
     (
         "crates/rivet-load/src/load/orchestrate.rs::load_incremental_job#1",
-        163,
+        151,
     ),
     (
         "crates/rivet-load/src/load/orchestrate.rs::load_one_cdc_base#1",
-        155,
+        154,
     ),
     (
         "crates/rivet-load/src/load/orchestrate.rs::run_loads#1",
