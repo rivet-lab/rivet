@@ -16,7 +16,7 @@ pub mod error {
         ManifestInconsistency, PreclassifiedExit, Refused, Result, Retry, SchemaDriftError,
         StatementDurationTimeout, TlsHandshakeFailed, UnreachableKind, UnreachableTarget,
         categorize_source_error, classify_exit, code_of, coded, coded_driver, coded_flat, coded_io,
-        coded_over, codes_markdown, error_code, recoded, representative_failure_idx,
+        coded_over, codes_markdown, error_code, recoded, representative_failure_idx, rule_of,
         source_error_hint, unreachable_marker_kind, values_unread_note, worst_typed_failure_idx,
     };
     pub mod codes {

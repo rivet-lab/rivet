@@ -51,49 +51,223 @@ fn compose_defaults() -> &'static stand::Stand {
     })
 }
 
-fn compose_url(service: &str) -> String {
-    compose_defaults()
-        .entry(service)
-        .ok()
-        .and_then(|e| e.compose_url())
-        .unwrap_or_else(|| panic!("`{service}` has no compose dsn"))
+/// The compose services of both stand files, each variable at its default.
+fn compose_services() -> Vec<stand::ComposeService> {
+    let mut services = stand::read_services(
+        include_str!("../../docker-compose.yaml"),
+        "docker-compose.yaml",
+    );
+    services.extend(stand::read_services(
+        include_str!("../../dev/stand/docker-compose.yaml"),
+        "dev/stand/docker-compose.yaml",
+    ));
+    services
+}
+
+/// `tests/common/env.rs` parsed as Rust, so a quote in a comment is a comment.
+fn env_file() -> syn::File {
+    match syn::parse_file(include_str!("../common/env.rs")) {
+        Ok(file) => file,
+        Err(e) => panic!("tests/common/env.rs does not parse: {e}"),
+    }
+}
+
+/// Every string literal env.rs code holds, every `u16` const it declares and the variants of its `LiveService`; doc comments and attributes are skipped.
+#[derive(Default)]
+struct EnvLiterals {
+    strings: Vec<String>,
+    ports: Vec<(String, u16)>,
+    live_service: Vec<String>,
+}
+
+impl EnvLiterals {
+    fn macro_strings(&mut self, tokens: proc_macro2::TokenStream) {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Group(g) => self.macro_strings(g.stream()),
+                proc_macro2::TokenTree::Literal(l) => {
+                    if let Ok(s) = syn::parse_str::<syn::LitStr>(&l.to_string()) {
+                        self.strings.push(s.value());
+                    }
+                }
+                proc_macro2::TokenTree::Ident(_) | proc_macro2::TokenTree::Punct(_) => {}
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for EnvLiterals {
+    fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        self.strings.push(lit.value());
+    }
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.macro_strings(mac.tokens.clone());
+    }
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        if item.ident == "LiveService" {
+            self.live_service
+                .extend(item.variants.iter().map(|v| v.ident.to_string()));
+        }
+    }
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if let (syn::Type::Path(ty), syn::Expr::Lit(lit)) = (&*item.ty, &*item.expr)
+            && ty.path.is_ident("u16")
+            && let syn::Lit::Int(n) = &lit.lit
+            && let Ok(port) = n.base10_parse::<u16>()
+        {
+            self.ports.push((item.ident.to_string(), port));
+        }
+        syn::visit::visit_item_const(self, item);
+    }
+}
+
+/// One `scheme://login@host:port/tail` of a string; a `{..}` part is filled in at run time.
+struct Url<'a> {
+    scheme: &'a str,
+    login: Option<&'a str>,
+    host: &'a str,
+    port: &'a str,
+    tail: &'a str,
+}
+
+/// Every URL in `text`, one per `://` that follows a scheme.
+fn urls(text: &str) -> Vec<Url<'_>> {
+    text.match_indices("://")
+        .filter(|(at, _)| text[..*at].ends_with(|c: char| c.is_ascii_alphanumeric()))
+        .map(|(at, _)| {
+            let scheme = text[..at]
+                .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("");
+            let rest = &text[at + 3..];
+            let (authority, tail) =
+                rest.split_at(rest.find(['/', '?', ';', '#']).unwrap_or(rest.len()));
+            let (login, hostport) = match authority.rsplit_once('@') {
+                Some((login, hostport)) => (Some(login), hostport),
+                None => (None, authority),
+            };
+            let (host, port) = hostport.split_once(':').unwrap_or((hostport, ""));
+            Url {
+                scheme,
+                login,
+                host,
+                port,
+                tail,
+            }
+        })
+        .collect()
+}
+
+/// A scheme as the entry's DSN spells it: ClickHouse serves its HTTPS port beside HTTP.
+fn family(scheme: &str) -> &str {
+    if scheme == "https" { "http" } else { scheme }
+}
+
+/// Whether `entry` serves `url`: same scheme, same login (user included), same database when the url is on the entry's own port.
+fn serves(entry: &stand::Entry, url: &Url, own_port: bool) -> bool {
+    let Some(dsn) = entry.compose_url() else {
+        return url.login.is_none();
+    };
+    let Some(served) = urls(&dsn).into_iter().next() else {
+        return false;
+    };
+    let login_ok = match url.login {
+        Some(login) if login.contains('{') => true,
+        login => login == served.login,
+    };
+    let tail_graded = own_port && !url.tail.contains('{') && !served.tail.is_empty();
+    family(served.scheme) == family(url.scheme)
+        && login_ok
+        && (!tail_graded || url.tail == served.tail)
+}
+
+/// Why no compose service and entry serves `url`, or `Ok` when one does.
+fn graded(url: &Url, services: &[stand::ComposeService]) -> Result<(), String> {
+    let stand = compose_defaults();
+    if !matches!(url.host, "127.0.0.1" | "localhost") {
+        return Err(format!("host `{}` is not the stand's", url.host));
+    }
+    if url.port.contains('{') {
+        let any = stand.entries().iter().any(|e| serves(e, url, false));
+        return if any {
+            Ok(())
+        } else {
+            Err("no entry has this scheme and login".to_string())
+        };
+    }
+    let port: u16 = url
+        .port
+        .parse()
+        .map_err(|_| format!("port `{}` is neither a number nor a placeholder", url.port))?;
+    let publishers: Vec<&stand::ComposeService> = services
+        .iter()
+        .filter(|s| s.publishes.iter().any(|p| p.host_port == Some(port)))
+        .collect();
+    if publishers.is_empty() {
+        return Err(format!("no compose service publishes host port {port}"));
+    }
+    let served = publishers
+        .iter()
+        .filter_map(|s| stand.entry(&s.name).ok())
+        .any(|e| {
+            let own_port = e.primary.as_ref().is_some_and(|p| p.host_port == port);
+            if e.role == stand::Role::Proxy && !own_port {
+                stand
+                    .entries()
+                    .iter()
+                    .any(|upstream| serves(upstream, url, false))
+            } else {
+                serves(e, url, own_port)
+            }
+        });
+    if served {
+        Ok(())
+    } else {
+        Err(format!(
+            "no entry on host port {port} serves this scheme, login and database"
+        ))
+    }
+}
+
+/// Every URL and port env.rs spells is served by a registry entry; nothing is skipped.
+fn env_rs_refusals(file: &syn::File) -> Vec<String> {
+    let mut found = EnvLiterals::default();
+    syn::visit::Visit::visit_file(&mut found, file);
+    let services = compose_services();
+    let mut refused = Vec::new();
+    for text in &found.strings {
+        for url in urls(text) {
+            if let Err(why) = graded(&url, &services) {
+                refused.push(format!("`{text}`: {why}"));
+            }
+        }
+    }
+    for (name, port) in &found.ports {
+        if !services
+            .iter()
+            .any(|s| s.publishes.iter().any(|p| p.host_port == Some(*port)))
+        {
+            refused.push(format!("{name} = {port}: no compose service publishes it"));
+        }
+    }
+    refused
 }
 
 #[test]
 fn env_rs_endpoints_are_the_compose_endpoints() {
-    let pairs = [
-        ("postgres", env::POSTGRES_URL),
-        ("postgres-cdc", env::postgres_cdc_url()),
-        ("mysql", env::MYSQL_URL),
-        ("mysql-cdc", env::mysql_cdc_url()),
-        ("mssql", env::MSSQL_URL),
-        ("mssql-cdc", env::mssql_cdc_url()),
-        ("oracle", env::ORACLE_URL),
-        ("mongo", env::MONGO_URL),
-        ("mongo-rs", env::MONGO_RS_URL),
-        ("clickhouse-tz", env::CLICKHOUSE_TZ_HTTP_URL),
-    ];
-    for (service, hard_coded) in pairs {
-        assert_eq!(
-            compose_url(service),
-            hard_coded,
-            "tests/common/env.rs disagrees with the compose file for `{service}`"
-        );
-    }
-    let tz = compose_defaults().entry("clickhouse-tz").expect("tz entry");
     assert_eq!(
-        tz.primary.as_ref().map(|p| p.host_port),
-        Some(env::CLICKHOUSE_TZ_PORT),
-        "CLICKHOUSE_TZ_PORT disagrees with the compose file"
+        env_rs_refusals(&env_file()),
+        Vec::<String>::new(),
+        "tests/common/env.rs spells endpoints the stand registry does not serve"
     );
 }
 
 #[test]
 fn every_live_service_is_named_once_and_every_live_name_is_a_service() {
-    let names: Vec<String> = env::LiveService::ALL
-        .iter()
-        .map(|v| format!("{v:?}"))
-        .collect();
+    let mut found = EnvLiterals::default();
+    syn::visit::Visit::visit_file(&mut found, &env_file());
+    let names = found.live_service;
     let labelled: Vec<&str> = stand::stand()
         .entries()
         .iter()
@@ -221,7 +395,13 @@ fn a_moved_compose_port_moves_every_url_derived_from_it() {
     assert_eq!(url("RIVET_MYSQL_CDC_PORT=3398\n", &|_| None), at("3398"));
     let process = |name: &str| (name == "RIVET_MYSQL_CDC_PORT").then(|| "3399".to_string());
     assert_eq!(url("RIVET_MYSQL_CDC_PORT=3398\n", &process), at("3399"));
-    assert_ne!(at("3399").as_deref(), Some(env::mysql_cdc_url()));
+    assert_ne!(
+        at("3399"),
+        stand::stand()
+            .entry("mysql-cdc")
+            .expect("mysql-cdc entry")
+            .url()
+    );
 }
 
 /// Every stream source (the CDC source a stream cell reads) sits in each live stack, so every live lane starts it.

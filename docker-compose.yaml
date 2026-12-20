@@ -464,6 +464,7 @@ x-proxysql-healthcheck: &proxysql-healthcheck
 
 services:
   postgres:
+    restart: unless-stopped
     image: *img-postgres16
     environment:
       POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
@@ -482,6 +483,7 @@ services:
   # the data being extracted.  Connect with:
   #   RIVET_STATE_URL=postgresql://rivet:rivet@localhost:5433/rivet_state
   postgres-state:
+    restart: unless-stopped
     image: *img-postgres16
     environment:
       POSTGRES_USER: ${RIVET_POSTGRES_USER:-rivet}
@@ -504,6 +506,7 @@ services:
   # non-default port so they coexist with the primary `postgres` service.
 
   postgres-12:
+    restart: unless-stopped
     image: *img-postgres12
     profiles: ["legacy"]
     environment:
@@ -517,6 +520,7 @@ services:
     healthcheck: *postgres-seeded-health
 
   postgres-13:
+    restart: unless-stopped
     image: *img-postgres13
     profiles: ["legacy"]
     environment:
@@ -530,6 +534,7 @@ services:
     healthcheck: *postgres-seeded-health
 
   postgres-14:
+    restart: unless-stopped
     image: *img-postgres14
     profiles: ["legacy"]
     environment:
@@ -543,6 +548,7 @@ services:
     healthcheck: *postgres-seeded-health
 
   postgres-15:
+    restart: unless-stopped
     image: *img-postgres15
     profiles: ["legacy"]
     environment:
@@ -556,6 +562,7 @@ services:
     healthcheck: *postgres-seeded-health
 
   mysql:
+    restart: unless-stopped
     image: *img-mysql80
     # `mysql_native_password` is required so the `pool` profile's ProxySQL
     # service can authenticate to MySQL as `rivet`. ProxySQL 2.5 talks to
@@ -581,6 +588,7 @@ services:
 
   # ---- SQL Server -----------------------------------------------------------
   mssql:
+    restart: unless-stopped
     image: *img-mssql2022
     <<: [*mssql-limits, *mssql-initdb]
     healthcheck: *mssql-seeded-health
@@ -596,6 +604,7 @@ services:
       - ./dev/mssql/seed_entrypoint.py:/rivet-seed-entrypoint.py:ro
 
   oracle:
+    restart: unless-stopped
     image: *img-oracle-free
     environment:
       ORACLE_PASSWORD: rivet
@@ -615,6 +624,7 @@ services:
   # non-Unicode character-type tests. Its own container: a PDB of another character set in
   # the CDC stand's CDB makes LogMiner refuse every mining session (ORA-01305).
   oracle-latin1:
+    restart: unless-stopped
     image: *img-oracle-free
     environment:
       ORACLE_PASSWORD: rivet
@@ -633,6 +643,7 @@ services:
   # shared port + 1: PostgreSQL 5434, MySQL 3307, SQL Server 1434. Brought up
   # with `docker compose --profile cdc up -d postgres-cdc mysql-cdc mssql-cdc`.
   postgres-cdc:
+    restart: unless-stopped
     image: *img-postgres-cdc
     profiles: ["cdc"]
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32"]
@@ -653,6 +664,7 @@ services:
   # connect for replication over the docker network. Brought up by
   # `python3 -m dev.pytools.cdc_stand standby`.
   pg-cdc-primary:
+    restart: unless-stopped
     image: *img-postgres-cdc
     profiles: ["cdc-standby"]
     command: ["-c", "wal_level=logical", "-c", "max_replication_slots=32", "-c", "max_wal_senders=8"]
@@ -670,6 +682,7 @@ services:
       - ./seeds/postgres.sql:/docker-entrypoint-initdb.d/seed.sql:ro
     healthcheck: *postgres-seeded-health
   pg-cdc-standby:
+    restart: unless-stopped
     image: *img-postgres-cdc
     profiles: ["cdc-standby"]
     depends_on:
@@ -694,6 +707,7 @@ services:
     healthcheck: *postgres-standby-seeded-health
 
   mysql-cdc:
+    restart: unless-stopped
     image: *img-mysql-cdc
     profiles: ["cdc"]
     # binlog is ON by default in MySQL 8 (ROW format); set a server id and grant
@@ -723,6 +737,7 @@ services:
     healthcheck: *mysql-seeded-health
 
   mysql-reset:
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["cdc"]
     command:
@@ -744,6 +759,7 @@ services:
     healthcheck: *mysql-seeded-health
 
   mssql-cdc:
+    restart: unless-stopped
     image: *img-mssql2022
     profiles: ["cdc"]
     <<: [*mssql-limits, *mssql-initdb]
@@ -757,6 +773,7 @@ services:
   # A read-scale Always On availability group (no cluster) whose readable SECONDARY rivet
   # reads CDC from. dev/mssql-ag/setup.sh builds the group, the database and its capture.
   mssql-ag-primary:
+    restart: unless-stopped
     image: *img-mssql2022
     profiles: ["replica"]
     hostname: mssql-ag-primary
@@ -770,6 +787,7 @@ services:
     healthcheck: *mssql-seeded-health
 
   mssql-ag-secondary:
+    restart: unless-stopped
     image: *img-mssql2022
     profiles: ["replica"]
     hostname: mssql-ag-secondary
@@ -802,6 +820,7 @@ services:
   # No Agent here: these tests do not use CDC, and a capture job would be one
   # more thing moving the log.
   mssql-governor:
+    restart: unless-stopped
     image: *img-mssql2022
     profiles: ["governor"]
     <<: [*mssql-limits, *mssql-initdb]
@@ -818,6 +837,7 @@ services:
   # REPLICATION SOURCE / START REPLICA). GTID so SOURCE_AUTO_POSITION=1 needs no
   # manual coordinates. Ports: primary 3308, replica 3309.
   mysql-primary:
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["replica"]
     command:
@@ -841,6 +861,7 @@ services:
     healthcheck: *mysql-seeded-health
 
   mysql-replica:
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["replica"]
     command:
@@ -867,6 +888,7 @@ services:
   # A replica that applies but does NOT re-log (the MySQL default): its binlog holds none
   # of the primary's changes, which rivet must refuse rather than read as "no changes".
   mysql-replica-nolog:
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["replica"]
     command:
@@ -896,6 +918,7 @@ services:
   # pre-caching-sha2 path) connect without tweaks. Listens on 3357.
 
   mysql-57:
+    restart: unless-stopped
     image: *img-mysql57
     profiles: ["legacy"]
     # MySQL 5.7 has no official arm64 image; run it under x86_64 emulation on
@@ -916,6 +939,7 @@ services:
     healthcheck: *mysql-seeded-health
 
   minio:
+    restart: unless-stopped
     image: *img-minio
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /minio/health/cluster HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && read -r line <&3 && [[ $$line == *' 200 '* ]]"]
@@ -932,6 +956,7 @@ services:
 
   # GCS JSON API emulator (OpenDAL uses /storage/v1/... under this base URL).
   fake-gcs:
+    restart: unless-stopped
     image: *img-fake-gcs
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4443/storage/v1/b"]
@@ -953,6 +978,7 @@ services:
   # http://127.0.0.1:10000/devstoreaccount1. `--skipApiVersionCheck` keeps it
   # tolerant of the OpenDAL/azure REST version rivet sends.
   azurite:
+    restart: unless-stopped
     image: *img-azurite
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:10000/devstoreaccount1?comp=list', (r) => process.exit(String(r.headers.server).startsWith('Azurite-Blob/') ? 0 : 1)).on('error', () => process.exit(1))"]
@@ -971,6 +997,7 @@ services:
 
   # --- Monitoring stack (Postgres metrics under load) ---
   postgres-exporter:
+    restart: unless-stopped
     image: *img-postgres-exporter
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9187/metrics"]
@@ -987,6 +1014,7 @@ services:
       - postgres
 
   prometheus:
+    restart: unless-stopped
     image: *img-prometheus
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
@@ -1003,6 +1031,7 @@ services:
       - postgres-exporter
 
   grafana:
+    restart: unless-stopped
     image: *img-grafana
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/health"]
@@ -1031,6 +1060,7 @@ services:
   # is always reused — makes session-state leak tests deterministic.
   # Opt in: docker compose --profile pool up -d pgbouncer
   pgbouncer:
+    restart: unless-stopped
     image: *img-pgbouncer
     profiles: ["pool"]
     environment:
@@ -1056,6 +1086,7 @@ services:
   # state (advisory locks, SET) does not survive between transactions here, so the gate can grade
   # what rivet's run lease does behind one. Opt in: docker compose --profile pool up -d pgbouncer-state
   pgbouncer-state:
+    restart: unless-stopped
     image: *img-pgbouncer
     profiles: ["pool"]
     environment:
@@ -1090,6 +1121,7 @@ services:
   # The mysql:3306 service is depends_on so it must already exist (it is the
   # default profile, started by `docker compose up -d mysql`).
   proxysql:
+    restart: unless-stopped
     image: *img-proxysql
     profiles: ["pool"]
     ports:
@@ -1110,6 +1142,7 @@ services:
   # (0.32.1, D5): rivet's UTC session never reached the backend that read, and every
   # TIMESTAMP landed 3 h off as UTC. Opt in: `docker compose --profile tz up -d proxysql-tz`.
   mysql-tz:
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["tz"]
     command:
@@ -1127,6 +1160,7 @@ services:
     healthcheck: *mysql-seeded-health
 
   proxysql-tz:
+    restart: unless-stopped
     image: *img-proxysql
     profiles: ["tz"]
     ports:
@@ -1139,6 +1173,7 @@ services:
     healthcheck: *proxysql-healthcheck
 
   toxiproxy:
+    restart: unless-stopped
     image: *img-toxiproxy
     healthcheck:
       test: ["CMD", "/toxiproxy-cli", "list"]
@@ -1172,6 +1207,7 @@ services:
   # Parquet file there from the host, then `docker exec` reads it inside the
   # container at the same path under `/work`.
   duckdb:
+    restart: unless-stopped
     image: *img-python-duckdb
     # Holds a `duckdb` Python install — talked to via `docker exec rivet-duckdb
     # python -c "..."`. No port is published; tests reach it through `docker
@@ -1209,6 +1245,7 @@ services:
       start_period: 30s
 
   clickhouse:
+    restart: unless-stopped
     image: *img-clickhouse
     container_name: rivet-clickhouse
     # `ulimits` are required by the official image at runtime.
@@ -1246,6 +1283,7 @@ services:
       start_period: 15s
 
   clickhouse-tz:
+    restart: unless-stopped
     image: *img-clickhouse-tz
     profiles: ["tz"]
     ulimits:
@@ -1270,6 +1308,7 @@ services:
       start_period: 15s
 
   mongo:
+    restart: unless-stopped
     image: *img-mongo
     ports:
       - "127.0.0.1:${RIVET_MONGO_PORT:-27017}:27017"
@@ -1279,6 +1318,7 @@ services:
     healthcheck: *mongo-seeded-health
 
   mongo-rs:
+    restart: unless-stopped
     image: *img-mongo
     command: ["--replSet", "rs0", "--bind_ip_all"]
     ports:
@@ -1292,6 +1332,7 @@ services:
   # Separate from mongo-rs, whose single member is addressed as localhost and cannot take
   # a second one. rs2-b has priority 0, so it is always the secondary.
   mongo-rs2-a:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["replica"]
     command: ["--replSet", "rs2", "--bind_ip_all"]
@@ -1306,6 +1347,7 @@ services:
       start_period: 10s
 
   mongo-rs2-b:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["replica"]
     command: ["--replSet", "rs2", "--bind_ip_all"]
@@ -1319,6 +1361,7 @@ services:
       start_period: 10s
 
   mongo-auth:
+    restart: unless-stopped
     image: *img-mongo
     ports:
       - "127.0.0.1:${RIVET_MONGO_AUTH_PORT:-27020}:27017"
@@ -1331,6 +1374,7 @@ services:
     healthcheck: *mongo-auth-seeded-health
 
   mongo-auth-rs:
+    restart: unless-stopped
     image: *img-mongo
     entrypoint: ["bash", "-c", "openssl rand -base64 756 > /tmp/kf && chmod 400 /tmp/kf && chown mongodb:mongodb /tmp/kf && exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/kf --bind_ip_all"]
     environment:
@@ -1345,6 +1389,7 @@ services:
 
   # Two-shard cluster behind mongos :27991 (profile `shard`).
   mongo-shard-cfg:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["shard"]
     command: ["mongod", "--configsvr", "--port", "27017", "--replSet", "shardcfg", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
@@ -1357,6 +1402,7 @@ services:
       start_period: 5s
 
   mongo-shard-a:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["shard"]
     command: ["mongod", "--shardsvr", "--port", "27017", "--replSet", "sharda", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
@@ -1369,6 +1415,7 @@ services:
       start_period: 5s
 
   mongo-shard-b:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["shard"]
     command: ["mongod", "--shardsvr", "--port", "27017", "--replSet", "shardb", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
@@ -1381,6 +1428,7 @@ services:
       start_period: 5s
 
   mongos:
+    restart: unless-stopped
     image: *img-mongo
     profiles: ["shard"]
     entrypoint:
@@ -1408,6 +1456,7 @@ services:
 
   # ---- MySQL statement-truth stand: dev/pytools/statement_truth.py (docs/statement-truth.md) ----
   mysql-stmt-80: &mysql-stmt
+    restart: unless-stopped
     image: *img-mysql80
     profiles: ["mysql-stmt"]
     environment:
@@ -1423,12 +1472,14 @@ services:
     healthcheck: *mysql-stmt-seeded-health
 
   mysql-stmt-84:
+    restart: unless-stopped
     <<: *mysql-stmt
     image: *img-mysql84
     ports:
       - "127.0.0.1:${RIVET_MYSQL_STMT_84_PORT:-3332}:3306"
 
   mysql-stmt-84-lctn1:
+    restart: unless-stopped
     <<: *mysql-stmt
     image: *img-mysql84
     command: ["--lower-case-table-names=1"]
