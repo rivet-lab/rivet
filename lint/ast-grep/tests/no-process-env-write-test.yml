@@ -1,0 +1,15 @@
+id: no-process-env-write
+valid:
+  - 'fn f() { rivet_core::host_env::set("X", "1"); }'
+  - 'fn f() { cmd.env("X", "1"); }'
+  - '// set_var leaks into every child'
+  - 'fn f() { let s = "set_var("; }'
+  - 'fn set_variable() {}'
+invalid:
+  - 'fn f() { unsafe { std::env::set_var("X", "1") } }'
+  - 'fn f() { unsafe { std::env::remove_var("X") } }'
+  - 'use std::env::set_var as sv;'
+  - 'fn f() { unsafe { e2::set_var("X", "1") } }'
+  - 'macro_rules! m { () => { unsafe { std::env::set_var("X", "1") } } }'
+  - '#[cfg(target_os = "macos")] fn f() { unsafe { std::env::set_var("X", "1") } }'
+  - 'fn f() { let g = std::env::set_var::<&str, &str>; }'

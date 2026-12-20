@@ -1,6 +1,5 @@
 //! Committing a unit, in ONE fixed order (ADR-0017).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::thread::Scope;
@@ -66,10 +65,6 @@ impl FanIn {
     }
 
     /// Run `body` on a scoped thread: counted as finished on every exit, an `Err` or a panic recorded as a failure.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a lane panic becomes a coded failure at this boundary"
-    )]
     pub(crate) fn spawn<'s, 'e>(
         &'s self,
         scope: &'s Scope<'s, 'e>,
@@ -78,7 +73,12 @@ impl FanIn {
     ) {
         scope.spawn(move || {
             let _finished = WorkerFinished::new(&self.finished);
-            match catch_unwind(AssertUnwindSafe(body)) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a lane panic becomes a coded failure at this boundary"
+            )]
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+            match caught {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => self.fail(&label, e),
                 Err(payload) => self.fail(

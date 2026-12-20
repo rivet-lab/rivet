@@ -54,10 +54,6 @@ fn take_next<'a, T>(next: &AtomicUsize, items: &'a [T]) -> Option<(usize, &'a T)
 /// Fault isolation is the contract this exists to keep: a failing item is
 /// recorded and the worker takes the next one, so one poisoned table can never
 /// abandon the tables behind it in the queue.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a worker panic becomes a coded failure at this boundary"
-)]
 pub fn run_workers<T, W, R, E, I, F, P>(
     items: &[T],
     workers: usize,
@@ -86,9 +82,12 @@ where
                 // its share of the queue is taken by the survivors, and if EVERY
                 // worker retires the fill-in after the join still answers for each
                 // item rather than returning a short vector.
-                let Ok(Some(resource)) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(&init))
-                else {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a panic in init retires this worker instead of discarding the results"
+                )]
+                let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&init));
+                let Ok(Some(resource)) = opened else {
                     return;
                 };
                 while let Some((i, item)) = take_next(&next, items) {
@@ -100,10 +99,13 @@ where
                     // item: same fold, same aggregate, same isolation. It is not a
                     // separate channel, because a separate channel is how it would
                     // get lost a second time.
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        work(&resource, i, item)
-                    }))
-                    .unwrap_or_else(|payload| {
+                    let run_item = || work(&resource, i, item);
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "a worker panic becomes a coded failure at this boundary"
+                    )]
+                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_item));
+                    let outcome = caught.unwrap_or_else(|payload| {
                         log::error!("worker item {i} panicked: {}", panic_text(&*payload));
                         Err(on_lost(item))
                     });
@@ -523,18 +525,29 @@ mod tests {
     }
 
     /// The panic's own message reaches the log line, whatever the payload's string type.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic it provokes"
-    )]
     #[test]
     fn panic_text_reads_str_and_string_payloads() {
-        let from_str = std::panic::catch_unwind(|| panic!("static boom")).unwrap_err();
-        assert_eq!(panic_text(&*from_str), "static boom");
-        let from_string = std::panic::catch_unwind(|| panic!("{} boom", "formatted")).unwrap_err();
-        assert_eq!(panic_text(&*from_string), "formatted boom");
-        let other = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
-        assert_eq!(panic_text(&*other), "non-string panic payload");
+        let static_boom = || panic!("static boom");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let from_str = std::panic::catch_unwind(static_boom);
+        assert_eq!(panic_text(&*from_str.unwrap_err()), "static boom");
+        let formatted_boom = || panic!("{} boom", "formatted");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let from_string = std::panic::catch_unwind(formatted_boom);
+        assert_eq!(panic_text(&*from_string.unwrap_err()), "formatted boom");
+        let byte_boom = || std::panic::panic_any(7_u8);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let other = std::panic::catch_unwind(byte_boom);
+        assert_eq!(panic_text(&*other.unwrap_err()), "non-string panic payload");
     }
 
     /// `run_each` overlaps its items: the first can only finish once the second has started, and a failure stays in its own slot.

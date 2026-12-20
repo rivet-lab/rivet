@@ -338,10 +338,6 @@ mod tests {
     }
 
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic it provokes"
-    )]
     #[test]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
         let Ok(url) = std::env::var("RIVET_TEST_STATE_URL") else {
@@ -362,7 +358,12 @@ mod tests {
         assert_eq!((r.i64(0), r.i64(1), r.i64(2)), (-7, 70000, 5_000_000_000));
         assert_eq!((r.opt_i64(1), r.opt_i64(3)), (Some(70000), None));
         let msg = |f: &dyn Fn()| {
-            let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test catches the panic it provokes"
+            )]
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let e = caught.unwrap_err();
             e.downcast_ref::<String>().cloned().unwrap_or_default()
         };
         assert_eq!(
@@ -435,19 +436,20 @@ mod tests {
         );
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic it provokes"
-    )]
     #[test]
     fn a_panicking_unit_of_work_rolls_back_and_the_store_stays_usable() {
         let s = StateStore::open_in_memory().unwrap();
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unit = || {
             let _ = s.transaction(|| -> Result<()> {
                 s.execute(INSERT, &["p".into()])?;
                 panic!("worker panicked mid-unit")
             });
-        }));
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unit));
         assert!(r.is_err());
         assert_eq!(count(&s), 0);
         s.transaction(|| s.execute(INSERT, &["after".into()]).map(drop))

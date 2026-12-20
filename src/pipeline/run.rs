@@ -1586,18 +1586,19 @@ mod render_guard_tests {
         );
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic it provokes"
-    )]
     #[test]
     fn a_panic_under_the_card_ui_clears_the_sender_and_restores_the_flags() {
-        let unwound = std::panic::catch_unwind(|| {
+        let card_ui_panics = || {
             let _flags = RenderFlags::set(true, Some(true));
             let _ui = CardUi::start(0, 0);
             assert!(ipc::IN_PROCESS_TX.lock().unwrap().is_some());
             panic!("a worker panicked");
-        });
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let unwound = std::panic::catch_unwind(card_ui_panics);
         assert!(unwound.is_err());
         assert!(
             ipc::IN_PROCESS_TX

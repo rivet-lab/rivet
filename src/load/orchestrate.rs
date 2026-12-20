@@ -4275,10 +4275,6 @@ mod load_ledger_tests {
     }
 
     /// A load that dies at the probe deciding ownership leaves no row claiming the table, so the next load still refuses it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic it provokes"
-    )]
     #[test]
     fn a_load_killed_while_asking_about_a_foreign_table_leaves_it_foreign() {
         use load::ObjectKind::Table;
@@ -4289,9 +4285,12 @@ mod load_ledger_tests {
         let dying = load::tests::fake_loader(1)
             .with_kind(table, Table)
             .probing(|_| panic!("KILL: the process dies at the ownership probe"));
-        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cycle(&dir, &state, &plan, "L1", dying)
-        }));
+        let dying_cycle = || cycle(&dir, &state, &plan, "L1", dying);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(dying_cycle));
         let payload = killed.expect_err("the load was killed, it did not return");
         assert!(
             payload
