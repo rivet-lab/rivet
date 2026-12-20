@@ -148,7 +148,7 @@ pub mod scalar {
     pub use crate::scalar::{parse_date_flexible, parse_scalar_i64};
 }
 pub mod secret {
-    pub use crate::secret::{REDACTED, Secret};
+    pub use crate::secret::{REDACTED, Secret, SecretBytes};
 }
 #[cfg(any(test, feature = "testkit"))]
 pub mod skip_log {
