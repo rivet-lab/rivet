@@ -1325,10 +1325,7 @@ jobs:
         run: |
           set -euo pipefail
           read -ra PKGS <<< "$PACKAGES"
-          if [ "${#PKGS[@]}" -eq 0 ]; then
-            echo "::notice::no workspace package reads a changed file, so no test runs"
-            exit 0
-          fi
+          [ "${#PKGS[@]}" -gt 0 ] || PKGS=(--workspace)
           cargo nextest run "${PKGS[@]}" --all-targets --profile pr --partition hash:${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
