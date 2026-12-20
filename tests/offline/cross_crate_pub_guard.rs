@@ -54,6 +54,10 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-16: a field the compiler keeps `pub` because `tests/live` (`TuningConfig`) builds the struct by a literal with `..`, which names only the fields it sets",
     ),
     (
+        "crates/rivet-core/src/error.rs::CLI_TEST_FAULT_INJECTED",
+        "2026-12-20: a code of the registry `codes::ALL`, raised inside rivet-core only since the Mongo parallel runner moved onto `run_keyset_parallel` (#1523)",
+    ),
+    (
         "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_CASE",
         "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
     ),
@@ -112,6 +116,10 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     (
         "crates/rivet-core/src/url_text.rs::Authority",
         "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
+    ),
+    (
+        "crates/rivet-source/src/source/mod.rs::KeySampler",
+        "2026-12-20: a trait the compiler keeps `pub` because a used `pub` method exposes it (`Source::key_sampler`)",
     ),
     (
         "crates/rivet-state/src/state/copy.rs::CopyReport",
