@@ -1,0 +1,112 @@
+//! The MySQL answers to the engine interface.
+
+use std::collections::HashMap;
+
+use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::error::Result;
+use crate::source::Source;
+use crate::source::cdc::{
+    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MYSQL_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
+};
+use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+
+/// The MySQL engine, as the shared source code asks it.
+pub struct MysqlEngine;
+
+impl EngineInterface for MysqlEngine {
+    fn source_type(&self) -> SourceType {
+        SourceType::Mysql
+    }
+
+    fn connect(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(super::MysqlSource::connect_with_tls(url, tls)?))
+    }
+
+    fn columns_from_grants_boundary(&self) -> &'static str {
+        super::column_grants::BOUNDARY
+    }
+
+    fn resolve_column_grants(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        declared: &HashMap<String, Vec<String>>,
+        _capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants> {
+        super::cdc::MysqlChangeStream::resolve_grants(url, tls, tables, declared)
+    }
+
+    fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String> {
+        super::column_grants::denied_by_server(err)
+    }
+
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        _drain: DrainMode,
+        _capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()> {
+        super::cdc::MysqlChangeStream::refuse_unmet_prerequisites(
+            url,
+            tls,
+            tables,
+            columns_from_grants,
+        )
+    }
+
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        ensure_checkpoint_anchor(SourceType::Mysql, anchor.checkpoint, anchor.prior, |ckpt| {
+            super::cdc::MysqlChangeStream::pin_checkpoint_at_current(anchor.url, ckpt, anchor.tls)
+        })
+    }
+
+    fn open_change_stream(
+        &self,
+        url: &str,
+        cfg: &CdcConfig,
+        _peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>> {
+        match &cfg.engine {
+            CdcEngineOpts::Mysql {
+                server_id,
+                configured_tables,
+                resolved_grants,
+            } => {
+                if let Some(p) = cfg.checkpoint.as_deref() {
+                    let pos = Position::load(std::path::Path::new(p))?;
+                    super::cdc::MysqlChangeStream::resume_from_checkpoint(
+                        pos.as_ref(),
+                        &p.display().to_string(),
+                    )?;
+                }
+                Ok(Box::new(
+                    super::cdc::MysqlChangeStream::open_or_resume(
+                        url,
+                        *server_id,
+                        cfg.checkpoint.as_deref(),
+                        cfg.drain,
+                        cfg.tls.as_ref(),
+                        configured_tables.clone(),
+                        resolved_grants.clone(),
+                        spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                    )
+                    .map_err(|e| with_setup_hint(e, MYSQL_CDC_HINT))?,
+                ))
+            }
+            other @ (CdcEngineOpts::Postgres { .. }
+            | CdcEngineOpts::Mssql { .. }
+            | CdcEngineOpts::Oracle { .. }
+            | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mysql, other)),
+        }
+    }
+}

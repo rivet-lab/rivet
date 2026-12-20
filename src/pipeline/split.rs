@@ -1,9 +1,11 @@
 //! Range sub-export synthesis for `apply --pool --split` (#167).
 
+use crate::config::capability::EngineCapabilities as _;
 use std::path::Path;
 
 use std::collections::HashMap;
 
+use crate::config::capability::Capability;
 use crate::config::{Config, ExportConfig, ExportMode, SourceType, SplitSynth};
 use crate::error::Result;
 use crate::pipeline::pool::{PoolItem, PredictedFrom};
@@ -20,11 +22,6 @@ fn windows(bounds: &[String]) -> Vec<(Option<String>, Option<String>)> {
     }
     out.push((prev, None));
     out
-}
-
-/// Whether a source can be RANGE-SPLIT into `WHERE key > lo AND key <= hi` sub-exports.
-pub(crate) fn source_type_supports_split(st: SourceType) -> bool {
-    !matches!(st, SourceType::Mongo)
 }
 
 /// Whether an export may be split into range sub-exports, and on which key.
@@ -86,7 +83,7 @@ pub(crate) fn synthesize(
 
 /// True when a split is not attempted: the engine cannot range-split, or fewer than two units are asked for.
 fn split_declined(source_type: SourceType, n: usize) -> bool {
-    !source_type_supports_split(source_type) || n < 2
+    source_type.refusal(Capability::RangeSplit).is_some() || n < 2
 }
 
 /// True when the split key is a range-chunk column, whose windows exclude NULL; a keyset key is read through `IS NOT NULL` instead.
@@ -117,7 +114,7 @@ pub(crate) fn probe_and_synthesize(
         return Ok(None);
     };
     let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
-    let mut src = crate::source::create_source(&plan.source)?;
+    let mut src = crate::engines::create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
@@ -237,6 +234,7 @@ pub(crate) fn completed_units_tile(
     if !latest.keys().copied().eq(0..n) {
         return false;
     }
+    #[expect(clippy::expect_used)]
     let windows: Vec<_> = latest
         .values()
         .map(|m| m.split_window.clone().expect("filtered Some"))
@@ -425,6 +423,7 @@ pub(crate) fn realize(
     config_dir: &Path,
     state: &StateStore,
 ) -> Result<Option<Realized>> {
+    #[expect(clippy::expect_used)]
     let base = effective
         .iter()
         .find(|e| e.name == giant)
@@ -473,6 +472,7 @@ pub(crate) fn realize(
                 .find(|(i, _)| i.name == giant)
                 .map(|(i, f)| (i.predicted_secs, Some(f.clone())))
                 .unwrap_or((0.0, None));
+            #[expect(clippy::as_conversions)]
             let share = giant_secs / realized.max(1) as f64;
             let unit_from = match &giant_from {
                 Some(f) => crate::pipeline::pool::split_unit_from(f, share),
@@ -1616,15 +1616,31 @@ mod tests {
         );
     }
 
+    /// The split is declined before the source is touched exactly where the seam refuses the range split, on every engine.
     #[test]
-    fn mongo_source_is_not_range_split_capable() {
-        assert!(
-            !source_type_supports_split(SourceType::Mongo),
-            "Mongo has no inline SQL range literal — range-splitting it would panic"
-        );
-        assert!(source_type_supports_split(SourceType::Postgres));
-        assert!(source_type_supports_split(SourceType::Mysql));
-        assert!(source_type_supports_split(SourceType::Mssql));
+    fn the_range_split_is_declined_exactly_where_the_seam_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        for engine in SourceType::ALL {
+            let mut cfg = Config::from_yaml(
+                "source:\n  type: postgres\n  url: postgresql://u:p@127.0.0.1:1/db\nexports:\n\
+                 \x20 - name: orders\n    table: orders\n    mode: chunked\n    chunk_by_key: id\n\
+                 \x20   format: parquet\n    destination: { type: local, path: ./out }\n",
+            )
+            .unwrap();
+            cfg.source.source_type = engine;
+            let got = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 8);
+            let declined = engine.refusal(Capability::RangeSplit).is_some();
+            assert_eq!(split_declined(engine, 8), declined, "{engine:?}");
+            assert!(
+                split_declined(engine, 1),
+                "{engine:?}: one unit is no split"
+            );
+            match (declined, got) {
+                (true, Ok(None)) => {}
+                (false, Err(_)) => {}
+                (declined, got) => panic!("{engine:?}: declined={declined}, got {got:?}"),
+            }
+        }
     }
 
     #[test]

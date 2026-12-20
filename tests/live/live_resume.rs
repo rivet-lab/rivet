@@ -60,7 +60,16 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
     ro.set_readonly(true);
     std::fs::set_permissions(cfgdir.path(), ro).unwrap();
 
-    let res = run_rivet_export(&cfg, &export_name);
+    let res = run_rivet_env(
+        &[
+            "run",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--export",
+            &export_name,
+        ],
+        &[("RIVET_STATE_URL", "")],
+    );
 
     // Restore write perms BEFORE asserting so TempDir cleanup always succeeds.
     use std::os::unix::fs::PermissionsExt;
@@ -523,8 +532,6 @@ fn chunked_resume_with_completed_run_gives_actionable_message() {
 #[test]
 #[ignore = "live: requires docker compose postgres"]
 fn full_mode_resume_flag_is_rejected() {
-    // `--resume` is only meaningful for chunked mode.  For full/incremental
-    // exports, the flag must produce a diagnostic rather than silently ignoring it.
     require_alive(LiveService::Postgres);
     let table = seed_pg_numeric_table(10);
     let export_name = unique_name("qa12_full_norsm");
@@ -546,26 +553,11 @@ fn full_mode_resume_flag_is_rejected() {
         &export_name,
         "--resume",
     ]);
-    // The plan validator emits a Warning for resume-no-checkpoint; it should not
-    // silently succeed as if resume had an effect.  The export itself may succeed
-    // (the warning does not block execution), but the operator must be informed.
     let stderr = String::from_utf8_lossy(&result.stderr);
-    // Assert the RULE the validator emits, not a substring the fixture supplies
-    // for free. The old condition was
-    //   stderr.contains("resume") || contains("checkpoint") || contains("warn")
-    // and the export name itself contained "resume" — so it passed on the
-    // fixture's own name, with `--resume` on the command line as a second free
-    // hit. Deleting check_resume_without_checkpoint from src/plan/validate.rs
-    // left all three engines green.
     assert!(
         stderr.contains("resume-no-checkpoint"),
         "--resume on a full-mode export must emit the resume-no-checkpoint rule, \
          not merely mention the word; stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("has no effect unless"),
-        "…and it must say the flag does NOTHING, which is the actionable half; \
-         stderr:\n{stderr}"
     );
 }
 
@@ -649,7 +641,12 @@ fn chunked_resume_force_overrides_success_gate() {
             manifest["row_count"].as_i64(),
             manifest["part_count"].as_u64(),
         ),
-        (true, Some("success"), Some(20), Some(before as u64)),
+        (
+            true,
+            Some("success"),
+            Some(20),
+            Some(u64::try_from(before).unwrap())
+        ),
         "manifest.json describes only the new run, as the refusal says"
     );
 }

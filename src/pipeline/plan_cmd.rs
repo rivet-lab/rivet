@@ -13,8 +13,8 @@ use crate::plan::{
     recommend::recommend_export,
     validate::{DiagnosticLevel, validate_plan},
 };
+use crate::preflight;
 use crate::state::StateStore;
-use crate::{preflight, source};
 
 use super::chunked::{chunk_plan_fingerprint, detect_and_generate_chunks};
 use super::run_set::RunSet;
@@ -396,6 +396,7 @@ fn build_plan_artifact(
         }
     };
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let fingerprint = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => chunk_plan_fingerprint(
             &plan.base_query,
@@ -488,7 +489,7 @@ fn compute_plan_data(
 ) -> Result<ComputedPlanData> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
-            let mut src = source::create_source(&plan.source)?;
+            let mut src = crate::engines::create_source(&plan.source)?;
             let chunk_ranges = detect_and_generate_chunks(
                 &mut *src,
                 &plan.base_query,

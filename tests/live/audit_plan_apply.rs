@@ -78,7 +78,10 @@ fn collect_export_names(v: &serde_json::Value, out: &mut std::collections::BTree
                 out.insert(name.to_string());
             }
         }
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 

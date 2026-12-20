@@ -243,7 +243,7 @@ def replay_parallelism(export: dict) -> int:
     """The export's effective `parallel`, defaulting the way rivet does.
 
     `ExportConfig::parallel` is `#[serde(default = "default_parallel")]` = 1
-    (src/config/export.rs) with no other source, so a missing/1 value means the
+    (crates/rivet-config/src/config/export.rs) with no other source, so a missing/1 value means the
     governor can never arm — fail fast rather than burn two full legs on a run
     that would grade nothing.
     """
@@ -351,7 +351,7 @@ def self_test() -> int:
             failures += 1
 
     # The replay path's fail-fast decision: `parallel` defaults to 1 in rivet
-    # (src/config/export.rs), and the governor arms only above it — so the
+    # (crates/rivet-config/src/config/export.rs), and the governor arms only above it — so the
     # absent and explicit-1 shapes must both be refused BEFORE two full legs
     # run. Three shapes, because "absent" and "present but 1" are different
     # dict lookups and only one of them exercises the default.

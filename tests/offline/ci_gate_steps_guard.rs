@@ -397,37 +397,32 @@ fn every_job_that_starts_a_compose_stack_frees_the_disk_first() {
         action.contains("jlumbroso/free-disk-space@") && action.contains("df -h /"),
         "the shared free-disk action must run the cleaner and print the disk"
     );
-    let mut seen = 0;
-    for entry in std::fs::read_dir(root.join(".github/workflows")).expect("list workflows") {
-        let path = entry.expect("workflow entry").path();
-        let text = std::fs::read_to_string(&path).expect("read workflow");
-        let wf: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("parse workflow");
-        let Some(jobs) = wf["jobs"].as_mapping() else {
+    let mut seen = std::collections::BTreeSet::new();
+    for row in crate::workflow_stack_guard::callers() {
+        if !row.file.starts_with(".github/workflows/") || row.via_action {
             continue;
-        };
-        for (job, body) in jobs {
-            let steps = body["steps"].as_sequence().cloned().unwrap_or_default();
-            let starts_stack = |s: &serde_yaml_ng::Value| {
-                s["run"].as_str().unwrap_or_default().lines().any(|l| {
-                    l.contains("docker compose") && l.split_whitespace().any(|w| w == "up")
-                })
-            };
-            let Some(first_up) = steps.iter().position(starts_stack) else {
-                continue;
-            };
-            seen += 1;
-            assert!(
-                steps[..first_up]
-                    .iter()
-                    .any(|s| s["uses"].as_str() == Some(FREE_DISK)),
-                "{}: job `{}` starts a compose stack without `uses: {FREE_DISK}` before it",
-                path.display(),
-                job.as_str().unwrap_or("?")
-            );
         }
+        if !seen.insert((row.file.clone(), row.job.clone())) {
+            continue;
+        }
+        let text = std::fs::read_to_string(root.join(&row.file)).expect("read workflow");
+        let wf: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).expect("parse workflow");
+        let steps = wf["jobs"][row.job.as_str()]["steps"]
+            .as_sequence()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            steps[..row.index.min(steps.len())]
+                .iter()
+                .any(|s| s["uses"].as_str() == Some(FREE_DISK)),
+            "{}: job `{}` starts a compose stack without `uses: {FREE_DISK}` before it",
+            row.file,
+            row.job
+        );
     }
     assert!(
-        seen >= 2,
-        "found {seen} compose jobs: the scan lost its target"
+        seen.len() >= 2,
+        "found {} compose jobs: the scan lost its target",
+        seen.len()
     );
 }

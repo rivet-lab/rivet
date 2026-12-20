@@ -343,6 +343,7 @@ fn reset_family(
     let claim = |n: &String, done: Option<&str>| {
         super::chunked::claim_export_progress_saying(state, n, source, "reset its state", done)
     };
+    #[expect(clippy::expect_used)]
     let (export, children) = family.split_first().expect("the family names the export");
     let _export_lease = if seeded!("reset-under-a-live-run", false, true) {
         Some(claim(export, None)?)
@@ -397,6 +398,7 @@ const ACCEPTED: &str = "accepted";
 
 /// What `journal` says `rivet state accept` kept, when it is the journal of an acceptance.
 fn acceptance(journal: &crate::journal::RunJournal) -> Option<&str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     journal.warnings().into_iter().find_map(|e| match &e.event {
         RunEvent::Warning { context, message } if context == ACCEPTED => Some(message.as_str()),
         _ => None,
@@ -524,6 +526,7 @@ pub fn show_files(
     }
     println!("{}", files_header());
     println!("{}", "-".repeat(115));
+    #[expect(clippy::as_conversions)]
     for f in &files {
         println!(
             "{}",
@@ -564,6 +567,7 @@ pub fn show_metrics(
     );
     println!("{}", "-".repeat(110));
     for m in &metrics {
+        #[expect(clippy::as_conversions)]
         let duration = if m.duration_ms >= 1000 {
             format!("{:.1}s", m.duration_ms as f64 / 1000.0)
         } else {
@@ -574,6 +578,7 @@ pub fn show_metrics(
             .map(|r| format!("{}MB", r))
             .unwrap_or_else(|| "-".into());
         let bytes = if m.bytes_written > 0 {
+            #[expect(clippy::as_conversions)]
             format_bytes(m.bytes_written as u64)
         } else {
             "-".into()
@@ -860,6 +865,7 @@ pub fn show_journal(
             }
         });
         let (status_str, duration_str) = match outcome {
+            #[expect(clippy::as_conversions)]
             Some((s, ms)) if ms >= 1000 => (s, format!("{:.1}s", ms as f64 / 1000.0)),
             Some((s, ms)) => (s, format!("{ms}ms")),
             None => ("(incomplete)", String::new()),

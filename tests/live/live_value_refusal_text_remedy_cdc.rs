@@ -61,7 +61,7 @@ fn put(scn: &mut CdcScenario, literal: &str) {
 }
 
 fn oracle() -> postgres::Client {
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).unwrap();
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).unwrap();
     c.batch_execute("SET TimeZone = 'UTC'").unwrap();
     c
 }
@@ -174,7 +174,7 @@ fn delivers_every_source_row(scn: &CdcScenario, label: &str) {
         .unwrap()
         .get(0);
     assert_eq!(
-        parquet_column_values(&scn.rig, "id").len() as i64,
+        i64::try_from(parquet_column_values(&scn.rig, "id").len()).unwrap(),
         source,
         "{label}: the remedy delivers every source row"
     );
@@ -358,7 +358,7 @@ fn a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is
                 .unwrap()
                 .get(0);
             assert_eq!(
-                parquet_column_values(&scn.rig, "id").len() as i64,
+                i64::try_from(parquet_column_values(&scn.rig, "id").len()).unwrap(),
                 source,
                 "{label}: the remedy delivers every source row"
             );

@@ -46,10 +46,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
         R_CODES,
     ),
     (
-        "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER]",
-        R_CODES,
-    ),
-    (
         "check-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_SOURCE_CDC_PREREQUISITE]",
         R_CODES,
     ),
@@ -67,10 +63,6 @@ const ACCEPTED_RED: &[(&str, &str)] = &[
     ),
     (
         "check-strict-run pre[exit=1 code=RIVET_SOURCE_QUERY_FAILED] run[exit=1 code=RIVET_SOURCE_COLUMNS_UNREADABLE]",
-        R_CODES,
-    ),
-    (
-        "check-strict-run pre[exit=1 code=RIVET_SOURCE_TABLE_NOT_FOUND] run[exit=1 code=RIVET_CONFIG_CHUNK_COLUMN_NOT_INTEGER]",
         R_CODES,
     ),
     (
@@ -260,7 +252,7 @@ fn snake(camel: &str) -> String {
 
 /// Every engine, read from `SourceType` and deserialised through its own serde.
 fn engines() -> Vec<SourceType> {
-    enum_idents("src/config/source.rs", "SourceType")
+    enum_idents("crates/rivet-core/src/engine.rs", "SourceType")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<SourceType>(&v.to_lowercase())
@@ -271,7 +263,7 @@ fn engines() -> Vec<SourceType> {
 
 /// Every export mode, read from `ExportMode` and deserialised through its own serde.
 fn modes() -> Vec<ExportMode> {
-    enum_idents("src/config/export.rs", "ExportMode")
+    enum_idents("crates/rivet-config/src/config/export.rs", "ExportMode")
         .iter()
         .map(|v| {
             serde_yaml_ng::from_str::<ExportMode>(&snake(v))
@@ -282,7 +274,7 @@ fn modes() -> Vec<ExportMode> {
 
 /// Every warehouse target, read from `ExportTarget` and parsed through its own parser.
 fn targets() -> Vec<ExportTarget> {
-    enum_idents("src/types/target.rs", "ExportTarget")
+    enum_idents("crates/rivet-core/src/types/target.rs", "ExportTarget")
         .iter()
         .map(|v| {
             ExportTarget::parse(&v.to_lowercase()).unwrap_or_else(|| panic!("ExportTarget::{v}"))
@@ -500,7 +492,7 @@ fn grade(
                 Outcome::NotGraded,
                 format!("{ev} shape not provoked: both passed"),
             ),
-            _ => (Outcome::Pass, ev),
+            Expect::Pass | Expect::Either => (Outcome::Pass, ev),
         },
         (true, false) => match exec.code.as_deref() {
             Some(c) if expect != Expect::Pass && value_codes().contains(c) => (
@@ -549,7 +541,7 @@ fn grade(
                     Outcome::NotGraded,
                     format!("{ev} {CONTROL_REFUSED} {}", pre.first),
                 ),
-                _ => (Outcome::Pass, ev),
+                Expect::Refuse | Expect::Either => (Outcome::Pass, ev),
             }
         }
     }
@@ -1183,7 +1175,10 @@ fn the_axes_come_from_the_code() {
             "DestinationType::{ty}: a new destination; give it a rig in dest_rig"
         );
     }
-    assert_eq!(enum_idents("src/config/load.rs", "LoadTargetKind").len(), 3);
+    assert_eq!(
+        enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind").len(),
+        3
+    );
     let leaves = config_leaves("/nonexistent.yaml");
     assert!(
         leaves.iter().any(|(l, _)| l == "state finish-run"),
@@ -1394,7 +1389,10 @@ fn fixture(engine: SourceType, mode: ExportMode) -> Result<Fixture, String> {
             eng.alive();
             let (table, guard) = match mode {
                 ExportMode::Chunked => eng.range_table("pm_check_equals_run_t"),
-                _ => eng.table("pm_check_equals_run_t"),
+                ExportMode::Full
+                | ExportMode::Incremental
+                | ExportMode::TimeWindow
+                | ExportMode::Cdc => eng.table("pm_check_equals_run_t"),
             };
             eng.insert(&table, 1..=5, 10, Some(3));
             Fixture {
@@ -1448,7 +1446,10 @@ fn mode_lines(engine: SourceType, mode: ExportMode, cursor: Option<&str>) -> Vec
             "cursor_column: {}",
             cursor.map(str::to_string).unwrap_or_else(|| match engine {
                 SourceType::Mongo => "_id".into(),
-                _ => col("server_time"),
+                SourceType::Postgres
+                | SourceType::Mysql
+                | SourceType::Mssql
+                | SourceType::Oracle => col("server_time"),
             })
         )],
         ExportMode::Chunked => vec![
@@ -1492,7 +1493,9 @@ fn cell_rig(
 ) -> Rig {
     let missing = match engine {
         SourceType::Oracle => "PM_CHECK_EQUALS_RUN_MISSING",
-        _ => "pm_check_equals_run_missing",
+        SourceType::Postgres | SourceType::Mysql | SourceType::Mssql | SourceType::Mongo => {
+            "pm_check_equals_run_missing"
+        }
     };
     let table = match (&fx, shape) {
         (_, Shape::UnknownTable) => missing.to_string(),
@@ -1502,7 +1505,10 @@ fn cell_rig(
     let mongo = fx.and_then(|f| f.mongo_url.as_deref());
     let mut rig = match mode {
         ExportMode::Cdc => cdc_rig(engine, &table, slot),
-        _ => base_rig(engine, &table, mongo).mode(mode.as_str()),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => base_rig(engine, &table, mongo).mode(mode.as_str()),
     };
     if let (Some(url), true) = (mongo, matches!(mode, ExportMode::Cdc)) {
         rig = rig.source_url(url);
@@ -1588,7 +1594,10 @@ fn run_rig_cell(
     let key = cell_key(e, m, s, t);
     let fx = match m {
         ExportMode::Cdc => None,
-        _ => match fixture(e, m) {
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => match fixture(e, m) {
             Ok(f) => Some(f),
             Err(why) => {
                 skip_live(&format!("{MATRIX} {key}: {NO_FIXTURE} {why}"));
@@ -1613,7 +1622,10 @@ fn run_rig_cell(
         .no_oracle(NO_ORACLE);
     let h = match m {
         ExportMode::Cdc => cdc_harness(&rig),
-        _ => rig_harness(&rig, &[], false),
+        ExportMode::Full
+        | ExportMode::Incremental
+        | ExportMode::Chunked
+        | ExportMode::TimeWindow => rig_harness(&rig, &[], false),
     };
     let expect = if t.is_some() {
         Expect::Either
@@ -1748,7 +1760,7 @@ fn slot_of(rig: &Rig) -> String {
 fn lose_checkpoint(e: SourceType, rig: &Rig) {
     match e {
         SourceType::Postgres => {
-            let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls)
+            let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls)
                 .expect("connect postgres-cdc");
             c.execute("SELECT pg_drop_replication_slot($1)", &[&slot_of(rig)])
                 .expect("drop the slot");
@@ -1827,7 +1839,7 @@ fn run_cdc_scenario_cell(
 
 /// Every type rivet maps a source column to, read from `RivetType`.
 fn source_types() -> Vec<String> {
-    enum_idents("src/types/rivet_type.rs", "RivetType")
+    enum_idents("crates/rivet-core/src/types/rivet_type.rs", "RivetType")
 }
 
 type Native = Option<(&'static str, &'static str)>;
@@ -2029,7 +2041,7 @@ fn run_type_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTyp
 /// Every spelling `parse_type_str` accepts by name: the first literal of each arm, and `<name>(12,3)` for each prefix form.
 fn override_spellings() -> Vec<String> {
     let text = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/types/override_type.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rivet-core/src/types/override_type.rs"),
     )
     .expect("read override_type.rs");
     let body = &text[text.find("fn parse_type_str").expect("parse_type_str")..];
@@ -2221,7 +2233,9 @@ fn run_prior_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>, e: SourceTy
         }
         match r {
             Recipe::CheckpointLost => run_cdc_scenario_cell(rows, codes, e, true),
-            _ => run_prior_batch_cell(rows, codes, e, r),
+            Recipe::CursorSwitched | Recipe::DestinationMoved => {
+                run_prior_batch_cell(rows, codes, e, r)
+            }
         }
     }
 }
@@ -2383,7 +2397,10 @@ const DESTS: &[&str] = &["Local", "S3", "Gcs", "Azure", "Stdout"];
 
 /// Every destination type, read from `DestinationType`.
 fn destination_types() -> Vec<String> {
-    enum_idents("src/config/destination.rs", "DestinationType")
+    enum_idents(
+        "crates/rivet-config/src/config/destination.rs",
+        "DestinationType",
+    )
 }
 
 /// The rig over `table` writing to destination `ty`, with the env it needs.
@@ -2465,7 +2482,7 @@ fn run_dest_cells(rows: &mut Vec<String>, codes: &BTreeSet<String>) {
 
 /// A NOT_GRADED row per warehouse adapter of `load:`, read from `LoadTargetKind`.
 fn emit_load_rows(rows: &mut Vec<String>) {
-    for k in enum_idents("src/config/load.rs", "LoadTargetKind") {
+    for k in enum_idents("crates/rivet-config/src/config/load.rs", "LoadTargetKind") {
         emit(
             rows,
             &format!("any/full/load-{}/-/load-run", k.to_lowercase()),

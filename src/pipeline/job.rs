@@ -9,10 +9,12 @@ use crate::state::{ProgressClaim, StateStore};
 use super::RunOptions;
 use super::chunked::{self, run_chunked_parallel_checkpoint};
 use super::dead_parts::{publish_under_lease, settle_run_lease};
+use super::manifest_writer::Delivery;
 use super::single::{
     commit_incremental_cursor, refuse_a_cursor_past_the_manifest, run_with_reconnect,
 };
 use super::summary::RunSummary;
+use super::unit_driver::BatchRunner;
 use crate::journal::RunEvent;
 
 /// Classify a raw error message into a stable `error_class` for failure grouping.
@@ -76,6 +78,7 @@ pub(crate) fn classify_error_message(msg: &str) -> Option<&'static str> {
 
 /// The resolved strategy's `(label, key column)` — the column the run pages by.
 fn strategy_key_column(plan: &ResolvedRunPlan) -> Option<(&'static str, &str)> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match &plan.strategy {
         ExtractionStrategy::Keyset(k) => Some(("keyset", &k.key_column)),
         ExtractionStrategy::Chunked(c) => Some(("chunked", &c.column)),
@@ -122,13 +125,11 @@ fn capture_open_forensics(
         Ok(mappings) => {
             if want_key {
                 if let Some(relation) = plan.source_table.as_deref() {
-                    summary.open_primary_key = src.primary_key(relation).unwrap_or_else(|e| {
-                        log::warn!(
-                            "export '{}': could not read the primary key of `{relation}`: {e:#}",
-                            plan.export_name
-                        );
-                        None
-                    });
+                    summary.open_primary_key = crate::source::catalog::primary_key_of(
+                        src.catalog(),
+                        &plan.export_name,
+                        relation,
+                    );
                 }
                 summary.open_finer_than_microsecond =
                     crate::preflight::type_report::finer_than_microsecond_of(
@@ -313,11 +314,14 @@ pub(super) fn build_metric_row(
     plan: &ResolvedRunPlan,
     tuning_class: &str,
 ) -> crate::state::MetricRow {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let (chunk_size, parallel) = match &plan.strategy {
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Chunked(cp) => (
             Some(crate::config::quantity::Knob::saturating_i64(cp.chunk_size)),
             Some(cp.parallel as i64),
         ),
+        #[expect(clippy::as_conversions)]
         crate::plan::ExtractionStrategy::Keyset(kp) => (
             Some(crate::config::quantity::Knob::saturating_i64(kp.chunk_size)),
             Some(kp.parallel.max(1) as i64),
@@ -335,18 +339,25 @@ pub(super) fn build_metric_row(
         tuning_profile: Some(tuning_class.to_string()),
         format: Some(summary.format.clone()),
         mode: Some(summary.mode.clone()),
+        #[expect(clippy::as_conversions)]
         files_produced: summary.files_produced as i64,
+        #[expect(clippy::as_conversions)]
         bytes_written: summary.bytes_written as i64,
+        #[expect(clippy::as_conversions)]
         bytes_read: summary.bytes_read as i64,
+        #[expect(clippy::as_conversions)]
         retries: summary.retries as i64,
         validated: summary.validated,
         schema_changed: summary.schema_changed,
+        #[expect(clippy::as_conversions)]
         files_committed: summary.files_committed as i64,
         reconciled: summary.reconciled,
         source_count: summary.source_count,
         quality_passed: summary.quality_passed,
         pg_temp_bytes_delta: summary.pg_temp_bytes_delta,
+        #[expect(clippy::as_conversions)]
         batch_size: summary.batch_size as i64,
+        #[expect(clippy::as_conversions)]
         batch_size_memory_mb: summary.batch_size_memory_mb.map(|m| m as i64),
         skip_reason: summary.skip_reason.clone(),
         schema_fingerprint: summary.schema_fingerprint.clone(),
@@ -396,7 +407,7 @@ pub(super) struct MetaConn<'a> {
 impl<'a> MetaConn<'a> {
     /// Connect once for the run; a failed connect leaves it empty rather than failing the run.
     pub(super) fn open(cfg: &'a crate::config::SourceConfig) -> Self {
-        let (src, failed) = match crate::source::create_source(cfg) {
+        let (src, failed) = match crate::engines::create_source(cfg) {
             Ok(src) => (Some(src), None),
             Err(e) => (
                 None,
@@ -427,7 +438,7 @@ impl<'a> MetaConn<'a> {
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         let src = match self.src.take() {
             Some(src) => src,
-            None => crate::source::create_source(self.cfg)
+            None => crate::engines::create_source(self.cfg)
                 .map_err(|e| crate::pipeline::single::attach_connect_hint(e, self.cfg))?,
         };
         Ok(self.src.insert(src).as_mut())
@@ -443,7 +454,7 @@ impl<'a> MetaConn<'a> {
         &mut self,
     ) -> crate::error::Result<&mut (dyn crate::source::Source + 'static)> {
         self.src = None;
-        let fresh = crate::source::create_source(self.cfg)?;
+        let fresh = crate::engines::create_source(self.cfg)?;
         Ok(self.src.insert(fresh).as_mut())
     }
 }
@@ -544,6 +555,7 @@ fn pg_temp_bytes_warning(
     if delta <= PG_TEMP_BYTES_WARN_MIN {
         return None;
     }
+    #[expect(clippy::as_conversions)]
     let mb = delta as f64 / (1024.0 * 1024.0);
     let remedy = "Consider lowering `tuning.batch_size` or setting \
                   `tuning.batch_size_memory_mb` below PG's `work_mem`.";
@@ -564,7 +576,7 @@ fn pg_temp_bytes_warning(
 
 /// Snapshot the broader source-harm counters for the run's source engine.
 pub(super) fn harm_snapshot(source: &crate::config::SourceConfig) -> Option<Vec<(String, i64)>> {
-    crate::source::create_source(source).ok()?.harm_counters()
+    crate::engines::create_source(source).ok()?.harm_counters()
 }
 
 /// Per-metric delta (`after - before`, floored at 0) for counters present in both snapshots.
@@ -672,35 +684,29 @@ pub(super) fn run_diagnosis(
 fn resolve_final_result(
     failed: bool,
     run_result: crate::error::Result<()>,
-    manifest_gap: Option<String>,
+    delivery: &Delivery,
     gates: [crate::error::Result<()>; 3],
 ) -> crate::error::Result<()> {
     if failed {
         return run_result;
     }
-    if let Some(why) = manifest_gap {
-        return Err(crate::error::coded(
-            crate::error::codes::DEST_MANIFEST_NOT_WRITTEN,
-            why,
-        ));
-    }
+    delivery.stop()?;
     gates.into_iter().collect()
 }
 
-/// Run `--validate`, then publish the `_SUCCESS` held for a passing verdict; `Some(why)` when it could not be written.
+/// Run `--validate`, then release the held `_SUCCESS` when its verdict passed; the delivery as it then stands.
 fn validate_then_publish_marker(
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
-    held: Option<String>,
+    delivery: Delivery,
     kind: &str,
-) -> Option<String> {
+) -> Delivery {
     if !plan.validate {
-        return None;
+        return delivery;
     }
     finalize_validate_manifest(plan, summary, kind);
-    let body = held?;
-    validate_run_gate(summary).ok()?;
-    super::finalize::publish_success_marker(plan, summary, &body, kind)
+    let pass = validate_run_gate(summary).is_ok();
+    super::finalize::release_held_marker(plan, summary, delivery, pass, kind)
 }
 
 /// Exit gate for `run --validate`.
@@ -925,8 +931,8 @@ pub(super) struct RunOutcome<'a> {
     pub failed: bool,
     /// The runner returned `Ok`: every row was read before any post-data gate ran.
     pub data_complete: bool,
-    /// `Some(why)` when `finalize_manifest` could not write the manifest.
-    pub manifest_gap: &'a Option<String>,
+    /// What the manifest write left at the prefix.
+    pub delivery: &'a Delivery,
 }
 
 /// Did a post-data gate (schema drift, quality) refuse a run whose runner had read every row?
@@ -943,7 +949,7 @@ pub(super) fn keyset_anchor_survives(o: &RunOutcome<'_>, cursor_ran_ahead: bool)
             cursor_ran_ahead
         );
     }
-    o.failed || o.manifest_gap.is_some()
+    o.failed || !o.delivery.delivered()
 }
 
 /// Whether the stored cursor sits on one of `run_id`'s own pages.
@@ -969,13 +975,13 @@ fn ran_ahead_warning(export_name: &str, run_id: &str) -> String {
 }
 
 /// Whether the incremental cursor may advance: only a successful run whose manifest landed and whose `--validate` did not fail.
-fn cursor_may_advance(summary: &RunSummary, manifest_gap: &Option<String>) -> bool {
+fn cursor_may_advance(summary: &RunSummary, delivery: &Delivery) -> bool {
     let validated = seeded!(
         "failed-validation-advances-cursor",
         true,
         validate_run_gate(summary).is_ok()
     );
-    summary.status == "success" && manifest_gap.is_none() && validated
+    summary.status == "success" && delivery.delivered() && validated
 }
 
 /// Advance the incremental cursor of a run [`cursor_may_advance`] admits; the stop a failed store raises, else Ok.
@@ -983,10 +989,10 @@ fn settle_incremental_cursor(
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &RunSummary,
-    manifest_gap: &Option<String>,
+    delivery: &Delivery,
     kind: &str,
 ) -> crate::error::Result<()> {
-    if !cursor_may_advance(summary, manifest_gap) {
+    if !cursor_may_advance(summary, delivery) {
         if summary.cursor_high.is_some() {
             log::error!(
                 "{kind} '{}': incremental cursor NOT advanced — the run failed, has no manifest or \
@@ -1278,8 +1284,14 @@ fn ok_outcome(
     (status, reason)
 }
 
+/// The largest of the sampled, final and starting resident sizes, as the `i64` a run summary keeps.
+pub(super) fn peak_rss_mb(sampled: usize, after: usize, before: usize) -> i64 {
+    i64::try_from(sampled.max(after).max(before)).unwrap_or(i64::MAX)
+}
+
 /// The column a run with nothing new was waiting on.
 fn awaited_column(strategy: &ExtractionStrategy) -> Option<&str> {
+    #[expect(clippy::wildcard_enum_match_arm)]
     match strategy {
         ExtractionStrategy::Keyset(k) if k.incremental => Some(k.key_column.as_str()),
         other => other.cursor_column(),
@@ -1363,6 +1375,39 @@ fn settle_summary_status(
     }
 }
 
+/// Run `plan` on the batch runner its strategy dispatches to.
+fn run_batch_runner(
+    state: &StateStore,
+    progress: &crate::state::ProgressClaim<'_>,
+    plan: &ResolvedRunPlan,
+    summary: &mut RunSummary,
+    (config_path, chunk_source): (&str, chunked::ChunkSource),
+    meta: &mut MetaConn<'_>,
+) -> Result<()> {
+    match BatchRunner::of(plan) {
+        BatchRunner::ChunkedParallelCheckpoint => run_chunked_parallel_checkpoint(
+            config_path,
+            state,
+            plan,
+            summary,
+            chunk_source,
+            meta,
+            progress,
+        ),
+        BatchRunner::ChunkedParallel => {
+            chunked::run_chunked_parallel(state, plan, summary, chunk_source, meta)
+        }
+        BatchRunner::Single
+        | BatchRunner::ChunkedSequential
+        | BatchRunner::ChunkedSequentialCheckpoint
+        | BatchRunner::KeysetSequential
+        | BatchRunner::KeysetParallel
+        | BatchRunner::MongoParallel => {
+            run_with_reconnect(state, progress, plan, summary, config_path, chunk_source)
+        }
+    }
+}
+
 /// THE post-plan execution script, written once.
 fn execute_resolved_plan(
     plan: &ResolvedRunPlan,
@@ -1419,34 +1464,13 @@ fn execute_resolved_plan(
         .and_then(|()| super::frame::RunnerFrame::refuse_cross_shape_prefix(plan));
     let result = match gate {
         Err(e) => Err(e),
-        Ok(()) if plan.strategy.requires_parallel_execution() => {
-            if plan.strategy.is_resumable() {
-                run_chunked_parallel_checkpoint(
-                    tail.runner_config_path,
-                    state,
-                    plan,
-                    &mut summary,
-                    tail.chunk_source,
-                    &mut meta,
-                    &progress,
-                )
-            } else {
-                chunked::run_chunked_parallel(
-                    state,
-                    plan,
-                    &mut summary,
-                    tail.chunk_source,
-                    &mut meta,
-                )
-            }
-        }
-        Ok(()) => run_with_reconnect(
+        Ok(()) => run_batch_runner(
             state,
             &progress,
             plan,
             &mut summary,
-            tail.runner_config_path,
-            tail.chunk_source,
+            (tail.runner_config_path, tail.chunk_source),
+            &mut meta,
         ),
     };
     let settled = settle_run_lease(result, &run_lease, state, plan, &summary.run_id);
@@ -1460,7 +1484,7 @@ fn execute_resolved_plan(
             let e = crate::source::column_grants::code_a_revoked_column(
                 e,
                 &plan.export_name,
-                plan.source.columns_from_grants(),
+                crate::engines::grants_of(&plan.source),
                 tail.cdc_leg,
             );
             Err(crate::source::code_a_missing_relation(
@@ -1477,8 +1501,8 @@ fn execute_resolved_plan(
     summary.bytes_read = plan.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
     summary.nulled_cells = plan.nulled_cells.snapshot();
     warn_nulled_cells(&summary.nulled_cells);
-    summary.duration_ms = start.elapsed().as_millis() as i64;
-    summary.peak_rss_mb = rss_peak.max(rss_after).max(rss_before) as i64;
+    summary.duration_ms = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    summary.peak_rss_mb = peak_rss_mb(rss_peak, rss_after, rss_before);
 
     let harm_delta_vec = harm.close_on_meta(&mut meta, state, &mut summary);
     let tuning_class = plan.tuning.profile_name().to_string();
@@ -1531,10 +1555,8 @@ fn execute_resolved_plan(
     if marker_outlived_its_run(finalized.left_alone, &ledger_run_id, &summary.run_id) {
         super::finalize::retire_running_marker(plan, &ledger_run_id);
     }
-    let marker_gap =
-        validate_then_publish_marker(plan, &mut summary, finalized.held_marker, tail.kind);
-    let manifest_gap = finalized.gap.or(marker_gap);
-    let early_gap: &Option<String> = seeded!("journal-manifest-gap", &None, &manifest_gap);
+    let delivery = validate_then_publish_marker(plan, &mut summary, finalized.delivery, tail.kind);
+    let early_gap: Option<&str> = seeded!("journal-manifest-gap", None, delivery.not_delivered());
     if let Some(why) = early_gap {
         fail_for_manifest_gap(&mut summary, why);
     }
@@ -1556,15 +1578,15 @@ fn execute_resolved_plan(
 
     summary.print();
     ledger_finish_owned_runs(state, &plan.export_name, &ledger_run_id, &summary);
-    let late_gap: &Option<String> = seeded!("journal-manifest-gap", &manifest_gap, &None);
+    let late_gap: Option<&str> = seeded!("journal-manifest-gap", delivery.not_delivered(), None);
     if let Some(why) = late_gap {
         fail_for_manifest_gap(&mut summary, why);
     }
-    let cursor_gate = settle_incremental_cursor(state, plan, &summary, &manifest_gap, tail.kind);
+    let cursor_gate = settle_incremental_cursor(state, plan, &summary, &delivery, tail.kind);
     let outcome = RunOutcome {
         failed,
         data_complete,
-        manifest_gap: &manifest_gap,
+        delivery: &delivery,
     };
     if let Some(warning) = finalize_keyset_anchor(state, &progress, plan, &summary.run_id, &outcome)
     {
@@ -1593,7 +1615,7 @@ fn execute_resolved_plan(
         reconcile_gate,
         cursor_gate,
     ];
-    let final_result = resolve_final_result(failed, result, manifest_gap, gates);
+    let final_result = resolve_final_result(failed, result, &delivery, gates);
     commit_baselines_of_a_clean_run(state, &mut summary, &final_result);
     (final_result, summary)
 }
@@ -1795,7 +1817,7 @@ fn run_export_job_inner(
                 return (Err(e), summary);
             }
         };
-        let mut meta = crate::source::create_source(&config.source).ok();
+        let mut meta = crate::engines::create_source(&config.source).ok();
         let first_run = super::cdc_release::FirstRun::of(
             config,
             export,
@@ -1888,6 +1910,7 @@ fn run_export_job_inner(
     } else {
         meta.get()
     };
+    #[expect(clippy::as_conversions)]
     let planned = match super::planning::plan_batch_export(
         probe.map(|s| s as &mut dyn crate::source::Source),
         config,
@@ -2162,8 +2185,8 @@ mod snapshot_leg_tests {
             status: status.into(),
             total_rows: rows,
             files_produced: files,
-            bytes_written: rows as u64 * 10,
-            bytes_read: rows as u64 * 20,
+            bytes_written: u64::try_from(rows).unwrap() * 10,
+            bytes_read: u64::try_from(rows).unwrap() * 20,
             mode: "cdc".into(),
             ..Default::default()
         };
@@ -2272,6 +2295,16 @@ mod snapshot_leg_tests {
 mod tests {
     use crate::plan::test_support::test_plan;
 
+    /// The summary keeps the largest of the three sizes, and a size past `i64::MAX` saturates instead of wrapping negative.
+    #[test]
+    fn peak_rss_is_the_largest_size_and_saturates() {
+        assert_eq!(super::peak_rss_mb(10, 20, 5), 20);
+        assert_eq!(super::peak_rss_mb(30, 20, 5), 30);
+        assert_eq!(super::peak_rss_mb(10, 20, 50), 50);
+        assert_eq!(super::peak_rss_mb(0, 0, 0), 0);
+        assert_eq!(super::peak_rss_mb(usize::MAX, 1, 1), i64::MAX);
+    }
+
     /// A passing `--validate` publishes the held `_SUCCESS`, reports no gap and records the marker consistent.
     #[test]
     fn a_passing_validate_publishes_the_held_success_marker() {
@@ -2286,9 +2319,14 @@ mod tests {
             crate::pipeline::finalize::finalize_manifest(&plan, "e", &state, &summary, "export");
         let marker = dir.path().join("_SUCCESS");
         assert!(!marker.exists(), "no _SUCCESS before the verdict");
-        let gap =
-            super::validate_then_publish_marker(&plan, &mut summary, done.held_marker, "export");
-        assert_eq!(gap, None);
+        let after =
+            super::validate_then_publish_marker(&plan, &mut summary, done.delivery, "export");
+        assert_eq!(
+            after,
+            Delivery::Delivered {
+                marker: crate::pipeline::manifest_writer::Marker::Written
+            }
+        );
         assert!(marker.exists(), "the passing verdict publishes _SUCCESS");
         assert!(
             summary
@@ -2449,43 +2487,52 @@ mod tests {
     /// The keyset resume anchor must outlive a run that did not finish.
     #[test]
     fn a_failed_run_holds_the_incremental_cursor_even_when_its_manifest_landed() {
-        let gap = Some("the manifest write FAILED".to_string());
+        let gap = not_delivered();
+        let landed = Delivery::nothing_owed();
         let run = |status: &str, validated: Option<bool>| {
             let mut summary = RunSummary::stub_for_testing("run-1", "orders");
             summary.status = status.into();
             summary.validated = validated;
             summary
         };
-        assert!(cursor_may_advance(&run("success", None), &None));
-        assert!(cursor_may_advance(&run("success", Some(true)), &None));
+        assert!(cursor_may_advance(&run("success", None), &landed));
+        assert!(cursor_may_advance(&run("success", Some(true)), &landed));
         assert!(
-            !cursor_may_advance(&run("success", Some(false)), &None),
+            !cursor_may_advance(&run("success", Some(false)), &landed),
             "a run that failed `--validate` exits non-zero: the next run must read its rows again"
         );
-        assert!(!cursor_may_advance(&run("failed", None), &None));
+        assert!(!cursor_may_advance(&run("failed", None), &landed));
         assert!(!cursor_may_advance(&run("success", None), &gap));
         assert!(!cursor_may_advance(&run("failed", None), &gap));
     }
 
+    /// A manifest write that did not land.
+    fn not_delivered() -> Delivery {
+        Delivery::NotDelivered {
+            why: "the manifest write FAILED".into(),
+        }
+    }
+
     /// A run that broke off mid-data.
-    fn outcome(failed: bool, manifest_gap: &Option<String>) -> RunOutcome<'_> {
+    fn outcome(failed: bool, delivery: &Delivery) -> RunOutcome<'_> {
         RunOutcome {
             failed,
             data_complete: !failed,
-            manifest_gap,
+            delivery,
         }
     }
 
     #[test]
     fn a_run_whose_manifest_did_not_land_keeps_its_keyset_resume_anchor() {
-        let gap = Some("the manifest write FAILED".to_string());
+        let gap = not_delivered();
+        let landed = Delivery::nothing_owed();
 
         assert!(
             keyset_anchor_survives(&outcome(false, &gap), false),
             "parts are durable and nothing names them — the anchor is the only way back to them"
         );
         assert!(
-            keyset_anchor_survives(&outcome(true, &None), false),
+            keyset_anchor_survives(&outcome(true, &landed), false),
             "an export failure keeps its anchor, as it always did"
         );
         assert!(
@@ -2493,46 +2540,46 @@ mod tests {
             "both at once is still a run that did not finish"
         );
         assert!(
-            !keyset_anchor_survives(&outcome(false, &None), false),
+            !keyset_anchor_survives(&outcome(false, &landed), false),
             "a genuinely complete run MUST clear it, or the next run is misread as a resume of \
              this finished one and reuses its frozen run_id"
         );
         assert!(
-            !keyset_anchor_survives(&outcome(false, &None), true),
+            !keyset_anchor_survives(&outcome(false, &landed), true),
             "a finished run's cursor sits on its own last page: that is not a refusal"
         );
     }
 
     /// The runner read every row and a gate then refused the result.
-    fn refused(manifest_gap: &Option<String>) -> RunOutcome<'_> {
+    fn refused(delivery: &Delivery) -> RunOutcome<'_> {
         RunOutcome {
             failed: true,
             data_complete: true,
-            manifest_gap,
+            delivery,
         }
     }
 
     /// A refusal must not become the evidence that lifts it.
     #[test]
     fn a_refused_run_releases_its_keyset_anchor_so_the_next_run_is_graded_again() {
-        let gap = Some("the manifest write FAILED".to_string());
-        for manifest_gap in [&None, &gap] {
+        let gap = not_delivered();
+        for delivery in [&Delivery::nothing_owed(), &gap] {
             assert!(
-                !keyset_anchor_survives(&refused(manifest_gap), false),
+                !keyset_anchor_survives(&refused(delivery), false),
                 "a refused run's pages are never adopted, with or without its Failed manifest"
             );
             assert!(
-                keyset_anchor_survives(&refused(manifest_gap), true),
+                keyset_anchor_survives(&refused(delivery), true),
                 "a cursor that ran ahead would skip the refused pages on a re-read"
             );
         }
-        assert!(refused_by_a_gate(&refused(&None)));
+        assert!(refused_by_a_gate(&refused(&Delivery::nothing_owed())));
         assert!(
-            !refused_by_a_gate(&outcome(true, &None)),
+            !refused_by_a_gate(&outcome(true, &Delivery::nothing_owed())),
             "a run that broke off mid-data is resumed, not re-read"
         );
         assert!(
-            !refused_by_a_gate(&outcome(false, &None)),
+            !refused_by_a_gate(&outcome(false, &Delivery::nothing_owed())),
             "a run that passed its gates was not refused"
         );
     }
@@ -2614,14 +2661,20 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
         assert_eq!(anchor_left(&st, &plan), kept, "broke off: resumed next run");
 
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &plan, "r1", &refused(&None)),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &plan,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            ),
             None
         );
         assert_eq!(anchor_left(&st, &plan), (None, false), "refused: released");
@@ -2633,7 +2686,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(false, &None)
+                &outcome(false, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2642,7 +2695,13 @@ mod tests {
         let st = anchored_state(&plan);
         let chunked = chunked_plan_with_quality(None);
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &chunked, "r1", &refused(&None)),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &chunked,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            ),
             None
         );
         assert_eq!(
@@ -2666,7 +2725,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2683,7 +2742,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r2",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2704,7 +2763,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r2",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None
         );
@@ -2723,8 +2782,14 @@ mod tests {
         st.update_with_column(&plan.progress_key(), "3").unwrap();
 
         assert_eq!(
-            finalize_keyset_anchor(&st, &claimed(&st, &plan), &plan, "r1", &refused(&None))
-                .as_deref(),
+            finalize_keyset_anchor(
+                &st,
+                &claimed(&st, &plan),
+                &plan,
+                "r1",
+                &refused(&Delivery::nothing_owed())
+            )
+            .as_deref(),
             Some(
                 "export 'orders': refused run r1 cannot be read again — the stored cursor already \
                  sits past pages it committed (a run interrupted under rivet 0.31 or earlier, or \
@@ -2741,7 +2806,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(true, &None)
+                &outcome(true, &Delivery::nothing_owed())
             ),
             None,
             "a run that broke off is resumed whatever its cursor: nothing to warn about"
@@ -2754,7 +2819,7 @@ mod tests {
                 &claimed(&st, &plan),
                 &plan,
                 "r1",
-                &outcome(false, &None)
+                &outcome(false, &Delivery::nothing_owed())
             ),
             None,
             "a finished run's cursor is on its own last page by design"
@@ -2960,8 +3025,11 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-1", "orders");
             summary.status = status.into();
             summary.cursor_high = Some("2026-05-30T12:00:00Z".into());
-            let gap = gap.map(str::to_string);
-            settle_incremental_cursor(&st, &plan, &summary, &gap, "export").unwrap();
+            let delivery = match gap {
+                Some(why) => Delivery::NotDelivered { why: why.into() },
+                None => Delivery::nothing_owed(),
+            };
+            settle_incremental_cursor(&st, &plan, &summary, &delivery, "export").unwrap();
             st.get("orders", &plan.source.state_key())
                 .unwrap()
                 .last_cursor_value
@@ -2982,8 +3050,9 @@ mod tests {
         let mut summary = RunSummary::stub_for_testing("run-1", "orders");
         summary.status = "success".into();
         summary.cursor_high = Some("7".into());
-        let stop = settle_incremental_cursor(&st, &plan, &summary, &None, "export")
-            .expect_err("a cursor without an identity cannot be stored");
+        let stop =
+            settle_incremental_cursor(&st, &plan, &summary, &Delivery::nothing_owed(), "export")
+                .expect_err("a cursor without an identity cannot be stored");
         assert_eq!(
             crate::error::error_code(&stop),
             Some("RIVET_STATE_CURSOR_NOT_STORED"),
@@ -3152,7 +3221,12 @@ mod tests {
     fn resolve_final_result_surfaces_reconcile_mismatch_when_export_succeeded() {
         use crate::error::DataIntegrityError;
         let gate: crate::error::Result<()> = Err(DataIntegrityError::new("mismatch").into());
-        let out = resolve_final_result(false, Ok(()), None, [Ok(()), gate, Ok(())]);
+        let out = resolve_final_result(
+            false,
+            Ok(()),
+            &Delivery::nothing_owed(),
+            [Ok(()), gate, Ok(())],
+        );
         assert!(
             out.is_err(),
             "a reconcile mismatch on a successful export must surface as the run result"
@@ -3161,11 +3235,17 @@ mod tests {
 
         let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
         let gate: crate::error::Result<()> = Err(anyhow::anyhow!("a gate"));
-        let out = resolve_final_result(true, qfail, None, [gate, Ok(()), Ok(())]).unwrap_err();
+        let out = resolve_final_result(
+            true,
+            qfail,
+            &Delivery::nothing_owed(),
+            [gate, Ok(()), Ok(())],
+        )
+        .unwrap_err();
         assert_eq!(out.to_string(), "quality");
 
-        assert!(resolve_final_result(false, Ok(()), None, green()).is_ok());
-        let gap = resolve_final_result(false, Ok(()), Some("no manifest".into()), green());
+        assert!(resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), green()).is_ok());
+        let gap = resolve_final_result(false, Ok(()), &not_delivered(), green());
         assert!(
             gap.is_err(),
             "an unwritten manifest must fail the run — reporting success there is a claim the \
@@ -3181,7 +3261,8 @@ mod tests {
             gates
         };
         for n in 0..3 {
-            let err = resolve_final_result(false, Ok(()), None, gate(n)).unwrap_err();
+            let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), gate(n))
+                .unwrap_err();
             assert_eq!(err.to_string(), format!("gate {n}"));
         }
         let all = [
@@ -3189,10 +3270,10 @@ mod tests {
             Err(anyhow::anyhow!("reconcile")),
             Err(anyhow::anyhow!("cursor")),
         ];
-        let err = resolve_final_result(false, Ok(()), None, all).unwrap_err();
+        let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), all).unwrap_err();
         assert_eq!(err.to_string(), "validate");
-        let gap = resolve_final_result(false, Ok(()), Some("no manifest".into()), gate(0));
-        assert_eq!(gap.unwrap_err().to_string(), "no manifest");
+        let gap = resolve_final_result(false, Ok(()), &not_delivered(), gate(0));
+        assert_eq!(gap.unwrap_err().to_string(), "the manifest write FAILED");
     }
 
     /// A verdict holding `failures`, as the manifest pass leaves it on the summary.
@@ -3848,11 +3929,11 @@ mod tests {
         let anchored = || state.get_resume_run_id(name, &key.source).unwrap();
 
         let claim = state.claim(key.clone()).unwrap();
-        let gap = None;
+        let landed = Delivery::nothing_owed();
         let ended = |failed| super::RunOutcome {
             failed,
             data_complete: !failed,
-            manifest_gap: &gap,
+            delivery: &landed,
         };
 
         super::finalize_keyset_anchor(&state, &claim, &plan, "run_1", &ended(true));
@@ -4154,7 +4235,7 @@ mod tests {
     /// Strict with no resolved column types stops with the cause the probe met, not a type verdict.
     #[test]
     fn strict_with_unresolved_types_stops_with_the_cause_the_probe_met() {
-        let plan = test_plan();
+        let plan = crate::plan::test_support::test_plan();
         let cause = crate::error::coded(
             crate::error::codes::SOURCE_CONNECT_FAILED,
             "password rejected",
@@ -4198,35 +4279,19 @@ mod tests {
     }
 
     /// A source that answers the run's metadata probes from a script.
-    struct ScriptedSource {
+    fn scripted(
         count: std::result::Result<Option<String>, String>,
         mappings: Vec<crate::types::TypeMapping>,
-    }
-
-    impl crate::source::Source for ScriptedSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            self.count.clone().map_err(|e| anyhow::anyhow!(e))
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(self.mappings.clone())
-        }
-        fn server_context(&mut self) -> Option<String> {
-            Some(r#"{"engine":"scripted"}"#.into())
-        }
-        fn primary_key(&mut self, table: &str) -> crate::error::Result<Option<Vec<String>>> {
-            Ok(Some(vec![format!("pk_of_{table}")]))
-        }
+    ) -> crate::source::catalog::scripted::ScriptedSource {
+        use crate::source::catalog::scripted::*;
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .mapping(mappings)
+                .key_with(|table| Ok(Some(vec![format!("pk_of_{table}")]))),
+        )
+        .exports_nothing()
+        .scalar_with(move |_| count.clone().map_err(|e| anyhow::anyhow!(e)))
+        .context(r#"{"engine":"scripted"}"#)
     }
 
     /// A source config whose port refuses every connection.
@@ -4237,7 +4302,10 @@ mod tests {
     }
 
     /// The run's metadata connection, already holding `src`.
-    fn meta_holding(cfg: &SourceConfig, src: ScriptedSource) -> MetaConn<'_> {
+    fn meta_holding(
+        cfg: &SourceConfig,
+        src: crate::source::catalog::scripted::ScriptedSource,
+    ) -> MetaConn<'_> {
         MetaConn {
             cfg,
             src: Some(Box::new(src)),
@@ -4439,13 +4507,13 @@ mod tests {
             let mut plan = chunked_plan_with_quality(None);
             plan.source = unreachable_source();
             plan.source_table = Some("public.orders".into());
-            let scripted = ScriptedSource {
-                count: Ok(None),
-                mappings: vec![
+            let scripted = scripted(
+                Ok(None),
+                vec![
                     mapping("payload", "text", RivetType::String),
                     mapping("id", "bigint unsigned", RivetType::Int64),
                 ],
-            };
+            );
             let state = StateStore::open_in_memory().unwrap();
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = meta_holding(&plan.source, scripted);
@@ -4474,38 +4542,14 @@ mod tests {
         assert_eq!(probed(false).0.open_primary_key, None);
     }
 
-    struct FinerSource;
-
-    impl crate::source::Source for FinerSource {
-        fn export(
-            &mut self,
-            _request: &crate::source::ExportRequest<'_>,
-            _sink: &mut dyn crate::source::BatchSink,
-        ) -> crate::error::Result<()> {
-            Ok(())
-        }
-        fn query_scalar(&mut self, _sql: &str) -> crate::error::Result<Option<String>> {
-            Ok(None)
-        }
-        fn type_mappings(
-            &mut self,
-            _query: &str,
-            _overrides: &crate::types::ColumnOverrides,
-        ) -> crate::error::Result<Vec<crate::types::TypeMapping>> {
-            Ok(Vec::new())
-        }
-        fn finer_than_microsecond_columns(
-            &mut self,
-            _table: &str,
-        ) -> crate::error::Result<Vec<String>> {
-            Ok(vec!["BY_CATALOG".into()])
-        }
-        fn finer_than_microsecond_in_query(
-            &mut self,
-            _query: &str,
-        ) -> crate::error::Result<Vec<String>> {
-            Ok(vec!["BY_QUERY".into()])
-        }
+    fn finer_source() -> crate::source::catalog::scripted::ScriptedSource {
+        use crate::source::catalog::scripted::*;
+        ScriptedSource::over(
+            ScriptedCatalog::default()
+                .finer_columns(&["BY_CATALOG"])
+                .finer_in_query(&["BY_QUERY"]),
+        )
+        .exports_nothing()
     }
 
     /// The open probe reads the sub-microsecond columns from the catalog for a table export and from the query's description for a query export, only when the load wants the key.
@@ -4519,7 +4563,7 @@ mod tests {
             let mut summary = RunSummary::stub_for_testing("run-open", "orders");
             let mut meta = MetaConn {
                 cfg: &plan.source,
-                src: Some(Box::new(FinerSource)),
+                src: Some(Box::new(finer_source())),
                 failed: None,
             };
             capture_open_forensics(&plan, &state, &mut summary, want_key, &mut meta);
@@ -4534,9 +4578,7 @@ mod tests {
     /// The count is read on the held connection and compared with the committed parts' rows.
     #[test]
     fn the_reconcile_count_is_read_on_the_held_connection_and_compared_with_what_was_committed() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         let source = unreachable_source();
         let reconciled = |export: &str,
@@ -4549,7 +4591,7 @@ mod tests {
             summary.total_rows = total_rows;
             for (i, rows) in part_rows.iter().enumerate() {
                 summary.manifest_parts.push(crate::manifest::ManifestPart {
-                    part_id: i as u32,
+                    part_id: u32::try_from(i).unwrap(),
                     path: format!("part-{i}.parquet"),
                     rows: *rows,
                     size_bytes: 1,
@@ -4558,10 +4600,10 @@ mod tests {
                     status: crate::manifest::PartStatus::Committed,
                 });
             }
-            let scripted = ScriptedSource {
-                count: count.map(|v| v.map(str::to_string)).map_err(str::to_string),
-                mappings: Vec::new(),
-            };
+            let scripted = scripted(
+                count.map(|v| v.map(str::to_string)).map_err(str::to_string),
+                Vec::new(),
+            );
             let mut meta = meta_holding(&source, scripted);
             let why = reconcile_source_count(&plan, &mut summary, &mut meta);
             (why, summary.source_count, summary.reconciled)
@@ -4623,9 +4665,10 @@ mod tests {
         crate::error::assert_coded(&err, "RIVET_PLAN_REJECTED", 1);
         assert!(plan_rejection_error("orders", &[]).is_none());
 
-        let gap =
-            Some("the manifest write FAILED, so the prefix has 2 durable part(s)".to_string());
-        let err = resolve_final_result(false, Ok(()), gap, [Ok(()), Ok(()), Ok(())]).unwrap_err();
+        let gap = Delivery::NotDelivered {
+            why: "the manifest write FAILED, so the prefix has 2 durable part(s)".into(),
+        };
+        let err = resolve_final_result(false, Ok(()), &gap, [Ok(()), Ok(()), Ok(())]).unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_NOT_WRITTEN", 1);
 
         let summary = RunSummary {
@@ -4651,9 +4694,7 @@ mod tests {
     /// One WARN per nulled column, each naming the column and its count.
     #[test]
     fn a_run_that_nulled_cells_warns_once_per_column_with_its_count() {
-        use crate::pipeline::run::run_tail_tests::{
-            captured_warnings_mentioning, install_warn_capture,
-        };
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
         install_warn_capture();
         warn_nulled_cells(&[("nulled_cells_a".into(), 3), ("nulled_cells_b".into(), 1)]);
         assert_eq!(

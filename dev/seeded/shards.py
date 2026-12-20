@@ -8,9 +8,8 @@ import math
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
-import yaml
 
-from dev.release_oracle.core import DEVBOX, HOSTED
+from dev.release_oracle.core import DEVBOX, HOSTED, read_yaml
 from dev.seeded.patch_seeds import PATCH_SEEDS
 from dev.seeded.recall import LIB, MANIFEST, Row, parse_manifest, patch_form_problems, switch_problems
 
@@ -96,11 +95,11 @@ def coverage_problems(shards: Sequence[dict], expected: Sequence[str]) -> list[s
 
 
 def load() -> tuple[list[Row], set[str], set[str]]:
-    """The ledger's rows, the bare names of the devbox-only live tests and of every live test, tests/live and src/ alike."""
+    """The ledger's rows, the devbox-only live test names, and every live test name (generated cells also as module::cell, as the ledger names them)."""
     from dev.release_oracle import live_modules
     table = live_modules.live_test_table()
-    live = {name for _, name, _ in table} | live_modules.lib_live_tests()
-    return parse_manifest(yaml.safe_load(MANIFEST.read_text())), live_modules.part_tests(DEVBOX, table), live
+    live = {name for _, name, _ in table} | {f"{m}::{name}" for m, name, _ in table if "::" in name} | live_modules.lib_live_tests()
+    return parse_manifest(read_yaml(MANIFEST)), live_modules.part_tests(DEVBOX, table), live
 
 
 def expected(rows: Sequence[Row], devbox_tests: Collection[str], only: Sequence[str] = ()) -> list[str]:
@@ -156,6 +155,9 @@ def self_test() -> int:
     lean = {s for sh in real_plan if sh["stack"] == "lean" for s in sh["seeds"].split(",")}
     assert needing, "no hosted seed grades a live test under src/: the lib live names are not read"
     assert needing <= lean, f"a seed whose cell is a live test under src/ runs without the stack: {sorted(needing - lean)}"
+    generated = {s for s in hosted if any(c.removeprefix(LIB).count("::") == 2 for c in cells_of(real, s))}
+    assert generated, "no hosted seed grades a generated cell: the module::cell form is not read"
+    assert generated <= lean, f"a seed whose cell is a generated live cell runs without the stack: {sorted(generated - lean)}"
     print(f"self-test ok: shards — {len(hosted)} hosted seed(s) in {len(real_plan)} shard(s), {len(placed) - len(hosted)} on the devbox")
     return 0
 

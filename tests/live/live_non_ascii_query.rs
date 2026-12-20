@@ -37,7 +37,9 @@ const NON_ASCII: Spelling = Spelling {
 fn open_quote(engine: SqlEngine) -> &'static str {
     match engine {
         SqlEngine::Mssql => "N'",
-        _ => " '",
+        SqlEngine::Mysql | SqlEngine::Pg => " '",
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => " '",
     }
 }
 
@@ -75,16 +77,22 @@ fn cte_first(s: Spelling, table: &str, quote: &str) -> String {
 fn names_table(engine: SqlEngine) -> (String, Box<dyn std::any::Any>) {
     let text = match engine {
         SqlEngine::Mssql => "NVARCHAR(40)",
-        _ => "VARCHAR(40)",
+        SqlEngine::Mysql | SqlEngine::Pg => "VARCHAR(40)",
+        #[cfg(feature = "oracle")]
+        SqlEngine::Oracle => "VARCHAR(40)",
     };
     let (table, guard) = engine.create(
         "non_ascii_q",
         &format!("id {} PRIMARY KEY, name {text} NOT NULL", engine.int64()),
     );
     let quote = open_quote(engine);
-    insert_rows(engine, &table, "id, name", 1..=ROWS as i64, |g| {
-        format!("{g},{quote}caf\u{e9} {g}'")
-    });
+    insert_rows(
+        engine,
+        &table,
+        "id, name",
+        1..=i64::try_from(ROWS).unwrap(),
+        |g| format!("{g},{quote}caf\u{e9} {g}'"),
+    );
     (table, guard)
 }
 

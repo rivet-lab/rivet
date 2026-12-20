@@ -1,4 +1,5 @@
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
@@ -55,7 +56,7 @@ scenarios:
     postgres: { test: pg_missing_slot_refusal_remedy_recovers_the_row_written_while_the_slot_was_gone }
     mysql:    { test: cdc_resume_from_missing_binlog_fails_loudly_not_silently }
     mssql:    { test: mssql_cleanup_past_unread_changes_before_the_first_changes_run_is_refused }
-    mongo:    { test: an_oplog_rolled_past_the_checkpoint_before_the_first_changes_run_is_refused_by_code_mongo }
+    mongo:    { test: retained_changes_removed_before_the_first_changes_run_are_refused_by_code_mongo }
     oracle:   { test: oracle_cdc_resume_past_log_retention_fails_loudly }
 
   - id: cdc_crash_at_least_once
@@ -84,9 +85,9 @@ scenarios:
 
   - id: cdc_whole_db_multiplex
     what: "one stream over many tables/collections, one anchor, resumes"
+    needs: [cdc_multi_table]
     postgres: { test: pg_cdc_multi_table_stream_uses_one_slot_and_resumes }
     mysql:    { test: cdc_multi_table_stream_one_binlog_connection_and_resumes }
-    mssql:    { na: "MSSQL CDC is one capture instance per stream; config validation rejects `tables:` — mixed-txn routing covered by mssql_cdc_mixed_transaction_and_qualified_table_conformance" }
     mongo:    { na: "db.watch() is inherently a single whole-database stream; multi-collection routing is structural (mongo_cdc_mixed_transaction_ending_on_uncaptured_table)" }
     oracle:   { test: oracle_cdc_two_tables_share_one_window_and_resume }
 
@@ -236,11 +237,11 @@ scenarios:
 
   - id: cdc_table_put_back_is_refused_until_rebaselined
     what: "a table taken out of `tables:` and put back is not continued over its old baseline: the stream records the tables each run captures (the `export_state` row of the export and source, per destination), and a table outside the last run's set whose baseline is recorded done is refused (RIVET_STATE_CDC_TABLE_REJOINED, exit 5, nothing read or written) on every run until its files are moved out and its `cdc_snapshot` row deleted; the next run then re-reads it and captures it again. Before, the changes made while it was out were lost with exit 0 (the rig oracle: 2 source rows not delivered, 2 delivered rows not in the source). Each green run is graded against the source by the default rig oracle"
-    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    mssql:    { na: "`tables:` is refused at config load for SQL Server (one capture instance per export); the `table:` twin below covers it" }
-    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined }
-    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined }
+    needs: [cdc_multi_table]
+    postgres: { test: pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres }
+    mysql:    { test: mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql }
+    mongo:    { test: mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo }
+    oracle:   { test: oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle }
 
   - id: cdc_table_switched_over_a_baseline_is_refused
     what: "`table:` pointed at another table while the destination holds the first one's completed baseline is refused the same way, twice, with nothing written (before: exit 0 and the new table's baseline skipped on the first one's snapshot/_SUCCESS marker); pointed back, the stream continues and delivers the row written meanwhile"

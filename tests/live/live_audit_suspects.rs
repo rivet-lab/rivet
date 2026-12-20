@@ -27,7 +27,7 @@ fn mysql_cdc_conn(url: &str) -> mysql::PooledConn {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
     let tbl = unique_name("aud_stmt");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -103,7 +103,7 @@ fn mysql_cdc_a_statement_logged_insert_is_captured_or_refused_never_dropped() {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_dropped_captured_table_is_refused_like_a_truncate() {
     let tbl = unique_name("aud_drop");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -258,7 +258,7 @@ fn mssql_incremental_on_a_legacy_datetime_cursor_takes_the_next_row_once() {
 #[ignore = "live: requires docker compose mysql-cdc (binlog ROW)"]
 fn mysql_cdc_a_dropped_and_recreated_captured_table_is_refused_not_merged() {
     let tbl = unique_name("aud_recreate");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id INT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -296,7 +296,7 @@ fn a_cdc_export_altered_between_runs_loads_into_bigquery_or_refuses_by_column() 
     let tbl = unique_name("aud_mixed");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -370,7 +370,7 @@ fn compact_after_a_source_alter_carries_the_new_column_into_the_base() {
     let tbl = unique_name("aud_cmpct");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -436,7 +436,7 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
     let tbl = unique_name("aud_clean");
     let changes = format!("{tbl}__changes");
     let _cleanup = bq.cleanup(&[&tbl, &changes]);
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     c.query_drop(format!("DROP TABLE IF EXISTS {tbl}")).unwrap();
     c.query_drop(format!("CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v INT)"))
         .unwrap();
@@ -537,7 +537,7 @@ fn cleanup_source_never_deletes_parts_an_extract_committed_during_the_load() {
 fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture() {
     let tbl = unique_name("aud_stmt_ours");
     let other = unique_name("aud_stmt_other");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))
@@ -568,7 +568,7 @@ fn mysql_cdc_a_statement_logged_insert_into_another_table_does_not_stop_capture(
 fn mysql_cdc_dropping_another_table_does_not_stop_capture() {
     let tbl = unique_name("aud_drop_ours");
     let other = unique_name("aud_drop_other");
-    let mut c = mysql_cdc_conn(MYSQL_CDC_URL);
+    let mut c = mysql_cdc_conn(mysql_cdc_url());
     for t in [&tbl, &other] {
         c.query_drop(format!("DROP TABLE IF EXISTS {t}")).unwrap();
         c.query_drop(format!("CREATE TABLE {t} (id INT PRIMARY KEY, v INT)"))

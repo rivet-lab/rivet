@@ -163,7 +163,7 @@ fn a_libpq_keyword_value_string_authenticates_and_its_password_reaches_no_sink()
             );
         }
         assert_eq!(
-            dir_parquet_id_set(&rig.out_dir()).len() as i64,
+            i64::try_from(dir_parquet_id_set(&rig.out_dir()).len()).unwrap(),
             ROWS,
             "{form}: the second run resumed from the stored cursor and delivered nothing twice"
         );

@@ -257,13 +257,13 @@ fn rebaseline_remedy_after_a_truncate_leaves_no_removed_key_live_in_bigquery_pos
     let table = unique_name("rb_trunc_pg");
     let slot = unique_name("rb_trunc_pg_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, NoTls).expect("connect postgres");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), NoTls).expect("connect postgres");
     c.batch_execute(&format!(
         "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (id BIGINT PRIMARY KEY, v INT); \
          INSERT INTO {table} VALUES (1, 1), (2, 2), (3, 3)"
     ))
     .unwrap();
-    let _tbl = PgTable::adopt_on(POSTGRES_CDC_URL, table.clone());
+    let _tbl = PgTable::adopt_on(postgres_cdc_url(), table.clone());
     let changes = format!("{table}__changes");
     let _cleanup = bq.cleanup(&[&table, &changes]);
     let rig = Rig::pg_cdc(&table, &slot)
@@ -348,12 +348,12 @@ fn a_slot_another_config_advanced_is_refused_instead_of_losing_its_changes() {
     let tbl = unique_name("rivet_slot_shared");
     let slot = unique_name("rivet_shared_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT)"
     ))
     .expect("table");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let config = |name: &str| {
         Rig::pg_cdc(&tbl, &slot)
@@ -396,14 +396,14 @@ fn an_upgraded_stream_whose_old_release_advanced_its_slot_past_the_checkpoint_co
     let other = unique_name("rivet_pg_upgrade_other");
     let slot = unique_name("rivet_upgrade_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT); \
          CREATE TABLE {other} (id BIGINT PRIMARY KEY)"
     ))
     .expect("tables");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
-    let _o = PgTable::adopt_on(POSTGRES_CDC_URL, other.clone());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
+    let _o = PgTable::adopt_on(postgres_cdc_url(), other.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let rig = Rig::pg_cdc(&tbl, &slot).checkpoint_path(ckpt.clone());
@@ -490,12 +490,12 @@ fn the_previous_release_reads_a_checkpoint_this_one_wrote() {
     let tbl = unique_name("rivet_pg_wayback");
     let slot = unique_name("rivet_wayback_slot");
     let _slot = Slot::new(slot.clone());
-    let mut c = postgres::Client::connect(POSTGRES_CDC_URL, postgres::NoTls).expect("pg");
+    let mut c = postgres::Client::connect(postgres_cdc_url(), postgres::NoTls).expect("pg");
     c.batch_execute(&format!(
         "CREATE TABLE {tbl} (id BIGINT PRIMARY KEY, v BIGINT)"
     ))
     .expect("table");
-    let _t = PgTable::adopt_on(POSTGRES_CDC_URL, tbl.clone());
+    let _t = PgTable::adopt_on(postgres_cdc_url(), tbl.clone());
     let ckpts = tempfile::tempdir().unwrap();
     let ckpt = ckpts.path().join("cdc.ckpt");
     let out = tempfile::tempdir().unwrap();

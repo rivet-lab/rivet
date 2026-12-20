@@ -3,6 +3,7 @@
 use crate::config::SourceType;
 use crate::error::Result;
 use crate::source::Source;
+use crate::source::catalog::Catalog;
 use crate::source::oracle::OracleSource;
 
 use crate::types::ColumnOverrides;
@@ -86,7 +87,8 @@ pub(super) fn introspect(
              names upper-case — check the spelling, and that the user can SELECT it."
         );
     }
-    let probe = conn.type_mappings(
+    let probe = Catalog::type_mappings(
+        conn,
         &super::select_all(crate::sql::dialect::SqlEngine::Oracle, &[&schema, &table]),
         &ColumnOverrides::default(),
     );
@@ -313,6 +315,38 @@ fn catalog_type(data_type: &str, precision: Option<u32>, scale: Option<i32>) -> 
         ("BINARY_DOUBLE", _, _) => "double".into(),
         (other, _, _) => other.to_lowercase(),
     }
+}
+
+/// Read one `--table` of the owner `--schema` names, or of the current schema.
+pub(super) fn introspect_table(req: &super::engine::TableRequest<'_>) -> Result<TableInfo> {
+    let mut conn = connect(req.url, req.tls)?;
+    let owner = resolve_schema(&mut conn, req.schema)?;
+    super::require_readable(introspect(
+        &mut conn,
+        &owner,
+        &crate::sql::oracle_catalog_name(req.name),
+        req.cdc,
+    )?)
+}
+
+/// Read every table of the owner the filter keeps, matching the filter case-folded.
+pub(super) fn scan(
+    req: &super::engine::ScanRequest<'_>,
+    unreadable: &mut Vec<String>,
+) -> Result<Vec<TableInfo>> {
+    let mut conn = connect(req.url, req.tls)?;
+    let owner = resolve_schema(&mut conn, req.schema)?;
+    let mut names = super::catalog_order(list_tables(&mut conn, &owner)?);
+    names.retain(|n| req.filter.matches_folded(n));
+    let mut out = Vec::with_capacity(names.len());
+    for n in names {
+        if let Some(info) =
+            super::scan_step(introspect(&mut conn, &owner, &n, req.cdc), unreadable)?
+        {
+            out.push(info)
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

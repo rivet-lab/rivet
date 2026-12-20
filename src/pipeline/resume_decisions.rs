@@ -118,7 +118,7 @@ mod tests {
             path: path.into(),
             rows: 100,
             size_bytes: size,
-            content_fingerprint: format!("xxh3:{:016x}", part_id as u64),
+            content_fingerprint: format!("xxh3:{:016x}", u64::from(part_id)),
             content_md5: String::new(),
             status: PartStatus::Committed,
         }
@@ -130,10 +130,13 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
-        let part_count = parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+        let part_count = u32::try_from(
+            parts
+                .iter()
+                .filter(|p| p.status == PartStatus::Committed)
+                .count(),
+        )
+        .unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,

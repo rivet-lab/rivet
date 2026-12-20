@@ -283,10 +283,12 @@ pub(crate) fn write_sink_parts(
     let mut written = Vec::with_capacity(count);
     for (idx, part) in parts.into_iter().enumerate() {
         let one = || -> Result<PartRecord> {
+            #[expect(clippy::as_conversions)]
             crate::test_hook::maybe_error_at_index("sink_part_write", idx as i64)?;
             if let Some(fmt) = validate {
                 crate::pipeline::validate::validate_output(part.tmp.path(), fmt, part.rows)?;
             }
+            #[expect(clippy::as_conversions)]
             write_part_file(
                 dest,
                 part.tmp.path(),
@@ -301,6 +303,41 @@ pub(crate) fn write_sink_parts(
         }
     }
     (written, Ok(()))
+}
+
+/// Build a chunk output filename that is **collision-proof**.
+pub(crate) fn chunk_part_filename(
+    export_name: &str,
+    chunk_index: impl std::fmt::Display,
+    ext: &str,
+) -> String {
+    use rand::RngExt;
+    format!(
+        "{}_{}_chunk{}_{:016x}.{}",
+        export_name,
+        chrono::Utc::now().format("%Y%m%d_%H%M%S"),
+        chunk_index,
+        rand::rng().random::<u64>(),
+        ext,
+    )
+}
+
+/// The chunk index encoded in a part produced by [`chunk_part_filename`].
+pub(crate) fn chunk_index_of(file_name: &str) -> Option<&str> {
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
+    let stem = match stem.rsplit_once("_p") {
+        Some((h, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => stem,
+    };
+    let (head, nonce) = stem.rsplit_once('_')?;
+    if nonce.len() != 16 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let idx = head
+        .rsplit_once('_')
+        .map_or(head, |(_, f)| f)
+        .strip_prefix("chunk")?;
+    (!idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit())).then_some(idx)
 }
 
 /// Sibling naming for rotated parts: a single-part chunk keeps its legacy name.
@@ -323,7 +360,9 @@ pub(crate) fn record_part(
     kind: PartKind,
     unit: UnitId,
 ) -> bool {
-    super::unit_driver::UnitPhase::FileWrite.reach();
+    if seeded!("file-log-row-before-the-file-write-boundary", false, true) {
+        super::unit_driver::UnitPhase::FileWrite.reach();
+    }
 
     let recorded = manifest_writer::record_committed_part_with_fingerprint(
         summary,
@@ -361,12 +400,14 @@ pub(crate) fn record_part(
         }),
     }
 
+    #[expect(clippy::wildcard_enum_match_arm)]
     let cursor_high: Option<&str> = match &kind {
         PartKind::Page { cursor_high, .. } => cursor_high.as_deref(),
         _ => None,
     };
 
-    if let Some(st) = state
+    #[expect(clippy::as_conversions)]
+    if let Some(st) = state.filter(|_| seeded!("file-log-row-never-written", false, true))
         && let Err(e) = st.record_durable_part(crate::state::DurablePart {
             run_id: &summary.run_id,
             export_name: &plan.export_name,
@@ -387,6 +428,9 @@ pub(crate) fn record_part(
         );
     }
 
+    if seeded!("file-log-row-before-the-file-write-boundary", true, false) {
+        super::unit_driver::UnitPhase::FileWrite.reach();
+    }
     super::unit_driver::UnitPhase::ManifestUpdate.reach();
     deduped
 }
@@ -394,6 +438,79 @@ pub(crate) fn record_part(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// An export whose NAME contains `_chunk<digits>_` must not fool the index parser.
+    #[test]
+    fn the_chunk_index_comes_from_the_writers_suffix_not_the_export_name() {
+        let name = chunk_part_filename("orders_chunk1_daily", 7, "parquet");
+        assert_eq!(
+            chunk_index_of(&name),
+            Some("7"),
+            "the writer wrote chunk 7; the export NAME's `_chunk1_` must not win: {name}"
+        );
+
+        let plain = chunk_part_filename("orders", 12, "parquet");
+        assert_eq!(chunk_index_of(&plain), Some("12"), "{plain}");
+
+        for i in 0..2 {
+            let rotated = crate::pipeline::commit::part_indexed_name(&name, i, 2);
+            assert_eq!(
+                chunk_index_of(&rotated),
+                Some("7"),
+                "a rotation sibling is still a part of chunk 7: {rotated}"
+            );
+        }
+
+        assert_eq!(
+            chunk_index_of("orders_chunk1_daily_20260101_000000_123_keyset3.parquet"),
+            None,
+            "a keyset page is not a chunk part — treating it as chunk 1 drops it on resume"
+        );
+
+        assert_eq!(chunk_index_of("orders_20260101_000000.parquet"), None);
+        assert_eq!(chunk_index_of("orders_20260101_chunkzz_aabb.parquet"), None);
+    }
+
+    /// A name is a chunk part only with BOTH halves of the writer's suffix: a digit index and the 16-hex nonce.
+    #[test]
+    fn a_name_is_a_chunk_part_only_with_a_digit_index_and_the_16_hex_nonce() {
+        const NONCE: &str = "00000000deadbeef";
+        let named = |index: &str, nonce: &str| format!("orders_20260101_000000_{index}_{nonce}");
+        for (stem, index) in [
+            (named("chunk7", NONCE), Some("7")),
+            (named("chunk7", "aabb"), None),
+            (named("chunk7", "00000000deadbeef0"), None),
+            (named("chunk7", "zzzzzzzzzzzzzzzz"), None),
+            (named("chunk7", "0000000-deadbeef"), None),
+            (named("chunkzz", NONCE), None),
+            (named("chunk7a", NONCE), None),
+            (named("chunk", NONCE), None),
+            (named("keyset7", NONCE), None),
+        ] {
+            for name in [format!("{stem}.parquet"), format!("{stem}_p3.parquet")] {
+                assert_eq!(chunk_index_of(&name), index, "{name}");
+            }
+        }
+
+        for export in ["user_profiles", "orders_p", "metrics_p95"] {
+            let name = chunk_part_filename(export, 7, "parquet");
+            assert_eq!(chunk_index_of(&name), Some("7"), "{name}");
+            let rotated = crate::pipeline::commit::part_indexed_name(&name, 1, 2);
+            assert_eq!(chunk_index_of(&rotated), Some("7"), "{rotated}");
+        }
+    }
+
+    #[test]
+    fn chunk_part_filename_is_collision_proof_for_same_chunk() {
+        let a = chunk_part_filename("orders", 0usize, "parquet");
+        let b = chunk_part_filename("orders", 0usize, "parquet");
+        assert_ne!(a, b, "same (export, chunk) must yield distinct filenames");
+        for n in [&a, &b] {
+            assert!(n.starts_with("orders_"), "keeps export prefix: {n}");
+            assert!(n.contains("_chunk0_"), "keeps chunk index: {n}");
+            assert!(n.ends_with(".parquet"), "keeps extension: {n}");
+        }
+    }
     use crate::config::{DestinationConfig, DestinationType};
     use crate::destination::local::LocalDestination;
     use crate::journal::RunEvent;
@@ -571,7 +688,7 @@ pub(crate) mod tests {
 
         assert_eq!(rec.file_name, "out/part.parquet");
         assert_eq!(rec.rows, 7);
-        assert_eq!(rec.bytes, payload.len() as u64);
+        assert_eq!(rec.bytes, u64::try_from(payload.len()).unwrap());
         assert!(
             rec.fingerprint.starts_with("xxh3:") && rec.fingerprint.len() == 21,
             "fingerprint should be xxh3:<16 hex chars>, got {:?}",
@@ -754,18 +871,18 @@ pub(crate) mod tests {
 
         let events = summary.journal.chunk_events();
         assert_eq!(events.len(), 1, "must journal one ChunkCompleted");
-        match &events[0].event {
-            RunEvent::ChunkCompleted {
-                chunk_index,
-                rows,
-                file_name,
-            } => {
-                assert_eq!(*chunk_index, 7);
-                assert_eq!(*rows, part.rows);
-                assert_eq!(file_name.as_deref(), Some(part.file_name.as_str()));
-            }
-            other => panic!("expected ChunkCompleted, got {other:?}"),
-        }
+        let other = &events[0].event;
+        let RunEvent::ChunkCompleted {
+            chunk_index,
+            rows,
+            file_name,
+        } = other
+        else {
+            panic!("expected ChunkCompleted, got {other:?}");
+        };
+        assert_eq!(*chunk_index, 7);
+        assert_eq!(*rows, part.rows);
+        assert_eq!(file_name.as_deref(), Some(part.file_name.as_str()));
         assert!(
             summary.journal.files().is_empty(),
             "Chunk kind must not journal FileWritten"
@@ -818,8 +935,8 @@ pub(crate) mod tests {
         (0..n)
             .map(|i| PartRecord {
                 file_name: format!("part_{i}.parquet"),
-                rows: 100 + (i as i64) * 10,
-                bytes: 1024 * ((i as u64) + 1),
+                rows: 100 + i64::try_from(i).unwrap() * 10,
+                bytes: 1024 * (u64::try_from(i).unwrap() + 1),
                 fingerprint: format!("xxh3:{i:016x}"),
                 md5: String::new(),
             })
@@ -876,9 +993,9 @@ pub(crate) mod tests {
                 None,
                 p,
                 PartKind::Chunk {
-                    chunk_index: i as i64,
+                    chunk_index: i64::try_from(i).unwrap(),
                 },
-                UnitId::Chunk(i as i64),
+                UnitId::Chunk(i64::try_from(i).unwrap()),
             );
         }
 

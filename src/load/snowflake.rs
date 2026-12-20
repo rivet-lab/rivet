@@ -339,6 +339,7 @@ impl TargetLoader for SnowflakeLoader {
         ];
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
+            #[expect(clippy::wildcard_enum_match_arm)]
             match super::before_write(self.object_kind(name))? {
                 super::ObjectKind::Absent => {}
                 super::ObjectKind::Table => found[i] = true,
@@ -395,8 +396,8 @@ impl TargetLoader for SnowflakeLoader {
         Ok(())
     }
 
-    fn warehouse(&self) -> crate::load::cdc::Warehouse {
-        crate::load::cdc::Warehouse::Snowflake
+    fn warehouse(&self) -> &'static dyn crate::load::target::Warehouse {
+        &crate::load::snowflake::Snowflake
     }
 
     fn create_view(&self, table: &str, view_sql: &str) -> Result<()> {
@@ -551,7 +552,7 @@ impl SnowflakeLoader {
     /// Rename `table` to `<table>__changes` and add the meta columns (NULL on every row), keeping its rows and clustering.
     fn build_adoption_sql(&self, table: &str) -> String {
         let changes = self.fqtn(&format!("{table}__changes"));
-        let meta = crate::load::cdc::meta_column_specs(crate::load::cdc::Warehouse::Snowflake);
+        let meta = crate::load::cdc::meta_column_specs(&crate::load::snowflake::Snowflake);
         format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
              USE WAREHOUSE {wh};\n\
@@ -566,7 +567,7 @@ impl SnowflakeLoader {
 
     /// The `<table>__changes` columns: rivet's meta columns ahead of the data columns.
     fn changes_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
-        let mut full = crate::load::cdc::meta_column_specs(crate::load::cdc::Warehouse::Snowflake);
+        let mut full = crate::load::cdc::meta_column_specs(&crate::load::snowflake::Snowflake);
         full.extend(
             specs
                 .iter()
@@ -596,7 +597,6 @@ impl SnowflakeLoader {
         specs: &[TargetColumnSpec],
         pk: &[String],
     ) -> String {
-        use crate::load::cdc::Warehouse;
         let full = Self::changes_specs(specs);
         let changes = format!("{table}__changes");
         let changes_fqtn = self.fqtn(&changes);
@@ -608,7 +608,7 @@ impl SnowflakeLoader {
             .collect();
         let keys: Vec<&str> = pk.iter().map(String::as_str).collect();
         let insert = crate::load::cdc::absent_as_deleted_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             &self.fqtn(table),
             &changes_fqtn,
             &columns,
@@ -640,14 +640,14 @@ impl SnowflakeLoader {
         buffer: bool,
         leftover: bool,
     ) -> String {
-        use crate::load::cdc::{Warehouse, merge_inputs, replace_compact_sql};
+        use crate::load::cdc::{merge_inputs, replace_compact_sql};
         let base = self.fqtn(table);
         let changes_fqtn = self.fqtn(&format!("{table}__changes"));
         let merging = format!("{table}__changes__merging");
         let merging_fqtn = self.fqtn(&merging);
         let (columns, keys, deleted_flag) = merge_inputs(specs, pk);
         let merge = replace_compact_sql(
-            Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             &base,
             &merging_fqtn,
             &columns,
@@ -889,6 +889,143 @@ fn extract_named(value: &serde_json::Value, key: &str) -> Option<u64> {
         }
     }
     None
+}
+
+/// The Snowflake target.
+#[derive(Debug)]
+pub(crate) struct Snowflake;
+
+impl crate::load::target::Warehouse for Snowflake {
+    fn label(&self) -> &'static str {
+        "Snowflake"
+    }
+
+    fn except_keyword(&self) -> &'static str {
+        "EXCLUDE"
+    }
+
+    fn quote_fqtn(&self, fqtn: &str) -> String {
+        fqtn.to_string()
+    }
+
+    fn quote_ident(&self, col: &str) -> String {
+        col.to_string()
+    }
+
+    fn position_order(&self, engine: crate::load::cdc::SourceEngine) -> Vec<String> {
+        engine
+            .order_row()
+            .sql(crate::source::cdc::order::Dialect::Snowflake)
+    }
+
+    fn sorts_null_first_descending(&self) -> bool {
+        true
+    }
+
+    fn meta_types(&self) -> (TargetType, TargetType) {
+        (SfType::Varchar.into(), SfType::Integer.into())
+    }
+
+    fn flag_type(&self) -> TargetType {
+        SfType::Boolean.into()
+    }
+
+    fn shape_unverified_note(&self, fqtn: &str) -> String {
+        crate::load::target::no_shape_control_note(self, fqtn)
+    }
+
+    fn keeps_a_full_table_as_baseline(&self) -> bool {
+        true
+    }
+
+    fn partition_expr(
+        &self,
+        export: &str,
+        spec: &crate::config::load::PartitionSpec,
+        column_type: &dyn Fn(&str) -> Result<TargetType>,
+    ) -> Result<(crate::load::plan::PartitionKey, String)> {
+        partition_expr(export, spec, column_type)
+    }
+
+    fn cluster_limit(&self) -> Option<usize> {
+        None
+    }
+
+    fn unclusterable(&self, _t: &TargetType) -> Option<&'static str> {
+        None
+    }
+
+    fn dedups_within_a_partition_only(&self) -> bool {
+        false
+    }
+
+    fn caps_partitions_per_table(&self) -> bool {
+        false
+    }
+
+    fn orchestrated_ranges(
+        &self,
+    ) -> &'static [(
+        crate::types::target::TemporalKind,
+        crate::types::target::ValueRange,
+    )] {
+        &[]
+    }
+
+    fn refuses_null_lists(&self) -> bool {
+        false
+    }
+
+    fn asks_with_the_destination_credential(&self) -> bool {
+        false
+    }
+}
+
+/// A Snowflake loader signed in with the configured login, each of which RIVET_SNOWFLAKE_ACCOUNT, _USER, _KEY and _ROLE overrides when set and not blank.
+pub(crate) fn snowflake_login(
+    from_env: &dyn Fn(&str) -> Option<String>,
+    account: &str,
+    user: &str,
+    private_key_path: &str,
+    role: Option<&str>,
+) -> SnowflakeLoader {
+    let set = |var: &str| from_env(var).filter(|v| !v.trim().is_empty());
+    let pick = |var: &str, configured: &str| set(var).unwrap_or_else(|| configured.to_string());
+    let mut l = SnowflakeLoader::new(
+        &pick("RIVET_SNOWFLAKE_ACCOUNT", account),
+        &pick("RIVET_SNOWFLAKE_USER", user),
+        &pick("RIVET_SNOWFLAKE_KEY", private_key_path),
+    );
+    l.role = set("RIVET_SNOWFLAKE_ROLE").or_else(|| role.map(str::to_string));
+    l
+}
+
+/// The refusal of a Snowflake database or schema the login cannot see.
+pub(crate) fn missing_snowflake_place(
+    found: Place,
+    database: &str,
+    schema: &str,
+) -> Option<crate::load::Missing> {
+    let (what, create) = match found {
+        Place::Held => return None,
+        Place::NoDatabase => (
+            format!("database `{database}`"),
+            format!("CREATE DATABASE {database}"),
+        ),
+        Place::NoSchema => (
+            format!("schema `{database}.{schema}`"),
+            format!("CREATE SCHEMA {database}.{schema}"),
+        ),
+    };
+    Some(crate::load::Missing {
+        code: crate::error::codes::LOAD_WAREHOUSE_REJECTED,
+        text: format!(
+            "Snowflake {what} is not visible to this login: it does not exist or the role \
+             holds no privilege on it, so `rivet load` would fail its first statement; rivet \
+             does not create databases or schemas. If it does not exist, create it (`{create}`); \
+             if it exists, grant the role usage on it; then re-run `rivet check`"
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -1268,7 +1405,12 @@ mod tests {
                     .map(|n| match &r[n] {
                         serde_json::Value::Null => serde_json::Value::Null,
                         serde_json::Value::String(t) => serde_json::Value::String(t.clone()),
-                        other => serde_json::Value::String(other.to_string()),
+                        other @ (serde_json::Value::Bool(_)
+                        | serde_json::Value::Number(_)
+                        | serde_json::Value::Array(_)
+                        | serde_json::Value::Object(_)) => {
+                            serde_json::Value::String(other.to_string())
+                        }
                     })
                     .collect()
             })
@@ -1776,7 +1918,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };
@@ -1805,7 +1947,7 @@ mod tests {
             false,
         );
         let view_sql = crate::load::cdc::inc_dedup_view_sql(
-            crate::load::cdc::Warehouse::Snowflake,
+            &crate::load::snowflake::Snowflake,
             &fq,
             &changes_fq,
             &["id"],
@@ -2139,7 +2281,7 @@ mod tests {
             std::env::var("RIVET_SNOWFLAKE_USER"),
             std::env::var("RIVET_SNOWFLAKE_KEY"),
         ) else {
-            return crate::test_hook::skip_live(
+            return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
             );
         };

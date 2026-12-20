@@ -63,13 +63,16 @@ pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i6
     if span <= 0 || k == 0 || w <= 0 {
         return Vec::new();
     }
+    #[expect(clippy::as_conversions)]
     if span <= w.saturating_mul(k as i64) {
         let n = ((span + w - 1) / w).max(1);
         return (0..n).map(|i| min + i * w).collect();
     }
+    #[expect(clippy::as_conversions)]
     let k_i = k as i64;
     (0..k_i)
         .map(|i| {
+            #[expect(clippy::as_conversions)]
             if k_i == 1 {
                 min
             } else {
@@ -80,18 +83,22 @@ pub(crate) fn stratified_offsets(min: i64, max: i64, k: usize, w: i64) -> Vec<i6
 }
 
 /// #148 sparse-key guard (roast 2026-08-09): the stratified grid can only estimate a key it actually SAMPLES.
+#[expect(clippy::as_conversions)]
 pub(crate) fn probe_trustworthy(sampled_rows: i64, k: usize) -> bool {
     k > 0 && sampled_rows >= k as i64
 }
 
 /// `rows ≈ span × Σcount/(sampled key-units)`; density = mean rows per key-unit.
+#[expect(clippy::as_conversions)]
 pub(crate) fn estimate_from_windows(min: i64, max: i64, counts: &[i64], w: i64) -> (i64, f64) {
     let span = max.saturating_sub(min).saturating_add(1);
     if counts.is_empty() || w <= 0 || span <= 0 {
         return (0, 0.0);
     }
+    #[expect(clippy::as_conversions)]
     let sampled_units = (counts.len() as i64).saturating_mul(w).min(span);
     let total: i64 = counts.iter().sum();
+    #[expect(clippy::as_conversions)]
     let density = total as f64 / sampled_units as f64;
     ((span as f64 * density).round() as i64, density)
 }

@@ -327,7 +327,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
     );
     assert_eq!(
         n("guards", "guard_files"),
-        with_tests as u64,
+        u64::try_from(with_tests).unwrap(),
         "the census counts a different set of guard files than a reader of tests/offline \
          does. It is meant to count the files that hold `#[test]`s — a helper module \
          (nonvacuity.rs) is not a guard, and a guard the scan cannot see is a guard missing \
@@ -344,7 +344,7 @@ fn the_census_counts_the_guards_this_repo_actually_holds() {
         ("tests", "lib_declared", 800),
     ] {
         super::nonvacuity::require_enumerated(
-            n(block, field) as usize,
+            usize::try_from(n(block, field)).unwrap(),
             floor,
             &format!("`{block}.{field}` counted by {EMITTER}"),
             "The census scan lost its subject — re-point it at wherever the harness moved to; \

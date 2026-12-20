@@ -1,7 +1,7 @@
 """Open defects against their ledger, outside the release gate.
 
 An `open_defect_*` live cell asserts the correct behaviour and so fails until the fix lands;
-dev/release_oracle/known_red.py records each with the first line of its panic. CI does not run
+dev/release_oracle/known_red.py records each with a short fragment of the first line of its panic. CI does not run
 these cells, so a harness or fixture change that breaks one for ANOTHER reason is seen by nobody
 until the full gate runs: the cell is red before and red after. This command runs them (or reads
 a saved nextest log) and holds each to its ledger line, with the gate's own parser and matcher.
@@ -9,14 +9,15 @@ a saved nextest log) and holds each to its ledger line, with the gate's own pars
     make open-defects                      # run every open_defect_ cell on this stand
     python3 -m dev.release_oracle.open_defects LOG   # grade a saved `cargo nextest` output
 
-A cell is one of: `as recorded` (red with its ledger line), `OTHER REASON` (red with another
-first line: something else broke it), `FIXED` (green: remove the entry), `NO ENTRY` (an
+A cell is one of: `as recorded` (red with a first line that carries its ledger pin), `OTHER REASON`
+(red with a first line that does not: something else broke it), `FIXED` (green: remove the entry), `NO ENTRY` (an
 `open_defect_` cell the ledger does not know), `not run` (in the ledger, absent from the log: a
 stand this machine lacks). The first three kinds of surprise exit 1; `not run` is listed only.
 """
 
 from __future__ import annotations
 
+import datetime
 import os
 import subprocess
 import sys
@@ -44,11 +45,10 @@ def grade(log: str, ledger: dict[str, known_red.KnownRed]) -> dict[str, list[str
             kinds["not run"].append(cell)
         elif status in ("PASS", "LEAK"):
             kinds["FIXED"].append(f"{cell}: green; remove its entry from dev/release_oracle/known_red.py")
-        elif entry.match == f"{cell} — {panics.get(cell, '')}":
+        elif known_red.holds(known_red.RedKey(known_red.Stage.LIVE, None, cell, panics.get(cell) or "-"), entry.key):
             kinds["as recorded"].append(cell)
         else:
-            want = entry.match.split(" — ", 1)[1]
-            kinds["OTHER REASON"].append(f"{cell}\n      recorded: {want}\n      now:      {panics.get(cell, '(no panic line read)')}")
+            kinds["OTHER REASON"].append(f"{cell}\n      recorded: {entry.key.detail}\n      now:      {panics.get(cell, '(no panic line read)')}")
     for cell in sorted(outcomes):
         if f"::{OPEN}" in cell and cell not in ledger:
             kinds["NO ENTRY"].append(f"{cell}: {outcomes[cell]}, and the ledger has no entry for it")
@@ -77,8 +77,7 @@ _SAMPLE = """
         FAIL [   1.0s] (4/5) rivet-cli::live_suite m::open_defect_nobody_recorded
         PASS [   1.0s] (5/5) rivet-cli::live_suite m::a_regular_cell
     thread 'm::open_defect_as_recorded' (1) panicked at tests/x.rs:1:1:
-    rig oracle: export 'e_1' disagrees with its source:
-      - COUNT(*): source 40, delivered 35
+    refusal contract: the invocation ended with success (exit 0), expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]
     thread 'm::open_defect_broken_by_a_fixture' (2) panicked at tests/x.rs:2:2:
     mysql exec: Unknown column 'label' in 'field list'
     thread 'm::open_defect_nobody_recorded' (4) panicked at tests/x.rs:4:4:
@@ -88,13 +87,15 @@ _SAMPLE = """
 
 def _self_test() -> None:
     def entry(cell: str, line: str) -> known_red.KnownRed:
-        return known_red.KnownRed(f"m::{cell} — {line}", "self-test", "2099-01-01")
+        """A ledger entry of the fixture, keyed by its cell and the one product code its line carries."""
+        return known_red.KnownRed(known_red.held(f"m::{cell} — {line}", known_red.Code.RIVET_TYPE_UNSAFE_MAPPING), known_red.Cause.PRODUCT, "self-test", "2099-01-01", datetime.date(2026, 1, 1))
 
+    coded = "expected refused[RIVET_TYPE_UNSAFE_MAPPING exit 1]"
     ledger = {f"m::{c}": entry(c, line) for c, line in [
-        ("open_defect_as_recorded", "rig oracle: COUNT(*): source 40, delivered 35"),
-        ("open_defect_broken_by_a_fixture", "rig oracle: COUNT(*): source 43, delivered 41"),
-        ("open_defect_fixed", "any line"),
-        ("open_defect_on_another_stand", "any line"),
+        ("open_defect_as_recorded", f"refusal contract: check was not refused, it ended with success (exit 0), {coded}"),
+        ("open_defect_broken_by_a_fixture", f"refusal contract: {coded}"),
+        ("open_defect_fixed", coded),
+        ("open_defect_on_another_stand", coded),
     ]}
     kinds = grade(_SAMPLE, ledger)
     assert kinds["as recorded"] == ["m::open_defect_as_recorded"], kinds

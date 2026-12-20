@@ -3,80 +3,8 @@
 use crate::error::Result;
 use crate::plan::load_settings::LoadMode;
 use crate::preflight::type_report::TypeReportRow;
-use crate::types::{Delivery, RivetType, TimeUnit, TypeMapping};
-
-/// How a column lands in the file, against what a key or an order needs of it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum KeyLanding {
-    #[default]
-    Exact,
-    NumberAsText,
-    FinerThanMicrosecond,
-}
-
-impl KeyLanding {
-    /// The landing of one resolved mapping; `finer` is the catalog fact that the source declares the column finer than a microsecond.
-    pub fn of(m: &TypeMapping, finer: bool) -> Self {
-        match &m.rivet_type {
-            RivetType::String | RivetType::Text
-                if seeded!(
-                    "load-key-landed-type-not-admitted",
-                    false,
-                    orders_as_number(&m.source_native_type)
-                ) =>
-            {
-                Self::NumberAsText
-            }
-            RivetType::Timestamp {
-                unit: TimeUnit::Microsecond,
-                ..
-            } if m.delivery == Delivery::Native
-                && seeded!("load-key-landed-type-not-admitted", false, finer) =>
-            {
-                Self::FinerThanMicrosecond
-            }
-            _ => Self::Exact,
-        }
-    }
-}
-
-/// Whether the source type orders by value (numbers, intervals), which its text form does not.
-fn orders_as_number(native: &str) -> bool {
-    let lower = native.trim().to_ascii_lowercase();
-    let head = lower
-        .split(|c: char| c == '(' || c.is_whitespace())
-        .next()
-        .unwrap_or("");
-    matches!(
-        head,
-        "number"
-            | "numeric"
-            | "decimal"
-            | "dec"
-            | "float"
-            | "double"
-            | "real"
-            | "int"
-            | "integer"
-            | "bigint"
-            | "smallint"
-            | "tinyint"
-            | "mediumint"
-            | "int2"
-            | "int4"
-            | "int8"
-            | "float4"
-            | "float8"
-            | "money"
-            | "smallmoney"
-            | "serial"
-            | "bigserial"
-            | "smallserial"
-            | "binary_float"
-            | "binary_double"
-            | "interval"
-    )
-}
+use crate::source::key_landing::KeyLanding;
+use crate::types::TypeMapping;
 
 /// One column's landing with the source type it came from.
 #[derive(Debug, Clone)]
@@ -175,7 +103,7 @@ pub fn admit_load_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{SourceColumn, TextForm, TypeFidelity};
+    use crate::types::{RivetType, SourceColumn, TextForm, TimeUnit, TypeFidelity};
 
     fn mapping(native: &str, rivet: RivetType) -> TypeMapping {
         TypeMapping::from_source(&SourceColumn::simple("K", native, false), rivet)

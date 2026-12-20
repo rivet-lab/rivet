@@ -1,0 +1,141 @@
+//! The engine interface: every question shared source code asks of one engine, answered once per engine by a type in that engine's module.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::error::Result;
+use crate::source::Source;
+use crate::source::cdc::{
+    CdcConfig, ChangeStream, DrainMode, PeekBound, PriorRun, ReadableColumns,
+};
+
+/// The readable columns of each table a `columns_from: grants` read returns.
+pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
+
+/// What one engine answers for the shared source code; the engine assembly hands it out by `SourceType`.
+pub trait EngineInterface: Sync {
+    /// The engine this interface answers for.
+    fn source_type(&self) -> SourceType;
+
+    /// A reader connected to a source of this engine at a resolved `url`.
+    fn connect(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>>;
+
+    /// What `columns_from: grants` guarantees on this engine, said at `rivet check` and at the start of a change-stream run.
+    fn columns_from_grants_boundary(&self) -> &'static str;
+
+    /// The account's readable columns of each table, read once from the engine that enforces `columns_from: grants`.
+    fn resolve_column_grants(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        declared: &HashMap<String, Vec<String>>,
+        capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants>;
+
+    /// The server's text when `err` is this engine's typed "not yours to read" verdict.
+    fn column_denied_by_server(&self, err: &anyhow::Error) -> Option<String>;
+
+    /// Refuse a source the capture open would refuse, before the anchor or any snapshot part is written.
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        drain: DrainMode,
+        capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()>;
+
+    /// Ensure the change stream's resume anchor exists.
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()>;
+
+    /// This engine's change stream for `cfg` at the resolved `url`, after the shared open checks passed.
+    fn open_change_stream(
+        &self,
+        url: &str,
+        cfg: &CdcConfig,
+        peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>>;
+}
+
+/// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
+pub struct CdcAnchor<'a> {
+    pub url: &'a str,
+    pub slot: &'a str,
+    pub capture_instance: Option<&'a str>,
+    pub checkpoint: Option<&'a Path>,
+    pub tls: Option<&'a TlsConfig>,
+    pub prior: PriorRun,
+}
+
+/// An engine that answers only its identity: every read refuses and no error is a denial, for shared tests that need an interface but read nothing.
+#[cfg(test)]
+pub(crate) struct ReadsNothing(pub SourceType);
+
+#[cfg(test)]
+impl EngineInterface for ReadsNothing {
+    fn source_type(&self) -> SourceType {
+        self.0
+    }
+
+    fn connect(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Err(anyhow::anyhow!("the test engine reads nothing"))
+    }
+
+    fn columns_from_grants_boundary(&self) -> &'static str {
+        ""
+    }
+
+    fn resolve_column_grants(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+        _declared: &HashMap<String, Vec<String>>,
+        _capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants> {
+        Err(anyhow::anyhow!("the test engine reads nothing"))
+    }
+
+    fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
+        None
+    }
+
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        _url: &str,
+        _tls: Option<&TlsConfig>,
+        _tables: &[String],
+        _drain: DrainMode,
+        _capture_instance: Option<&str>,
+        _columns_from_grants: bool,
+    ) -> Result<()> {
+        Err(anyhow::anyhow!("the test engine reads nothing"))
+    }
+
+    fn ensure_cdc_anchor(&self, _anchor: &CdcAnchor<'_>) -> Result<()> {
+        Err(anyhow::anyhow!("the test engine reads nothing"))
+    }
+
+    fn open_change_stream(
+        &self,
+        _url: &str,
+        _cfg: &CdcConfig,
+        _peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>> {
+        Err(anyhow::anyhow!("the test engine reads nothing"))
+    }
+}

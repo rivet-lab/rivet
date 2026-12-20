@@ -3,21 +3,12 @@
 use anyhow::{Context, Result};
 use parquet::file::metadata::ParquetMetaData;
 
-use crate::config::load::LoadTarget;
 use crate::destination::gcs::GcsStore;
-use crate::types::target::{BIGQUERY_TEMPORAL_RANGES, TemporalKind, ValueRange};
+use crate::types::target::{TemporalKind, ValueRange};
 
 pub(crate) const FOOTER_READERS: usize = 8;
 
 pub(crate) type Ranges = [(TemporalKind, ValueRange)];
-
-/// The ranges `execute_load` checks for `target`; a ClickHouse load checks the footers it reads itself.
-pub(crate) fn orchestrated_ranges(target: &LoadTarget) -> &'static Ranges {
-    match target {
-        LoadTarget::Bigquery { .. } => &BIGQUERY_TEMPORAL_RANGES,
-        LoadTarget::Snowflake { .. } | LoadTarget::Clickhouse { .. } => &[],
-    }
-}
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
 pub(crate) fn refuse_outside_ranges(
@@ -85,13 +76,14 @@ pub(crate) fn refuse_unholdable_parts(
     plan: &super::plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
+    let warehouse = super::assemble::warehouse_of(&plan.load.target);
     let ranges = match plan.specs.iter().any(holds_temporal)
         && !seeded!("bq-load-skips-range-guard", true, false)
     {
-        true => orchestrated_ranges(&plan.load.target),
+        true => warehouse.orchestrated_ranges(),
         false => &[],
     };
-    let lists = matches!(plan.load.target, LoadTarget::Bigquery { .. })
+    let lists = warehouse.refuses_null_lists()
         && plan.specs.iter().any(holds_list)
         && !seeded!("bigquery-null-array-loads-as-empty", true, false);
     if ranges.is_empty() && !lists {
@@ -149,8 +141,9 @@ fn holds_temporal(spec: &crate::types::target::TargetColumnSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::target::BIGQUERY_TEMPORAL_RANGES;
     use crate::types::target::CLICKHOUSE_TEMPORAL_RANGES;
-    use arrow::array::{ArrayRef, Date32Array, TimestampMicrosecondArray};
+    use arrow::array::{Date32Array, TimestampMicrosecondArray};
     use arrow::record_batch::RecordBatch;
     use parquet::arrow::ArrowWriter;
     use parquet::file::metadata::ParquetMetaDataReader;
@@ -174,14 +167,15 @@ mod tests {
     }
 
     fn date_part(days: i32) -> ParquetMetaData {
-        let col = Arc::new(Date32Array::from(vec![days])) as ArrayRef;
+        let col = crate::test_arrow::array_ref(Date32Array::from(vec![days]));
         let batch = RecordBatch::try_from_iter([("d", col)]).unwrap();
         footer(batch, WriterProperties::builder().build())
     }
 
     fn timestamp_part(micros: i64, stats: bool) -> ParquetMetaData {
-        let col = Arc::new(TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"))
-            as ArrayRef;
+        let col = crate::test_arrow::array_ref(
+            TimestampMicrosecondArray::from(vec![micros]).with_timezone("UTC"),
+        );
         let batch = RecordBatch::try_from_iter([("ts", col)]).unwrap();
         let level = if stats {
             EnabledStatistics::Chunk
@@ -270,9 +264,10 @@ mod tests {
     /// A column without statistics that BigQuery lets through does not hide a later column outside the range.
     #[test]
     fn a_blind_column_does_not_hide_a_later_one_outside_bigquery_range() {
-        let d = Arc::new(Date32Array::from(vec![BQ_MAX_DAY + 1])) as ArrayRef;
-        let ts =
-            Arc::new(TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC")) as ArrayRef;
+        let d = crate::test_arrow::array_ref(Date32Array::from(vec![BQ_MAX_DAY + 1]));
+        let ts = crate::test_arrow::array_ref(
+            TimestampMicrosecondArray::from(vec![0]).with_timezone("UTC"),
+        );
         let batch = RecordBatch::try_from_iter([("ts", ts), ("d", d)]).unwrap();
         let props = WriterProperties::builder()
             .set_column_statistics_enabled(ColumnPath::from("ts"), EnabledStatistics::None)
@@ -308,9 +303,10 @@ mod tests {
             project: String::new(),
             dataset: String::new(),
         };
-        assert_eq!(orchestrated_ranges(&bq).len(), 2);
-        assert!(orchestrated_ranges(&sf).is_empty());
-        assert!(orchestrated_ranges(&ch).is_empty());
+        let ranges = |t: &LoadTarget| crate::load::assemble::warehouse_of(t).orchestrated_ranges();
+        assert_eq!(ranges(&bq).len(), 2);
+        assert!(ranges(&sf).is_empty());
+        assert!(ranges(&ch).is_empty());
     }
 
     /// A column is temporal when BigQuery declares it a date or timestamp, or a list of them, and for no other warehouse.
@@ -356,7 +352,7 @@ mod tests {
                 None => b.append(false),
             }
         }
-        let mut cols = vec![("tags", Arc::new(b.finish()) as ArrayRef)];
+        let mut cols = vec![("tags", crate::test_arrow::array_ref(b.finish()))];
         if let Some(ops) = ops {
             cols.push(("__op", Arc::new(StringArray::from(ops.to_vec()))));
         }

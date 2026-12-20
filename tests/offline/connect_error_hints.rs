@@ -41,3 +41,19 @@ fn a_closed_port_names_the_endpoint() {
         "{said}"
     );
 }
+
+/// The TLS-required refusal of a remote host logs its error line under the `rivet::connect` target.
+#[test]
+fn the_tls_required_refusal_logs_under_the_connect_target() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rivet"))
+        .args(["init", "--source", "postgresql://u:p@203.0.113.9:5432/db"])
+        .output()
+        .expect("spawn rivet");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    let line = said
+        .lines()
+        .find(|l| l.contains("TLS required"))
+        .unwrap_or_else(|| panic!("no TLS-required line:\n{said}"));
+    assert!(line.contains(" ERROR rivet::connect]"), "{line}");
+}

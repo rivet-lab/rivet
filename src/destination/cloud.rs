@@ -31,12 +31,20 @@ pub fn add_transient_retries(n: u64) {
     TRANSIENT_RETRIES.fetch_add(n, Ordering::Relaxed);
 }
 
-/// The production retry layer every object-store operator carries; `max_times == 0` makes a single attempt.
-pub(crate) fn retry_layer(max_times: usize) -> RetryLayer<RivetRetryNotify> {
+/// The first wait of the object-store retry layer, before jitter.
+const OBJECT_RETRY_MIN_DELAY: Duration = Duration::from_millis(200);
+/// The longest wait of the object-store retry layer, before jitter.
+const OBJECT_RETRY_MAX_DELAY: Duration = Duration::from_secs(10);
+
+/// The retry layer every object-store operator carries, each delay it takes from `wait`; `max_times == 0` makes a single attempt.
+pub(crate) fn retry_layer(
+    max_times: usize,
+    wait: &dyn Fn(Duration) -> Duration,
+) -> RetryLayer<RivetRetryNotify> {
     RetryLayer::new()
         .with_max_times(max_times)
-        .with_min_delay(Duration::from_millis(200))
-        .with_max_delay(Duration::from_secs(10))
+        .with_min_delay(wait(OBJECT_RETRY_MIN_DELAY))
+        .with_max_delay(wait(OBJECT_RETRY_MAX_DELAY))
         .with_jitter()
         .with_notify(RivetRetryNotify)
 }
@@ -202,7 +210,8 @@ impl<B: CloudBackend> CloudDestination<B> {
         let runtime = io_runtime()?;
         let _guard = runtime.enter();
 
-        let async_op = B::build_operator(config)?.layer(retry_layer(max_times));
+        let async_op =
+            B::build_operator(config)?.layer(retry_layer(max_times, &crate::error::retry::spent));
         let op = blocking::Operator::new(async_op)?;
 
         let prefix = normalize_prefix(config.prefix.clone().unwrap_or_default());
@@ -406,6 +415,22 @@ mod tests {
         AtomicI64, CloudDestination, OneShotReservation, Ordering, normalize_prefix, oneshot_pool,
         take_from,
     };
+    /// The delays the retry layer is built with, as it passes them: the first and the longest wait, and the retries a load store takes.
+    #[test]
+    fn the_production_object_store_retry_schedule_is_these_delays() {
+        use std::time::Duration;
+        let passed = std::cell::RefCell::new(Vec::new());
+        let _layer = super::retry_layer(3, &|d| {
+            passed.borrow_mut().push(d);
+            d
+        });
+        assert_eq!(
+            passed.into_inner(),
+            vec![Duration::from_millis(200), Duration::from_secs(10)]
+        );
+        assert_eq!(super::super::gcs::LOAD_STORE_RETRIES, 3);
+    }
+
     /// The RELEASE half: a finished reservation must return its bytes, or the pool drains for the life of the process and every later part silently streams.
     #[test]
     fn a_finished_reservation_returns_its_bytes_so_the_next_part_can_one_shot() {
