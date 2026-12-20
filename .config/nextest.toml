@@ -33,6 +33,7 @@ oracle_cdc = { max-threads = 1 }
 pgbouncer = { max-threads = 1 }
 mysql_replica = { max-threads = 1 }
 warehouse_cells = { max-threads = 1 }
+pool_split = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'test(/^live_oracle::every_seeded_oracle_table_exports_every_row$/) or test(/^live_oracle::wide_clob_rows_stay_within_the_memory_budget$/)'
@@ -43,6 +44,10 @@ slow-timeout = { period = "300s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'binary(oracle_fixture_matrix)'
 test-group = 'warehouse_cells'
+
+[[profile.default.overrides]]
+filter = 'test(/^chunking_stand::(oracle_cells::)?stand_pool_split_/)'
+test-group = 'pool_split'
 
 [[profile.default.overrides]]
 filter = 'test(/^live_oracle::/)'
