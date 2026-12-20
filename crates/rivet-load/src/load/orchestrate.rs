@@ -1379,8 +1379,8 @@ pub struct LegLedger<'a> {
 impl LegLedger<'_> {
     /// Record `run_ids` as loaded with `rows`, ahead of the load's closing record.
     fn landed(&mut self, run_ids: &[String], rows: u64) {
-        #[expect(clippy::as_conversions)]
-        self.ctx.record_success(run_ids, rows as i64);
+        self.ctx
+            .record_success(run_ids, i64::try_from(rows).unwrap_or(i64::MAX));
         self.consumed.extend(run_ids.iter().cloned());
     }
 }
@@ -1623,10 +1623,11 @@ fn load_one_cdc(
             }
             if shape {
                 let ledger = LedgerSignal::classify(ledger_errored, state.is_some());
-                #[expect(clippy::wildcard_enum_match_arm)]
                 let prior = match ledger {
                     LedgerSignal::AbsentByDesign => true,
-                    _ => load::before_write(loader.changes_has_prior_changes(&plan.table))?,
+                    LedgerSignal::Available | LedgerSignal::Errored => {
+                        load::before_write(loader.changes_has_prior_changes(&plan.table))?
+                    }
                 };
                 match rebaseline_action(prior, ledger) {
                     RebaselineAction::Refuse => {
