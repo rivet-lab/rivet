@@ -52,7 +52,8 @@ const KINDS: [(&str, &str); 6] = [
 const WRITE_VERBS: &str = r"\b((?:insert\s+(?:ignore\s+)?(?:all\s+)?into|update(?:\s+only)?|delete(?:\s+from)?|truncate(?:\s+table)?|merge(?:\s+into)?|replace\s+into))\s+";
 
 // 0 -> 1037 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 4 moves the probes into the seed and clones a template, step 4's dated DDL-subject ledger holds the rest.
-const CREATE_TABLE_PIN: usize = 1037; // ratchet-pin: statement-create-table (review 2027-02-01)
+// 1037 -> 1035 (2026-12-19): ADR-0043 H14 step 4 PR 1, the live-test create sites of tests/common/sql_engine.rs and the clone helper share one statement.
+const CREATE_TABLE_PIN: usize = 1035; // ratchet-pin: statement-create-table (review 2027-02-01)
 
 // 0 -> 1500 (2026-12-17): the census at 4b119719 (ADR-0043 H14 step 1); H14 step 2 folds the seed paths into one seed per engine and step 4 fills the probes from the seed.
 const INSERT_PIN: usize = 1500; // ratchet-pin: statement-insert (review 2027-02-01)

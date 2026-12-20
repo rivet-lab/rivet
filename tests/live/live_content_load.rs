@@ -1,35 +1,4 @@
-//! Heavy OLTP load test against the existing `content_items` table.
-//!
-//! `content_items` is the heaviest fixture in the test DB: 2 M rows, ~6.5 GB
-//! on disk, wide schema (text, jsonb, timestamptz). It is pre-seeded by
-//! `seeds/fixture/postgres.sql` — this test does NOT seed or drop the table.
-//!
-//! ## What this tests (and why it differs from live_oltp_load.rs)
-//!
-//! live_oltp_load.rs operates on fresh 5 K-row tables: it proves the code
-//! doesn't crash but generates no real I/O pressure.  This test:
-//!
-//!   1. Exports 200 K rows from content_items (real wide rows, ~1.3 GB path
-//!      through shared_buffers) while a background thread continuously UPDATEs
-//!      view_count on the same table.
-//!
-//!   2. Generates genuine WAL pressure → checkpoints_req should increment.
-//!
-//!   3. Exercises the adaptive batch-sizing feedback loop: checkpoints_req
-//!      delta triggers fetch-size reduction.
-//!
-//!   4. Verifies Postgres MVCC isolation: the export sees the snapshot at
-//!      BEGIN, so concurrent INSERTs are invisible — exported row count is
-//!      always exactly what was in the table when the cursor opened.
-//!
-//! ## Run
-//!
-//! ```text
-//! docker compose up -d postgres
-//! cargo test --test live_suite -- --include-ignored
-//! ```
-//!
-//! The test takes 30–90 s depending on shared_buffers / disk speed.
+//! Exports of a clone of the seeded `content_items` under concurrent writes into that clone (ADR-0043 H14 step 4).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,14 +8,14 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
 use crate::common::*;
+use rivet::config::SourceType;
 use rivet::error::Result;
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
 use rivet::types::ColumnOverrides;
 
-// ─── Counting sink ─────────────────────────────────────────────────────────
-
+/// A sink that counts rows and batch sizes.
 struct LoadSink {
     total_rows: usize,
     batch_count: usize,
@@ -55,6 +24,7 @@ struct LoadSink {
 }
 
 impl LoadSink {
+    /// An empty count.
     fn new() -> Self {
         Self {
             total_rows: 0,
@@ -83,8 +53,7 @@ impl BatchSink for LoadSink {
     }
 }
 
-// ─── Helper: snapshot checkpoints_req ──────────────────────────────────────
-
+/// The server's `checkpoints_req` counter, if it answers.
 fn pg_checkpoints_req() -> Option<i64> {
     use postgres::{Client, NoTls};
     let mut c = Client::connect(POSTGRES_URL, NoTls).ok()?;
@@ -93,94 +62,73 @@ fn pg_checkpoints_req() -> Option<i64> {
         .and_then(|r| r.try_get::<_, i64>(0).ok())
 }
 
-// ─── Tests ──────────────────────────────────────────────────────────────────
-
-/// Export 200 K rows from content_items while a background thread does
-/// continuous UPDATE view_count on the same table.
-///
-/// Asserts:
-///   - export completes without error
-///   - exported row count equals exactly what the cursor snapshot saw
-///     (MVCC isolation — concurrent INSERTs during export are NOT visible)
-///   - adaptive batch sizing was active (batch sizes vary)
+/// An export of a `content_items` clone sees exactly the rows of its snapshot while writers update the clone and add rows to it.
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (content_items pre-seeded by seeds/fixture)"]
 fn pg_content_export_under_update_pressure() {
     require_alive(LiveService::Postgres);
+    let clone = clone_template(SourceType::Postgres, "content_items");
+    let table = clone.name().to_string();
 
-    // Verify content_items exists and is large enough.
     let count: i64 = {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
-        c.query_one("SELECT COUNT(*) FROM content_items", &[])
-            .expect("count content_items")
+        c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
+            .expect("count the clone")
             .get(0)
     };
     assert!(
         count >= 50_000,
-        "content_items needs at least 50 000 rows (has {count}). Run: make seed-postgres"
+        "the content_items clone needs at least 50 000 rows (has {count}): the seed holds 150 000"
     );
 
     let export_limit = 200_000i64.min(count);
     let ckpt_before = pg_checkpoints_req();
 
-    // Background UPDATE writer: repeatedly bumps view_count on random rows.
-    // This generates WAL without being inside the cursor snapshot — tests
-    // that the exporter is resilient to I/O pressure it doesn't own.
     let stop = Arc::new(AtomicBool::new(false));
     let updates_done = Arc::new(AtomicU64::new(0));
     let stop_w = Arc::clone(&stop);
     let updates_w = Arc::clone(&updates_done);
+    let update_sql = format!(
+        "UPDATE {table} SET view_count = view_count + 1, updated_at = NOW() \
+         WHERE id BETWEEN $1 AND $1 + 199"
+    );
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer connect");
-        // Update a rotating window of rows; batch=200 keeps each statement cheap
-        // but the cumulative WAL is significant over many iterations.
         let mut base_id: i64 = 1;
         while !stop_w.load(Ordering::Relaxed) {
-            let _ = c.execute(
-                "UPDATE content_items
-                 SET view_count = view_count + 1, updated_at = NOW()
-                 WHERE id BETWEEN $1 AND $1 + 199",
-                &[&base_id],
-            );
+            let _ = c.execute(&update_sql, &[&base_id]);
             updates_w.fetch_add(200, Ordering::Relaxed);
-            // Rotate: cycle through first 50 000 rows so pages stay hot in
-            // shared_buffers and we maximise WAL write rate.
             base_id = (base_id + 200) % 50_000 + 1;
         }
     });
 
-    // Also an INSERT writer to test that new rows don't leak into the export.
     let stop_i = Arc::clone(&stop);
     let inserts_done = Arc::new(AtomicU64::new(0));
     let inserts_w = Arc::clone(&inserts_done);
+    let add_sql = format!(
+        "INSERT INTO {table} \
+         (id, title, body, raw_html, author_name, author_email, status, \
+          priority, view_count, comment_count, word_count, language) \
+         VALUES ($1, 'load_test', 'body', '<p>html</p>', 'tester', \
+                 'tester@test.local', 'draft', 0, 0, 0, 0, 'en') \
+         ON CONFLICT (id) DO NOTHING"
+    );
     let inserter = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).expect("insert connect");
-        let mut id_offset: i64 = 10_000_000; // well above current max
+        let mut id_offset: i64 = 10_000_000;
         while !stop_i.load(Ordering::Relaxed) {
-            let _ = c.execute(
-                "INSERT INTO content_items
-                 (id, title, body, raw_html, author_name, author_email, status,
-                  priority, view_count, comment_count, word_count, language)
-                 VALUES ($1, 'load_test', 'body', '<p>html</p>', 'tester',
-                         'tester@test.local', 'draft', 0, 0, 0, 0, 'en')
-                 ON CONFLICT (id) DO NOTHING",
-                &[&id_offset],
-            );
+            let _ = c.execute(&add_sql, &[&id_offset]);
             inserts_w.fetch_add(1, Ordering::Relaxed);
             id_offset += 1;
             std::thread::sleep(Duration::from_millis(5));
         }
     });
 
-    // Give writers a head start so WAL pressure builds before the cursor opens.
-    // With max_wal_size=64MB the writers fill WAL in ~0.5 s, triggering the
-    // first checkpoints_req increment before our first adaptive sample (batch 10).
     std::thread::sleep(Duration::from_millis(800));
 
-    // --- Adaptive export ---------------------------------------------------
     let cfg = TuningConfig {
         adaptive: Some(true),
         batch_size: Some(5_000),
@@ -193,12 +141,9 @@ fn pg_content_export_under_update_pressure() {
     let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
     let mut sink = LoadSink::new();
 
-    // Export only the first `export_limit` rows so the test is bounded in time.
-    // The important property is that the export snapshot is fixed at BEGIN time —
-    // INSERTs at id=10_000_000+ must NOT appear in the exported rows.
     let result = source.export(
         &ExportRequest {
-            query: &format!("SELECT id, title, status, view_count, updated_at FROM content_items WHERE id <= {export_limit}"),
+            query: &format!("SELECT id, title, status, view_count, updated_at FROM {table} WHERE id <= {export_limit}"),
             catalog_hint_query: None,            incremental: None,
             cursor: None,
             tuning: &tuning,
@@ -246,8 +191,6 @@ fn pg_content_export_under_update_pressure() {
         ckpt_after.unwrap_or(0) - ckpt_before.unwrap_or(0),
     );
 
-    // MVCC isolation: row count must match exactly what was in the table at
-    // cursor-open time. Concurrent inserts (id >= 10_000_000) must be invisible.
     assert_eq!(
         i64::try_from(sink.total_rows).unwrap(),
         export_limit,
@@ -256,10 +199,6 @@ fn pg_content_export_under_update_pressure() {
         export_limit
     );
 
-    // Adaptive mode must have been active: min and max batch sizes should differ
-    // if any checkpoint pressure was detected.  If the DB is completely idle this
-    // assertion might flake — but with 200+ update batches of 200 rows each it
-    // virtually never stays at a single size.
     assert!(
         sink.batch_count >= (usize::try_from(export_limit).unwrap() / 5_000),
         "too few batches: {} (expected ≥ {})",
@@ -268,46 +207,42 @@ fn pg_content_export_under_update_pressure() {
     );
 }
 
-/// Stress-test: full 2M row export with maximum write pressure.
-///
-/// Disabled by default even among ignored tests — invoke explicitly:
-/// ```text
-/// cargo test --test live_suite full_content_export -- --include-ignored
-/// ```
+/// A full export of a release-size `content_items` clone holds every row of its snapshot while a writer updates the clone.
 #[test]
 #[ignore = "live+gate-only: slow (~3–5 min), left to the release gate; requires docker compose up -d postgres with content_items seeded"]
 fn pg_full_content_export_max_pressure() {
     require_alive(LiveService::Postgres);
+    let clone = clone_template(SourceType::Postgres, "content_items");
+    let table = clone.name().to_string();
 
     let count: i64 = {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
-        c.query_one("SELECT COUNT(*) FROM content_items", &[])
+        c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
             .expect("count")
             .get(0)
     };
     assert!(
         count >= 1_000_000,
-        "content_items has {count} rows; this pressure test needs >= 1M.\n\
+        "the content_items clone has {count} rows; this pressure test needs >= 1M.\n\
          Seed the release-size fixture first: `make seed-release`.\n\
          The standard `make seed-db` uses 60k (fast for everyday work)."
     );
 
     let ckpt_before = pg_checkpoints_req();
 
-    // Aggressive writer: updates 500 rows per batch, no sleep.
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = Arc::clone(&stop);
+    let update_sql = format!(
+        "UPDATE {table} SET comment_count = comment_count + 1 \
+         WHERE id BETWEEN $1 AND $1 + 499"
+    );
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer");
         let mut base: i64 = 1;
         while !stop_w.load(Ordering::Relaxed) {
-            let _ = c.execute(
-                "UPDATE content_items SET comment_count = comment_count + 1
-                 WHERE id BETWEEN $1 AND $1 + 499",
-                &[&base],
-            );
+            let _ = c.execute(&update_sql, &[&base]);
             base = (base + 500) % 100_000 + 1;
         }
     });
@@ -325,7 +260,7 @@ fn pg_full_content_export_max_pressure() {
     let mut sink = LoadSink::new();
     let result = source.export(
         &ExportRequest {
-            query: "SELECT id, title, status, view_count, comment_count FROM content_items",
+            query: &format!("SELECT id, title, status, view_count, comment_count FROM {table}"),
             catalog_hint_query: None,
             incremental: None,
             cursor: None,
@@ -362,22 +297,10 @@ fn pg_full_content_export_max_pressure() {
         ckpt_after.unwrap_or(0) - ckpt_before.unwrap_or(0),
     );
 
-    // The export must have seen a CONSISTENT SNAPSHOT, which under a concurrent
-    // inserter is a range, not an equality. `count` was taken before the export;
-    // a sibling in this file (`pg_content_export_under_update_pressure`) inserts
-    // into the SAME shared `content_items` while this runs, so an exact match
-    // against a count taken at a different instant is a race, not an invariant —
-    // it failed with 1000012 exported vs 1000007 counted, which is a correct
-    // snapshot plus five rows that arrived afterwards.
-    //
-    // The range still catches what this test exists for: a lost row puts the
-    // export BELOW the pre-count, and a duplicated one puts it ABOVE the
-    // post-count. Only concurrent inserts live between them, and those are
-    // legitimate.
     let count_after: i64 = {
         use postgres::{Client, NoTls};
         let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
-        c.query_one("SELECT COUNT(*) FROM content_items", &[])
+        c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
             .expect("count after")
             .get(0)
     };
