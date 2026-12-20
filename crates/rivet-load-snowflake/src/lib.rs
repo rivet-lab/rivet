@@ -6,7 +6,7 @@ extern crate rivet_core;
 pub(crate) use rivet_core::rivet_bail;
 
 pub mod snowflake;
-pub mod snowflake_rest;
+pub(crate) mod snowflake_rest;
 
 pub(crate) use rivet_config::config;
 #[cfg(test)]

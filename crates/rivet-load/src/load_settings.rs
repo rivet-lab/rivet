@@ -73,7 +73,7 @@ pub fn load_mode_of(
 }
 
 /// One export's effective load settings (see [`LoadSection::overlay`]).
-pub fn overlay(
+pub(crate) fn overlay(
     section: &LoadSection,
     export: &crate::config::ExportConfig,
     table: Option<&str>,

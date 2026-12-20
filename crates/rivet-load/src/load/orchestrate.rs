@@ -497,7 +497,7 @@ pub fn take_table_lease<'a>(
 }
 
 /// Whether the table's lease is still this process's; a stateless load holds none to lose.
-pub fn holds(lease: &Option<crate::state::LoadLease<'_>>) -> bool {
+pub(crate) fn holds(lease: &Option<crate::state::LoadLease<'_>>) -> bool {
     lease.as_ref().is_none_or(crate::state::LoadLease::is_held)
 }
 

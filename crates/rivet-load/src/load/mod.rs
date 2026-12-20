@@ -15,7 +15,7 @@ pub mod part_pos;
 pub mod partition_budget;
 pub mod pin;
 pub mod plan;
-pub mod pool;
+pub(crate) mod pool;
 pub mod reconcile;
 pub mod result;
 pub mod staging;
