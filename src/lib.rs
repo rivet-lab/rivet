@@ -34,8 +34,8 @@ pub(crate) use rivet_source::connect;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::journal;
-pub mod load;
 pub use rivet_delivery::manifest;
+pub use rivet_load::load;
 pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::resource;

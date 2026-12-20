@@ -133,10 +133,9 @@ fn ask_warehouse(
     match target {
         LoadTarget::Bigquery { project, dataset } => {
             let api = crate::bq_rest::BigQueryApi::for_dataset(project, dataset, credential)?;
+            let found: crate::bq_rest::Dataset = api.dataset_state(dataset)?;
             Ok(crate::bigquery::refused_bigquery_dataset(
-                api.dataset_state(dataset)?,
-                project,
-                dataset,
+                found, project, dataset,
             ))
         }
         LoadTarget::Clickhouse {

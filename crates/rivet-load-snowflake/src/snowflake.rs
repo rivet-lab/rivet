@@ -2343,4 +2343,17 @@ mod tests {
             "a failing statement leaves the open transaction uncommitted and runs nothing after it"
         );
     }
+
+    /// The refusal `check` raises for a missing place carries the code a load's compile error (HTTP 422) stops with.
+    #[test]
+    fn check_refuses_a_missing_place_with_the_code_a_statement_error_gets() {
+        use crate::error::error_code;
+        let body = r#"{"code":"002003","sqlState":"42S02","message":"Database 'D' does not exist or not authorized."}"#;
+        let load = error_code(&crate::snowflake_rest::statement_error(422, body));
+        for found in [Place::NoDatabase, Place::NoSchema] {
+            let missing = missing_snowflake_place(found, "d", "s").unwrap();
+            assert_eq!(Some(missing.code.id), load);
+        }
+        assert_eq!(load, Some("RIVET_LOAD_WAREHOUSE_REJECTED"));
+    }
 }
