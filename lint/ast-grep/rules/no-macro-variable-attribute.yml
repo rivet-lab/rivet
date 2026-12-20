@@ -144,8 +144,7 @@ utils:
   variable:
     any:
       - kind: metavariable
-      - kind: ERROR
-        regex: '^\$$'
+      - regex: '^\$$'
 rule:
   any:
     - matches: attribute-body
@@ -160,23 +159,22 @@ rule:
           - matches: cfg-body
           - matches: lone-capture
           - matches: name-value
-    - matches: variable
-      inside:
-        kind: token_tree
-        stopBy: neighbor
-      any:
-        - follows:
-            regex: '^#$'
-            stopBy:
-              not:
-                matches: trivia
-        - follows:
-            regex: '^!$'
-            stopBy:
-              not:
-                matches: trivia
-            follows:
+    - kind: token_tree
+      has:
+        matches: variable
+        any:
+          - follows:
               regex: '^#$'
               stopBy:
                 not:
                   matches: trivia
+          - follows:
+              regex: '^!$'
+              stopBy:
+                not:
+                  matches: trivia
+              follows:
+                regex: '^#$'
+                stopBy:
+                  not:
+                    matches: trivia

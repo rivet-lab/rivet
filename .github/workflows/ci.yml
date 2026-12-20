@@ -155,6 +155,10 @@ jobs:
         run: cargo clippy --all-targets --no-default-features --features jemalloc -- -D warnings
       - name: The seeded-recall build compiles (every seed switch, as the nightly recall builds it)
         run: cargo check --workspace --all-targets --features seeded
+      - name: The ast-grep rules with the pinned ast-grep (make lint-ast)
+        run: |
+          python3 dev/pytools/lint_tools.py install "$RUNNER_TEMP/ast-grep" ast-grep
+          make lint-ast AST_GREP="$RUNNER_TEMP/ast-grep/ast-grep"
 
   affected:
     name: Affected crates
@@ -1292,8 +1296,6 @@ jobs:
           python3 dev/pytools/secrets_scan.py --self-test --require
       - name: Every pr-tier tool over the tree
         run: python3 dev/pytools/lint_tools.py tier pr
-      - name: The ast-grep rules with the pinned ast-grep (make lint-ast)
-        run: make lint-ast
       - name: The secrets scan over every tracked file, as make pr-ready runs it
         run: python3 dev/pytools/secrets_scan.py tree --require
 
