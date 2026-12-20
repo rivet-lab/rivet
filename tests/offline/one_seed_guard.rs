@@ -683,8 +683,8 @@ exec docker-entrypoint.sh postgres -c wal_level=logical"#;
 /// The one environment a standby may have.
 const STANDBY_ENVIRONMENT: [&str; 1] = ["PGPASSWORD=${RIVET_POSTGRES_PASSWORD:-rivet}"];
 
-/// The one runtime setting a standby may have, by key.
-const STANDBY_SETTINGS: [(&str, &str); 1] = [("user", "postgres")];
+/// The runtime settings a standby may have, by key: its restart policy and its user.
+const STANDBY_SETTINGS: [(&str, &str); 2] = [("restart", "unless-stopped"), ("user", "postgres")];
 
 /// The non-blank lines of a text, each trimmed.
 fn trimmed_lines(text: &str) -> Vec<&str> {
@@ -1062,7 +1062,7 @@ fn a_shared_table_counts_unless_it_lives_in_the_files_own_database() {
 /// A container of a row-holding image counts unless its entry names seed files or holds no rows; an entry that holds rows without seed files does not parse.
 #[test]
 fn a_row_holding_container_without_seed_files_counts() {
-    let compose = "x-stand:\n  project: p\n  services:\n    pg:\n      role: batch\n      seed: {files: [seeds/postgres.sql], read_back: rows}\n      engine: postgres\n    bouncer:\n      role: pooler\n      engine: postgres\nservices:\n  pg: {image: \"postgres:16\"}\n  pgc: {image: \"postgres:16@sha256:ab\"}\n  bare: {image: postgres}\n  bouncer: {image: postgres}\n  other: {image: \"redis:7\"}\n";
+    let compose = "x-stand:\n  project: p\n  services:\n    pg:\n      role: batch\n      seed: {files: [seeds/postgres.sql], read_back: rows}\n      engine: postgres\n    bouncer:\n      role: pooler\n      engine: postgres\nservices:\n  pg: {image: \"postgres:16\", restart: unless-stopped, healthcheck: {test: [CMD, \"true\"]}}\n  pgc: {image: \"postgres:16@sha256:ab\", restart: unless-stopped, healthcheck: {test: [CMD, \"true\"]}}\n  bare: {image: postgres, restart: unless-stopped, healthcheck: {test: [CMD, \"true\"]}}\n  bouncer: {image: postgres, restart: unless-stopped, healthcheck: {test: [CMD, \"true\"]}}\n  other: {image: \"redis:7\", restart: unless-stopped, healthcheck: {test: [CMD, \"true\"]}}\n";
     let stand = Stand::parse(&[("c.yaml", compose)]).expect("fixture stand parses");
     let files = vec![("c.yaml".to_string(), read_services(compose, "c.yaml"))];
     let pg = [SourceType::Postgres];

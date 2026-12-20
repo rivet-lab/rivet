@@ -2,7 +2,7 @@
 
 use super::stand::{self, Lookup, Source, Stand, StandError as E, TemplateFault as F};
 
-const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: {files: [seeds/postgres.sql], read_back: rows}\nservices:\n  pg:\n    image: x\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
+const GOOD: &str = "x-stand:\n  project: rivet\n  services:\n    pg:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{addr}/rivet\"\n      seed: {files: [seeds/postgres.sql], read_back: rows}\nservices:\n  pg:\n    image: x\n    restart: unless-stopped\n    healthcheck: {test: [CMD, \"true\"]}\n    ports: [\"127.0.0.1:${RIVET_PG_PORT:-5432}:5432\"]\n";
 
 type Expect = Box<dyn Fn(&E) -> bool>;
 
@@ -232,7 +232,7 @@ fn a_missing_block_part_is_refused_by_its_error() {
         ),
         (
             "missing services",
-            "x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n".to_string(),
+            "x-stand:\n  project: rivet\nservices:\n  pg:\n    image: x\n    restart: unless-stopped\n    healthcheck: {test: [CMD, \"true\"]}\n".to_string(),
             is(|e| matches!(e, E::MissingKey { key, .. } if key == "services")),
         ),
         (
@@ -430,7 +430,7 @@ fn entries_that_collide_are_refused_across_the_stand() {
     assert!(matches!(twice, Err(E::Duplicate { .. })), "{twice:?}");
     let live = |name: &str, variant: &str| {
         format!(
-            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      seed: {{files: [seeds/postgres.sql], read_back: rows}}\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
+            "x-stand:\n  project: rivet\n  services:\n    {name}:\n      role: batch\n      engine: postgres\n      dsn: \"postgresql://rivet@{{addr}}/rivet\"\n      seed: {{files: [seeds/postgres.sql], read_back: rows}}\n      live: {{{variant}: 5432}}\nservices:\n  {name}:\n    image: x\n    restart: unless-stopped\n    healthcheck: {{test: [CMD, \"true\"]}}\n    ports: [\"127.0.0.1:${{RIVET_{}_PORT:-5432}}:5432\"]\n",
             name.to_uppercase()
         )
     };
@@ -774,4 +774,43 @@ fn a_name_the_stand_does_not_hold_is_refused_as_not_in_stand() {
         stand.entry("ghost")
     );
     assert!(stand.entry("pg").is_ok());
+}
+
+/// A service of a stand file with no healthcheck or no restart policy is refused naming it, entry or not.
+#[test]
+fn a_container_without_a_healthcheck_or_a_restart_policy_is_refused_naming_it() {
+    let health = "    healthcheck: {test: [CMD, \"true\"]}\n";
+    let restart = "    restart: unless-stopped\n";
+    let extra = |body: &str| format!("{GOOD}  grafana:\n    image: y\n{body}");
+    let no_health = |service: &'static str| -> Expect {
+        Box::new(move |e| matches!(e, E::NoHealthcheck { service: s, .. } if s == service))
+    };
+    let no_restart = |service: &'static str| -> Expect {
+        Box::new(move |e| matches!(e, E::NoRestart { service: s, .. } if s == service))
+    };
+    refused(vec![
+        ("no healthcheck", with(health, ""), no_health("pg")),
+        (
+            "healthcheck disabled",
+            with(health, "    healthcheck: {disable: true}\n"),
+            no_health("pg"),
+        ),
+        ("no restart policy", with(restart, ""), no_restart("pg")),
+        (
+            "restart no",
+            with(restart, "    restart: \"no\"\n"),
+            no_restart("pg"),
+        ),
+        (
+            "a service that is no entry",
+            extra(restart),
+            no_health("grafana"),
+        ),
+        (
+            "a service that is no entry, restart",
+            extra(health),
+            no_restart("grafana"),
+        ),
+    ]);
+    parse(&extra(&format!("{restart}{health}"))).expect("a service with both parses");
 }

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-12
 - **Context:** Facts at `origin/main` 3e47008e, each re-measured at that commit unless marked **(reported)**.
   - **One crate holds the product.** `rivet-cli` is one package. `src/**/*.rs` holds 287,932 lines (`find src -name '*.rs' | xargs cat | wc -l`). Module sizes in lines (`cat src/<m>/*.rs` per directory): pipeline 68,966; source 68,124; load 35,910; state 17,742; config 16,643; preflight 12,490; init 11,734; plan 11,269; types 9,786; destination 4,306; cli 4,170; tuning 2,220; format 1,914; error 1,629; connect 1,380; manifest 1,122; sql 271.
-  - **Layer direction and engine isolation are held by review and by a source-text guard.** Any module reaches any other through `crate::`, so the rule of design rule 6 (config -> plan -> source -> format -> load -> destination -> state; shared code imports no engine module; engines do not import each other) is checked by the text guard `tests/offline/module_layer_guard.rs` and by the rows of `tests/offline/ledgers/engine-branches.txt`. The compiler checks neither.
+  - **Layer direction and engine isolation are held by review and by cargo-deny `[bans]` in `deny.toml`, plus the compiler's E0433 for a reference with no manifest edge.** Any module reaches any other through `crate::`, so the rule of design rule 6 (config -> plan -> source -> format -> destination/load -> state; shared code imports no engine module; engines do not import each other) is checked by cargo-deny `[bans]` in `deny.toml` (plus the compiler's E0433 for a reference with no manifest edge) and by the rows of `tests/offline/ledgers/engine-branches.txt`. The compiler checks neither.
   - **Cyclic module pairs, two measures.** For each ordered pair (a, b), the count is the number of `.rs` files under `src/<a>/` that contain the path `crate::<b>` (a `use` or an inline path). Command, run from the repo root:
 
     ```
@@ -237,4 +237,4 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 
 ## Consequences of not doing it
 
-- The layer and isolation rules stay a review item. The cyclic module pairs pinned in `CYCLES` stay (`tests/offline/module_layer_guard.rs` is the single source of the list, the count and each pair's kind), and a new cycle between two modules is found by that guard, not by the build; a new import inside an already-pinned pair is not flagged, because the pin is per pair.
+- The layer and isolation rules stay a review item, held by cargo-deny `[bans]` in `deny.toml` (plus the compiler's E0433 for a reference with no manifest edge). The cyclic module pairs pinned in `CYCLES` stay (`tests/offline/module_layer_guard.rs` is the single source of the list, the count and each pair's kind), and a new cycle between two modules is found by that guard, not by the build; a new import inside an already-pinned pair is not flagged, because the pin is per pair.
