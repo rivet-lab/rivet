@@ -172,7 +172,7 @@ fn parallel_resume_recovers(rig: &Rig, env: &str, point: &str, n: usize) {
 /// A `parallel: 4` `resume` run hard-exited after range 0's checkpoint commit resumes from the keyset checkpoint.
 #[test]
 #[ignore = "live: needs the stand"]
-fn parallel_keyset_crash_recovery_mongo() {
+fn mongo_parallel_keyset_crash_recovery() {
     let rig = parallel_resume_rig("pk_crash_mg", 2000);
     parallel_resume_recovers(
         &rig,

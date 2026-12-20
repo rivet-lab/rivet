@@ -121,7 +121,7 @@ scenarios:
     postgres: { test: parallel_keyset_crash_recovery_postgres }
     mysql:    { test: parallel_keyset_crash_recovery_mysql }
     mssql:    { test: parallel_keyset_crash_recovery_mssql }
-    mongo:    { test: parallel_keyset_crash_recovery_mongo }
+    mongo:    { test: mongo_parallel_keyset_crash_recovery }
     oracle:   { test: every_parallel_keyset_runner_hook_loses_nothing_on_oracle }
 
   # ── run-uniqueness: consecutive runs into the same prefix must not clobber ─
