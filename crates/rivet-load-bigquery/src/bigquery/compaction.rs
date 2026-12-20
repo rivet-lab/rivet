@@ -212,34 +212,6 @@ pub(crate) fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) ->
     }
 }
 
-/// The compaction MERGE: the latest change per key in `changes` (the buffer) is upserted into `base`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compact_merge_sql(
-    base_fqtn: &str,
-    changes_fqtn: &str,
-    columns: &[&str],
-    pk: &[&str],
-    order: impl Into<CompactOrder>,
-    bound: Option<&RangeBound>,
-    nulls_only: Option<&str>,
-    deleted_flag: bool,
-) -> String {
-    let filter = match (bound, nulls_only) {
-        (Some(b), _) => MergeFilter::Range(b.clone()),
-        (None, Some(c)) => MergeFilter::NullKeys(c.to_string()),
-        (None, None) => MergeFilter::All,
-    };
-    compact_merge_filtered_sql(
-        base_fqtn,
-        changes_fqtn,
-        columns,
-        pk,
-        &order.into(),
-        &filter,
-        deleted_flag,
-    )
-}
-
 /// Which of the buffer's WINNERS one MERGE takes, and the matching constant predicate on the base so BigQuery prunes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MergeFilter {
@@ -324,10 +296,11 @@ pub(crate) fn compact_merge_filtered_sql(
     let wh = &super::BigQuery;
     let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
     let on_keys = key_join(pk);
-    #[expect(clippy::wildcard_enum_match_arm)]
     let on_bound = match filter {
         MergeFilter::NullKeys(_) => String::new(),
-        other => other.predicate("__rivet_t"),
+        MergeFilter::All | MergeFilter::Range(_) | MergeFilter::Days { .. } => {
+            filter.predicate("__rivet_t")
+        }
     };
     let flag = |rendered: String| deleted_flag.then_some(rendered);
     let set = columns
@@ -402,14 +375,18 @@ pub(crate) fn plan_compact_merges(
     }
     let (columns, pk_refs, deleted_flag) = merge_inputs(specs, pk);
     let merge = |bound: Option<&RangeBound>, nulls_only: Option<&str>| {
-        compact_merge_sql(
+        let filter = match (bound, nulls_only) {
+            (Some(b), _) => MergeFilter::Range(b.clone()),
+            (None, Some(c)) => MergeFilter::NullKeys(c.to_string()),
+            (None, None) => MergeFilter::All,
+        };
+        compact_merge_filtered_sql(
             base,
             changes_fqtn,
             &columns,
             &pk_refs,
-            order.clone(),
-            bound,
-            nulls_only,
+            &order,
+            &filter,
             deleted_flag,
         )
     };

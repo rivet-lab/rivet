@@ -812,22 +812,38 @@ fn whole_table_preflight(
     ensure_overwritable(loader, table, ownership)
 }
 
+/// What an append-mode load lands: the target, the table, its columns and parts, the expected delta, the source cleanup and the ownership verdict.
+#[derive(Clone, Copy)]
+pub struct Append<'a> {
+    pub loader: &'a dyn TargetLoader,
+    pub table: &'a str,
+    pub specs: &'a [TargetColumnSpec],
+    pub uris: &'a [String],
+    pub pk: &'a [String],
+    pub expected_delta: Option<u64>,
+    pub cleanup: Option<(&'a GcsStore, &'a Cleanup)>,
+    pub ownership: Ownership,
+}
+
 /// **CDC load driver.** Append the change log, gate the appended delta against `expected_delta` (`None` skips the gate), (re)build the current-state dedup view, then clean up the source.
-#[allow(clippy::too_many_arguments, private_interfaces)]
+#[allow(private_interfaces)]
 /// The shared append-log + dedup-view driver for the two append modes (CDC and incremental).
 fn append_and_view(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    uris: &[String],
-    pk: &[String],
-    expected_delta: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
-    ownership: Ownership,
+    a: Append<'_>,
     rebuild_changelog: bool,
     label: &str,
     build_view: impl FnOnce(&dyn TargetLoader) -> Result<()>,
 ) -> Result<CdcLoadReport> {
+    let Append {
+        loader,
+        table,
+        specs,
+        uris,
+        pk,
+        expected_delta,
+        cleanup,
+        ownership,
+    } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
 
     if let Some(rows) = adopt_full_load_table(loader, table, specs, ownership, rebuild_changelog)? {
@@ -996,8 +1012,7 @@ pub fn adoptable(
         .filter(|c| !cdc::is_meta_column(c))
         .collect();
     let (total, matched) = loader.column_overlap(table, &names)?;
-    #[expect(clippy::as_conversions)]
-    if total != matched || matched != names.len() as u64 {
+    if total != matched || !u64::try_from(names.len()).is_ok_and(|n| matched == n) {
         crate::rivet_bail!(
             crate::error::codes::LOAD_ADOPTION_COLUMN_MISMATCH,
             "cannot turn `{}` (a table from an earlier full load) into the change-log \
@@ -1013,20 +1028,24 @@ pub fn adoptable(
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments, private_interfaces)]
+#[allow(private_interfaces)]
 pub fn run_load_cdc(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    uris: &[String],
-    pk: &[String],
+    a: Append<'_>,
     engine: cdc::SourceEngine,
-    expected_delta: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
-    ownership: Ownership,
     rebuild_changelog: bool,
 ) -> Result<CdcLoadReport> {
-    append_and_view(
+    let pk = a.pk;
+    let table = a.table;
+    append_and_view(a, rebuild_changelog, "CDC", |l| {
+        let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
+        l.create_current_view(table, &pk_refs, &cdc::CompactOrder::Cdc(engine))
+    })
+}
+
+/// Append a base-and-buffer stream's change Parquet into `<table>__changes`.
+#[allow(private_interfaces)]
+pub fn run_load_buffer(a: Append<'_>, label: &str) -> Result<CdcLoadReport> {
+    let Append {
         loader,
         table,
         specs,
@@ -1035,28 +1054,7 @@ pub fn run_load_cdc(
         expected_delta,
         cleanup,
         ownership,
-        rebuild_changelog,
-        "CDC",
-        |l| {
-            let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
-            l.create_current_view(table, &pk_refs, &cdc::CompactOrder::Cdc(engine))
-        },
-    )
-}
-
-/// Append a base-and-buffer stream's change Parquet into `<table>__changes`.
-#[allow(clippy::too_many_arguments, private_interfaces)]
-pub fn run_load_buffer(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    uris: &[String],
-    pk: &[String],
-    expected_delta: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
-    ownership: Ownership,
-    label: &str,
-) -> Result<CdcLoadReport> {
+    } = a;
     before_write(append_preflight(loader, table, specs, uris, pk, label))?;
     seeded!(
         "load-append-writes-before-asking",
@@ -1086,40 +1084,23 @@ pub fn run_load_buffer(
 }
 
 /// Load an INCREMENTAL export's delta: APPEND the parquet into `<table>__changes` (reusing the CDC changelog append.
-#[allow(clippy::too_many_arguments, private_interfaces)]
+#[allow(private_interfaces)]
 pub fn run_load_incremental(
-    loader: &dyn TargetLoader,
-    table: &str,
-    specs: &[TargetColumnSpec],
-    uris: &[String],
-    pk: &[String],
+    a: Append<'_>,
     cursor_column: &str,
-    expected_delta: Option<u64>,
-    cleanup: Option<(&GcsStore, &Cleanup)>,
-    ownership: Ownership,
     rebuild_changelog: bool,
 ) -> Result<CdcLoadReport> {
-    before_write(cursor_preflight(table, specs, cursor_column))?;
-    append_and_view(
-        loader,
-        table,
-        specs,
-        uris,
-        pk,
-        expected_delta,
-        cleanup,
-        ownership,
-        rebuild_changelog,
-        "incremental",
-        |l| {
-            let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
-            l.create_current_view(
-                table,
-                &pk_refs,
-                &cdc::CompactOrder::Cursor(cursor_column.to_string()),
-            )
-        },
-    )
+    let pk = a.pk;
+    let table = a.table;
+    before_write(cursor_preflight(table, a.specs, cursor_column))?;
+    append_and_view(a, rebuild_changelog, "incremental", |l| {
+        let pk_refs: Vec<&str> = pk.iter().map(String::as_str).collect();
+        l.create_current_view(
+            table,
+            &pk_refs,
+            &cdc::CompactOrder::Cursor(cursor_column.to_string()),
+        )
+    })
 }
 
 /// The cursor the dedup view orders by must be named and exported.

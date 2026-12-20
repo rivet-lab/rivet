@@ -1622,30 +1622,34 @@ mod load_ledger_tests {
                     }
                     LoadMode::Incremental => {
                         load::run_load_incremental(
-                            loader,
-                            table,
-                            specs,
-                            uris,
-                            &pk,
+                            load::Append {
+                                loader,
+                                table,
+                                specs,
+                                uris,
+                                pk: &pk,
+                                expected_delta: None,
+                                cleanup: None,
+                                ownership: inputs.ownership,
+                            },
                             "id",
-                            None,
-                            None,
-                            inputs.ownership,
                             false,
                         )?
                         .rows_appended
                     }
                     LoadMode::Cdc => {
                         load::run_load_cdc(
-                            loader,
-                            table,
-                            specs,
-                            uris,
-                            &pk,
+                            load::Append {
+                                loader,
+                                table,
+                                specs,
+                                uris,
+                                pk: &pk,
+                                expected_delta: None,
+                                cleanup: None,
+                                ownership: inputs.ownership,
+                            },
                             load::cdc::SourceEngine::MySql,
-                            None,
-                            None,
-                            inputs.ownership,
                             false,
                         )?
                         .rows_appended

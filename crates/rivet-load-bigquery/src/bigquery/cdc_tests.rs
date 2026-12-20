@@ -613,14 +613,13 @@ mod compact_tests {
     /// The MERGE upserts the latest change per key, flags a tombstone instead of deleting, un-flags a re-insert, never inserts a delete.
     #[test]
     fn compact_merge_flags_deletes_and_prunes_both_sides_by_constants() {
-        let sql = compact_merge_sql(
+        let sql = compact_merge_filtered_sql(
             "p.d.orders",
             "p.d.orders__changes",
             &["id", "v", "created_at"],
             &["id"],
-            SourceEngine::MySql,
-            Some(&bound("DATE '2000-01-01'", "DATE '2010-12-14'")),
-            None,
+            &SourceEngine::MySql.into(),
+            &MergeFilter::Range(bound("DATE '2000-01-01'", "DATE '2010-12-14'")),
             true,
         );
         assert!(sql.starts_with("MERGE `p.d.orders` AS __rivet_t"), "{sql}");
@@ -660,14 +659,13 @@ mod compact_tests {
     /// Rows whose partition column is NULL (a tombstone with a minimal before-image) merge on their own, unpruned, so a bounded pass cannot skip them.
     #[test]
     fn compact_merge_of_null_partition_rows_is_unbounded() {
-        let sql = compact_merge_sql(
+        let sql = compact_merge_filtered_sql(
             "p.d.t",
             "p.d.t__changes",
             &["id"],
             &["id"],
-            SourceEngine::Postgres,
-            None,
-            Some("created_at"),
+            &SourceEngine::Postgres.into(),
+            &MergeFilter::NullKeys("created_at".to_string()),
             true,
         );
         assert!(

@@ -1210,14 +1210,16 @@ pub fn load_one_cdc_base(
                     .as_ref(),
                 );
                 let r = load::run_load_buffer(
-                    loader,
-                    &plan.table,
-                    &plan.specs,
-                    &uris,
-                    pk,
-                    Some(integrity.file_rows),
-                    cleanup.as_ref().map(|(s, c)| (*s, c)),
-                    ownership,
+                    load::Append {
+                        loader,
+                        table: &plan.table,
+                        specs: &plan.specs,
+                        uris: &uris,
+                        pk,
+                        expected_delta: Some(integrity.file_rows),
+                        cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
+                        ownership,
+                    },
                     "CDC",
                 )?;
                 landed.push(r.rows_appended);
@@ -1613,15 +1615,17 @@ fn load_one_cdc(
                 .as_ref(),
             );
             let report = load::run_load_cdc(
-                loader,
-                &plan.table,
-                &plan.specs,
-                &inputs.uris,
-                pk,
+                load::Append {
+                    loader,
+                    table: &plan.table,
+                    specs: &plan.specs,
+                    uris: &inputs.uris,
+                    pk,
+                    expected_delta: Some(inputs.integrity.file_rows),
+                    cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
+                    ownership: inputs.ownership,
+                },
                 engine,
-                Some(inputs.integrity.file_rows),
-                cleanup.as_ref().map(|(s, c)| (*s, c)),
-                inputs.ownership,
                 rebuild_changelog,
             )?;
             Ok((report.rows_appended, report))
@@ -1999,27 +2003,31 @@ pub fn load_incremental_job(
                 );
                 let r = if base_and_buffer {
                     load::run_load_buffer(
-                        loader,
-                        &plan.table,
-                        &plan.specs,
-                        &uris,
-                        pk,
-                        Some(integrity.file_rows),
-                        cleanup.as_ref().map(|(s, c)| (*s, c)),
-                        ownership,
+                        load::Append {
+                            loader,
+                            table: &plan.table,
+                            specs: &plan.specs,
+                            uris: &uris,
+                            pk,
+                            expected_delta: Some(integrity.file_rows),
+                            cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
+                            ownership,
+                        },
                         "incremental",
                     )?
                 } else {
                     load::run_load_incremental(
-                        loader,
-                        &plan.table,
-                        &plan.specs,
-                        &uris,
-                        pk,
+                        load::Append {
+                            loader,
+                            table: &plan.table,
+                            specs: &plan.specs,
+                            uris: &uris,
+                            pk,
+                            expected_delta: Some(integrity.file_rows),
+                            cleanup: cleanup.as_ref().map(|(s, c)| (*s, c)),
+                            ownership,
+                        },
                         cursor,
-                        Some(integrity.file_rows),
-                        cleanup.as_ref().map(|(s, c)| (*s, c)),
-                        ownership,
                         rebuild_changelog,
                     )?
                 };

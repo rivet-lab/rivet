@@ -1061,28 +1061,32 @@ fn bigquery_live_cdc_view_dedups_at_least_once() {
     );
 
     crate::load::run_load_cdc(
-        &loader,
-        table,
-        &specs,
-        std::slice::from_ref(&uri),
-        &pk_cols,
+        crate::load::Append {
+            loader: &loader,
+            table,
+            specs: &specs,
+            uris: std::slice::from_ref(&uri),
+            pk: &pk_cols,
+            expected_delta: None,
+            cleanup: None,
+            ownership: crate::load::Ownership::Own,
+        },
         crate::load::cdc::SourceEngine::MySql,
-        None,
-        None,
-        crate::load::Ownership::Own,
         false,
     )
     .expect("first CDC append + view build should succeed");
     let second = crate::load::run_load_cdc(
-        &loader,
-        table,
-        &specs,
-        &[uri],
-        &pk_cols,
+        crate::load::Append {
+            loader: &loader,
+            table,
+            specs: &specs,
+            uris: &[uri],
+            pk: &pk_cols,
+            expected_delta: None,
+            cleanup: None,
+            ownership: crate::load::Ownership::Own,
+        },
         crate::load::cdc::SourceEngine::MySql,
-        None,
-        None,
-        crate::load::Ownership::Own,
         false,
     )
     .expect("second CDC append (at-least-once) should succeed");

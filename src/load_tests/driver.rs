@@ -356,15 +356,17 @@ fn load_incremental_with(
     rebuild: bool,
 ) -> Result<CdcLoadReport> {
     run_load_incremental(
-        f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".to_string()],
+        Append {
+            loader: f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership,
+        },
         "id",
-        Some(3),
-        None,
-        ownership,
         rebuild,
     )
 }
@@ -477,15 +479,17 @@ fn a_stop_before_the_write_is_typed_and_a_failure_after_it_is_not() {
         (
             "no key",
             run_load_incremental(
-                &FakeLoader::default(),
-                "t",
-                &spec(TargetStatus::Ok),
-                &uris(),
-                &[],
+                Append {
+                    loader: &FakeLoader::default(),
+                    table: "t",
+                    specs: &spec(TargetStatus::Ok),
+                    uris: &uris(),
+                    pk: &[],
+                    expected_delta: None,
+                    cleanup: None,
+                    ownership: Ownership::Own,
+                },
                 "updated_at",
-                None,
-                None,
-                Ownership::Own,
                 false,
             )
             .unwrap_err(),
@@ -731,15 +735,17 @@ fn a_full_load_overwrites_its_own_table_and_refuses_the_rest() {
 fn a_full_load_table_is_adopted_on_the_cdc_path_too() {
     let f = full_load_left(5);
     run_load_cdc(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".to_string()],
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         cdc::SourceEngine::MySql,
-        Some(3),
-        None,
-        Ownership::Own,
         false,
     )
     .unwrap();
@@ -1010,15 +1016,17 @@ fn appends_over(
     let (inc, cdc) = (fake(), fake());
     let inc_out = load_incremental_as(&inc, ownership);
     let cdc_out = run_load_cdc(
-        &cdc,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".to_string()],
+        Append {
+            loader: &cdc,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership,
+        },
         cdc::SourceEngine::MySql,
-        Some(3),
-        None,
-        ownership,
         false,
     );
     vec![("incremental", inc, inc_out), ("cdc", cdc, cdc_out)]
@@ -1152,14 +1160,16 @@ fn the_pre_write_question_names_the_object_the_verb_and_the_way_out() {
 fn a_buffer_append_onto_a_base_or_buffer_the_ledger_has_no_record_of_is_refused() {
     let buffer = |f: &FakeLoader, ownership| {
         run_load_buffer(
-            f,
-            "t",
-            &spec(TargetStatus::Ok),
-            &uris(),
-            &["id".into()],
-            Some(3),
-            None,
-            ownership,
+            Append {
+                loader: f,
+                table: "t",
+                specs: &spec(TargetStatus::Ok),
+                uris: &uris(),
+                pk: &["id".into()],
+                expected_delta: Some(3),
+                cleanup: None,
+                ownership,
+            },
             "CDC",
         )
     };
@@ -1385,15 +1395,17 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
             "cdc",
             Box::new(|f, c, s| {
                 run_load_cdc(
-                    f,
-                    "t",
-                    &spec(TargetStatus::Ok),
-                    &uris(),
-                    &["id".into()],
+                    Append {
+                        loader: f,
+                        table: "t",
+                        specs: &spec(TargetStatus::Ok),
+                        uris: &uris(),
+                        pk: &["id".into()],
+                        expected_delta: Some(10),
+                        cleanup: Some((s, c)),
+                        ownership: Ownership::Own,
+                    },
                     cdc::SourceEngine::MySql,
-                    Some(10),
-                    Some((s, c)),
-                    Ownership::Own,
                     false,
                 )
                 .unwrap();
@@ -1403,15 +1415,17 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
             "incremental",
             Box::new(|f, c, s| {
                 run_load_incremental(
-                    f,
-                    "t",
-                    &spec(TargetStatus::Ok),
-                    &uris(),
-                    &["id".into()],
+                    Append {
+                        loader: f,
+                        table: "t",
+                        specs: &spec(TargetStatus::Ok),
+                        uris: &uris(),
+                        pk: &["id".into()],
+                        expected_delta: Some(10),
+                        cleanup: Some((s, c)),
+                        ownership: Ownership::Own,
+                    },
                     "id",
-                    Some(10),
-                    Some((s, c)),
-                    Ownership::Own,
                     false,
                 )
                 .unwrap();
@@ -1421,14 +1435,16 @@ fn every_driver_leaves_a_canonical_pointer_that_changed_hands_during_the_jobs() 
             "buffer",
             Box::new(|f, c, s| {
                 run_load_buffer(
-                    f,
-                    "t",
-                    &spec(TargetStatus::Ok),
-                    &uris(),
-                    &["id".into()],
-                    Some(10),
-                    Some((s, c)),
-                    Ownership::Own,
+                    Append {
+                        loader: f,
+                        table: "t",
+                        specs: &spec(TargetStatus::Ok),
+                        uris: &uris(),
+                        pk: &["id".into()],
+                        expected_delta: Some(10),
+                        cleanup: Some((s, c)),
+                        ownership: Ownership::Own,
+                    },
                     "buffer",
                 )
                 .unwrap();
@@ -1650,15 +1666,17 @@ fn cdc_delta_mismatch_bails_without_view() {
     let dir = tempfile::tempdir().unwrap();
     let store = fs_store_with_prefix(&dir, REL);
     let err = run_load_cdc(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".into()],
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".into()],
+            expected_delta: Some(5),
+            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
+            ownership: Ownership::Own,
+        },
         cdc::SourceEngine::MySql,
-        Some(5),
-        Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
-        Ownership::Own,
         false,
     )
     .unwrap_err();
@@ -1686,14 +1704,16 @@ fn a_buffer_count_mismatch_exits_as_integrity_even_on_a_table_named_like_a_netwo
         ..Default::default()
     };
     let err = run_load_buffer(
-        &f,
-        "dns_log",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".into()],
-        Some(5),
-        None,
-        Ownership::Own,
+        Append {
+            loader: &f,
+            table: "dns_log",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".into()],
+            expected_delta: Some(5),
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         "incremental",
     )
     .unwrap_err();
@@ -1716,14 +1736,16 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
     let dir = tempfile::tempdir().unwrap();
     let store = fs_store_with_prefix(&dir, REL);
     let err = run_load_buffer(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".into()],
-        Some(5),
-        Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
-        Ownership::Own,
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".into()],
+            expected_delta: Some(5),
+            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
+            ownership: Ownership::Own,
+        },
         "CDC",
     )
     .unwrap_err();
@@ -1739,14 +1761,16 @@ fn buffer_delta_mismatch_bails_and_an_exact_delta_reports() {
     );
 
     let ok = run_load_buffer(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".into()],
-        Some(3),
-        None,
-        Ownership::Own,
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".into()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         "CDC",
     )
     .expect("an exact delta passes the gate");
@@ -1766,15 +1790,17 @@ fn cdc_match_builds_view_then_cleans() {
     let dir = tempfile::tempdir().unwrap();
     let store = fs_store_with_prefix(&dir, REL);
     let r = run_load_cdc(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".into()],
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".into()],
+            expected_delta: Some(5),
+            cleanup: Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
+            ownership: Ownership::Own,
+        },
         cdc::SourceEngine::MySql,
-        Some(5),
-        Some((&store, &Cleanup::plain(vec![format!("{REL}/x.parquet")]))),
-        Ownership::Own,
         false,
     )
     .unwrap();
@@ -1854,16 +1880,18 @@ fn cdc_empty_pk_bails() {
     let f = FakeLoader::default();
     assert!(
         run_load_cdc(
-            &f,
-            "t",
-            &spec(TargetStatus::Ok),
-            &uris(),
-            &[],
+            Append {
+                loader: &f,
+                table: "t",
+                specs: &spec(TargetStatus::Ok),
+                uris: &uris(),
+                pk: &[],
+                expected_delta: None,
+                cleanup: None,
+                ownership: Ownership::Own
+            },
             cdc::SourceEngine::MySql,
-            None,
-            None,
-            Ownership::Own,
-            false,
+            false
         )
         .is_err()
     );
@@ -1901,16 +1929,18 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
         );
         assert!(
             run_load_cdc(
-                &f,
-                "t",
-                &spec(TargetStatus::Ok),
-                &uris,
-                &["id".to_string()],
+                Append {
+                    loader: &f,
+                    table: "t",
+                    specs: &spec(TargetStatus::Ok),
+                    uris: &uris,
+                    pk: &["id".to_string()],
+                    expected_delta: Some(1),
+                    cleanup: None,
+                    ownership: Ownership::Own
+                },
                 cdc::SourceEngine::MySql,
-                Some(1),
-                None,
-                Ownership::Own,
-                false,
+                false
             )
             .is_err(),
             "run_load_cdc must reject the injection URI {bad:?}"
@@ -1927,15 +1957,17 @@ fn a_uri_with_a_quote_backslash_or_control_char_bails_before_the_driver_runs() {
 fn incremental_cursor_not_in_specs_bails_before_append() {
     let f = FakeLoader::default();
     let err = run_load_incremental(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".to_string()],
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: None,
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         "updated_at",
-        None,
-        None,
-        Ownership::Own,
         false,
     )
     .unwrap_err()
@@ -1954,15 +1986,17 @@ fn incremental_cursor_not_in_specs_bails_before_append() {
 fn incremental_hostile_pk_is_refused_before_the_view_splice() {
     let f = FakeLoader::default();
     let err = run_load_incremental(
-        &f,
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id) OR (1=1) --".to_string()],
+        Append {
+            loader: &f,
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id) OR (1=1) --".to_string()],
+            expected_delta: None,
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         "id",
-        None,
-        None,
-        Ownership::Own,
         false,
     )
     .unwrap_err()
@@ -2083,15 +2117,17 @@ fn each_whole_table_stop_carries_its_code() {
 fn each_append_stop_carries_its_code() {
     let cdc = |f: &FakeLoader, pk: &[String]| {
         run_load_cdc(
-            f,
-            "t",
-            &spec(TargetStatus::Ok),
-            &uris(),
-            pk,
+            Append {
+                loader: f,
+                table: "t",
+                specs: &spec(TargetStatus::Ok),
+                uris: &uris(),
+                pk,
+                expected_delta: Some(3),
+                cleanup: None,
+                ownership: Ownership::Own,
+            },
             cdc::SourceEngine::Postgres,
-            Some(3),
-            None,
-            Ownership::Own,
             false,
         )
     };
@@ -2104,15 +2140,17 @@ fn each_append_stop_carries_its_code() {
         (Some("RIVET_LOAD_IDENTIFIER_UNSAFE"), 1)
     );
     let inc = run_load_incremental(
-        &fake_loader(3),
-        "t",
-        &spec(TargetStatus::Ok),
-        &uris(),
-        &["id".to_string()],
+        Append {
+            loader: &fake_loader(3),
+            table: "t",
+            specs: &spec(TargetStatus::Ok),
+            uris: &uris(),
+            pk: &["id".to_string()],
+            expected_delta: Some(3),
+            cleanup: None,
+            ownership: Ownership::Own,
+        },
         "updated_at",
-        Some(3),
-        None,
-        Ownership::Own,
         false,
     );
     assert_eq!(coded(inc), (Some("RIVET_LOAD_KEY_COLUMN_INVALID"), 1));
