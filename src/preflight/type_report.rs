@@ -507,15 +507,17 @@ fn refuse_captured_units(
             crate::config::load::KeyColumns::Auto => unit.primary_key.clone().unwrap_or_default(),
             crate::config::load::KeyColumns::None => Vec::new(),
         };
+        let landings: Vec<crate::preflight::key_admission::ColumnLanding> =
+            crate::preflight::key_admission::landings_of_mappings(
+                &unit.mappings,
+                &unit.finer_than_microsecond,
+            );
         crate::preflight::key_admission::admit_load_keys(
             &export.name,
             mode,
             crate::plan::build::continued_key(config, export).or(export.cursor_column.as_deref()),
             &pk,
-            &crate::preflight::key_admission::landings_of_mappings(
-                &unit.mappings,
-                &unit.finer_than_microsecond,
-            ),
+            &landings,
         )?;
     }
     Ok(())

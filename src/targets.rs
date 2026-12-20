@@ -148,7 +148,7 @@ fn ask_warehouse(
             ca_file,
             allow_plaintext,
         } => {
-            let loader = crate::clickhouse::clickhouse_loader(
+            let loader: crate::clickhouse::ClickhouseLoader = crate::clickhouse::clickhouse_loader(
                 url,
                 database,
                 user,
@@ -157,10 +157,9 @@ fn ask_warehouse(
                 *allow_plaintext,
                 Default::default(),
             );
+            let state: crate::clickhouse::DatabaseState = loader.database_state()?;
             Ok(crate::clickhouse::refused_clickhouse_database(
-                loader.database_state()?,
-                database,
-                user,
+                state, database, user,
             ))
         }
         LoadTarget::Snowflake {

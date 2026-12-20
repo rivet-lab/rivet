@@ -5,6 +5,7 @@ use crate::load;
 use crate::load::ledger::ledger_status;
 use crate::load::ledger::{closing_status, ledger_load_id, ownership_of};
 use crate::load::partition_budget::budgeted_uris;
+use crate::load::result::Work;
 use crate::load::staging::{
     bucket_writers, cleanup_target_leased, maybe_gc_orphans, still_writing,
 };
@@ -337,7 +338,7 @@ mod load_ledger_tests {
         let out = execute_load(
             job,
             |_| {},
-            |_, _, _, _| -> Result<(u64, ())> {
+            |_, _, _, _: &mut LegLedger<'_>| -> Result<(u64, ())> {
                 panic!("nothing is staged under the prefix — the run closure must not run")
             },
             |_, _| {},
@@ -1136,7 +1137,7 @@ mod load_ledger_tests {
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("the baseline loads");
-        let work = cdc_work(&report);
+        let work: Work = cdc_work(&report);
         assert_eq!(
             (work.rows, work.wrote.as_deref(), work.buffer.as_deref()),
             (1, Some("db.first_base"), None)
@@ -1157,7 +1158,7 @@ mod load_ledger_tests {
         let report = load_one_cdc_base(job, &["id".to_string()], false, Some(&state))
             .unwrap()
             .expect("both legs load");
-        let work = cdc_work(&report);
+        let work: Work = cdc_work(&report);
         assert_eq!(
             (work.rows, work.wrote.as_deref(), work.buffer.as_deref()),
             (2, Some("db.both_legs"), Some("db.both_legs__changes"))
@@ -1535,8 +1536,9 @@ mod load_ledger_tests {
         job.load_id = load_id;
         job.mode = load::plan::LoadMode::Incremental;
         job.loader = Box::new(fake);
-        let err =
-            load_incremental_job(job, &["id".to_string()], "id", false, false, Some(state)).err();
+        let report: Result<Option<IncrementalReport>> =
+            load_incremental_job(job, &["id".to_string()], "id", false, false, Some(state));
+        let err = report.err();
         Cycle::observed(err, &writes, state, &format!("db.{}", plan.table))
     }
 
@@ -3154,7 +3156,7 @@ mod live_only_decisions {
 
     #[test]
     fn the_latest_whole_table_run_lands_first_and_only_later_deltas_follow() {
-        let split = split_runs(&[
+        let split: SplitRuns = split_runs(&[
             incremental_manifest("d0", "2026-09-01T00:00:00Z", Some("5")),
             incremental_manifest("f1", "2026-09-02T00:00:00Z", None),
             incremental_manifest("d3", "2026-09-04T00:00:00Z", Some("9")),
