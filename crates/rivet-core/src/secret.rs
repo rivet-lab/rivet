@@ -9,16 +9,11 @@ use serde::{Deserialize, Deserializer};
 pub const REDACTED: &str = "REDACTED";
 
 /// A credential value: Display and Debug print [`REDACTED`], the text is wiped on drop, nothing serializes it.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct Secret(String);
 
-impl Drop for Secret {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.0);
-    }
-}
-
 /// Credential bytes read from a key file or a secret store: the buffer is wiped on drop.
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct SecretBytes(Vec<u8>);
 
 impl From<Vec<u8>> for SecretBytes {
@@ -32,12 +27,6 @@ impl std::ops::Deref for SecretBytes {
 
     fn deref(&self) -> &[u8] {
         &self.0
-    }
-}
-
-impl Drop for SecretBytes {
-    fn drop(&mut self) {
-        zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 
