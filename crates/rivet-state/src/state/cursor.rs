@@ -3580,7 +3580,7 @@ mod tests {
 
     /// The warnings logged for `export` about stored progress that predates stream or query tracking.
     fn predates(export: &str) -> Vec<String> {
-        rivet_core::test_stub::warn_log::captured_warnings_mentioning(&format!(
+        rivet_core::facade::test_stub::warn_log::captured_warnings_mentioning(&format!(
             "export '{export}': its stored progress"
         ))
         .into_iter()
@@ -3599,7 +3599,7 @@ mod tests {
     /// A claim warns once for progress written before its stream or its query was recorded, and never for progress that records both.
     #[test]
     fn a_claim_warns_once_for_progress_that_predates_tracking_and_never_for_tracked_progress() {
-        rivet_core::test_stub::warn_log::install_warn_capture();
+        rivet_core::facade::test_stub::warn_log::install_warn_capture();
         let s = store();
         for (export, untracked, said) in [
             ("warn_tracked", None, None),
