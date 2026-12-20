@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+from dev.pytools.engine_keys import source_keys
+
 ROOT = Path(__file__).resolve().parents[2]
 FORMATS = ("names", "nextest", "mutants", "hashfiles")
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
@@ -301,6 +303,16 @@ def fixture_workspace(tmp: Path, crates: dict[str, list[str]]) -> None:
         (tmp / "crates" / name / "Cargo.toml").write_text("\n".join(lines) + "\n")
 
 
+KNOWN_RED = "dev/release_oracle/known_red.py"
+SOURCE_DIR = "crates/rivet-source/src/source"
+
+
+def per_engine(template: str, *, existing: bool) -> tuple[str, ...]:
+    """`template` filled with each engine key the product names, only the paths that exist when `existing`."""
+    paths = tuple(template.format(k) for k in source_keys())
+    return tuple(x for x in paths if (ROOT / x).is_file()) if existing else paths
+
+
 VERIFIER_ALL = (
     ".config/nextest.toml",
     "clippy.toml",
@@ -308,7 +320,7 @@ VERIFIER_ALL = (
     "Makefile",
     "docs/reference/errors.md",
     "docs/type-mapping.md",
-    "dev/release_oracle/known_red.py",
+    KNOWN_RED,
     ".cargo/mutants.toml",
     "rust-toolchain",
     "rust-toolchain.toml",
@@ -322,21 +334,23 @@ CORE_SITE = "crates/rivet-core/src/test_stub.rs"
 TREE_SITE = "tests/offline/no_rust_seeder_guard.rs"
 PIPE_SITE = "src/pipeline/{}.rs"
 EVERY = ()
+PGOUTPUT_SITES = per_engine(SOURCE_DIR + "/{}/pgoutput.rs", existing=True)
 CORPUS: tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...] = (
     ((CORE_SITE,), ("crates/rivet-state/src/state/mod.rs", "crates/rivet-source/src/source/mod.rs", "crates/rivet-config/src/config/mod.rs", "crates/rivet-newcrate/src/lib.rs", "src/load/mod.rs"), False),
     ((TREE_SITE,), ("CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md", "deny.toml", "Dockerfile", "sgconfig.yml", "lint/ast-grep/notes.md", "newdir/sub/notes.md", "scripts/mutants.py", "pyproject.toml", "uv.lock", ".python-version", "LICENSE", "rivet_roadmap.md", "fuzz/seeds/sql_query_text/new", "docs/new-guide.md", "dev/pytools/newtool.py", ".github/workflows/nightly-live.yml", "clippy.toml", "fuzz/fuzz_targets/new_target.rs", ".githooks/pre-commit", "examples/new.yaml", "README.md", "build.rs"), False),
-    (("tests/offline/one_seed_guard.rs",), ("demo/setup_demo_tables.sql", "seeds/wide_rows/mysql.sql", "newdir/stand.sql"), False),
+    (("tests/offline/one_seed_guard.rs",), ("demo/setup_demo_tables.sql", "newdir/stand.sql"), False),
     (("tests/offline/stand_census_ratchet.rs",), ("demo/docker-compose.yml",), False),
+    (("tests/offline/one_seed_guard.rs",), per_engine("seeds/wide_rows/{}.sql", existing=True), False),
     ((PIPE_SITE.format("keyset"),), ("proptest-regressions/pipeline/keyset.txt",), False),
     ((PIPE_SITE.format("run"),), ("proptest-regressions/pipeline/run.txt",), False),
-    (("crates/rivet-core/src/types/kind_doc.rs",), ("docs/type-mapping.md", "docs/reference/cli.md", "dev/release_oracle/known_red.py", "crates/rivet-core/README.md"), False),
-    (("crates/rivet-source/src/source/postgres/pgoutput.rs",), ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md", "crates/rivet-source/src/source/mysql/mod.rs"), False),
-    (("crates/rivet-source/src/source/statement_truth.rs",), ("dev/fixtures/statement_truth/postgres/new.sql",), False),
+    (("crates/rivet-core/src/types/kind_doc.rs",), ("docs/type-mapping.md", "docs/reference/cli.md", KNOWN_RED, "crates/rivet-core/README.md"), False),
+    (PGOUTPUT_SITES, ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md") + per_engine(SOURCE_DIR + "/{}/mod.rs", existing=True), False),
+    (("crates/rivet-source/src/source/statement_truth.rs",), per_engine("dev/fixtures/statement_truth/{}/new.sql", existing=False), False),
     (("crates/rivet-config/src/config/load.rs",), ("crates/rivet-config/src/config/tests/source_state_key_corpus.tsv", "docs/recipes/idempotent-warehouse-load.md"), False),
     (("crates/rivet-state/src/state/migrations/golden.rs",), ("crates/rivet-state/src/state/migrations/golden.txt",), False),
     (("tests/scenarios/src/lib.rs", TREE_SITE), ("tests/scenarios/src/lib.rs",), False),
-    ((CORE_SITE, "crates/rivet-source/src/source/mysql/arrow_convert/type_table.rs"), ("dev/release_oracle/known_red.py",), True),
-    (("crates/rivet-source/src/source/postgres/pgoutput.rs",), ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md"), True),
+    *(((CORE_SITE, t), (KNOWN_RED,), True) for t in per_engine(SOURCE_DIR + "/{}/arrow_convert/type_table.rs", existing=True)),
+    (PGOUTPUT_SITES, ("tests/fixtures/pgoutput/messages.hex", "docs/reference/cdc.md"), True),
     (("crates/rivet-core/src/types/kind_doc.rs",), ("docs/reference/cli.md",), True),
     (EVERY, ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "changelog.d/x.md", "tests/scenarios/Cargo.toml"), False),
 )
