@@ -1,6 +1,8 @@
 //! The count, span and ratio knobs: what each accepts and what each refuses, by code, through the config loader.
 
-use rivet::config::Config;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_config::config::Config;
 
 fn export(source: &str, body: &str) -> String {
     format!(
@@ -43,7 +45,7 @@ fn mongo(page: &str) -> String {
 fn code_of(yaml: &str) -> Option<&'static str> {
     Config::from_yaml(yaml)
         .err()
-        .map(|e| rivet::error::error_code(&e).expect("a coded refusal"))
+        .map(|e| rivet_core::error::error_code(&e).expect("a coded refusal"))
 }
 
 #[test]

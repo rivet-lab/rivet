@@ -10,9 +10,11 @@
 //! verify that `StateStore::open_at_path` is a safe entry point for arbitrary
 //! on-disk files (user may point it at anything).
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::io::Write;
 
-use rivet::state::{FilePart, StateStore};
+use rivet_state::state::{FilePart, StateStore};
 
 // =============================================================================
 // Task 1.3 — Corrupted state handling

@@ -112,7 +112,7 @@ NO_CHECK: dict[str, str] = {  # ratchet-pin: tests-without-a-check (review 2027-
     "crates/rivet-state/src/state/migrations.rs::migrating_a_current_database_does_not_wait_for_the_write_lock": "must not error",
     "tests/offline/config_fuzz.rs::pathological_yaml_does_not_panic": "totality",
     "tests/offline/planner_fuzz.rs::generate_chunks_does_not_panic_on_extreme_boundary_combinations": "totality",
-    "tests/offline/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
+    "crates/rivet-state/tests/state_compat.rs::random_bytes_as_state_db_produces_error_not_panic": "totality",
 }  # ratchet-pin: end
 
 WEAK_ONLY_CEILING = 180  # ratchet-pin: tests-with-only-weak-assertions (review 2027-02-01)

@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rivet::journal::{PlanSnapshot, RunEvent, RunJournal};
+use rivet_config::journal::{PlanSnapshot, RunEvent, RunJournal};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 

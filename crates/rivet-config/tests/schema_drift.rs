@@ -7,10 +7,18 @@
 //! the editor-validation experience never silently drifts from the
 //! grammar this version accepts.
 
-use rivet::config::generate_config_schema_pretty;
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
-const TRACKED_PATH: &str = "schemas/rivet.schema.json";
-const LATEST_PATH: &str = "schemas/latest/rivet.schema.json";
+use rivet_config::config::generate_config_schema_pretty;
+
+const TRACKED_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../schemas/rivet.schema.json"
+);
+const LATEST_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../schemas/latest/rivet.schema.json"
+);
 
 #[test]
 fn checked_in_schema_matches_runtime_schema() {
