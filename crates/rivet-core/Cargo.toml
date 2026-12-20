@@ -58,7 +58,7 @@ testkit = ["dep:rustix", "rivet-env/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
-unreachable_pub = "warn"
+unreachable_pub = "deny"
 unsafe_code = "deny"
 
 [lints.clippy]

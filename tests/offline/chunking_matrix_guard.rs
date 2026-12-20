@@ -48,8 +48,8 @@ use rivet::config::load::LoadTargetKind;
 use rivet::config::{DestinationType, ExportMode, SourceType};
 use rivet::load::LoadMode;
 use rivet::pipeline::BatchRunner;
-use rivet::types::RivetType;
-use rivet::types::target::ExportTarget;
+use rivet_core::facade::types::RivetType;
+use rivet_core::facade::types::target::ExportTarget;
 use serde::Deserialize;
 
 /// The coverage ledgers and each one's admitted-gap ratchet ceiling. LOWER a

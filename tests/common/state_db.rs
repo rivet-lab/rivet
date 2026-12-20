@@ -93,7 +93,9 @@ impl StateAt {
     pub fn state_ref(&self) -> StateRef {
         match self {
             StateAt::Sqlite(file) => StateRef::Sqlite(file.clone()),
-            StateAt::Postgres(url) => StateRef::Postgres(rivet::secret::Secret::new(url.as_str())),
+            StateAt::Postgres(url) => {
+                StateRef::Postgres(rivet_core::facade::secret::Secret::new(url.as_str()))
+            }
         }
     }
 

@@ -26,12 +26,12 @@ pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::engine;
-pub use rivet_core::error;
+pub(crate) use rivet_core::facade::engine;
+pub use rivet_core::facade::error;
 pub(crate) use rivet_source::connect;
 pub mod engines;
 pub mod format;
-pub(crate) use rivet_core::gcp_auth;
+pub(crate) use rivet_core::facade::gcp_auth;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
@@ -40,8 +40,8 @@ pub mod load;
 pub mod manifest;
 pub mod pipeline;
 pub use rivet_config::tuning;
-pub use rivet_core::resource;
-pub use rivet_core::types;
+pub use rivet_core::facade::resource;
+pub use rivet_core::facade::types;
 pub use rivet_source::source;
 pub use rivet_state::state;
 
@@ -112,22 +112,22 @@ pub use rivet_config::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
-pub use rivet_core::redact;
-pub use rivet_core::secret;
+pub use rivet_core::facade::redact;
+pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
-pub(crate) use rivet_core::skip_log;
+pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
-pub(crate) use rivet_core::test_arrow;
+pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
-pub(crate) use rivet_core::test_hook;
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
-pub(crate) use rivet_core::test_num;
+pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::unreachable;
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
@@ -140,6 +140,6 @@ pub(crate) use rivet_core::unreachable;
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
 pub(crate) use rivet_config::quality;
-pub(crate) use rivet_core::scalar;
-pub(crate) use rivet_core::sql;
-pub(crate) use rivet_core::workers;
+pub(crate) use rivet_core::facade::scalar;
+pub(crate) use rivet_core::facade::sql;
+pub(crate) use rivet_core::facade::workers;

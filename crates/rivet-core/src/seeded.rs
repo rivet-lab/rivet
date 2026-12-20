@@ -19,7 +19,7 @@ pub fn on(name: &str) -> bool {
 #[macro_export]
 macro_rules! seeded {
     ($name:literal, $bad:expr, $good:expr) => {
-        if $crate::seeded::on($name) {
+        if $crate::facade::seeded::on($name) {
             $bad
         } else {
             $good

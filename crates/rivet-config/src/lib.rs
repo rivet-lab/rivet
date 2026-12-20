@@ -11,17 +11,17 @@ pub mod journal;
 pub mod quality;
 pub mod tuning;
 
-pub(crate) use rivet_core::engine;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::gcp_auth;
-pub(crate) use rivet_core::redact;
-pub(crate) use rivet_core::secret;
+pub(crate) use rivet_core::facade::engine;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::gcp_auth;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::secret;
 #[cfg(test)]
-pub(crate) use rivet_core::test_arrow;
+pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
+pub(crate) use rivet_core::facade::test_budget;
 #[cfg(test)]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::types;
-pub(crate) use rivet_core::unreachable;
-pub(crate) use rivet_core::url_text;
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_core::facade::url_text;

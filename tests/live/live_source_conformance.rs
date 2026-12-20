@@ -8,9 +8,9 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::*;
 use rivet::config::SourceType;
-use rivet::error::Result;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::SourceTuning;
+use rivet_core::facade::error::Result;
 
 const ROWS: i64 = 40;
 const MONGO_PORT: u16 = 27017;
@@ -456,7 +456,7 @@ fn a_source_answers_every_method_mongo() {
         .readable_columns("t")
         .expect_err("a collection with no column-grant view is refused");
     assert_eq!(
-        rivet::error::error_code(&unreadable),
+        rivet_core::facade::error::error_code(&unreadable),
         Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
         "{unreadable:#}"
     );

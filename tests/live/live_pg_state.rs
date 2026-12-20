@@ -360,7 +360,7 @@ fn pg_cdc_snapshot_completion_round_trip() {
 #[ignore]
 fn pg_load_spec_round_trips() {
     use rivet::state::LoadSpecColumn;
-    use rivet::types::{RivetType, TypeFidelity};
+    use rivet_core::facade::types::{RivetType, TypeFidelity};
     let Some(s) = pg_store() else { return };
     let export = "pg_load_spec_rt";
     let col = LoadSpecColumn {
