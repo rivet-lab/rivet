@@ -335,7 +335,7 @@ def refused(path: str, attr: Attr, edit: Edit, denied: frozenset[str], kind: str
     name = edit.lint[-1]
     if is_group(edit.lint):
         return f"{spelled} switches a whole clippy group, which holds denied lints"
-    if product(path) and edit.level == "expect" and name.startswith("disallowed_") and name != "disallowed_macros" and not attr.inner and kind not in WHOLE_SCOPE:
+    if product(path) and edit.level == "expect" and name == "disallowed_methods" and not attr.inner and kind not in WHOLE_SCOPE:
         return None
     if product(path):
         return f"{spelled} in product code (fix the site)"

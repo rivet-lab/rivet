@@ -1155,6 +1155,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -1388,14 +1389,15 @@ def self_test() -> int:
         "methods at the crate root under test": "#![cfg_attr(test, expect(clippy::disallowed_methods))]\n",
         "types on a mod": "#[expect(clippy::disallowed_types)]\nmod m {}\n",
         "methods on an impl": "#[expect(clippy::disallowed_methods)]\nimpl S {}\n",
+        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
+        "types on a type alias": "#[expect(clippy::disallowed_types)]\npub type R6 = zeroize::Zeroizing<String>;\n",
     }.items():
         assert graded("src/a.rs", text), f"src/ must refuse a disallowed-* expect beyond one item: {name}"
     for name, text in {
-        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
         "methods on a fn in an impl": "impl S {\n    #[expect(clippy::disallowed_methods)]\n    fn f() {}\n}\n",
-        "types on a let": "fn f() {\n    #[expect(clippy::disallowed_types)]\n    let x = 1;\n}\n",
+        "methods on a let": "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let x = 1;\n}\n",
     }.items():
-        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method or type: {name}"
+        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method: {name}"
     for name, text in {
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",

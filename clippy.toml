@@ -8,6 +8,7 @@ disallowed-macros = [
 disallowed-methods = [
     { path = "anyhow::Error::msg", reason = "a product failure carries a registered Code: rivet_bail! or config_bail!" },
     { path = "std::panic::catch_unwind", reason = "a panic is caught only at the sites that turn it into a coded failure" },
+    { path = "futures_util::FutureExt::catch_unwind", reason = "a panic is caught only at the sites that turn it into a coded failure" },
     { path = "std::env::set_var", reason = "the environment is read-only after start" },
     { path = "std::env::remove_var", reason = "the environment is read-only after start" },
 ]

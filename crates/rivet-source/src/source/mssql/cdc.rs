@@ -994,7 +994,10 @@ fn cell_from_data(data: &ColumnData<'_>) -> Option<RivetValue> {
         ColumnData::Binary(Some(b)) => RivetValue::Bytes(b.to_vec()),
         ColumnData::Numeric(Some(n)) => seeded!(
             "mssql-money-decoded-as-f64",
-            RivetValue::Float(n.value() as f64 / 10f64.powi(i32::from(n.scale()))),
+            RivetValue::Float(
+                n.value().to_string().parse::<f64>().unwrap_or(f64::NAN)
+                    / 10f64.powi(i32::from(n.scale()))
+            ),
             RivetValue::Bytes(numeric_to_decimal_string(n.value(), n.scale()).into_bytes())
         ),
         _ => return None,

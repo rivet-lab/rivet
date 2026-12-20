@@ -1,5 +1,8 @@
 //! Rivet's state layer (ADR-0044): the SQLite and PostgreSQL state store, its migrations, cursors, checkpoints and leases.
 
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 

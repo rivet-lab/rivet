@@ -25,6 +25,12 @@
 //! claude mcp add rivet -- rivet-mcp --stdio
 //! ```
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+
 use clap::Parser;
 
 #[derive(Parser)]

@@ -1,9 +1,6 @@
 use std::path::Path;
-#[expect(
-    clippy::disallowed_types,
-    reason = "the Secret modules hold the zeroizing buffer"
-)]
-use zeroize::Zeroizing;
+
+use crate::secret::SecretBytes;
 
 /// Anchor a relative `written` path to `config_dir`, so one config names one key file from every working directory.
 pub(crate) fn anchor(config_dir: &Path, written: &str) -> String {
@@ -16,11 +13,7 @@ pub(crate) fn anchor(config_dir: &Path, written: &str) -> String {
 }
 
 /// Read the Google key file a config names: missing is `CONFIG_SECRET_UNSET`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "the Secret modules hold the zeroizing buffer"
-)]
-pub fn google_key(field: &str, path: &str) -> crate::error::Result<Zeroizing<Vec<u8>>> {
+pub fn google_key(field: &str, path: &str) -> crate::error::Result<SecretBytes> {
     let invalid = |why: String| {
         crate::error::coded(
             crate::error::codes::DEST_CREDENTIALS_INVALID,
@@ -42,8 +35,9 @@ pub fn google_key(field: &str, path: &str) -> crate::error::Result<Zeroizing<Vec
     if !meta.is_file() {
         return Err(invalid("is a directory, not a key file".into()));
     }
-    let bytes =
-        Zeroizing::new(std::fs::read(path).map_err(|e| invalid(format!("cannot be read: {e}")))?);
+    let bytes = SecretBytes::from(
+        std::fs::read(path).map_err(|e| invalid(format!("cannot be read: {e}")))?,
+    );
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Err(invalid("is empty".into()));
     }

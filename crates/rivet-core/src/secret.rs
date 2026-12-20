@@ -8,16 +8,38 @@ use serde::{Deserialize, Deserializer};
 /// What every formatting of a [`Secret`] prints.
 pub const REDACTED: &str = "REDACTED";
 
-/// The wiped buffer a [`Secret`] holds.
-#[expect(
-    clippy::disallowed_types,
-    reason = "the Secret modules hold the zeroizing buffer"
-)]
-type Buffer = zeroize::Zeroizing<String>;
-
 /// A credential value: Display and Debug print [`REDACTED`], the text is wiped on drop, nothing serializes it.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct Secret(Buffer);
+pub struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
+/// Credential bytes read from a key file or a secret store: the buffer is wiped on drop.
+pub struct SecretBytes(Vec<u8>);
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
+impl std::ops::Deref for SecretBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
 
 impl Secret {
     /// Register this value so the shared redactor masks it wherever it appears in output text.
@@ -27,11 +49,11 @@ impl Secret {
 
     /// A secret holding `value`, registered with the shared redactor so it is masked wherever it reaches output (ADR-0040 I1: by construction, not per call site).
     pub fn new(value: impl Into<String>) -> Self {
-        Self::registered(Buffer::new(value.into()))
+        Self::registered(value.into())
     }
 
     /// `value` as a secret, registered for masking unless it holds `://` or `=` with a space or `;`: the URL and keyword scanners mask the password inside a connection string, and a service-account JSON read as one value is not masked as a whole; the password of a URL's userinfo is registered as the text a client sends, written and percent-decoded.
-    fn registered(value: Buffer) -> Self {
+    fn registered(value: String) -> Self {
         let secret = Self(value);
         if seeded!(
             "secret-value-not-registered",
@@ -104,12 +126,6 @@ impl std::str::FromStr for Secret {
     }
 }
 
-impl From<Buffer> for Secret {
-    fn from(value: Buffer) -> Self {
-        Self::registered(value)
-    }
-}
-
 impl<'de> Deserialize<'de> for Secret {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         String::deserialize(d).map(Self::new)
@@ -174,11 +190,6 @@ mod tests {
         let shown = crate::redact::redact_error(&echoed);
         assert!(!shown.contains(token), "{shown}");
         assert!(shown.contains("Invalid credentials: Bearer ***"), "{shown}");
-        let _from_zeroizing: Secret = Buffer::new("zeroized-token-0123456789".to_string()).into();
-        assert!(
-            !crate::redact::redact_secrets("got zeroized-token-0123456789")
-                .contains("zeroized-token-0123456789")
-        );
         let padded = "dG9rZW4tYnktY29uc3RydWN0aW9uLWJhc2U2NA==";
         let _padded = Secret::new(padded);
         assert!(
