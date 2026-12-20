@@ -222,6 +222,18 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
+    /// The monitor reader answers the pressure its source samples.
+    #[test]
+    fn the_monitor_pressure_is_the_sample_of_its_source() {
+        use crate::source::catalog::scripted::{ScriptedCatalog, ScriptedSource};
+        use crate::tuning::PressureSource as _;
+        let source = ScriptedSource::over(ScriptedCatalog::default())
+            .exports_nothing()
+            .pressure_with(|| Some(7));
+        let mut monitor = MonitorPressure(Box::new(source));
+        assert_eq!(monitor.sample(), Some(7));
+    }
+
     /// Can `n` permits be taken from `sem` within `budget`?
     fn acquires_within(sem: &Arc<Semaphore>, n: usize, budget: Duration) -> bool {
         let got = Arc::new(AtomicBool::new(false));
