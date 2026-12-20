@@ -1,6 +1,6 @@
 //! Snowflake loader.
 
-use super::TargetLoader;
+use crate::load::TargetLoader;
 use super::snowflake_rest::SnowflakeApi;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
@@ -221,7 +221,7 @@ impl TargetLoader for SnowflakeLoader {
         expected_rows: Option<u64>,
     ) -> Result<u64> {
         if uris.is_empty() {
-            return Err(super::refused(
+            return Err(crate::load::refused(
                 crate::error::codes::LOAD_EMPTY_RUN_UNSUPPORTED,
                 format!(
                     "the newest run of `{table}` exported 0 rows; emptying a Snowflake table to \
@@ -231,11 +231,11 @@ impl TargetLoader for SnowflakeLoader {
             ));
         }
         let staging = staging_table(table);
-        let sql = super::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
+        let sql = crate::load::before_write(self.build_materialize_sql(table, &staging, specs, uris))?;
         let landed = self.run_sql(&sql).and_then(|result| {
             let rows = extract_count(&result)
                 .context("COPY ran but the row count could not be read from the answer")?;
-            super::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
+            crate::load::check_loaded_rows(&self.fqtn(table), rows, expected_rows)?;
             if seeded!("snowflake-full-load-empties-before-copy", false, true) {
                 self.run_sql(&self.build_clone_in_sql(table, &staging))?;
             }
@@ -254,7 +254,7 @@ impl TargetLoader for SnowflakeLoader {
         uris: &[String],
         _pk: &[String],
     ) -> Result<u64> {
-        let sql = super::before_write(self.build_append_changelog_sql(table, specs, uris))?;
+        let sql = crate::load::before_write(self.build_append_changelog_sql(table, specs, uris))?;
         let result = self.run_sql(&sql)?;
         let before = extract_named(&result, "BEFORE_")
             .context("CDC load ran but the pre-append count (BEFORE_) could not be read")?;
@@ -267,7 +267,7 @@ impl TargetLoader for SnowflakeLoader {
         if seeded!(
             "snowflake-change-log-told-by-error-text",
             false,
-            self.object_kind(&format!("{table}__changes"))? == super::ObjectKind::Absent
+            self.object_kind(&format!("{table}__changes"))? == crate::load::ObjectKind::Absent
         ) {
             return Ok(false);
         }
@@ -277,9 +277,9 @@ impl TargetLoader for SnowflakeLoader {
             .context("re-baseline probe ran but PROBE_ was not in the answer")
     }
 
-    fn object_kind(&self, table: &str) -> Result<super::ObjectKind> {
+    fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
         let v = self.run_sql(&self.build_object_kind_sql(table))?;
-        super::ObjectKind::from_probe(
+        crate::load::ObjectKind::from_probe(
             extract_named(&v, "KIND_")
                 .context("object-kind probe ran but KIND_ was not in the answer")?,
         )
@@ -340,11 +340,11 @@ impl TargetLoader for SnowflakeLoader {
         let mut found = [false; 2];
         for (i, (name, what)) in kinds.iter().enumerate() {
             #[expect(clippy::wildcard_enum_match_arm)]
-            match super::before_write(self.object_kind(name))? {
-                super::ObjectKind::Absent => {}
-                super::ObjectKind::Table => found[i] = true,
+            match crate::load::before_write(self.object_kind(name))? {
+                crate::load::ObjectKind::Absent => {}
+                crate::load::ObjectKind::Table => found[i] = true,
                 _ => {
-                    return Err(super::refused(
+                    return Err(crate::load::refused(
                         crate::error::codes::LOAD_TARGET_OBJECT_CONFLICT,
                         format!(
                             "refusing to compact `{base}`: `{}`, {what}, exists and is not a table. \
@@ -397,7 +397,7 @@ impl TargetLoader for SnowflakeLoader {
     }
 
     fn warehouse(&self) -> &'static dyn crate::load::target::Warehouse {
-        &crate::load::snowflake::Snowflake
+        &crate::snowflake::Snowflake
     }
 
     fn create_view(&self, table: &str, view_sql: &str) -> Result<()> {
@@ -552,7 +552,7 @@ impl SnowflakeLoader {
     /// Rename `table` to `<table>__changes` and add the meta columns (NULL on every row), keeping its rows and clustering.
     fn build_adoption_sql(&self, table: &str) -> String {
         let changes = self.fqtn(&format!("{table}__changes"));
-        let meta = crate::load::cdc::meta_column_specs(&crate::load::snowflake::Snowflake);
+        let meta = crate::load::cdc::meta_column_specs(&crate::snowflake::Snowflake);
         format!(
             "ALTER SESSION SET QUERY_TAG = '{tag}';\n\
              USE WAREHOUSE {wh};\n\
@@ -567,7 +567,7 @@ impl SnowflakeLoader {
 
     /// The `<table>__changes` columns: rivet's meta columns ahead of the data columns.
     fn changes_specs(specs: &[TargetColumnSpec]) -> Vec<TargetColumnSpec> {
-        let mut full = crate::load::cdc::meta_column_specs(&crate::load::snowflake::Snowflake);
+        let mut full = crate::load::cdc::meta_column_specs(&crate::snowflake::Snowflake);
         full.extend(
             specs
                 .iter()
@@ -608,7 +608,7 @@ impl SnowflakeLoader {
             .collect();
         let keys: Vec<&str> = pk.iter().map(String::as_str).collect();
         let insert = crate::load::cdc::absent_as_deleted_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             &self.fqtn(table),
             &changes_fqtn,
             &columns,
@@ -647,7 +647,7 @@ impl SnowflakeLoader {
         let merging_fqtn = self.fqtn(&merging);
         let (columns, keys, deleted_flag) = merge_inputs(specs, pk);
         let merge = replace_compact_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             &base,
             &merging_fqtn,
             &columns,
@@ -1379,7 +1379,7 @@ mod tests {
 
     /// A scripted Snowflake: answers each statement by the first rule whose text the statement holds, and logs every statement it was sent.
     struct Stand {
-        inner: crate::load::snowflake_rest::stand::Stand,
+        inner: crate::snowflake_rest::stand::Stand,
     }
 
     /// A rule's block as the SQL API gives it: a result set typed by column, every cell as text.
@@ -1437,7 +1437,7 @@ mod tests {
                     (when.to_string(), *exit, blocks, err.to_string())
                 })
                 .collect();
-            let inner = crate::load::snowflake_rest::stand::Stand::start(move |req, _| {
+            let inner = crate::snowflake_rest::stand::Stand::start(move |req, _| {
                 let refuse = |message: &str| {
                     let body = serde_json::json!({
                         "code": "000000", "sqlState": "XX000", "message": message
@@ -1947,7 +1947,7 @@ mod tests {
             false,
         );
         let view_sql = crate::load::cdc::inc_dedup_view_sql(
-            &crate::load::snowflake::Snowflake,
+            &crate::snowflake::Snowflake,
             &fq,
             &changes_fq,
             &["id"],

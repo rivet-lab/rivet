@@ -4,13 +4,13 @@ pub(crate) mod diagnostic;
 pub mod explain;
 pub mod history;
 pub mod inputs;
-pub mod load_settings;
+pub use rivet_load::load_settings;
 pub mod partition;
 pub mod prioritization;
 pub mod recommend;
 pub mod reconcile;
 pub mod repair;
-pub mod rollover;
+pub use rivet_load::rollover;
 pub mod validate;
 pub(crate) mod waves;
 

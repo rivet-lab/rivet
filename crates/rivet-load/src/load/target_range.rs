@@ -11,7 +11,7 @@ pub(crate) const FOOTER_READERS: usize = 8;
 pub(crate) type Ranges = [(TemporalKind, ValueRange)];
 
 /// Refuse a part holding a date or timestamp outside `ranges`, or one its footer cannot bound where the warehouse would store it silently.
-pub(crate) fn refuse_outside_ranges(
+pub fn refuse_outside_ranges(
     meta: &ParquetMetaData,
     uri: &str,
     ranges: &Ranges,
@@ -43,7 +43,7 @@ pub(crate) fn refuse_outside_ranges(
 }
 
 /// `one` over the footer of every part in `uris`, in order, `FOOTER_READERS` parts at a time.
-pub(crate) fn map_footers<T: Send>(
+pub fn map_footers<T: Send>(
     store: &GcsStore,
     uris: &[String],
     one: impl Fn(&str, &str, &ParquetMetaData) -> Result<T> + Sync,
@@ -76,7 +76,7 @@ pub(crate) fn refuse_unholdable_parts(
     plan: &super::plan::LoadPlan,
     uris: &[String],
 ) -> Result<()> {
-    let warehouse = super::assemble::warehouse_of(&plan.load.target);
+    let warehouse = plan.targets.warehouse_of(&plan.load.target);
     let ranges = match plan.specs.iter().any(holds_temporal)
         && !seeded!("bq-load-skips-range-guard", true, false)
     {

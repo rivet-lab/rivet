@@ -68,8 +68,29 @@ pub trait Warehouse: Send + Sync + std::fmt::Debug {
     fn asks_with_the_destination_credential(&self) -> bool;
 }
 
+/// The target choice the `rivet` bin assembles (ADR-0044 Rule 7): the warehouse, the loader and the check's question each `load:` target names.
+pub trait Targets: Send + Sync + std::fmt::Debug {
+    /// The warehouse `target` names.
+    fn warehouse_of(&self, target: &crate::config::load::LoadTarget) -> &'static dyn Warehouse;
+
+    /// The loader a resolved plan's target maps to.
+    fn build_loader(
+        &self,
+        plan: &crate::load::plan::LoadPlan,
+        run_id: &str,
+        journal: &crate::load::result::JobJournal,
+    ) -> Box<dyn crate::load::TargetLoader>;
+
+    /// The question `rivet check` puts to the warehouse `target` names, with the login the load uses.
+    fn ask_warehouse(
+        &self,
+        target: &crate::config::load::LoadTarget,
+        credential: &crate::config::DestinationCredential,
+    ) -> Result<Option<crate::load::Missing>>;
+}
+
 /// The shape note of a warehouse that has no shape control.
-pub(crate) fn no_shape_control_note(warehouse: &dyn Warehouse, fqtn: &str) -> String {
+pub fn no_shape_control_note(warehouse: &dyn Warehouse, fqtn: &str) -> String {
     format!(
         "  note: `{fqtn}` — {} has no shape control here, so its partitioning and clustering \
          are not compared with the config",

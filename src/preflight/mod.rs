@@ -5,7 +5,7 @@ pub(crate) use postgres::table_from_simple_query;
 pub(crate) mod cdc_health;
 pub(crate) mod cursor_expr;
 mod doctor;
-pub mod key_admission;
+pub use rivet_load::key_admission;
 mod mongo;
 mod mssql;
 mod mysql;
@@ -14,6 +14,7 @@ mod oracle;
 mod postgres;
 mod schema_error;
 pub mod type_report;
+pub use rivet_load::type_report::load_type_reports;
 
 pub(crate) use crate::plan::diagnostic::ExportDiagnostic;
 pub use crate::plan::diagnostic::HealthVerdict;
@@ -532,93 +533,6 @@ fn stream_table_refused(err: &anyhow::Error) -> bool {
 /// `--strict` fails when any export's type report could not be built.
 fn strict_fails_on_unbuilt_reports(strict: bool, reports_failed: usize) -> bool {
     strict && reports_failed > 0
-}
-
-/// One type report per export unit against `target`, typed from the load spec `rivet run` recorded in the state DB, so `rivet load` never reads the source.
-pub fn load_type_reports(
-    config: &Config,
-    state: &crate::state::StateStore,
-    target: ExportTarget,
-    keep: &dyn Fn(&crate::config::ExportConfig, Option<&str>) -> bool,
-) -> Result<(
-    Vec<type_report::ExportTypeReport>,
-    crate::plan::load_settings::RecordedKeys,
-)> {
-    let policy = TypePolicy::warn_only();
-    let declared = crate::config::declared_exports(config, None)?;
-    let mut out = Vec::with_capacity(config.exports.len());
-    let mut keys = crate::plan::load_settings::RecordedKeys::new();
-    let mut failures: Vec<String> = Vec::new();
-    for export in &declared {
-        let units: Vec<Option<String>> = match export.multiplex_tables() {
-            Some(tables) => tables.iter().cloned().map(Some).collect(),
-            None => vec![None],
-        };
-        for unit in units.into_iter().filter(|u| keep(export, u.as_deref())) {
-            let source = state.spec_source(
-                config.source.try_state_key().ok(),
-                &export.name,
-                unit.as_deref(),
-            )?;
-            match state.load_spec(&export.name, unit.as_deref(), &source) {
-                Ok(Some(spec)) if !spec.columns.is_empty() => {
-                    let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
-                    let finer = spec.finer_than_microsecond_columns();
-                    if let Some(pk) = spec.primary_key {
-                        keys.insert((export.name.clone(), unit.clone()), pk);
-                    }
-                    out.push(type_report::report_from_mappings(
-                        export,
-                        unit,
-                        mappings,
-                        &policy,
-                        Some(target),
-                        &finer,
-                    ));
-                }
-                Ok(_) => failures.push(format!(
-                    "export '{}'{}: no column types recorded in the state DB — run \
-                     `rivet run` for this export first",
-                    export.name,
-                    unit.as_deref()
-                        .map(|t| format!(" table '{t}'"))
-                        .unwrap_or_default()
-                )),
-                Err(e) if seeded!("load-refusal-not-journaled", true, false) => {
-                    failures.push(format!(
-                        "export '{}': reading its load spec from the state DB: {e:#}",
-                        export.name
-                    ))
-                }
-                Err(e) => {
-                    return Err(crate::error::recoded(
-                        &e,
-                        crate::error::codes::STATE_BACKEND_FAILED,
-                        format!(
-                            "export '{}': reading its load spec from the state DB: {e:#}",
-                            export.name
-                        ),
-                    ));
-                }
-            }
-        }
-    }
-    if !failures.is_empty() {
-        let message = format!(
-            "{} export(s) could not be typed for the {} load, and a table that cannot \
-                 be typed must not silently not-load:\n  - {}",
-            failures.len(),
-            target.label(),
-            failures.join("\n  - ")
-        );
-        if seeded!("load-refusal-not-journaled", true, false) {
-            crate::rivet_bail!(crate::error::codes::LOAD_SPEC_MISSING, "{message}");
-        }
-        return Err(anyhow::Error::new(crate::error::Refused(
-            crate::error::coded(crate::error::codes::LOAD_SPEC_MISSING, message),
-        )));
-    }
-    Ok((out, keys))
 }
 
 /// Emit one export's `--json` line: the type report (`export`/`columns`/ `violations`/…) with the per-export DIAGNOSTIC verdict attached under a new `"diagnostic"` key.

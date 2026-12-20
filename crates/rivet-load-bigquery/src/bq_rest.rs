@@ -1,5 +1,6 @@
 //! The BigQuery **REST transport** — `jobs.insert` + poll, in process.
 
+use crate::load::{no_attempt_made, truncate};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -217,7 +218,7 @@ impl BigQueryApi {
     }
 
     /// What `dataset.table` names, from `tables.get`: metadata, no query job.
-    pub(crate) fn object_kind(&self, dataset: &str, table: &str) -> Result<super::ObjectKind> {
+    pub(crate) fn object_kind(&self, dataset: &str, table: &str) -> Result<crate::load::ObjectKind> {
         let url = format!(
             "{}/bigquery/v2/projects/{}/datasets/{dataset}/tables/{table}",
             self.endpoint, self.project
@@ -915,14 +916,6 @@ fn transient_reply(status: u16) -> anyhow::Error {
     )
 }
 
-/// The placeholder a retry loop starts from; every loop replaces it on its first attempt.
-pub(super) fn no_attempt_made() -> anyhow::Error {
-    crate::error::coded(
-        crate::error::codes::INTERNAL_LOAD_INVARIANT,
-        "no attempt made",
-    )
-}
-
 /// What `datasets.get` answered for one dataset.
 pub(crate) enum Dataset {
     Found(Value),
@@ -957,14 +950,6 @@ pub(crate) fn api_error_detail(status: u16, body: &str) -> String {
         return format!("HTTP {status} (empty response body)");
     }
     format!("HTTP {status}: {}", truncate(trimmed, 500))
-}
-
-pub(super) fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let head: String = s.chars().take(max).collect();
-    format!("{head}…")
 }
 
 /// The first cell of the first row of a `getQueryResults` reply, as a `u64`.
@@ -1025,18 +1010,18 @@ fn is_table(meta: &Value) -> bool {
 }
 
 /// The kind a `tables.get` resource names; a clone is a `TABLE`, and no resource is a free name.
-pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<super::ObjectKind> {
+pub(crate) fn kind_of_resource(meta: Option<&Value>) -> Result<crate::load::ObjectKind> {
     let Some(meta) = meta else {
-        return Ok(super::ObjectKind::Absent);
+        return Ok(crate::load::ObjectKind::Absent);
     };
     let kind = meta
         .get("type")
         .and_then(Value::as_str)
         .context("BigQuery tables.get returned no type")?;
     Ok(match kind {
-        "TABLE" => super::ObjectKind::Table,
-        "VIEW" => super::ObjectKind::View,
-        _ => super::ObjectKind::Other,
+        "TABLE" => crate::load::ObjectKind::Table,
+        "VIEW" => crate::load::ObjectKind::View,
+        _ => crate::load::ObjectKind::Other,
     })
 }
 
@@ -1045,19 +1030,19 @@ mod tests {
     /// The API endpoint is Google's by default; a remote `http://` override that would carry the bearer token is refused by code, https and loopback are taken.
     #[test]
     fn a_remote_plaintext_api_endpoint_is_refused() {
-        assert_eq!(super::api_endpoint(None).unwrap(), super::DEFAULT_ENDPOINT);
+        assert_eq!(crate::load::api_endpoint(None).unwrap(), crate::load::DEFAULT_ENDPOINT);
         assert_eq!(
-            super::api_endpoint(Some(String::new())).unwrap(),
-            super::DEFAULT_ENDPOINT
+            crate::load::api_endpoint(Some(String::new())).unwrap(),
+            crate::load::DEFAULT_ENDPOINT
         );
         for ok in [
             "https://bq.example.com",
             "http://127.0.0.1:9050",
             "http://localhost:9050",
         ] {
-            assert_eq!(super::api_endpoint(Some(ok.into())).unwrap(), ok);
+            assert_eq!(crate::load::api_endpoint(Some(ok.into())).unwrap(), ok);
         }
-        let e = super::api_endpoint(Some("http://bq.internal:9050".into())).unwrap_err();
+        let e = crate::load::api_endpoint(Some("http://bq.internal:9050".into())).unwrap_err();
         assert_eq!(
             crate::error::error_code(&e),
             Some("RIVET_CONFIG_REMOTE_PLAINTEXT")
@@ -1072,14 +1057,14 @@ mod tests {
     fn the_shared_client_gives_up_on_a_silent_server_at_the_http_timeout() {
         let silent = crate::test_stub::bind();
         let url = format!("http://{}/", silent.local_addr().unwrap());
-        let http = super::shared_http().expect("the shared client");
+        let http = crate::load::shared_http().expect("the shared client");
         let (tx, rx) = std::sync::mpsc::channel();
         let asked = std::time::Instant::now();
         std::thread::spawn(move || {
             tx.send(http.get(url).send().map(drop).map_err(|e| e.is_timeout()))
         });
         let answer = rx
-            .recv_timeout(super::HTTP_TIMEOUT * 10)
+            .recv_timeout(crate::load::HTTP_TIMEOUT * 10)
             .expect("the request is still waiting at ten times HTTP_TIMEOUT");
         assert_eq!(
             answer,
@@ -1087,7 +1072,7 @@ mod tests {
             "a silent server ends the request by its timeout"
         );
         assert!(
-            asked.elapsed() >= super::HTTP_TIMEOUT,
+            asked.elapsed() >= crate::load::HTTP_TIMEOUT,
             "the request ended {:?} after it was sent, before HTTP_TIMEOUT",
             asked.elapsed()
         );
@@ -1097,8 +1082,8 @@ mod tests {
     #[test]
     fn a_table_resource_names_its_kind_and_no_resource_is_a_free_name() {
         use crate::load::ObjectKind;
-        let kind = |json: &str| super::kind_of_resource(Some(&serde_json::from_str(json).unwrap()));
-        assert_eq!(super::kind_of_resource(None).unwrap(), ObjectKind::Absent);
+        let kind = |json: &str| crate::load::kind_of_resource(Some(&serde_json::from_str(json).unwrap()));
+        assert_eq!(crate::load::kind_of_resource(None).unwrap(), ObjectKind::Absent);
         assert_eq!(kind(r#"{"type":"TABLE"}"#).unwrap(), ObjectKind::Table);
         assert_eq!(
             kind(r#"{"type":"TABLE","cloneDefinition":{"cloneTime":"2026-10-07T00:00:00Z"}}"#)
@@ -1137,7 +1122,7 @@ mod tests {
         );
     }
 
-    use super::stand::StandApi as _;
+    use crate::load::stand::StandApi as _;
     use super::*;
     use anyhow::Result;
 
@@ -1405,7 +1390,7 @@ mod tests {
             panic!("expected a failed job");
         };
         assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-        let err = crate::load::bigquery::augment_partition_limit(anyhow::anyhow!(
+        let err = crate::bigquery::augment_partition_limit(anyhow::anyhow!(
             "{}",
             job_failed_message("job_x", &detail)
         ));

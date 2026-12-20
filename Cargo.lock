@@ -4030,6 +4030,101 @@ dependencies = [
 ]
 
 [[package]]
+name = "rivet-load"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bytes",
+ "chrono",
+ "csv",
+ "log",
+ "parquet",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+]
+
+[[package]]
+name = "rivet-load-bigquery"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "http",
+ "log",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "url",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-load-clickhouse"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "log",
+ "parquet",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "url",
+]
+
+[[package]]
+name = "rivet-load-snowflake"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "jsonwebtoken",
+ "log",
+ "rand 0.10.3",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-source",
+ "rivet-state",
+ "rsa",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "rivet-scenarios"
 version = "0.0.0"
 dependencies = [

@@ -106,8 +106,8 @@ rsa = { version = "0.9", features = ["pem"] }
 sha2 = { version = "0.10", features = ["oid"] }
 
 [workspace]
-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]
-default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]
+members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]
+default-members = [".", "crates/rivet-config", "crates/rivet-core", "crates/rivet-delivery", "crates/rivet-load", "crates/rivet-load-bigquery", "crates/rivet-load-clickhouse", "crates/rivet-load-snowflake", "crates/rivet-source", "crates/rivet-state", "tests/scenarios"]
 
 [dev-dependencies]
 oracledb = "=26.0.0-beta.4"

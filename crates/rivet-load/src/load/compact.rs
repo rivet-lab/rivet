@@ -25,6 +25,8 @@ pub struct CompactArgs {
     pub selection: load::plan::Selection,
     /// Where the human lines and the `--json` / `--summary-output` document go.
     pub report: load::result::Report,
+    /// The target choice the bin assembles (ADR-0044 Rule 7).
+    pub targets: std::sync::Arc<dyn load::target::Targets>,
 }
 
 /// What `rivet compact` may do with the base it is about to MERGE into.
@@ -192,7 +194,7 @@ fn compact_gate_of(
 
 /// `rivet compact`: merge every base-and-buffer table's buffer into its base and drop the buffer.
 pub fn run_compacts(args: CompactArgs) -> Result<()> {
-    let plans = load::plan::plan_loads(&args.config, &args.selection)?;
+    let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
     let run_id = resolve_run_id(args.run_id.clone());
     let state = open_state(&args.config, "compacting without a ledger");
     let cfg = crate::config::Config::load(&args.config).context("parsing rivet config")?;
@@ -229,7 +231,7 @@ pub fn run_compacts(args: CompactArgs) -> Result<()> {
             let load_id = ledger_load_id(&run_id, "compact", &plan.table);
             let outcome = (|| -> Result<TableDone> {
                 let pinned = pin_plan_to_its_run(plan, state.as_ref(), &cfg, "compact")?;
-                let loader = load::build_loader(&pinned, &run_id, journal);
+                let loader = pinned.targets.build_loader(&pinned, &run_id, journal);
                 let target_fqtn = loader.fqtn(&pinned.table);
                 let lease = take_table_lease(state.as_ref(), &target_fqtn)?;
                 let pk = require_pk(&pinned, pinned.mode.ledger_str())?;

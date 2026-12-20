@@ -64,7 +64,7 @@ impl Work {
 
 /// The rows a DML job reported it inserted, updated and deleted (BigQuery `dmlStats`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct DmlCounts {
+pub struct DmlCounts {
     pub inserted: u64,
     pub updated: u64,
     pub deleted: u64,
@@ -72,7 +72,7 @@ pub(crate) struct DmlCounts {
 
 impl DmlCounts {
     /// The sum of two jobs' counts.
-    pub(crate) fn plus(self, other: DmlCounts) -> DmlCounts {
+    pub fn plus(self, other: DmlCounts) -> DmlCounts {
         DmlCounts {
             inserted: self.inserted + other.inserted,
             updated: self.updated + other.updated,
@@ -83,7 +83,7 @@ impl DmlCounts {
 
 /// One job (BigQuery) or statement (ClickHouse) a command ran, as the warehouse reported it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct WarehouseJob {
+pub struct WarehouseJob {
     pub id: String,
     pub bytes_processed: Option<u64>,
     pub bytes_billed: Option<u64>,
@@ -119,7 +119,7 @@ impl JobJournal {
     }
 
     /// Record a finished job.
-    pub(crate) fn record(&self, job: WarehouseJob) {
+    pub fn record(&self, job: WarehouseJob) {
         self.journal().jobs.push(job);
     }
 

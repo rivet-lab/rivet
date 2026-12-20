@@ -11,7 +11,7 @@ use parquet::file::FOOTER_SIZE;
 use parquet::file::metadata::{FooterTail, ParquetMetaData, ParquetMetaDataReader};
 use parquet::file::statistics::Statistics;
 
-pub(crate) use crate::plan::rollover::MAX_PARTITIONS_PER_JOB;
+pub use crate::rollover::MAX_PARTITIONS_PER_JOB;
 
 /// The unit a partition column's values are stored in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub(crate) fn check_partition_budget(
 }
 
 /// The load jobs this Parquet needs: files packed, in order of their lowest value, into batches whose combined span stays within BigQuery's per-job partition cap.
-pub(crate) fn plan_load_batches(
+pub fn plan_load_batches(
     store: &GcsStore,
     uris: &[String],
     partition: &TablePartition,
@@ -134,7 +134,7 @@ fn pack_batches(key: &PartitionKey, mut files: Vec<Part>) -> Result<Vec<Vec<Stri
 
 /// The distinct partitions the writer recorded for this file, when it budgeted the same column at the same granularity the load partitions by.
 fn footer_buckets(meta: &ParquetMetaData, key: &PartitionKey) -> Option<i64> {
-    use crate::plan::rollover::{PARTITION_BUCKETS_KEY, parse_partition_buckets_note};
+    use crate::rollover::{PARTITION_BUCKETS_KEY, parse_partition_buckets_note};
     let PartitionKey::Time {
         column: Some(column),
         granularity,
@@ -946,7 +946,7 @@ mod tests {
             })
             .set_key_value_metadata(note.map(|n| {
                 vec![parquet::file::metadata::KeyValue::new(
-                    crate::plan::rollover::PARTITION_BUCKETS_KEY.to_string(),
+                    crate::rollover::PARTITION_BUCKETS_KEY.to_string(),
                     n.to_string(),
                 )]
             }))

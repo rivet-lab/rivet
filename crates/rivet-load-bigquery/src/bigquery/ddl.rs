@@ -123,7 +123,7 @@ pub(super) fn build_adoption_sql(
     changes_fqtn: &str,
     shape: &TableShape,
 ) -> Vec<String> {
-    let meta = crate::load::cdc::meta_column_specs(&crate::load::bigquery::BigQuery);
+    let meta = crate::load::cdc::meta_column_specs(&crate::bigquery::BigQuery);
     let mut out = vec![format!(
         "ALTER TABLE `{src_fqtn}` RENAME TO {table}__changes;"
     )];

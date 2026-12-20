@@ -9,7 +9,7 @@ pub use crate::source::partition_bucket::bucket_of;
 pub const NULL_BUCKET: i64 = i64::MIN;
 
 /// BigQuery's cap on partitions one load job may write.
-pub(crate) const MAX_PARTITIONS_PER_JOB: i64 = 4000;
+pub const MAX_PARTITIONS_PER_JOB: i64 = 4000;
 
 /// What the extract must know to keep a part loadable.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

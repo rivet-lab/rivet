@@ -1,35 +1,28 @@
 //! Warehouse load layer — the `TargetLoader` seam, its per-warehouse adapters, and the warehouse-neutral load driver.
 
-use crate::destination::gcs::GcsStore;
+pub use crate::destination::gcs::GcsStore;
 use crate::types::target::{TargetColumnSpec, TargetStatus};
 use anyhow::{Context, Result};
 use staging::{Cleanup, maybe_cleanup};
 use std::sync::Arc;
 
-mod assemble;
-mod bigquery;
-pub(crate) mod bq_rest;
 pub mod cdc;
-mod clickhouse;
 pub mod compact;
 pub(crate) mod ledger;
 pub mod orchestrate;
-pub(crate) mod part_lists;
-pub(crate) mod part_pos;
-pub(crate) mod partition_budget;
+pub mod part_lists;
+pub mod part_pos;
+pub mod partition_budget;
 mod pin;
 pub mod plan;
 pub(crate) mod pool;
 pub mod reconcile;
 pub mod result;
-mod snowflake;
-pub(crate) mod snowflake_rest;
 mod staging;
 pub mod target;
-pub(crate) mod target_range;
+pub mod target_range;
 
-pub use crate::plan::load_settings::LoadMode;
-pub use assemble::build_loader;
+pub use crate::load_settings::LoadMode;
 
 /// Outcome of a successful batch load.
 #[derive(Debug, Clone)]
@@ -93,7 +86,7 @@ pub enum ObjectKind {
 
 impl ObjectKind {
     /// Decode an adapter probe's `1·table + 2·view + 4·other` code.
-    pub(crate) fn from_probe(code: u64) -> Result<Self> {
+    pub fn from_probe(code: u64) -> Result<Self> {
         Ok(match code {
             0 => ObjectKind::Absent,
             1 => ObjectKind::Table,
@@ -329,7 +322,7 @@ fn leftovers_refusal(changes: &str, leftovers: &[String]) -> String {
 }
 
 /// `` `a`, `b` `` or `nothing`.
-pub(crate) fn column_list(cols: &[String]) -> String {
+pub fn column_list(cols: &[String]) -> String {
     if cols.is_empty() {
         return "nothing".to_string();
     }
@@ -342,7 +335,7 @@ pub(crate) fn column_list(cols: &[String]) -> String {
 pub use crate::error::{JobWaitTimeout, Refused};
 
 /// Mark whatever went wrong before any warehouse write as a stop, not a failure.
-pub(crate) fn before_write<T>(r: Result<T>) -> Result<T> {
+pub fn before_write<T>(r: Result<T>) -> Result<T> {
     r.map_err(|e| {
         if e.is::<Refused>() {
             e
@@ -429,12 +422,12 @@ fn stale_buffer_check(loader: &dyn TargetLoader, table: &str, base_and_buffer: b
 }
 
 /// A stop before any warehouse write, with its code and reason.
-pub(crate) fn refused(code: crate::error::Code, reason: String) -> anyhow::Error {
+pub fn refused(code: crate::error::Code, reason: String) -> anyhow::Error {
     anyhow::Error::new(Refused(crate::error::coded(code, reason)))
 }
 
 /// The code a warehouse's non-2xx HTTP status stops a load with.
-pub(crate) fn warehouse_http_code(status: u16) -> crate::error::Code {
+pub fn warehouse_http_code(status: u16) -> crate::error::Code {
     use crate::error::codes;
     match status {
         401 => codes::LOAD_WAREHOUSE_AUTH_FAILED,
@@ -445,17 +438,33 @@ pub(crate) fn warehouse_http_code(status: u16) -> crate::error::Code {
 }
 
 /// A warehouse's non-2xx HTTP answer, coded by what its status says went wrong.
-pub(crate) fn warehouse_http_error(status: u16, message: String) -> anyhow::Error {
+pub fn warehouse_http_error(status: u16, message: String) -> anyhow::Error {
     crate::error::coded(warehouse_http_code(status), message)
+}
+
+/// The placeholder a retry loop starts from; every loop replaces it on its first attempt.
+pub fn no_attempt_made() -> anyhow::Error {
+    crate::error::coded(
+        crate::error::codes::INTERNAL_LOAD_INVARIANT,
+        "no attempt made",
+    )
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    format!("{head}…")
 }
 
 /// How long `rivet check` waits in all for the warehouse to say whether the place a load writes to exists.
 const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The place a `load:` block names, found missing or refused, and the code and sentence `rivet load` would stop with.
-pub(crate) struct Missing {
-    pub(crate) code: crate::error::Code,
-    pub(crate) text: String,
+pub struct Missing {
+    pub code: crate::error::Code,
+    pub text: String,
 }
 
 /// What one warehouse answers: the place is missing or refused, held (`None`), or the question could not be answered.
@@ -467,12 +476,15 @@ type Ask = dyn Fn(&plan::LoadTarget, &crate::config::DestinationCredential) -> R
 pub fn probe_load_target(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
+    targets: &Arc<dyn target::Targets>,
 ) -> Result<()> {
+    let asked = targets.clone();
     probe_with(
         config,
         exports,
         PROBE_BUDGET,
-        Arc::new(assemble::ask_warehouse),
+        targets.as_ref(),
+        Arc::new(move |target, credential| asked.ask_warehouse(target, credential)),
     )
 }
 
@@ -481,6 +493,7 @@ fn probe_with(
     config: &crate::config::Config,
     exports: &[crate::config::ExportConfig],
     budget: std::time::Duration,
+    targets: &dyn target::Targets,
     ask: Arc<Ask>,
 ) -> Result<()> {
     let Some(section) = &config.load else {
@@ -499,7 +512,7 @@ fn probe_with(
             continue;
         }
         let credential =
-            if assemble::warehouse_of(&section.target).asks_with_the_destination_credential() {
+            if targets.warehouse_of(&section.target).asks_with_the_destination_credential() {
                 crate::config::DestinationCredential::choose(
                     &export.destination,
                     &format!("export '{}'", export.name),
@@ -662,7 +675,7 @@ fn ensure_overwritable(loader: &dyn TargetLoader, table: &str, ownership: Owners
     }
 }
 
-pub(crate) use crate::types::ident::{is_safe_load_ident, latin_fold};
+pub use crate::types::ident::{is_safe_load_ident, latin_fold};
 
 /// Refuse any Parquet URI that can't be splice-safely single-quoted into the warehouse load statement.
 fn ensure_safe_load_uris(uris: &[String]) -> Result<()> {
@@ -761,7 +774,7 @@ pub fn run_load(
 }
 
 /// Refuse a whole-table load that landed another row count than its runs declare.
-pub(crate) fn check_loaded_rows(fqtn: &str, rows_loaded: u64, expected: Option<u64>) -> Result<()> {
+pub fn check_loaded_rows(fqtn: &str, rows_loaded: u64, expected: Option<u64>) -> Result<()> {
     if let Some(expected) = expected
         && rows_loaded != expected
     {
@@ -1130,7 +1143,7 @@ fn cursor_preflight(table: &str, specs: &[TargetColumnSpec], cursor_column: &str
 }
 
 /// Split a `gs://bucket/path` URI into `(bucket, bucket-relative path)`.
-pub(crate) fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
+pub fn split_object_uri(uri: &str) -> Result<(&str, &str)> {
     let (bucket, key) = ["gs://", "s3://", "az://"]
         .iter()
         .find_map(|s| uri.strip_prefix(s))
@@ -1159,7 +1172,7 @@ pub(crate) fn uri_scheme(t: crate::config::DestinationType) -> &'static str {
 }
 
 /// The scheme of a load URI (`gs` for `gs://b/k`).
-pub(crate) fn scheme_of(uri: &str) -> &str {
+pub fn scheme_of(uri: &str) -> &str {
     uri.split("://").next().unwrap_or("gs")
 }
 

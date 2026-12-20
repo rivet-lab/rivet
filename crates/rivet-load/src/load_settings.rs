@@ -61,7 +61,7 @@ pub fn load_mode_of(
             if seeded!(
                 "delta-run-loaded-as-overwrite",
                 false,
-                crate::plan::build::continued_key(config, export).is_some()
+                continued_key(config, export).is_some()
             ) =>
         {
             LoadMode::Incremental
@@ -143,6 +143,33 @@ pub(crate) fn cdc_layout(
         }
         _ => CdcLayout::LogAndView,
     }
+}
+
+/// The key a clean re-run continues past (SQL `keyset_incremental`, Mongo `source.mongo.resume`), or `None` when every run reads the whole range.
+pub fn continued_key<'a>(config: &'a crate::config::Config, export: &'a crate::config::ExportConfig) -> Option<&'a str> {
+    match export.mode {
+        crate::config::ExportMode::Chunked => keyset_continued_key(export),
+        crate::config::ExportMode::Full
+            if config.source.source_type == crate::config::SourceType::Mongo
+                && config
+                    .source
+                    .mongo
+                    .as_ref()
+                    .is_some_and(|m| m.resume && m.page_size.is_some()) =>
+        {
+            Some("_id")
+        }
+        crate::config::ExportMode::Full | crate::config::ExportMode::Incremental | crate::config::ExportMode::TimeWindow | crate::config::ExportMode::Cdc => {
+            None
+        }
+    }
+}
+
+/// The key a `keyset_incremental` export continues past: the config-free half of [`continued_key`].
+pub fn keyset_continued_key(export: &crate::config::ExportConfig) -> Option<&str> {
+    export
+        .chunk_key_lead()
+        .filter(|_| export.keyset_incremental)
 }
 
 #[cfg(test)]

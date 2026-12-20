@@ -84,7 +84,7 @@
 //! back to `gcloud auth print-access-token` — a TOKEN, not the transport; see
 //! `bq_rest::mint_token_via_gcloud_cli`.
 
-use super::TargetLoader;
+use crate::load::TargetLoader;
 use super::bq_rest::BigQueryApi;
 use crate::load::plan::{Clustering, Granularity, PartitionForm, PartitionKey, TablePartition};
 use crate::types::target::{BqType, TargetColumnSpec, TargetType};
@@ -324,7 +324,7 @@ impl TargetLoader for BigQueryLoader {
         format!("{}.{}.{}", self.project, self.dataset, table)
     }
 
-    fn object_kind(&self, table: &str) -> Result<super::ObjectKind> {
+    fn object_kind(&self, table: &str) -> Result<crate::load::ObjectKind> {
         self.api()?.object_kind(&self.dataset, table)
     }
 
@@ -370,7 +370,7 @@ impl TargetLoader for BigQueryLoader {
         Ok(())
     }
 
-    fn shape(&self) -> Option<&dyn super::ShapeControl> {
+    fn shape(&self) -> Option<&dyn crate::load::ShapeControl> {
         Some(self)
     }
 
@@ -468,7 +468,7 @@ impl TargetLoader for BigQueryLoader {
         _pk: &[String],
     ) -> Result<u64> {
         self.check_cluster_by()?;
-        let mut full = crate::load::cdc::meta_column_specs(&crate::load::bigquery::BigQuery);
+        let mut full = crate::load::cdc::meta_column_specs(&crate::bigquery::BigQuery);
         full.extend(
             specs
                 .iter()
@@ -561,7 +561,7 @@ impl TargetLoader for BigQueryLoader {
             .collect();
         let keys: Vec<&str> = pk.iter().map(String::as_str).collect();
         let sql = crate::load::cdc::absent_as_deleted_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             &self.fqtn(table),
             &self.fqtn(&changes),
             &columns,
@@ -573,7 +573,7 @@ impl TargetLoader for BigQueryLoader {
     }
 
     fn warehouse(&self) -> &'static dyn crate::load::target::Warehouse {
-        &crate::load::bigquery::BigQuery
+        &crate::bigquery::BigQuery
     }
 
     fn compact(
@@ -620,6 +620,7 @@ impl TargetLoader for BigQueryLoader {
                  before this run's buffer"
             );
             let script = compact_script_sql(
+                &BigQuery,
                 &base,
                 &merging_fqtn,
                 None,
@@ -656,6 +657,7 @@ impl TargetLoader for BigQueryLoader {
         crate::test_hook::maybe_panic_at("compact_before_merge");
         if let CompactArm::Scripted { day_column } = arm {
             let script = compact_script_sql(
+                &BigQuery,
                 &base,
                 &merging_fqtn,
                 Some(crate::load::cdc::CompactRename {
@@ -685,6 +687,7 @@ impl TargetLoader for BigQueryLoader {
             })
         });
         let probe = compact_probe_sql(
+            &BigQuery,
             &changes_fqtn,
             &base,
             pk,
@@ -705,7 +708,16 @@ impl TargetLoader for BigQueryLoader {
             in_hi: cell(5),
         };
         let changes_rows = probe.rows;
-        let merges = plan_compact_merges(&base, &changes_fqtn, specs, pk, order, key, &probe)?;
+        let merges = plan_compact_merges(
+            &BigQuery,
+            &base,
+            &changes_fqtn,
+            specs,
+            pk,
+            order,
+            key,
+            &probe,
+        )?;
         for sql in &merges {
             self.run_sql(sql, "merge", table)?;
         }
@@ -728,7 +740,7 @@ impl TargetLoader for BigQueryLoader {
 
 impl BigQueryLoader {
     /// How `object` differs from the declared partition/clustering, or `None`.
-    fn drift_of(&self, object: &str) -> Result<Option<super::ChangelogDrift>> {
+    fn drift_of(&self, object: &str) -> Result<Option<crate::load::ChangelogDrift>> {
         let declared_cluster = self.clustering.is_written().then_some(self.cluster_by());
         Ok(self.existing_shape(object)?.and_then(|shape| {
             classify_drift(
@@ -740,7 +752,7 @@ impl BigQueryLoader {
     }
 }
 
-impl super::ShapeControl for BigQueryLoader {
+impl crate::load::ShapeControl for BigQueryLoader {
     fn table_shape_conflict(&self, table: &str) -> Result<Option<String>> {
         let want = self.partition.as_ref().map(|p| &p.key);
         let written = self.clustering.is_written().then_some(self.cluster_by());
@@ -749,11 +761,11 @@ impl super::ShapeControl for BigQueryLoader {
             .and_then(|shape| shape_conflict(&shape, want, written)))
     }
 
-    fn changelog_drift(&self, table: &str) -> Result<Option<super::ChangelogDrift>> {
+    fn changelog_drift(&self, table: &str) -> Result<Option<crate::load::ChangelogDrift>> {
         self.drift_of(&format!("{table}__changes"))
     }
 
-    fn adoption_drift(&self, table: &str) -> Result<Option<super::ChangelogDrift>> {
+    fn adoption_drift(&self, table: &str) -> Result<Option<crate::load::ChangelogDrift>> {
         self.drift_of(table)
     }
 
@@ -793,7 +805,7 @@ impl super::ShapeControl for BigQueryLoader {
             }
         };
         if let Some(why) = rebuild_policy_refusal(&self.fqtn(&changes), &props, row_policies) {
-            return Err(super::refused(
+            return Err(crate::load::refused(
                 crate::error::codes::LOAD_CHANGELOG_PARTITION_CHANGED,
                 why,
             ));

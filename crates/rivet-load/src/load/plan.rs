@@ -1,6 +1,7 @@
 //! Config-driven load planning — derive a BigQuery load (native schema, table, partition, source URIs) from a rivet export config, so a client never hand-types column types.
 
 use crate::types::target::{TargetColumnSpec, TargetType};
+use super::target::Targets;
 use anyhow::{Context, Result};
 
 use crate::config::load::HOURLY_LIFETIME_DAYS;
@@ -8,11 +9,11 @@ use crate::config::load::MAX_TABLE_PARTITIONS;
 pub use crate::config::load::{
     Granularity, KeyColumns, LoadSection, LoadTarget, PartitionForm, PartitionSpec,
 };
-pub use crate::plan::load_settings::{
+pub use crate::load_settings::{
     CdcLayout, LoadMode, RecordedKeys, effective_load, load_mode_of, resolved_deleted_flag,
     resolved_layout, resolved_partition,
 };
-pub(crate) use crate::plan::load_settings::{cdc_layout, overlay};
+pub(crate) use crate::load_settings::{cdc_layout, overlay};
 
 /// A resolved `partition:`: what the table is partitioned on, the expression that creates it, and its options.
 #[derive(Debug, Clone, PartialEq)]
@@ -282,7 +283,9 @@ pub struct LoadPlan {
     /// Why this table cannot load, found at plan time; the table fails alone, the others still load.
     pub refusal: Option<String>,
     /// How each column lands against what a load key or order needs of it.
-    pub landings: Vec<crate::preflight::key_admission::ColumnLanding>,
+    pub landings: Vec<crate::key_admission::ColumnLanding>,
+    /// The target choice the bin assembled, for the warehouse and the loader this plan's target names.
+    pub targets: std::sync::Arc<dyn Targets>,
 }
 
 impl LoadPlan {
@@ -298,7 +301,7 @@ impl LoadPlan {
         ) {
             self.reserved_column_refusal()?;
         }
-        crate::preflight::key_admission::admit_load_keys(
+        crate::key_admission::admit_load_keys(
             &self.export_name,
             self.mode,
             self.cursor_column.as_deref(),
@@ -438,7 +441,11 @@ fn load_block(cfg: &crate::config::Config) -> Result<crate::config::load::LoadSe
     }
 }
 
-pub fn plan_loads(config_path: &str, selection: &Selection) -> Result<Vec<LoadPlan>> {
+pub fn plan_loads(
+    config_path: &str,
+    selection: &Selection,
+    targets: &std::sync::Arc<dyn Targets>,
+) -> Result<Vec<LoadPlan>> {
     let cfg = crate::config::Config::load(config_path).context("parsing rivet config")?;
     if cfg.exports.is_empty() {
         crate::rivet_bail!(
@@ -457,9 +464,9 @@ pub fn plan_loads(config_path: &str, selection: &Selection) -> Result<Vec<LoadPl
     let keep = |e: &crate::config::ExportConfig, unit: Option<&str>| {
         selection.keeps(&e.name, &folded_table(&source_table_of(e, unit)))
     };
-    let (reports, keys) = crate::preflight::load_type_reports(&cfg, &state, target, &keep)?;
+    let (reports, keys) = crate::type_report::load_type_reports(&cfg, &state, target, &keep)?;
 
-    let mut plans = build_plans_keyed(&cfg, &load, reports, &keys, SpecFit::Deferred)?;
+    let mut plans = build_plans_keyed(&cfg, &load, reports, &keys, SpecFit::Deferred, targets)?;
     for plan in &mut plans {
         plan.source_key = state.spec_source(
             cfg.source.try_state_key().ok(),
@@ -475,7 +482,7 @@ fn load_cursor_column<'a>(
     config: &'a crate::config::Config,
     export: &'a crate::config::ExportConfig,
 ) -> Option<&'a str> {
-    crate::plan::build::continued_key(config, export).or(export.cursor_column.as_deref())
+    crate::load_settings::continued_key(config, export).or(export.cursor_column.as_deref())
 }
 
 /// Whether the BASE table this export lands carries `__is_deleted` as data.
@@ -523,6 +530,7 @@ pub fn check_spec_fit(plan: &LoadPlan) -> Result<()> {
         plan.mode,
         &plan.specs,
         SpecFit::Strict,
+        plan.targets.as_ref(),
     )?;
     Ok(())
 }
@@ -531,9 +539,10 @@ pub fn check_spec_fit(plan: &LoadPlan) -> Result<()> {
 fn build_plans_keyed(
     cfg: &crate::config::Config,
     load: &LoadSection,
-    reports: Vec<crate::preflight::type_report::ExportTypeReport>,
+    reports: Vec<crate::type_report::ExportTypeReport>,
     keys: &RecordedKeys,
     fit: SpecFit,
+    targets: &std::sync::Arc<dyn Targets>,
 ) -> Result<Vec<LoadPlan>> {
     let mut plans = Vec::with_capacity(reports.len());
     for report in reports {
@@ -577,7 +586,7 @@ fn build_plans_keyed(
             None => base_prefix,
         };
 
-        let landings = crate::preflight::key_admission::landings(&report.columns);
+        let landings = crate::key_admission::landings(&report.columns);
         let mut specs: Vec<TargetColumnSpec> = report
             .columns
             .into_iter()
@@ -652,7 +661,14 @@ fn build_plans_keyed(
             .get(&(export.name.clone(), unit))
             .map(|k| k.iter().map(|c| folded(c)).collect());
         let (pk, mut cluster_by) =
-            resolve_keys(&export.name, &eff_load, recorded_pk.as_deref(), &specs, fit)?;
+            resolve_keys(
+            &export.name,
+            &eff_load,
+            recorded_pk.as_deref(),
+            &specs,
+            fit,
+            targets.as_ref(),
+        )?;
         let mut rename_warnings = rename_warnings;
         if matches!(eff_load.cluster_by, KeyColumns::Auto) {
             for col in unclustered_renames(&mut cluster_by, &renames) {
@@ -663,7 +679,7 @@ fn build_plans_keyed(
                 ));
             }
         }
-        let partition = resolve_partition(&export.name, &eff_load, mode, &specs, fit)?;
+        let partition = resolve_partition(&export.name, &eff_load, mode, &specs, fit, targets.as_ref())?;
         refusal = refusal.or_else(|| {
             refuse_renamed_shape_column(&export.name, &renames, partition.as_ref(), &cluster_by)
                 .err()
@@ -695,7 +711,7 @@ fn build_plans_keyed(
             load: eff_load,
             mode,
             cursor_column: load_cursor_column(cfg, export).map(folded),
-            continued_key: crate::plan::build::continued_key(cfg, export).is_some(),
+            continued_key: crate::load_settings::continued_key(cfg, export).is_some(),
             pk,
             clustering,
             pinned_run: None,
@@ -703,6 +719,7 @@ fn build_plans_keyed(
             rename_warnings,
             refusal,
             landings,
+            targets: targets.clone(),
         });
     }
     reject_duplicate_target_tables(
@@ -718,7 +735,7 @@ fn build_plans_keyed(
 pub type Rename = (String, String);
 
 /// The Parquet name of warehouse column `column`.
-pub(crate) fn file_name<'a>(renames: &'a [Rename], column: &'a str) -> &'a str {
+pub fn file_name<'a>(renames: &'a [Rename], column: &'a str) -> &'a str {
     renames
         .iter()
         .find(|(_, latin)| latin == column)
@@ -916,7 +933,7 @@ pub fn retype_plan(
         .with_context(|| format!("export `{}` not found in config", plan.export_name))?;
     let load = load_block(cfg)?;
     let mappings = spec.columns.iter().map(|c| c.to_mapping()).collect();
-    let report = crate::preflight::type_report::report_from_mappings(
+    let report = crate::type_report::report_from_mappings(
         export,
         plan.unit.clone(),
         mappings,
@@ -928,7 +945,14 @@ pub fn retype_plan(
     if let Some(pk) = &spec.primary_key {
         keys.insert((export.name.clone(), plan.unit.clone()), pk.clone());
     }
-    build_plans_keyed(cfg, &load, vec![report], &keys, SpecFit::Strict)?
+    build_plans_keyed(
+        cfg,
+        &load,
+        vec![report],
+        &keys,
+        SpecFit::Strict,
+        &plan.targets,
+    )?
         .pop()
         .context("one report yields one plan")
 }
@@ -978,7 +1002,7 @@ pub(crate) fn test_plan(mode: LoadMode, gcs_prefix: &str) -> LoadPlan {
 fn build_plans(
     cfg: &crate::config::Config,
     load: &LoadSection,
-    reports: Vec<crate::preflight::type_report::ExportTypeReport>,
+    reports: Vec<crate::type_report::ExportTypeReport>,
 ) -> Result<Vec<LoadPlan>> {
     build_plans_keyed(cfg, load, reports, &RecordedKeys::new(), SpecFit::Strict)
 }
@@ -990,13 +1014,14 @@ fn resolve_keys(
     recorded: Option<&[String]>,
     specs: &[TargetColumnSpec],
     fit: SpecFit,
+    targets: &dyn Targets,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let pk = match &load.pk {
         KeyColumns::Columns(cols) => cols.iter().map(|c| folded(c)).collect(),
         KeyColumns::Auto => recorded.map(<[String]>::to_vec).unwrap_or_default(),
         KeyColumns::None => Vec::new(),
     };
-    let warehouse = super::assemble::warehouse_of(&load.target);
+    let warehouse = targets.warehouse_of(&load.target);
     let max = warehouse.cluster_limit();
     let type_of = |c: &str| {
         specs
@@ -1090,6 +1115,7 @@ fn resolve_partition(
     mode: LoadMode,
     specs: &[TargetColumnSpec],
     fit: SpecFit,
+    targets: &dyn Targets,
 ) -> Result<Option<TablePartition>> {
     let Some(spec) = &load.partition else {
         return Ok(None);
@@ -1120,7 +1146,7 @@ fn resolve_partition(
                 )
             })
     };
-    let warehouse = super::assemble::warehouse_of(&load.target);
+    let warehouse = targets.warehouse_of(&load.target);
     let (key, expr) = warehouse.partition_expr(export, spec, &column_type)?;
     if let Some(w) = moving_partition_warning(export, warehouse, mode, &key) {
         eprintln!("{w}");
@@ -1201,7 +1227,7 @@ fn hourly_partitions_outlive_the_table(
 }
 
 /// A type's name without parameters for a message: `NUMERIC(12, 2)` → `NUMERIC`, `ARRAY<INT64>` → `ARRAY`.
-pub(crate) fn base_type(target_type: &TargetType) -> String {
+pub fn base_type(target_type: &TargetType) -> String {
     target_type
         .to_string()
         .split(['(', '<'])
@@ -1388,7 +1414,7 @@ mod tests {
         );
     }
 
-    use crate::preflight::type_report::{ExportTypeReport, TypeReportRow};
+    use crate::type_report::{ExportTypeReport, TypeReportRow};
     use crate::types::TypeFidelity;
     use crate::types::target::{BqType, ChType, ExportTarget, SfType, TargetInput};
 

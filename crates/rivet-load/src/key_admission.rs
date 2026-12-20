@@ -1,8 +1,8 @@
 //! Admission of a keyed load's key and order columns by the type they land as.
 
 use crate::error::Result;
-use crate::plan::load_settings::LoadMode;
-use crate::preflight::type_report::TypeReportRow;
+use crate::load_settings::LoadMode;
+use crate::type_report::TypeReportRow;
 use crate::source::key_landing::KeyLanding;
 use crate::types::TypeMapping;
 

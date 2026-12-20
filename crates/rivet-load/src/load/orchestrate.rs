@@ -27,11 +27,13 @@ pub struct LoadArgs {
     pub selection: load::plan::Selection,
     /// Where the human lines and the `--json` / `--summary-output` document go.
     pub report: load::result::Report,
+    /// The target choice the bin assembles (ADR-0044 Rule 7).
+    pub targets: std::sync::Arc<dyn load::target::Targets>,
 }
 
 /// `rivet load`: config-driven warehouse load.
 pub fn run_loads(args: LoadArgs) -> Result<()> {
-    let plans = load::plan::plan_loads(&args.config, &args.selection)?;
+    let plans = load::plan::plan_loads(&args.config, &args.selection, &args.targets)?;
     let run_id = resolve_run_id(args.run_id.clone());
     let state = open_state(
         &args.config,
@@ -225,7 +227,7 @@ pub(super) fn address_of(
     run_id: &str,
     done: &str,
 ) -> load::result::Address {
-    let loader = load::build_loader(plan, run_id, &Default::default());
+    let loader = plan.targets.build_loader(plan, run_id, &Default::default());
     let changes = loader.fqtn(&format!("{}__changes", plan.table));
     let keeps_log = plan.mode != load::plan::LoadMode::Full;
     match done {
@@ -1543,7 +1545,7 @@ fn load_one_cdc(
         load_id,
         allow_source_drift,
         mode: plan.mode,
-        loader: load::build_loader(plan, run_id, journal),
+        loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
     };
@@ -1833,7 +1835,7 @@ fn load_one_incremental(
         load_id,
         allow_source_drift,
         mode: plan.mode,
-        loader: load::build_loader(plan, run_id, journal),
+        loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
     };
@@ -2050,7 +2052,7 @@ fn load_one(
         load_id,
         allow_source_drift,
         mode: plan.mode,
-        loader: load::build_loader(plan, run_id, journal),
+        loader: plan.targets.build_loader(plan, run_id, journal),
         store: load::open_store(&plan.destination)?,
         journal: journal.clone(),
     };

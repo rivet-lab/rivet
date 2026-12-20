@@ -40,7 +40,7 @@ fn first_null<'c>(batch: &RecordBatch, columns: &'c [String]) -> Result<Option<&
 }
 
 /// The remedy for a NULL list: a `query:` rewrite for a batch export, a source fix and a re-baseline for a CDC export, which has no `query:`.
-pub(crate) fn null_list_remedy(column: &str, cdc: bool) -> String {
+pub fn null_list_remedy(column: &str, cdc: bool) -> String {
     match cdc {
         false => format!(
             "In the export's `query:` read it as COALESCE({column}, '{{}}') AS {column} to load [] on purpose, \
@@ -60,7 +60,7 @@ fn is_list(t: &Type) -> bool {
 }
 
 /// The top-level columns of the part that are lists.
-pub(crate) fn list_columns(meta: &ParquetMetaData) -> Vec<String> {
+pub fn list_columns(meta: &ParquetMetaData) -> Vec<String> {
     let root = meta.file_metadata().schema_descr().root_schema();
     root.get_fields()
         .iter()
@@ -70,7 +70,7 @@ pub(crate) fn list_columns(meta: &ParquetMetaData) -> Vec<String> {
 }
 
 /// The first of `columns` that the part at `key` (footer `meta`) holds a NULL in; for a change log, outside the rows of a delete.
-pub(crate) fn first_null_list<'c>(
+pub fn first_null_list<'c>(
     store: &GcsStore,
     key: &str,
     meta: &ParquetMetaData,

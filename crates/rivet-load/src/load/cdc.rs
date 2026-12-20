@@ -105,7 +105,7 @@ impl CompactOrder {
 
 impl SourceEngine {
     /// This engine's position order.
-    pub(crate) fn order_row(self) -> &'static order::Row {
+    pub fn order_row(self) -> &'static order::Row {
         match self {
             SourceEngine::MySql => &order::MYSQL,
             SourceEngine::Postgres => &order::POSTGRES,
@@ -124,7 +124,7 @@ impl SourceEngine {
 }
 
 /// The three CDC meta columns rivet's change log carries, typed for `warehouse`.
-pub(crate) fn is_meta_column(name: &str) -> bool {
+pub fn is_meta_column(name: &str) -> bool {
     matches!(name, "__op" | "__pos" | "__seq")
 }
 
@@ -171,8 +171,8 @@ pub struct RangeBound {
 }
 
 /// `__rivet_t.k = __rivet_s.k AND …` over the key columns.
-fn key_join(pk: &[&str]) -> String {
-    key_equality(&super::bigquery::BigQuery, "__rivet_t", "__rivet_s", pk)
+fn key_join(warehouse: &dyn Warehouse, pk: &[&str]) -> String {
+    key_equality(warehouse, "__rivet_t", "__rivet_s", pk)
 }
 
 /// `left.k = right.k AND …` over the key columns, quoted for `warehouse`.
@@ -218,6 +218,7 @@ pub fn absent_as_deleted_sql(
 
 /// The partition column over every row a compaction can touch, as one column `v`.
 fn touched_values_sql(
+    warehouse: &dyn Warehouse,
     changes_fqtn: &str,
     base_fqtn: &str,
     pk: &[&str],
@@ -234,7 +235,7 @@ fn touched_values_sql(
     format!(
         "SELECT {own} AS v FROM `{changes_fqtn}` UNION ALL SELECT {base} FROM `{base_fqtn}` AS __rivet_t \
          WHERE EXISTS (SELECT 1 FROM `{changes_fqtn}` AS __rivet_s WHERE {})",
-        key_join(pk)
+        key_join(warehouse, pk)
     )
 }
 
@@ -265,6 +266,7 @@ fn key_array_type(target_type: &TargetType) -> Option<&'static str> {
 
 /// Script statements that set `days` to the partition days a compaction touches, reading the base only for the updated/deleted keys whose row the buffer's own days do not contain (a key whose partition value changed, or a delete that carries no partition value).
 fn touched_days_script(
+    warehouse: &dyn Warehouse,
     changes_fqtn: &str,
     base_fqtn: &str,
     pk: &[&str],
@@ -274,7 +276,7 @@ fn touched_days_script(
 ) -> String {
     let own = date_of(&format!("`{column}`"), column_type);
     let base_day = date_of(&format!("__rivet_t.`{column}`"), column_type);
-    let join = key_join(pk);
+    let join = key_join(warehouse, pk);
     let unmatched = format!(
         "FROM `{changes_fqtn}` AS __rivet_s WHERE IFNULL(__rivet_s.__op, '') != 'insert' AND NOT EXISTS \
          (SELECT 1 FROM `{base_fqtn}` AS __rivet_t WHERE {join} AND \
@@ -327,7 +329,7 @@ fn date_of(col_sql: &str, target_type: &TargetType) -> String {
 }
 
 /// The partition column's warehouse type, `TIMESTAMP` when the specs do not name it.
-pub(crate) fn column_type_of(specs: &[TargetColumnSpec], col: &str) -> TargetType {
+pub fn column_type_of(specs: &[TargetColumnSpec], col: &str) -> TargetType {
     specs
         .iter()
         .find(|s| s.column_name == col)
@@ -338,6 +340,7 @@ pub(crate) fn column_type_of(specs: &[TargetColumnSpec], col: &str) -> TargetTyp
 
 /// `(rows, min, max, null_count)` — rows and NULLs of the buffer, min/max of the partition column over everything the compaction touches ([`touched_values_sql`]).
 pub fn compact_probe_sql(
+    warehouse: &dyn Warehouse,
     changes_fqtn: &str,
     base_fqtn: &str,
     pk: &[String],
@@ -355,7 +358,7 @@ pub fn compact_probe_sql(
         let own = time_type.map_or_else(|| format!("`{c}`"), |ty| date_of(&format!("`{c}`"), ty));
         format!("SELECT {own} AS v FROM `{changes_fqtn}`")
     } else {
-        touched_values_sql(changes_fqtn, base_fqtn, &pk_refs, c, time_type)
+        touched_values_sql(warehouse, changes_fqtn, base_fqtn, &pk_refs, c, time_type)
     };
     let inside = if time_type.is_some() {
         let (from, until) = PARTITIONED_DAYS;
@@ -412,6 +415,7 @@ pub fn time_literal(target_type: &TargetType, date: chrono::NaiveDate) -> String
 /// The compaction MERGE: the latest change per key in `changes` (the buffer) is upserted into `base`.
 #[allow(clippy::too_many_arguments)]
 pub fn compact_merge_sql(
+    warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -427,6 +431,7 @@ pub fn compact_merge_sql(
         (None, None) => MergeFilter::All,
     };
     compact_merge_filtered_sql(
+        warehouse,
         base_fqtn,
         changes_fqtn,
         columns,
@@ -529,7 +534,7 @@ fn winners_sql(
 }
 
 /// The one transaction that folds a spent buffer into its base on a warehouse that replaces rows instead of merging them (Snowflake).
-pub(crate) fn replace_compact_sql(
+pub fn replace_compact_sql(
     warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
@@ -582,6 +587,7 @@ pub(crate) fn replace_compact_sql(
 
 /// [`compact_merge_sql`] over a [`MergeFilter`].
 pub fn compact_merge_filtered_sql(
+    warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
     columns: &[&str],
@@ -590,9 +596,8 @@ pub fn compact_merge_filtered_sql(
     filter: &MergeFilter,
     deleted_flag: bool,
 ) -> String {
-    let wh = &super::bigquery::BigQuery;
-    let winners = winners_sql(wh, changes_fqtn, pk, order, &filter.predicate(""));
-    let on_keys = key_join(pk);
+    let winners = winners_sql(warehouse, changes_fqtn, pk, order, &filter.predicate(""));
+    let on_keys = key_join(warehouse, pk);
     #[expect(clippy::wildcard_enum_match_arm)]
     let on_bound = match filter {
         MergeFilter::NullKeys(_) => String::new(),
@@ -1154,7 +1159,7 @@ pub struct CompactProbe {
 }
 
 /// What every compaction MERGE is built from.
-pub(crate) fn merge_inputs<'a>(
+pub fn merge_inputs<'a>(
     specs: &'a [TargetColumnSpec],
     pk: &'a [String],
 ) -> (Vec<&'a str>, Vec<&'a str>, bool) {
@@ -1170,6 +1175,7 @@ pub(crate) fn merge_inputs<'a>(
 
 /// The MERGE statements one compaction runs, decided from the probe alone.
 pub fn plan_compact_merges(
+    warehouse: &dyn Warehouse,
     base: &str,
     changes_fqtn: &str,
     specs: &[TargetColumnSpec],
@@ -1186,6 +1192,7 @@ pub fn plan_compact_merges(
     let (columns, pk_refs, deleted_flag) = merge_inputs(specs, pk);
     let merge = |bound: Option<&RangeBound>, nulls_only: Option<&str>| {
         compact_merge_sql(
+            warehouse,
             base,
             changes_fqtn,
             &columns,
@@ -1326,6 +1333,7 @@ fn rename_stmt(rename: Option<CompactRename<'_>>) -> String {
 
 /// ONE multi-statement job that compacts a base whose partition key is a DAY column.
 pub fn compact_script_sql(
+    warehouse: &dyn Warehouse,
     base_fqtn: &str,
     changes_fqtn: &str,
     rename: Option<CompactRename<'_>>,
@@ -1340,6 +1348,7 @@ pub fn compact_script_sql(
     let (columns, pk_refs, deleted_flag) = merge_inputs(specs, pk);
     let merge = |filter: &MergeFilter| {
         compact_merge_filtered_sql(
+            warehouse,
             base_fqtn,
             changes_fqtn,
             &columns,
@@ -1384,7 +1393,7 @@ pub fn compact_script_sql(
             date_of(&format!("`{col}`"), ty)
         )
     } else {
-        touched_days_script(changes_fqtn, base_fqtn, &pk_refs, col, ty, key0)
+        touched_days_script(warehouse, changes_fqtn, base_fqtn, &pk_refs, col, ty, key0)
     };
     format!(
         "DECLARE n INT64 DEFAULT 0;\n\

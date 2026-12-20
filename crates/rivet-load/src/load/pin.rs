@@ -89,7 +89,7 @@ pub(super) fn pin_plan_to_its_run(
     }
     let pinned_names: Vec<&str> = spec.columns.iter().map(|c| c.name.as_str()).collect();
     let loaded = match s
-        .loaded_source_run_ids(&load::build_loader(plan, op, &Default::default()).fqtn(&plan.table))
+        .loaded_source_run_ids(&plan.targets.build_loader(plan, op, &Default::default()).fqtn(&plan.table))
     {
         Ok(loaded) => loaded,
         Err(e) => {

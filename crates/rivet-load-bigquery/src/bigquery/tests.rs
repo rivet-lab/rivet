@@ -1,5 +1,5 @@
 use super::*;
-use crate::load::bq_rest::stand::StandApi as _;
+use crate::bq_rest::stand::StandApi as _;
 use crate::types::target::TargetStatus;
 
 fn spec(name: &str, cast: Option<&str>, status: TargetStatus) -> TargetColumnSpec {
@@ -732,7 +732,7 @@ fn no_run_id_omits_the_rivet_run_label() {
 #[test]
 fn the_loader_sends_its_labels_in_the_job_configuration() {
     let l = BigQueryLoader::new("p", "d").run_id("Run-9");
-    let body = crate::load::bq_rest::query_job_body(
+    let body = crate::bq_rest::query_job_body(
         "SELECT 1",
         &l.labels("load", "Orders"),
         "p",
@@ -1169,7 +1169,7 @@ fn bigquery_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         false,
     );
     let view_sql = crate::load::cdc::inc_dedup_view_sql(
-        &crate::load::bigquery::BigQuery,
+        &crate::bigquery::BigQuery,
         &fq,
         &changes_fq,
         &["id"],
@@ -1313,7 +1313,7 @@ fn a_compaction_with_neither_buffer_nor_leftover_has_nothing_to_merge() {
 }
 
 use crate::load::ShapeControl;
-use crate::load::bq_rest::stand::{Stand, json};
+use crate::bq_rest::stand::{Stand, json};
 
 /// How a scripted query job ends.
 enum Job {
@@ -1381,7 +1381,7 @@ fn on(stand: &Stand) -> BigQueryLoader {
 
 /// Every statement the stand was sent, in order.
 fn statements(stand: &Stand) -> Vec<String> {
-    let sql = |r: &crate::load::bq_rest::stand::Seen| {
+    let sql = |r: &crate::bq_rest::stand::Seen| {
         r.body["configuration"]["query"]["query"]
             .as_str()
             .map(String::from)
@@ -1659,7 +1659,7 @@ fn a_rebaseline_buffers_a_tombstone_for_each_base_row_the_buffer_does_not_hold()
     assert_eq!(
         insert,
         crate::load::cdc::absent_as_deleted_sql(
-            &crate::load::bigquery::BigQuery,
+            &crate::bigquery::BigQuery,
             "p.d.t",
             "p.d.t__changes",
             &["id"],

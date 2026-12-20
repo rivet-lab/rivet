@@ -94,7 +94,7 @@ impl ChunkReader for Chunks {
 }
 
 /// The non-null `__pos` values at the head of the part at `key`, whose footer is `meta`.
-pub(crate) fn head_positions(
+pub fn head_positions(
     store: &GcsStore,
     key: &str,
     meta: &ParquetMetaData,

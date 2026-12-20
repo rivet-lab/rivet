@@ -10,7 +10,7 @@ use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::bq_rest::no_attempt_made;
+use crate::load::{no_attempt_made, truncate};
 use crate::config::snowflake_account::Account;
 use crate::error::codes;
 use crate::error::retry::{is_transient_status, should_back_off, wait_before};
@@ -482,7 +482,7 @@ fn statement_error(status: u16, body: &str) -> anyhow::Error {
     } else {
         format!("Snowflake rejected the request: {detail}")
     };
-    super::warehouse_http_error(status, message)
+    crate::load::warehouse_http_error(status, message)
 }
 
 /// `HTTP 422: 002003 (42S02): <message>` from the API's error envelope, else the bounded body.
@@ -506,7 +506,7 @@ fn error_detail(status: u16, body: &str) -> String {
     if trimmed.is_empty() {
         return format!("HTTP {status} (empty response body)");
     }
-    format!("HTTP {status}: {}", super::bq_rest::truncate(trimmed, 500))
+    format!("HTTP {status}: {}", truncate(trimmed, 500))
 }
 
 /// A column of a result set: its name and how its text cell is typed.
@@ -670,7 +670,7 @@ pub(crate) mod stand {
         pub(crate) fn api(&self) -> SnowflakeApi {
             SnowflakeApi {
                 endpoint: self.endpoint.clone(),
-                http: super::shared_http().expect("the shared client"),
+                http: crate::load::shared_http().expect("the shared client"),
                 signer: Arc::new(test_signer()),
                 context: Context {
                     database: "DB".into(),
@@ -743,7 +743,7 @@ pub(crate) mod stand {
 
 #[cfg(test)]
 mod tests {
-    use super::stand::{Seen, Stand, test_signer};
+    use crate::load::stand::{Seen, Stand, test_signer};
     use super::*;
     use crate::error::{codes, error_code};
     use crate::gcp_auth::TEST_RSA_PKCS8_PEM;
@@ -758,10 +758,10 @@ mod tests {
         let body = r#"{"code":"002003","sqlState":"42S02","message":"Database 'D' does not exist or not authorized."}"#;
         let load = error_code(&statement_error(422, body));
         for found in [
-            crate::load::snowflake::Place::NoDatabase,
-            crate::load::snowflake::Place::NoSchema,
+            crate::snowflake::Place::NoDatabase,
+            crate::snowflake::Place::NoSchema,
         ] {
-            let missing = crate::load::snowflake::missing_snowflake_place(found, "d", "s").unwrap();
+            let missing = crate::snowflake::missing_snowflake_place(found, "d", "s").unwrap();
             assert_eq!(Some(missing.code.id), load);
         }
         assert_eq!(load, Some("RIVET_LOAD_WAREHOUSE_REJECTED"));
@@ -832,8 +832,8 @@ mod tests {
                 "exp": T0 + 3300,
             })
         );
-        assert_eq!(super::JWT_LIFETIME_SECS, 3300);
-        const _: () = assert!(super::JWT_LIFETIME_SECS <= 3600);
+        assert_eq!(crate::load::JWT_LIFETIME_SECS, 3300);
+        const _: () = assert!(crate::load::JWT_LIFETIME_SECS <= 3600);
     }
 
     #[test]
@@ -856,9 +856,9 @@ mod tests {
 
     #[test]
     fn the_clock_and_the_poll_budget_are_the_ones_the_loader_documents() {
-        assert!(super::unix_now() > 1_700_000_000, "{}", super::unix_now());
+        assert!(crate::load::unix_now() > 1_700_000_000, "{}", crate::load::unix_now());
         assert_eq!(
-            super::STATEMENT_POLL_DEADLINE,
+            crate::load::STATEMENT_POLL_DEADLINE,
             std::time::Duration::from_secs(4 * 3600)
         );
     }
