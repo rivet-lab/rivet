@@ -198,7 +198,7 @@ pub fn gc_orphans(
 }
 
 /// Is a LIVE run's `running` MARKER manifest present under the prefix.
-#[cfg(test)]
+#[cfg(any(test, feature = "seeded"))]
 pub(crate) fn has_active_running_manifest(keyed: &[(String, RunManifest)]) -> bool {
     ManifestCensus::new(keyed).active_running()
 }
