@@ -219,18 +219,25 @@ VERIFIER_ALL = (
     "Cargo.lock",
     "Cargo.toml",
     ".github/workflows/ci.yml",
+)
+
+VERIFIER_FROM_CORE = (
     "crates/rivet-core/src/scalar.rs",
     "src/main.rs",
+    "tests/live_suite.rs",
 )
 
 
 def grade_verifier(g: Grader) -> None:
-    """On this workspace every file the #1543 verifier named selects every package, and a file under a crate that builds a manifest-dir path selects every package."""
+    """On this workspace a file outside every source root selects every package, a file rivet-core owns or builds paths to selects rivet-core's dependents, and a rivet-env change selects every package."""
     ws = load_graph()
     every = sorted(ws[0])
+    above_core = sorted(dependents({"rivet-core"}, ws.deps))
     for f in VERIFIER_ALL:
         g.expect(f"workspace: {f} selects every package", sorted(select([f], *ws)[0]), every)
-    g.expect("workspace: a file rivet-core builds paths to selects every package", sorted(select(["tests/live_suite.rs"], *ws)[0]), every)
+    for f in VERIFIER_FROM_CORE:
+        g.expect(f"workspace: {f} selects rivet-core and its dependents", sorted(select([f], *ws)[0]), above_core)
+    g.expect("workspace: a rivet-env change selects every package", sorted(select(["crates/rivet-env/src/lib.rs"], *ws)[0]), every)
 
 
 def grade_selection(g: Grader) -> None:
