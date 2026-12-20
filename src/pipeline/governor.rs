@@ -99,6 +99,15 @@ impl Drop for WorkerFinished<'_> {
     }
 }
 
+/// The governor's pressure reader over a monitoring source connection.
+struct MonitorPressure(Box<dyn Source>);
+
+impl crate::tuning::PressureSource for MonitorPressure {
+    fn sample(&mut self) -> Option<u64> {
+        self.0.sample_governor_pressure()
+    }
+}
+
 /// Does this plan get a governor?
 fn should_arm(adaptive: bool, parallel: usize) -> bool {
     adaptive && parallel > 1
@@ -158,14 +167,15 @@ impl GovernorHarness {
         total: usize,
         export_name: &'s str,
     ) {
-        let Some(mut monitor) = recover(&self.monitor).take() else {
+        let Some(monitor) = recover(&self.monitor).take() else {
             return;
         };
         let (floor, ceiling) = (self.floor, self.ceiling);
         let log = &self.log;
         scope.spawn(move || {
             let mut gov = Governor::new(ceiling, floor, ceiling);
-            let probe = crate::source::Source::sample_governor_pressure(monitor.as_mut());
+            let mut monitor = MonitorPressure(monitor);
+            let probe = monitor.0.sample_governor_pressure();
             if let Some(msg) = arm_probe(&mut gov, probe, export_name, ceiling) {
                 log::warn!("{msg}");
             }

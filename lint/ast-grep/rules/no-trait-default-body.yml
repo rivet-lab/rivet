@@ -1,0 +1,105 @@
+id: no-trait-default-body
+language: rust
+severity: error
+message: "a default body in a product trait, or a method an extension impl of a trait object or a type parameter adds, lets an implementor skip a decision: make the method required or answer it as a capability"
+files:
+  - "src/**"
+  - "crates/**"
+utils:
+  pointer:
+    kind: generic_type
+    has:
+      field: type
+      regex: '(?:^|::)(?:Box|Arc|Rc|Pin)$'
+  trait-object:
+    any:
+      - kind: dynamic_type
+      - kind: bounded_type
+        has:
+          kind: dynamic_type
+      - kind: tuple_type
+        has:
+          matches: trait-object
+      - kind: reference_type
+        has:
+          field: type
+          matches: trait-object
+      - matches: pointer
+        has:
+          field: type_arguments
+          has:
+            matches: trait-object
+  type-param:
+    any:
+      - kind: type_identifier
+        pattern: $P
+      - kind: tuple_type
+        has:
+          matches: type-param
+      - kind: reference_type
+        has:
+          field: type
+          matches: type-param
+      - matches: pointer
+        has:
+          field: type_arguments
+          has:
+            matches: type-param
+  extension-impl:
+    kind: impl_item
+    any:
+      - has:
+          field: type
+          matches: trait-object
+      - all:
+          - has:
+              field: type_parameters
+              has:
+                kind: type_parameter
+                has:
+                  field: name
+                  pattern: $P
+          - has:
+              field: type
+              matches: type-param
+  member:
+    any:
+      - kind: function_item
+      - kind: macro_invocation
+  brace-tree:
+    kind: token_tree
+    regex: '^\{'
+  token-trait-body:
+    matches: brace-tree
+    follows:
+      regex: '^trait$'
+      stopBy:
+        any:
+          - regex: '^;$'
+          - matches: brace-tree
+rule:
+  any:
+    - matches: member
+      inside:
+        kind: declaration_list
+        stopBy: neighbor
+        inside:
+          kind: trait_item
+          stopBy: neighbor
+    - matches: member
+      inside:
+        kind: declaration_list
+        stopBy: neighbor
+        inside:
+          matches: extension-impl
+          stopBy: neighbor
+    - matches: brace-tree
+      inside:
+        matches: token-trait-body
+        stopBy: neighbor
+      follows:
+        regex: '^fn$'
+        stopBy:
+          any:
+            - regex: '^;$'
+            - matches: brace-tree

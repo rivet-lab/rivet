@@ -443,13 +443,6 @@ pub(crate) fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
 }
 
-/// The production bridge — LIVE-ONLY BY CONSTRUCTION, and deliberately not unit-tested.
-impl crate::tuning::PressureSource for Box<dyn Source> {
-    fn sample(&mut self) -> Option<u64> {
-        Source::sample_governor_pressure(self.as_mut())
-    }
-}
-
 /// A reader of the source `config` names, its URL resolved, connected through `engine`.
 pub fn create_source(
     engine: &dyn engine_interface::EngineInterface,
