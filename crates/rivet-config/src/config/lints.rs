@@ -1,20 +1,34 @@
 //! Lint passes that turn serde's unknown-field errors into a one-line "Did you mean" hint.
 
 /// Wrap a serde_yaml_ng parse error with a "Did you mean ...?" hint when the unknown field has a close-enough lexical match in the expected-fields list embedded in the error message.
-pub(crate) fn enhance_parse_error(err: serde_yaml_ng::Error) -> anyhow::Error {
+pub(crate) fn enhance_parse_error(
+    err: serde_yaml_ng::Error,
+    noted: Option<crate::config::ConfigRule>,
+) -> anyhow::Error {
     let raw = err.to_string();
     if let Some(hint) = did_you_mean_from_message(&raw) {
-        return yaml_invalid(format!("{raw}\n  Did you mean `{hint}`?"));
+        return yaml_invalid_by(noted, format!("{raw}\n  Did you mean `{hint}`?"));
     }
     if let Some(hint) = missing_field_hint(&raw) {
-        return yaml_invalid(format!("{raw}\n  Hint: {hint}"));
+        return yaml_invalid_by(noted, format!("{raw}\n  Hint: {hint}"));
     }
-    yaml_invalid(raw)
+    yaml_invalid_by(noted, raw)
 }
 
 /// A YAML parse or shape error, coded `RIVET_CONFIG_YAML_INVALID`.
 pub(crate) fn yaml_invalid(message: impl Into<String>) -> anyhow::Error {
     crate::error::coded(crate::error::codes::CONFIG_YAML_INVALID, message)
+}
+
+/// A YAML shape error, the refusal of `rule` when a deserializer noted one.
+pub(crate) fn yaml_invalid_by(
+    rule: Option<crate::config::ConfigRule>,
+    message: impl Into<String>,
+) -> anyhow::Error {
+    match rule {
+        Some(rule) => rule.refuse(message),
+        None => yaml_invalid(message),
+    }
 }
 
 /// A remediation line for serde's `missing field \`x\`` errors on the few top-level fields a newcomer is most likely to omit.

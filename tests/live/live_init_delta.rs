@@ -1231,12 +1231,12 @@ pub(crate) fn the_config_init_writes_runs_cdc_on_oracle() {
     for op in seed_ops() {
         ora_exec(&op_sql(t.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let init = |dir: &std::path::Path, warehouse: &[&str]| {
         let mut args = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--table",
@@ -1459,7 +1459,7 @@ fn two_configs_oracle() -> TwoConfigSource {
     );
     let name = t.name().to_string();
     let src = CdcSource {
-        url: ORACLE_CDC_URL.into(),
+        url: oracle_cdc_url().into(),
         init_args: vec!["--table".into(), name.clone()],
         apply: Box::new(move |ops| {
             for op in ops {
@@ -1983,14 +1983,14 @@ fn an_oracle_cdc_scaffold_leaves_out_the_tables_the_capture_refuses_and_runs() {
     for op in seed_ops() {
         ora_exec(&op_sql(ok.name(), op));
     }
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let dir = tempfile::tempdir().expect("config dir");
     let out = run_rivet_in_dir(
         dir.path(),
         &[
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -2046,12 +2046,12 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
         "id NUMBER(18) PRIMARY KEY",
     );
     assert!(long.name().len() > 30, "{}", long.name());
-    let db = [("DATABASE_URL", ORACLE_CDC_URL)];
+    let db = [("DATABASE_URL", oracle_cdc_url())];
     let schema_args = |mode: Option<&str>| {
         let mut a = vec![
             "init",
             "--source",
-            ORACLE_CDC_URL,
+            oracle_cdc_url(),
             "--schema",
             "RIVET",
             "--include",
@@ -2068,7 +2068,7 @@ fn an_oracle_cdc_init_of_only_unmineable_tables_is_refused_and_a_batch_mode_runs
     let one_args: Vec<String> = [
         "init",
         "--source",
-        ORACLE_CDC_URL,
+        oracle_cdc_url(),
         "--schema",
         "RIVET",
         "--table",

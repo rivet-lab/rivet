@@ -513,6 +513,7 @@ pub struct CodedError {
     code: Code,
     message: String,
     cause: Option<retry::RetryClass>,
+    rule: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl CodedError {
@@ -522,7 +523,19 @@ impl CodedError {
             code,
             message: message.into(),
             cause: None,
+            rule: None,
         }
+    }
+
+    /// This stop as the refusal of `rule`, a variant of a refusal-rule enum such as `ConfigRule`.
+    pub fn ruled<R: std::any::Any + Send + Sync>(mut self, rule: R) -> Self {
+        self.rule = Some(Box::new(rule));
+        self
+    }
+
+    /// The rule of type `R` this stop is the refusal of, when it carries one.
+    pub fn rule<R: std::any::Any + Copy>(&self) -> Option<R> {
+        self.rule.as_ref()?.downcast_ref::<R>().copied()
     }
 
     /// This stop over a cause whose typed verdict is `cause`.
@@ -592,6 +605,11 @@ pub fn coded_flat(code: Code, err: anyhow::Error) -> anyhow::Error {
 /// `message` built around `inner`, carrying `inner`'s code when it has one, else `fallback`; the exit follows `inner`'s verdict.
 pub fn recoded(inner: &anyhow::Error, fallback: Code, message: impl Into<String>) -> anyhow::Error {
     coded_over(code_of(inner).unwrap_or(fallback), message, inner)
+}
+
+/// The rule of type `R` whose refusal `err` is, read from its [`CodedError`].
+pub fn rule_of<R: std::any::Any + Copy>(err: &anyhow::Error) -> Option<R> {
+    coded_error(stop_cause(err))?.rule()
 }
 
 /// The stable `RIVET_*` error code for a failure, if one was tagged via
