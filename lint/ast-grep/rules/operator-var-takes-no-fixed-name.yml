@@ -1,0 +1,47 @@
+id: operator-var-takes-no-fixed-name
+language: rust
+severity: error
+message: "operator_var reads a name the operator chose: a fixed name is an EnvVar variant in crates/rivet-core/src/host_env.rs"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+utils:
+  fixed-name:
+    any:
+      - kind: string_literal
+      - kind: raw_string_literal
+      - kind: macro_invocation
+      - kind: identifier
+        regex: '^[A-Z][A-Z0-9_]*$'
+      - kind: scoped_identifier
+        has:
+          field: name
+          regex: '^[A-Z][A-Z0-9_]*$'
+      - kind: reference_expression
+        has:
+          field: value
+          matches: fixed-name
+      - kind: parenthesized_expression
+        has:
+          matches: fixed-name
+rule:
+  kind: call_expression
+  has:
+    field: function
+    any:
+      - kind: identifier
+        regex: '^(?:r#)?operator_var$'
+      - kind: scoped_identifier
+        has:
+          field: name
+          regex: '^(?:r#)?operator_var$'
+  all:
+    - has:
+        field: arguments
+        has:
+          matches: fixed-name

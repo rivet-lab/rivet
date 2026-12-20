@@ -228,10 +228,6 @@ const PRODUCT_READS_IN_HARNESS_ENV: &[(&str, &str)] = &[
         "2026-11-10: a Snowflake credential the loader reads by name; the operator's shell is its only source",
     ),
     (
-        "RIVET_SNOWFLAKE_ROLE",
-        "2026-12-19: a Snowflake credential the loader reads by name; the operator's shell is its only source",
-    ),
-    (
         "RIVET_SNOWFLAKE_USER",
         "2026-11-10: a Snowflake credential the loader reads by name; the operator's shell is its only source",
     ),

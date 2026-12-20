@@ -1,0 +1,86 @@
+id: no-env-read-lint-escape
+language: rust
+severity: error
+message: "allow, expect or warn of clippy::disallowed_methods (or of a group that holds it) in product code: read the variable through rivet_core::host_env::EnvVar"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  tree:
+    any:
+      - kind: token_tree
+      - kind: token_tree_pattern
+  attribute-tree:
+    matches: tree
+    regex: '^\['
+    any:
+      - follows:
+          regex: '^#$'
+          stopBy:
+            not:
+              matches: trivia
+      - follows:
+          regex: '^!$'
+          stopBy:
+            not:
+              matches: trivia
+          follows:
+            regex: '^#$'
+            stopBy:
+              not:
+                matches: trivia
+  in-attribute:
+    any:
+      - inside:
+          kind: attribute
+          stopBy: end
+      - inside:
+          matches: attribute-tree
+          stopBy: end
+  clippy-word:
+    kind: identifier
+    regex: '^(?:r#)?clippy$'
+  lowered-lint:
+    any:
+      - kind: identifier
+        regex: '^(?:r#)?disallowed_methods?$'
+      - kind: identifier
+        regex: '^(?:r#)?(?:style|all)$'
+        follows:
+          regex: '^::$'
+          stopBy:
+            not:
+              matches: trivia
+          follows:
+            matches: clippy-word
+            stopBy:
+              not:
+                matches: trivia
+      - matches: clippy-word
+        not:
+          precedes:
+            regex: '^::$'
+            stopBy:
+              not:
+                matches: trivia
+rule:
+  kind: token_tree
+  follows:
+    kind: identifier
+    regex: '^(?:r#)?(?:allow|expect|warn)$'
+    stopBy:
+      not:
+        matches: trivia
+  matches: in-attribute
+  has:
+    matches: lowered-lint
+    stopBy: end
