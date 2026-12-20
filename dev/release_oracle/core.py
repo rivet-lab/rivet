@@ -194,6 +194,7 @@ class Ledger:
         self.cells: list[Cell] = []
         self.known_seen: set[str] = set()
         self.known_passed: set[str] = set()
+        self.known_ran: set[str] = set()
         if colour is None:
             colour = sys.stdout.isatty() or os.environ.get("FORCE_COLOR") == "1"
         self._colour = colour
@@ -302,6 +303,7 @@ class Ledger:
         parent.cells.extend(self.cells)
         parent.known_seen |= self.known_seen
         parent.known_passed |= self.known_passed
+        parent.known_ran |= self.known_ran
         # Spans DO travel (unlike _phase_times): each is a per-engine wall-clock
         # the parent reports ranked, not summed, so overlap across engines is not
         # double-counted. This is the only window into the parallel matrix.
@@ -324,19 +326,20 @@ class Ledger:
     def passed(self, engine: str, version: str, scenario: str, store: str, msg: str, detail: str = "") -> None:
         """Print the ✓ AND record the row — one call, so the two cannot diverge."""
         from . import known_red
-        entry, _ = known_red.match(msg)
-        if entry is not None:
-            self.known_passed.add(entry.match)
+        ran = {k.match for k in known_red.of_cell(msg)}
+        self.known_passed |= ran
+        self.known_ran |= ran
         self.ok(msg)
         self.add(engine, version, scenario, store, Status.PASS, detail or msg)
 
     def failed(self, engine: str, version: str, scenario: str, store: str, msg: str, detail: str = "") -> None:
         from . import known_red
+        self.known_ran |= {k.match for k in known_red.of_cell(msg)}
         entry, in_date = known_red.match(msg)
         if entry is not None:
             self.known_seen.add(entry.match)
         if entry is not None and in_date:
-            self.skip(f"KNOWN RED (until {entry.expires}: {entry.reason}) — {msg}")
+            self.skip(f"KNOWN RED ({entry.cause.value}, until {entry.expires}: {entry.reason}) — {msg}")
             self.add(engine, version, scenario, store, Status.KNOWN, detail or msg)
             return
         if entry is not None:
@@ -347,7 +350,9 @@ class Ledger:
     def cell_passed(self, cell: str) -> None:
         """A passing live cell: the known-red entry written for its failure (`<cell> — <symptom>`) is fixed, not unexercised."""
         from . import known_red
-        self.known_passed.update(k.match for k in known_red.KNOWN_RED if k.match.startswith(f"{cell} — "))
+        ran = {k.match for k in known_red.KNOWN_RED if k.match.startswith(f"{cell} — ")}
+        self.known_passed |= ran
+        self.known_ran |= ran
 
     def record_evidence(self) -> None:
         """Every live cell that passed this run goes to docs/evidence/last-green.yaml as a gate run of this tree; a failure to write is said, never raised."""
@@ -361,14 +366,14 @@ class Ledger:
             print(f"  evidence: NOT recorded ({e})")
 
     def close_known_red(self, lane: str, island: re.Pattern[str]) -> None:
-        """After a FULL run of `lane`: a known-red entry that lane owes (the island grades what `island` matches) and no failure matched is fixed, so it must be removed."""
+        """After a FULL run of `lane`: a known-red entry that lane owes (the island grades what `island` matches) and no failure matched is FAIL, so it is fixed, re-keyed or run again."""
         from . import known_red
         for k in known_red.KNOWN_RED:
             if known_red.owed_by(k, lane, island) and k.match not in self.known_seen:
-                # Straight to FAIL: the message quotes the entry, so `failed` would match it.
-                passed = k.match in self.known_passed
                 why = ("its cell PASSED this run — it is fixed; remove it from dev/release_oracle/known_red.py"
-                       if passed else
+                       if k.match in self.known_passed else
+                       "its cell ran and failed without this entry's pin: the failure changed; re-key the entry to the new cause, or fix it"
+                       if k.match in self.known_ran else
                        "no cell this run exercised it, so it excuses nothing; its engine leg or stage may not have run: "
                        "run that leg again, and remove the entry only after a run in which its cell passed")
                 msg = f"known-red entry `{k.match}` matched no failure: {why}"
@@ -378,8 +383,7 @@ class Ledger:
     def close_matrix_rows(self, doc: dict | None = None, owned: Callable[[str], bool] = lambda fn: True) -> None:
         """After a FULL run: every `test` row of docs/release-gate-matrix.yaml whose stage this run `owned` ran it, and the stage recorded a row."""
         if doc is None:
-            import yaml
-            doc = yaml.safe_load((ROOT / "docs/release-gate-matrix.yaml").read_text())
+            doc = read_yaml(ROOT / "docs/release-gate-matrix.yaml")
         for fn, row in sorted(matrix_test_stages(doc, STAGES_DEFINED).items()):
             if not owned(fn):
                 continue
@@ -576,6 +580,12 @@ class Ledger:
         return 0
 
 
+def read_yaml(path: Path) -> object:
+    """`yaml.safe_load` of the file at `path`, parsed by libyaml when the install has it."""
+    import yaml
+    return yaml.load(path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
 def sum_line(counts: dict[str, int]) -> str:
     """`N rows (CAUSE n, ...)` for a per-cause count."""
     return f"{sum(counts.values())} row(s): " + ", ".join(f"{k} {n}" for k, n in counts.items())
@@ -761,7 +771,7 @@ HARNESS_ENV: frozenset[str] = frozenset((
     "RIVET_ORACLE_VERSIONS", "RIVET_ORACLE_WITHOUT_PREV_RELEASE", "RIVET_ORACLE_WITHOUT_REPLICA_TOPOLOGIES",
     "RIVET_ORACLE_WORK",
     "RIVET_NO_DEBRIS_AFTER_STOP_CELLS",
-    "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
+    "RIVET_PLAN_PIN_BASE_REQUIRED", "RIVET_PREV_RELEASE_BIN", "RIVET_REGENERATE_FIXTURES",
     "RIVET_STATE_COPY_FROM_BIN", "RIVET_REGRESSION_SOURCE_URL",
     "RIVET_SF_CONNECTION", "RIVET_SF_DATABASE", "RIVET_SF_SCHEMA", "RIVET_SF_STORAGE_INTEGRATION",
     "RIVET_SEEDED_DIR", "RIVET_SF_WAREHOUSE", "RIVET_SKIP_LOG", "RIVET_SNOWFLAKE_ACCOUNT", "RIVET_SNOWFLAKE_KEY",
@@ -794,11 +804,15 @@ def is_harness_env(name: str) -> bool:
     return name in HARNESS_ENV or name in GRADING_KNOBS or bool(HARNESS_ENV_FAMILY.match(name))
 
 
+PLAN_PIN_BASE_ENV = "RIVET_PLAN_PIN_BASE_REQUIRED"
+SELF_TEST_KEPT_ENV: frozenset[str] = frozenset((PLAN_PIN_BASE_ENV,))
+
+
 @contextmanager
 def cleared_rivet_env():
-    """Run with every RIVET_* variable unset, the inherited environment back afterwards."""
+    """Run with every RIVET_* variable unset but SELF_TEST_KEPT_ENV (the CI's own requirements on a self-test), the inherited environment back afterwards."""
     with mock.patch.dict(os.environ):
-        for name in [k for k in os.environ if k.startswith("RIVET_")]:
+        for name in [k for k in os.environ if k.startswith("RIVET_") and k not in SELF_TEST_KEPT_ENV]:
             del os.environ[name]
         yield
 
@@ -1173,7 +1187,7 @@ def nextest_panics(out: str) -> dict[str, str]:
         first.setdefault(name, (f"rig oracle: {finding}" if head.startswith("rig oracle: ") and finding else head).strip()[:300])
     seen: set[str] = set()
     for name, body in _NEXTEST_PANIC_BODY.findall(out):
-        if name not in seen and (crash := _stand_health().ORACLE_PANIC.search(body)):
+        if name not in seen and (crash := _stand_health().ORACLE_LINE.search(body)):
             first[name] = crash.group(0).strip()[:300]
         seen.add(name)
     for name, (status, took) in {n: (s, t) for s, t, n in _final_nextest_lines(out)}.items():

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::config::DestinationCredential;
 use crate::error::retry::MAX_TRANSIENT_RETRIES;
-pub(super) use crate::error::retry::{is_transient_status, poll_interval, should_back_off};
+use crate::error::retry::{is_transient_status, should_back_off, wait_before};
 use crate::gcp_auth::{self, BlockingAdcTokenSource};
 
 /// BigQuery's JSON API root.
@@ -93,7 +93,7 @@ impl BigQueryApi {
                 .filter(|s| !s.is_empty()),
             dataset: None,
             dataset_location: std::sync::OnceLock::new(),
-            endpoint: api_endpoint(std::env::var("RIVET_BQ_API_ENDPOINT").ok())?,
+            endpoint: api_endpoint(crate::host_env::var("RIVET_BQ_API_ENDPOINT").ok())?,
             auth: Auth::resolve(&http, credential)?,
             http,
             journal: Default::default(),
@@ -374,7 +374,7 @@ impl BigQueryApi {
         let mut last: anyhow::Error = no_attempt_made();
         for attempt in 0..=MAX_TRANSIENT_RETRIES {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             let sent = self.authorized(self.http.post(&url))?.json(body).send();
             match sent {
@@ -424,7 +424,7 @@ impl BigQueryApi {
         let url = self.job_url(job_ref);
         let started = std::time::Instant::now();
         for attempt in 0.. {
-            std::thread::sleep(poll_interval(attempt));
+            wait_before(attempt);
             let job = self.get_json(&url, "jobs.get")?;
             match job_outcome(&job) {
                 JobOutcome::Done | JobOutcome::Failed(_) => return Ok(job),
@@ -484,7 +484,7 @@ impl BigQueryApi {
         let mut last: anyhow::Error = no_attempt_made();
         for attempt in 0..=MAX_TRANSIENT_RETRIES {
             if should_back_off(attempt) {
-                std::thread::sleep(poll_interval(attempt));
+                wait_before(attempt);
             }
             let sent = self.authorized(self.http.get(url))?.send();
             match sent {
@@ -557,7 +557,7 @@ impl Auth {
         http: &reqwest::blocking::Client,
         credential: &DestinationCredential,
     ) -> Result<Self> {
-        let static_token = std::env::var("RIVET_BQ_ACCESS_TOKEN").ok();
+        let static_token = crate::host_env::var("RIVET_BQ_ACCESS_TOKEN").ok();
         let static_given = static_token
             .as_deref()
             .is_some_and(|t| !t.trim().is_empty());
@@ -581,10 +581,12 @@ impl Auth {
         }
         let adc = gcp_auth::load_adc_credentials()?;
         match choose_token_source(static_token.as_deref(), adc.is_some()) {
+            #[expect(clippy::expect_used)]
             TokenSourceKind::Static => Ok(Auth::Static(Secret::new(
                 static_token.expect("a Static choice implies a token"),
             ))),
             TokenSourceKind::Adc => {
+                #[expect(clippy::expect_used)]
                 let src = gcp_auth::shared_blocking_source(
                     adc.expect("an Adc choice implies credentials"),
                     http,
@@ -995,6 +997,7 @@ pub(crate) fn parse_scalar_u64(results: &Value) -> Result<u64> {
         .and_then(|fields| fields.first())
         .and_then(|f| f.get("v"))
         .context("BigQuery getQueryResults returned no rows[0].f[0].v")?;
+    #[expect(clippy::wildcard_enum_match_arm)]
     match cell {
         Value::String(s) => s
             .parse::<u64>()
@@ -1134,8 +1137,12 @@ mod tests {
         );
     }
 
+    use super::stand::{
+        SECRET_ECHO, Stand, StandApi as _, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
     use super::*;
-    use crate::error::retry::{POLL_MAX, POLL_MIN};
+    use crate::gcp_auth::AdcCredentials;
+    use anyhow::Result;
 
     /// The compaction probe reads one row of mixed cells.
     #[test]
@@ -1473,19 +1480,6 @@ mod tests {
         assert_eq!(choose_token_source(None, true), Adc);
         assert_eq!(choose_token_source(None, false), GcloudCli);
         assert_eq!(choose_token_source(Some(""), false), GcloudCli);
-    }
-
-    #[test]
-    fn poll_interval_grows_from_the_floor_to_the_ceiling() {
-        assert_eq!(poll_interval(0), POLL_MIN);
-        assert_eq!(poll_interval(1), POLL_MIN * 2);
-        assert_eq!(poll_interval(3), POLL_MIN * 8);
-        assert_eq!(poll_interval(9), POLL_MAX);
-        assert_eq!(poll_interval(1_000), POLL_MAX);
-        assert!(
-            poll_interval(0) < poll_interval(2),
-            "must actually back off"
-        );
     }
 
     /// The first try is immediate; every retry waits.
@@ -2333,145 +2327,142 @@ mod tests {
         );
         assert_eq!(crate::error::classify_exit(&err), 2, "{err:#}");
     }
+
+    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
+    fn gcs_write_through_production_layers(
+        creds: AdcCredentials,
+        stand: &Stand,
+        max_times: usize,
+    ) -> Result<()> {
+        let endpoint = stand.endpoint().to_string();
+        within(move || {
+            let loader = crate::gcp_auth::isolated_loader_for_test(creds);
+            let builder = opendal::services::Gcs::default()
+                .bucket("b")
+                .endpoint(&endpoint)
+                .disable_vm_metadata()
+                .customized_token_loader(Box::new(loader));
+            let op = opendal::Operator::new(builder).unwrap().finish().layer(
+                crate::destination::retry_layer(max_times, &crate::error::retry::spent),
+            );
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            rt.block_on(op.write("k", vec![1u8]))
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
+        })
+    }
+
+    fn gcs_stand(token: impl Fn(usize) -> (u16, String) + Send + 'static) -> Stand {
+        Stand::start(move |seen, nth| {
+            if seen.path.ends_with("/token") {
+                token(nth)
+            } else {
+                json(
+                    200,
+                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
+                )
+            }
+        })
+    }
+
+    fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
+        let stand = gcs_stand(|_| json(401, SECRET_ECHO));
+        let err = gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            max_times,
+        )
+        .expect_err("a refused grant");
+        crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
+        assert!(!format!("{err:#}").contains("ECHOED-SECRET"), "{err:#}");
+        assert_eq!(stand.asked("/token"), 1, "RetryLayer max {max_times}");
+    }
+
+    fn an_endpoint_that_never_recovers_through_opendal_stops_unavailable(max_times: usize) {
+        let stand = gcs_stand(|_| json(500, SECRET_ECHO));
+        let url = url_of(&stand);
+        let err = gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url),
+            &stand,
+            max_times,
+        )
+        .expect_err("an endpoint that never recovers");
+        crate::error::assert_coded(&err, UNAVAILABLE, 2);
+        let text = format!("{err:#}");
+        assert!(text.contains(&url) && text.contains("500"), "{text}");
+        assert!(!text.contains("ECHOED-SECRET"), "{text}");
+        assert_eq!(stand.asked("/token"), 6, "RetryLayer max {max_times}");
+    }
+
+    #[test]
+    fn a_refused_grant_through_opendal_and_the_export_retry_layer_stops_invalid_and_asks_once() {
+        a_refused_grant_through_opendal_stops_invalid_and_asks_once(5);
+    }
+
+    #[test]
+    fn a_refused_grant_through_opendal_and_the_load_retry_layer_stops_invalid_and_asks_once() {
+        a_refused_grant_through_opendal_stops_invalid_and_asks_once(3);
+    }
+
+    #[test]
+    fn a_transient_token_reply_through_opendal_mints_and_the_write_lands() {
+        let stand = gcs_stand(|nth| match nth {
+            0 => json(500, SECRET_ECHO),
+            _ => json(200, TOKEN_BODY),
+        });
+        gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            5,
+        )
+        .expect("the write lands after the token endpoint recovers");
+        assert_eq!(stand.asked("/token"), 2);
+    }
+
+    #[test]
+    fn an_endpoint_that_never_recovers_through_opendal_and_the_export_retry_layer_stops_unavailable()
+     {
+        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(5);
+    }
+
+    #[test]
+    fn an_endpoint_that_never_recovers_through_opendal_and_the_load_retry_layer_stops_unavailable()
+    {
+        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(3);
+    }
 }
 
-/// A scripted BigQuery endpoint on a loopback port: every request is recorded and answered by the script.
+/// The BigQuery client a [`Stand`] answers, over the shared scripted HTTP stand.
 #[cfg(test)]
 pub(crate) mod stand {
     use super::{Auth, BigQueryApi};
     use crate::secret::Secret;
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::sync::{Arc, Mutex};
+    pub(crate) use crate::test_stub::http::{
+        SECRET_ECHO, Seen, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
 
-    /// One request the stand received.
-    #[derive(Debug, Clone)]
-    pub(crate) struct Seen {
-        pub(crate) method: String,
-        /// The path without its query string.
-        pub(crate) path: String,
-        pub(crate) authorization: String,
-        /// The JSON body, `null` when there was none.
-        pub(crate) body: serde_json::Value,
-        /// The body as text, which a ClickHouse statement is.
-        pub(crate) text: String,
-    }
-
-    pub(crate) struct Stand {
-        endpoint: String,
-        seen: Arc<Mutex<Vec<Seen>>>,
-    }
-
-    /// A status and a JSON body.
-    pub(crate) fn json(status: u16, body: &str) -> (u16, String) {
-        (status, body.to_string())
-    }
-
-    impl Stand {
-        /// Serve `script`, which is handed each request and how many earlier requests had the same method and path.
-        pub(crate) fn start(
-            script: impl Fn(&Seen, usize) -> (u16, String) + Send + 'static,
-        ) -> Self {
-            let listener = crate::test_stub::bind();
-            let endpoint = format!(
-                "http://{}",
-                listener.local_addr().expect("the stand's port")
-            );
-            let seen = Arc::new(Mutex::new(Vec::<Seen>::new()));
-            let log = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { continue };
-                    let Some(request) = read_request(&mut stream) else {
-                        continue;
-                    };
-                    let nth = {
-                        let mut log = log.lock().unwrap();
-                        let same = |r: &&Seen| r.method == request.method && r.path == request.path;
-                        let nth = log.iter().filter(same).count();
-                        log.push(request.clone());
-                        nth
-                    };
-                    let (status, body) = script(&request, nth);
-                    let exception = exception_code(&body)
-                        .map(|c| format!("X-ClickHouse-Exception-Code: {c}\r\n"))
-                        .unwrap_or_default();
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} stand\r\nContent-Type: application/json\r\n{exception}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                }
-            });
-            Self { endpoint, seen }
-        }
-
+    /// The BigQuery client a stand answers.
+    pub(crate) trait StandApi {
         /// A client of project `p` that talks to this stand with a fixed token.
-        pub(crate) fn api(&self) -> BigQueryApi {
+        fn api(&self) -> BigQueryApi;
+    }
+
+    impl StandApi for Stand {
+        fn api(&self) -> BigQueryApi {
             BigQueryApi {
                 project: "p".into(),
                 location: None,
                 dataset: None,
                 dataset_location: std::sync::OnceLock::new(),
-                endpoint: self.endpoint.clone(),
+                endpoint: self.endpoint().to_string(),
                 http: reqwest::blocking::Client::new(),
                 auth: Auth::Static(Secret::new("stand-token")),
                 journal: Default::default(),
             }
         }
-
-        /// The stand's base URL.
-        pub(crate) fn endpoint(&self) -> &str {
-            &self.endpoint
-        }
-
-        /// Every request so far, in order.
-        pub(crate) fn seen(&self) -> Vec<Seen> {
-            self.seen.lock().unwrap().clone()
-        }
-
-        /// How many requests had `fragment` in their path.
-        pub(crate) fn asked(&self, fragment: &str) -> usize {
-            self.seen()
-                .iter()
-                .filter(|r| r.path.contains(fragment))
-                .count()
-        }
-    }
-
-    /// The exception code a ClickHouse error body (`Code: 81. DB::Exception: ...`) opens with.
-    fn exception_code(body: &str) -> Option<u32> {
-        body.strip_prefix("Code: ")?.split('.').next()?.parse().ok()
-    }
-
-    fn read_request(stream: &mut std::net::TcpStream) -> Option<Seen> {
-        let mut reader = BufReader::new(stream.try_clone().ok()?);
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        let mut first = line.split_whitespace();
-        let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
-        let (mut length, mut authorization) = (0usize, String::new());
-        loop {
-            let mut header = String::new();
-            reader.read_line(&mut header).ok()?;
-            let header = header.trim_end();
-            if header.is_empty() {
-                break;
-            }
-            let (name, value) = header.split_once(':')?;
-            match name.to_ascii_lowercase().as_str() {
-                "content-length" => length = value.trim().parse().ok()?,
-                "authorization" => authorization = value.trim().to_string(),
-                _ => {}
-            }
-        }
-        let mut body = vec![0u8; length];
-        reader.read_exact(&mut body).ok()?;
-        Some(Seen {
-            method,
-            path: target.split('?').next().unwrap_or("").to_string(),
-            authorization,
-            body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
-            text: String::from_utf8_lossy(&body).into_owned(),
-        })
     }
 }

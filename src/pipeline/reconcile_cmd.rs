@@ -9,10 +9,9 @@ use crate::plan::{
     ExtractionStrategy, PartitionKind, PartitionResult, ReconcileReport, ReconcileSummary,
     ResolvedRunPlan,
 };
-use crate::source;
 use crate::state::{ChunkTaskInfo, StateStore};
 
-use super::chunked::build_chunk_query_sql;
+use crate::plan::partition::build_chunk_query_sql;
 
 /// Output format for the reconcile report.
 pub enum ReconcileOutputFormat {
@@ -160,7 +159,7 @@ fn reconcile_chunked_inner(
         );
     }
 
-    let mut src = source::create_source(&plan.source)?;
+    let mut src = crate::engines::create_source(&plan.source)?;
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let count_sql = format!(
             "SELECT COUNT(*) FROM ({chunk_query}) {}",
@@ -206,6 +205,7 @@ pub(crate) fn reconcile_chunked_tasks<F>(
 where
     F: FnMut(&str) -> Result<Option<i64>>,
 {
+    #[expect(clippy::wildcard_enum_match_arm)]
     let cp = match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => cp,
         _ => crate::rivet_bail!(

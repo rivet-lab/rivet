@@ -25,6 +25,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -148,6 +149,21 @@ TOOLS = {
         },
         tier="pin",
     ),
+    "ast-grep": Tool(
+        "ast-grep",
+        "0.51.3",
+        {
+            "darwin-arm64": (
+                "https://github.com/ast-grep/ast-grep/releases/download/{v}/app-aarch64-apple-darwin.zip",
+                "692f48460b123f3abb00e86f85dcbf72ce963d91bd66e8e0372a2f6bf7089c60",
+            ),
+            "linux-x86_64": (
+                "https://github.com/ast-grep/ast-grep/releases/download/{v}/app-x86_64-unknown-linux-gnu.zip",
+                "9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861",
+            ),
+        },
+        tier="pin",
+    ),
 }
 
 
@@ -225,7 +241,13 @@ def run_tier(tiers: list[str], table: dict[str, Tool], path: str | None = None) 
 
 
 def release_binary(tool: Tool, archive: bytes) -> bytes:
-    """The tool's executable out of a release tar.gz."""
+    """The tool's executable out of a release tar.gz or zip."""
+    if zipfile.is_zipfile(io.BytesIO(archive)):
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            for name in z.namelist():
+                if name.rsplit("/", 1)[-1] == tool.exe:
+                    return z.read(name)
+        raise SystemExit(f"no {tool.exe} in the archive")
     tar = tarfile.open(fileobj=io.BytesIO(archive))
     for member in tar.getmembers():
         if member.isfile() and member.name.rsplit("/", 1)[-1] == tool.exe:
@@ -335,6 +357,13 @@ def self_test(require: bool = False) -> int:
         wrong = Tool("faketool", "9.9.9", {platform_key(): ("u", sha256(body + b"x"))})
         assert install_one(wrong, archive.getvalue(), dest) == 1 and not list(dest.iterdir()), "a binary that is not the pin must not be installed"
         assert install_one(right, archive.getvalue(), dest) == 0 and (dest / "faketool").stat().st_mode & stat.S_IXUSR
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as z:
+            z.writestr("fakewrapper", b"#!/bin/sh\nexit 1\n")
+            z.writestr("faketool", body)
+        (dest / "faketool").unlink()
+        assert install_one(wrong, zipped.getvalue(), dest) == 1 and not list(dest.iterdir()), "a zipped binary that is not the pin must not be installed"
+        assert install_one(right, zipped.getvalue(), dest) == 0 and (dest / "faketool").read_bytes() == body, "a zip release installs the pinned member"
     finally:
         shutil.rmtree(dest, ignore_errors=True)
     graded, skipped = [], []

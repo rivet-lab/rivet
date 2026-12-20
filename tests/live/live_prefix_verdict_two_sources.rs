@@ -5,6 +5,7 @@
 //! Oracles: A's declared parts read back from its destination (rows and distinct ids), the exit code, and the state DB re-read by the test.
 
 use crate::common::*;
+use rivet::config::SourceType;
 
 const A_ROWS: i64 = 10;
 const B_ROWS: i64 = 60;
@@ -278,142 +279,38 @@ fn two_sources(cell: Sources, fate: Fate, ledger: Ledger) {
     assert_a_parts_whole(&a, id_column, "A after apply --resume");
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn snapshot_b_killed_sqlite_state_postgres() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Pg,
-        Shape::Snapshot,
-        Fate::Killed,
-        Ledger::Sqlite,
-    );
+/// The host port the stand publishes the standalone MongoDB on.
+fn mongo_port() -> u16 {
+    stand_host_port("mongo")
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .expect("the mongo stand entry publishes a host port")
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn snapshot_b_failed_postgres_state_postgres() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Pg,
-        Shape::Snapshot,
-        Fate::Failed,
-        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn checkpointed_b_killed_postgres_state_postgres() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Pg,
-        Shape::Checkpointed,
-        Fate::Killed,
-        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose postgres"]
-fn checkpointed_b_failed_sqlite_state_postgres() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Pg,
-        Shape::Checkpointed,
-        Fate::Failed,
-        Ledger::Sqlite,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn snapshot_b_killed_sqlite_state_mysql() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Mysql,
-        Shape::Snapshot,
-        Fate::Killed,
-        Ledger::Sqlite,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mysql"]
-fn checkpointed_b_failed_postgres_state_mysql() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Mysql,
-        Shape::Checkpointed,
-        Fate::Failed,
-        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn snapshot_b_killed_sqlite_state_mssql() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Mssql,
-        Shape::Snapshot,
-        Fate::Killed,
-        Ledger::Sqlite,
-    );
-}
-
-#[test]
-#[ignore = "live: requires docker compose mssql"]
-fn checkpointed_b_failed_postgres_state_mssql() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Mssql,
-        Shape::Checkpointed,
-        Fate::Failed,
-        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live+gate-only: requires the oracle-latin1 service"]
-fn snapshot_b_killed_sqlite_state_oracle() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Oracle,
-        Shape::Snapshot,
-        Fate::Killed,
-        Ledger::Sqlite,
-    );
-}
-
-#[cfg(feature = "oracle")]
-#[test]
-#[ignore = "live+gate-only: requires the oracle-latin1 service"]
-fn checkpointed_b_failed_postgres_state_oracle() {
-    another_sources_unfinished_run_is_not_this_sources(
-        SqlEngine::Oracle,
-        Shape::Checkpointed,
-        Fate::Failed,
-        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
-    );
-}
-
-const MONGO_PORT: u16 = 27017;
 const MONGO_B_ROWS: i64 = 100_000;
 
 fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
-    require_alive(LiveService::Mongo);
+    let _mongo = crate::common::need::needs::<crate::common::need::Mongo>();
+    let port = mongo_port();
     let (db_a, db_b) = (unique_name("prefix_two_a"), unique_name("prefix_two_b"));
     let _guards = [
         MongoDbGuard {
-            port: MONGO_PORT,
+            port,
             db: db_a.clone(),
         },
         MongoDbGuard {
-            port: MONGO_PORT,
+            port,
             db: db_b.clone(),
         },
     ];
-    MongoTest::connect(MONGO_PORT, &db_a).seed_int_id("t", A_ROWS);
-    MongoTest::connect(MONGO_PORT, &db_b).seed_int_id("t", MONGO_B_ROWS);
+    MongoTest::connect(port, &db_a).seed_int_id("t", A_ROWS);
+    MongoTest::connect(port, &db_b).seed_int_id("t", MONGO_B_ROWS);
     let (a_host, _) = live_shared_workdir(&format!("prefix_two_a_{db_a}"));
     two_sources(
         Sources {
             a: Rig::mongo_batch("t").export_named("prefix_two_mongo"),
-            a_url: MongoTest::url(MONGO_PORT, &db_a),
-            b_url: MongoTest::url(MONGO_PORT, &db_b),
+            a_url: MongoTest::url(port, &db_a),
+            b_url: MongoTest::url(port, &db_b),
             id_column: "_id",
             a_host,
             fault: "sink_part_write:0",
@@ -423,17 +320,221 @@ fn mongo_source_a_is_not_disturbed_by_source_b(fate: Fate, ledger: Ledger) {
     );
 }
 
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn snapshot_b_killed_sqlite_state_mongo() {
-    mongo_source_a_is_not_disturbed_by_source_b(Fate::Killed, Ledger::Sqlite);
+/// One cell of the two-source matrix on the source `kind`: A of `shape` delivers, B meets `fate`, both on the state `ledger` names.
+fn on_source(kind: SourceType, shape: Shape, fate: Fate, ledger: Ledger) {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(engine) => {
+            another_sources_unfinished_run_is_not_this_sources(engine, shape, fate, ledger);
+        }
+        LiveSource::Mongo => {
+            assert!(
+                matches!(shape, Shape::Snapshot),
+                "fixture: a MongoDB export has no range-chunked shape"
+            );
+            mongo_source_a_is_not_disturbed_by_source_b(fate, ledger);
+        }
+    }
 }
 
-#[test]
-#[ignore = "live: requires docker compose mongo"]
-fn snapshot_b_failed_postgres_state_mongo() {
-    mongo_source_a_is_not_disturbed_by_source_b(
+/// The operator-contract row `resume_complete_prefix_beside_another_sources_run` on the source `kind`: a snapshot A, B killed, SQLite state.
+fn snapshot_b_killed_sqlite_state(kind: SourceType) {
+    on_source(kind, Shape::Snapshot, Fate::Killed, Ledger::Sqlite);
+}
+
+/// The operator-contract row `resume_complete_prefix_beside_another_sources_failed_run` on the source `kind`: a snapshot A, B failed, PostgreSQL state.
+fn snapshot_b_failed_postgres_state(kind: SourceType) {
+    on_source(
+        kind,
+        Shape::Snapshot,
         Fate::Failed,
         Ledger::Postgres(ScratchStateDb::new("prefix_two")),
     );
 }
+
+/// The operator-contract row `resume_checkpointed_prefix_beside_another_sources_killed_run` on the source `kind`: a checkpointed A, B killed, PostgreSQL state.
+fn checkpointed_b_killed_postgres_state(kind: SourceType) {
+    on_source(
+        kind,
+        Shape::Checkpointed,
+        Fate::Killed,
+        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
+    );
+}
+
+/// The operator-contract row `resume_checkpointed_prefix_beside_another_sources_failed_run` on the source `kind`: a checkpointed A, B failed, PostgreSQL state.
+fn checkpointed_b_failed_postgres_state(kind: SourceType) {
+    on_source(
+        kind,
+        Shape::Checkpointed,
+        Fate::Failed,
+        Ledger::Postgres(ScratchStateDb::new("prefix_two")),
+    );
+}
+
+/// The operator-contract row `resume_checkpointed_prefix_beside_another_sources_failed_run_sqlite` on the source `kind`: a checkpointed A, B failed, SQLite state.
+fn checkpointed_b_failed_sqlite_state(kind: SourceType) {
+    on_source(kind, Shape::Checkpointed, Fate::Failed, Ledger::Sqlite);
+}
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_killed_sqlite_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    snapshot_b_killed_sqlite_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_killed_sqlite_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    snapshot_b_killed_sqlite_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_killed_sqlite_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    snapshot_b_killed_sqlite_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
+fn snapshot_b_killed_sqlite_state_oracle() {
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    snapshot_b_killed_sqlite_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_killed_sqlite_state_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    snapshot_b_killed_sqlite_state(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_failed_postgres_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    snapshot_b_failed_postgres_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_failed_postgres_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    snapshot_b_failed_postgres_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_failed_postgres_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    snapshot_b_failed_postgres_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
+fn snapshot_b_failed_postgres_state_oracle() {
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    snapshot_b_failed_postgres_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn snapshot_b_failed_postgres_state_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    snapshot_b_failed_postgres_state(SourceType::Mongo)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_killed_postgres_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    checkpointed_b_killed_postgres_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_killed_postgres_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    checkpointed_b_killed_postgres_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_killed_postgres_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    checkpointed_b_killed_postgres_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
+fn checkpointed_b_killed_postgres_state_oracle() {
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    checkpointed_b_killed_postgres_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_postgres_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    checkpointed_b_failed_postgres_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_postgres_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    checkpointed_b_failed_postgres_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_postgres_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    checkpointed_b_failed_postgres_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
+fn checkpointed_b_failed_postgres_state_oracle() {
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    checkpointed_b_failed_postgres_state(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_sqlite_state_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    checkpointed_b_failed_sqlite_state(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_sqlite_state_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    checkpointed_b_failed_sqlite_state(SourceType::Mysql)
+}
+
+#[test]
+#[ignore = "live: requires docker compose stand"]
+fn checkpointed_b_failed_sqlite_state_mssql() {
+    let _driven = Driven::stack(SourceType::Mssql);
+    checkpointed_b_failed_sqlite_state(SourceType::Mssql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live+gate-only: requires the oracle-latin1 service"]
+fn checkpointed_b_failed_sqlite_state_oracle() {
+    let _driven = Driven::gate_only(SourceType::Oracle);
+    checkpointed_b_failed_sqlite_state(SourceType::Oracle)
+}
+
+// @generated end

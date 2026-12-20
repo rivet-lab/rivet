@@ -111,7 +111,11 @@ impl SfLive {
         ));
         let n = |v: &serde_json::Value| match v {
             serde_json::Value::String(s) => s.parse().expect("a count"),
-            other => other.as_i64().expect("a count"),
+            other @ (serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => other.as_i64().expect("a count"),
         };
         (n(&rows[0][0]), n(&rows[0][1]))
     }
@@ -120,7 +124,11 @@ impl SfLive {
     pub fn id_v_pairs(&self, table: &str) -> Vec<(i64, i64)> {
         let n = |v: &serde_json::Value| match v {
             serde_json::Value::String(s) => s.parse().expect("an integer"),
-            other => other.as_i64().expect("an integer"),
+            other @ (serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_)) => other.as_i64().expect("an integer"),
         };
         self.read(&format!("SELECT id, v FROM {} ORDER BY id", self.fq(table)))
             .iter()

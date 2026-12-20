@@ -133,7 +133,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     """The command line."""
     p = argparse.ArgumentParser(prog="seed_fixture", description=__doc__)
     where = p.add_mutually_exclusive_group(required=True)
-    where.add_argument("--source", help="stand registry key (postgres, mysql, mssql, ...)")
+    where.add_argument("--source", help="stand service name (postgres, postgres-cdc, mysql, mssql, ...)")
     where.add_argument("--url", help="postgresql://, mysql:// or sqlserver:// URL of the database to overwrite")
     p.add_argument("--container", help="container running the database (default: the registry's, else the one publishing the URL's port)")
     p.add_argument("--db", help="database name (default: the URL's)")
@@ -148,14 +148,14 @@ def parse(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Seed one database from a tier plus overrides, verify it, and print `table rows hash`."""
     a = parse(sys.argv[1:] if argv is None else argv)
-    url = a.url or registry.source(a.source)["url"]
+    url = a.url or registry.stand_source(a.source)["url"]
     u = urlsplit(url)
     if u.scheme not in ENGINES:
         raise Fail(f"unsupported URL scheme: {u.scheme}", code=2)
     engine = ENGINES[u.scheme]
     db = a.db or u.path.lstrip("/")
     creds = (unquote(u.username or ""), unquote(u.password or ""), db)
-    container = a.container or (registry.source(a.source)["container"] if a.source else container_of(u.port or 0))
+    container = a.container or (registry.stand_source(a.source)["container"] if a.source else container_of(u.port or 0))
     k = {n: (getattr(a, n) if getattr(a, n) is not None else TIERS[a.tier][n]) for n in KNOBS}
     if engine == "mssql" and (a.sparse_rows or a.coalesce_rows):
         raise Fail("SQL Server has no orders_sparse / orders_coalesce fixture tables", code=2)

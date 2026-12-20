@@ -193,6 +193,7 @@ pub(crate) fn dest_for_table(
     table: &str,
 ) -> crate::config::DestinationConfig {
     let mut d = base.clone();
+    #[expect(clippy::wildcard_enum_match_arm)]
     match d.destination_type {
         crate::config::DestinationType::Local => {
             let p = d.path.take().unwrap_or_else(|| ".".into());

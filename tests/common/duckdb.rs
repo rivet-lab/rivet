@@ -21,6 +21,20 @@ use std::process::Command;
 use super::env::DUCKDB_CONTAINER;
 use super::state::state_attach_sql;
 
+/// The `server_text` render the type ledger declares for `engine`.
+fn ledger_server_text(engine: &str) -> &'static str {
+    static LEDGER: std::sync::OnceLock<serde_yaml_ng::Value> = std::sync::OnceLock::new();
+    let doc = LEDGER.get_or_init(|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/type-capability-matrix.yaml");
+        let text = std::fs::read_to_string(&path).expect("the type ledger is readable");
+        serde_yaml_ng::from_str(&text).expect("the type ledger parses")
+    });
+    doc["engines"][engine]["renders"]["server_text"]["server"]
+        .as_str()
+        .unwrap_or_else(|| panic!("engines.{engine}.renders has no `server_text` server render"))
+}
+
 /// Re-exported under the historical `duckdb_*` names so existing call sites
 /// keep working. The implementations live in [`super::env`] because both
 /// the DuckDB and ClickHouse helpers point at the same bind mount.
@@ -154,7 +168,7 @@ fn python_repr(s: &str) -> String {
             '\n' => "\\n".chars().collect(),
             '\r' => "\\r".chars().collect(),
             '\t' => "\\t".chars().collect(),
-            c if (c as u32) < 0x20 => format!("\\x{:02x}", c as u32).chars().collect(),
+            c if u32::from(c) < 0x20 => format!("\\x{:02x}", u32::from(c)).chars().collect(),
             c => vec![c],
         })
         .collect();
@@ -556,17 +570,20 @@ impl OracleEngine {
             Self::MysqlCdc | Self::MysqlMain => {
                 "SET mysql_tinyint1_as_boolean = false; SET mysql_session_time_zone = '+00:00';"
             }
-            _ => "",
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => "",
         }
     }
 
     /// The server's own text of `{c}` (its type output function), where the engine has one.
     pub fn server_text(self) -> Option<&'static str> {
         match self {
-            Self::Postgres | Self::PostgresCdc => {
-                Some("CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END")
-            }
-            _ => None,
+            Self::Postgres | Self::PostgresCdc => Some(ledger_server_text("postgres")),
+            Self::MysqlMain
+            | Self::MssqlMain
+            | Self::MongoMain
+            | Self::MysqlCdc
+            | Self::MssqlCdc
+            | Self::MongoRs => None,
         }
     }
 
@@ -575,7 +592,9 @@ impl OracleEngine {
         match self {
             Self::Postgres | Self::PostgresCdc => "{c}::text",
             Self::MysqlCdc | Self::MysqlMain => "CAST({c} AS CHAR)",
-            _ => panic!("{self:?} has no text cast"),
+            Self::MssqlMain | Self::MongoMain | Self::MssqlCdc | Self::MongoRs => {
+                panic!("{self:?} has no text cast")
+            }
         }
     }
 

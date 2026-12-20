@@ -1,9 +1,12 @@
 # Resilience / crash-recovery coverage matrix — BATCH + cross-cutting fault surface
 # (CDC-side resilience lives in docs/cdc-matrix.yaml + tests/cdc_conformance_gate.rs;
 # this matrix complements them for the batch/chunked/clobber/destination paths, which
-# have no gate). Cell = { test } | { gap } | { na }.
+# have no gate). Cell = { test } | { guarantee } | { guarantee, test } | { gap } | { na }; a batch_crash_* row also pins `holds:`, the
+# guarantee ids its body declares in tests/scenarios (tests/offline/guarantee_cells.rs grades the two against each other).
+# A batch_crash_* row has one cell per runner: an engine column is that engine's default runner, `runners:` holds the others under the runner's flat name (`<engine>_chunked_sequential`, `<engine>_chunked_parallel`, `mongo_single`; the chunked names are the engine plus BatchRunner::label in src/pipeline/unit_driver.rs).
+# A runner the capability seam refuses on its engine (BatchRunner::needs, src/pipeline/unit_driver.rs) has no cell: the cell is derived, and the live cell asserts the run is refused.
 #
-# The fault-injection engine is src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
+# The fault-injection engine is crates/rivet-core/src/test_hook.rs: RIVET_TEST_PANIC_AT=<point> panics at
 # a named boundary, RIVET_TEST_BLOCK_AT holds the process for a real external SIGKILL.
 # The batch at-least-once contract is the 4-boundary sweep
 # after_source_read → after_file_write → after_manifest_update → after_cursor_commit:
@@ -17,65 +20,100 @@
 # 3 of 6 deltas RED), fixed by aligning single.rs with keyset.rs (%3f). The full-mode
 # clobber tests no longer need their 1100ms sleep workaround.
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:
-  # ── batch at-least-once: the 4 crash boundaries ───────────────────────────
+  # ── batch at-least-once: the 4 crash boundaries (one shared body each, tests/scenarios) ──
   - id: batch_crash_after_source_read
     what: "crash after reading the source, before any write → state stays completely clean"
-    postgres: { test: crash_after_source_read_leaves_state_completely_clean }
-    mysql:    { test: mysql_crash_after_source_read_leaves_state_completely_clean }
-    mssql:    { test: mssql_crash_after_source_read_leaves_state_completely_clean }
-    mongo:    { na: "a Mongo `mode: full` WITHOUT source.mongo.page_size resolves to Snapshot (src/plan/build.rs:168) and DOES fire after_source_read in single.rs — but that boundary is PRE-WRITE (crash → no file, no manifest, no cursor) and the post-read code (single.rs:266→record_part) is byte-identical across source engines, so it is covered by the shared single.rs path the postgres/mysql/mssql cells test, not immune from it. (With page_size it takes the keyset/mongo_parallel path whose boundaries are the after_file_write cells tested below.)" }
-    oracle:   { test: crash_after_source_read_leaves_state_completely_clean_oracle }
+    holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination]
+    postgres: { guarantee: NoIncompleteFileAtTheDestination }
+    mysql:    { guarantee: NoIncompleteFileAtTheDestination }
+    mssql:    { guarantee: NoIncompleteFileAtTheDestination }
+    mongo:    { guarantee: NoIncompleteFileAtTheDestination }
+    oracle:   { guarantee: NoIncompleteFileAtTheDestination }
+    runners:
+      mongo_single: { guarantee: NoIncompleteFileAtTheDestination }
+      postgres_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      postgres_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mysql_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      mysql_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      mssql_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      mssql_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
+      oracle_chunked_sequential: { guarantee: NoIncompleteFileAtTheDestination }
+      oracle_chunked_parallel: { guarantee: NoIncompleteFileAtTheDestination }
 
   - id: batch_crash_after_file_write
     what: "crash after the part file, before the manifest → file present, no manifest/cursor, recoverable"
-    postgres: { test: crash_after_file_write_leaves_file_but_no_manifest_or_cursor }
-    mysql:    { test: mysql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor }
-    mssql:    { test: mssql_crash_after_file_write_leaves_file_but_no_manifest_or_cursor }
-    mongo:    { test: mongo_crash_after_file_write_recovers_without_loss }
-    oracle:   { test: every_single_runner_hook_loses_nothing_on_oracle }
+    holds: [NoRowSilentlySkipped, NoIncompleteFileAtTheDestination, AtLeastOnceAtTheDestination, CursorAndManifestStayBehindACrashAfterTheWrite, ManifestDrivenRecovery]
+    postgres: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mysql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mssql:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    mongo:    { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    oracle:   { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+    runners:
+      mongo_single: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      postgres_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      postgres_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mysql_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mysql_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mssql_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      mssql_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      oracle_chunked_sequential: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
+      oracle_chunked_parallel: { guarantee: CursorAndManifestStayBehindACrashAfterTheWrite }
 
   - id: batch_crash_after_manifest_update
     what: "crash after the manifest, before the cursor → file+manifest present, no cursor, recoverable"
-    postgres: { test: crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor }
-    mysql:    { test: mysql_crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor }
-    mssql:    { test: mssql_crash_after_manifest_update_leaves_file_and_manifest_but_no_cursor }
-    mongo:    { test: mongo_crash_after_manifest_update_recovers_without_loss }
-    oracle:   { test: every_single_runner_hook_loses_nothing_on_oracle }
+    holds: [NoRowSilentlySkipped, AtLeastOnceAtTheDestination, ManifestDurableBeforeStateAdvance]
+    postgres: { guarantee: ManifestDurableBeforeStateAdvance }
+    mysql:    { guarantee: ManifestDurableBeforeStateAdvance }
+    mssql:    { guarantee: ManifestDurableBeforeStateAdvance }
+    mongo:    { guarantee: ManifestDurableBeforeStateAdvance }
+    oracle:   { guarantee: ManifestDurableBeforeStateAdvance }
+    runners:
+      mongo_single: { guarantee: ManifestDurableBeforeStateAdvance }
+      postgres_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      postgres_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mysql_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      mysql_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      mssql_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      mssql_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
+      oracle_chunked_sequential: { guarantee: ManifestDurableBeforeStateAdvance }
+      oracle_chunked_parallel: { guarantee: ManifestDurableBeforeStateAdvance }
 
   - id: batch_crash_after_cursor_commit
     what: "crash after the cursor commit → fully recoverable with complete state"
-    postgres: { test: crash_after_cursor_commit_is_recoverable_with_full_state }
-    mysql:    { test: mysql_crash_after_cursor_commit_is_recoverable_with_full_state }
-    mssql:    { test: mssql_crash_after_cursor_commit_is_recoverable_with_full_state }
-    mongo:    { test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
-    oracle:   { test: every_incremental_runner_hook_loses_nothing_on_oracle }
+    holds: [NoRowSilentlySkipped, ManifestDrivenRecovery, ManifestDurableBeforeStateAdvance]
+    postgres: { guarantee: ManifestDrivenRecovery }
+    mysql:    { guarantee: ManifestDrivenRecovery }
+    mssql:    { guarantee: ManifestDrivenRecovery }
+    mongo:    { guarantee: ManifestDrivenRecovery, test: mongo_resume_crash_after_keyset_page_recovers_manifest_driven }
+    oracle:   { guarantee: ManifestDrivenRecovery }
 
   # ── chunked (checkpoint) at-least-once ────────────────────────────────────
   - id: chunked_crash_after_chunk_complete
     what: "crash after a chunk completes → resume finishes the export, no gap"
+    needs: [mode_chunked]
     postgres: { test: chunked_crash_after_first_chunk_complete_resume_finishes_export }
     mysql:    { test: mysql_chunked_crash_after_first_chunk_complete_resume_finishes_export }
     mssql:    { test: mssql_chunked_crash_after_first_chunk_complete_resume_finishes_export }
-    mongo:    { na: "Mongo has no SQL-style chunked path — it uses keyset/parallel (covered by the batch + keyset rows)" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   - id: chunked_crash_after_chunk_file_atleastonce
     what: "crash after a chunk file, before its commit → resume re-runs the chunk (at-least-once, no loss)"
+    needs: [mode_chunked]
     postgres: { test: chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mysql:    { test: mysql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
     mssql:    { test: mssql_chunked_crash_after_chunk_file_before_commit_resume_reruns_chunk_atleastonce }
-    mongo:    { na: "no SQL-style chunked path on Mongo" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   - id: parallel_chunked_crash_recovery
     what: "crash mid parallel-chunked run → resume finishes with no duplicates"
+    needs: [mode_chunked]
     postgres: { test: parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
     mysql:    { test: mysql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
     mssql:    { test: mssql_parallel_chunked_crash_after_chunk_complete_resume_finishes_with_no_duplicates }
-    mongo:    { na: "no SQL-style chunked path on Mongo" }
     oracle:   { test: every_chunked_range_runner_hook_loses_nothing_on_oracle }
 
   - id: parallel_keyset_crash_recovery
@@ -124,14 +162,14 @@ scenarios:
     what: "a source connection cut while a row is being read is retried on a fresh connection and the export delivers every source row exactly once"
     postgres: { test: postgres_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
     mysql:    { test: mysql_export_retries_a_connection_cut_in_the_middle_of_a_row_and_delivers_exactly_once }
-    mssql:    { gap: "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (src/source/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06" }
+    mssql:    { gap: "no live cut cell yet: the SQL Server source lifts a tiberius streaming error into text (crates/rivet-source/src/source/mssql/mod.rs, SOURCE_QUERY_FAILED), so a peer closing the socket inside a token reads 'bytes remaining on stream' and the retry classifier has no type to read; not reproduced live on 2026-11-06" }
     mongo:    { gap: "no live mid-stream cut cell: live_mongo_retry_and_faults covers latency only; retries were never observed on a Mongo cut even with retry disabled; not reproduced on 2026-11-06" }
     oracle:   { gap: "no live mid-stream cut cell: the Oracle source lifts oracledb errors into text read by is_oracle_lost_session; not reproduced live on 2026-11-06" }
 
   - id: state_store_write_fail_loud
     what: "an unwritable state store (SQLite rivet_state.db) fails the run LOUD, never a silent success that skips persisting the cursor"
     postgres: { test: incremental_export_with_unwritable_state_db_fails_loud_not_silent }
-    mysql:    { na: "the state store is engine-agnostic SQLite (src/state) — pinned once on PostgreSQL" }
+    mysql:    { na: "the state store is engine-agnostic SQLite (crates/rivet-state/src/state) — pinned once on PostgreSQL" }
     mssql:    { na: "same engine-agnostic SQLite state store; pinned once on PostgreSQL" }
     mongo:    { na: "same engine-agnostic SQLite state store; pinned once on PostgreSQL" }
     oracle:   { na: "same engine-agnostic state store; pinned once on PostgreSQL" }

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import unquote, urlsplit
 
-from . import gcp, scenarios, stand_health
+from . import gcp, scenarios, stand_health, typed_seed
 from .core import (
     sqlcmd,
     Ledger, SkipCause,
@@ -62,8 +62,9 @@ def _grade_chain(led: Ledger, engine: str, url: str, table: str, bucket: str, pf
 
 def _seed_seventh_digit(name: str, url: str) -> bool:
     """Give row 1 of this cell's own SQL Server matrix a non-zero 7th fractional digit; False when it did not land."""
-    sql = ("UPDATE rivet_type_matrix SET created_at = DATEADD(nanosecond, 700, created_at), "
-           "created_at_tz = DATEADD(nanosecond, 700, created_at_tz) WHERE id = 1; IF @@ROWCOUNT <> 1 THROW 50000, 'no row 1', 1;")
+    naive, aware = (typed_seed.column_of("mssql", n) for n in ("DATETIME2", "DATETIMEOFFSET"))
+    sql = (f"UPDATE {typed_seed.TABLE} SET {naive} = DATEADD(nanosecond, 700, {naive}), "
+           f"{aware} = DATEADD(nanosecond, 700, {aware}) WHERE id = 1; IF @@ROWCOUNT <> 1 THROW 50000, 'no row 1', 1;")
     return docker_exec(name, *sqlcmd(name), "-S", "localhost", "-U", "sa", "-P", unquote(urlsplit(url).password or ""),
                        "-d", "rivet", "-b", "-Q", sql).ok
 

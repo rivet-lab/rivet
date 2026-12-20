@@ -1,7 +1,7 @@
 //! Error-message quality and secret redaction contract tests.
 //!
 //! QA backlog Task 5.4. The `redact_for_artifact` round-trip is covered by
-//! unit tests in `src/config/tests.rs`.  This file asserts the complementary
+//! unit tests in `crates/rivet-config/src/config/tests.rs`.  This file asserts the complementary
 //! property: when config parsing or placeholder resolution *fails*, the
 //! plaintext password must not surface in the resulting `anyhow::Error`
 //! Display output.
@@ -74,9 +74,6 @@ fn missing_env_var_error_names_var_but_does_not_leak_surrounding_context() {
     // parser sees any input.  A missing env var must be named (actionable)
     // but the resolver must not echo the full surrounding context — a secret
     // downstream of the placeholder would leak.
-    unsafe {
-        std::env::remove_var("RIVET_QA_MISSING_VAR_5_4");
-    }
     let input =
         format!("url: postgresql://user:${{RIVET_QA_MISSING_VAR_5_4}}@host/db_{SECRET_MARKER}");
     let err = resolve_vars(&input, None).expect_err("missing env var must be rejected");
@@ -237,7 +234,10 @@ fn credential_properties(node: &serde_json::Value, path: &str, out: &mut Vec<(St
                 credential_properties(sub, &format!("{path}[{i}]"), out);
             }
         }
-        _ => {}
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
     }
 }
 

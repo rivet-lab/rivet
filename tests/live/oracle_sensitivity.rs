@@ -70,7 +70,7 @@ fn write_cdc_part_without_op(path: &Path, ids: &[i64]) {
             Arc::new(arrow::array::Int64Array::from(ids.to_vec())),
             Arc::new(arrow::array::Int64Array::from(vec![7i64; n])),
             Arc::new(arrow::array::Int64Array::from(
-                (0..n as i64).collect::<Vec<_>>(),
+                (0..i64::try_from(n).unwrap()).collect::<Vec<_>>(),
             )),
             Arc::new(arrow::array::StringArray::from(vec!["0/1"; n])),
         ],

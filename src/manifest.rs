@@ -56,24 +56,7 @@ pub fn run_unique_manifest_name(run_id: &str) -> String {
     format!("manifest-{}.json", file_token(run_id))
 }
 
-/// `s` as one safe file-name segment: anything outside `[A-Za-z0-9._-]` becomes
-/// `-` (an RFC3339 run id carries `:`/`+`, a table FQTN carries `.`; Windows
-/// refuses the former). The ONE sanitizer for every per-run / per-table name —
-/// the manifest copy, the SQLite load lease, and the CDC sink's part names
-/// (`cdc-<token>-NNNN`), which called a byte-identical local copy until
-/// 2026-09-21. The claim is load-bearing: sidecar and part names must agree, so
-/// a second implementation is a divergence waiting for one of them to be edited.
-pub fn file_token(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
+pub use crate::state::file_token;
 
 /// True if `name` (a final path segment) is a [`run_unique_manifest_name`] copy
 /// — a Rivet-internal sidecar the validate/reconcile paths must NOT flag as an
@@ -505,12 +488,12 @@ impl RunManifest {
             compression: "zstd".into(),
             schema_fingerprint: String::new(),
             row_count: parts.iter().map(|(_, r)| *r).sum(),
-            part_count: parts.len() as u32,
+            part_count: u32::try_from(parts.len()).unwrap(),
             parts: parts
                 .iter()
                 .enumerate()
                 .map(|(i, (path, rows))| ManifestPart {
-                    part_id: (i + 1) as u32,
+                    part_id: u32::try_from(i + 1).unwrap(),
                     path: (*path).into(),
                     rows: *rows,
                     size_bytes: 1,
@@ -559,6 +542,7 @@ impl RunManifest {
             });
         }
         let actual_parts = self.committed_part_count();
+        #[expect(clippy::as_conversions)]
         if actual_parts != self.part_count as usize {
             return Err(ManifestInconsistency::PartCountMismatch {
                 declared: self.part_count,
@@ -637,7 +621,7 @@ mod tests {
             path: format!("part-{id:06}.parquet"),
             rows,
             size_bytes: size,
-            content_fingerprint: format!("xxh3:{:016x}", id as u64),
+            content_fingerprint: format!("xxh3:{:016x}", u64::from(id)),
             content_md5: String::new(),
             status: PartStatus::Committed,
         }
@@ -649,10 +633,13 @@ mod tests {
             .filter(|p| p.status == PartStatus::Committed)
             .map(|p| p.rows)
             .sum();
-        let part_count = parts
-            .iter()
-            .filter(|p| p.status == PartStatus::Committed)
-            .count() as u32;
+        let part_count = u32::try_from(
+            parts
+                .iter()
+                .filter(|p| p.status == PartStatus::Committed)
+                .count(),
+        )
+        .unwrap();
         RunManifest {
             split_window: None,
             checksum_render: None,
@@ -949,6 +936,17 @@ mod tests {
         let parsed: RunManifest = serde_json::from_str(json).unwrap();
         assert_eq!(parsed.run_id, "r1");
         assert_eq!(parsed.validate_self_consistency(), Ok(()));
+    }
+
+    #[test]
+    fn manifest_inconsistency_classifies_to_3() {
+        use crate::error::classify_exit;
+        let err: anyhow::Error = super::ManifestInconsistency::DuplicatePartId(1).into();
+        assert_eq!(
+            classify_exit(&err),
+            3,
+            "manifest self-consistency failure is a data-integrity stop"
+        );
     }
 }
 

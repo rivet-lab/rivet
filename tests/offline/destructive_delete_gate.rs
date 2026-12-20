@@ -93,8 +93,8 @@ fn fn_bodies(src: &str) -> Vec<(String, String)> {
             let l = lines[i];
             body.push_str(l);
             body.push('\n');
-            depth += l.matches('{').count() as i32;
-            depth -= l.matches('}').count() as i32;
+            depth += i32::try_from(l.matches('{').count()).unwrap();
+            depth -= i32::try_from(l.matches('}').count()).unwrap();
             if l.contains('{') {
                 started = true;
             }

@@ -1,20 +1,49 @@
 //! A live test that names a PostgreSQL replication slot builds the shared `Slot`
 //! drop guard before its first command that can create the slot (#376 class).
 
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use regex::Regex;
+
+/// The start of every `fn` item and its name.
+static FN_START: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*(?:pub(?:\([a-z]+\))?\s+)?fn\s+(\w+)").unwrap());
+/// A slot name built by `unique_name`, bound or inline.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"unique_name\(\s*(?:&format!\(\s*)?"[^"]*_slot(?:_\w)?""#).unwrap()
+});
+/// A slot name built by `unique_name` and bound to a variable.
+static BOUND: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"let\s+(?:mut\s+)?(\w+)\s*=\s*(?:super::)?unique_name\(\s*(?:&format!\(\s*)?"[^"]*_slot(?:_\w)?""#,
+    )
+    .unwrap()
+});
+/// A command that can create the slot.
+static RUN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:\b\w*run\w*|\brivet_ok|\binit_ok|\bcycle|\bfull_cycle|pg_create_logical_replication_slot|Command::new|\.cli|\.spawn\w*)\(",
+    )
+    .unwrap()
+});
+
+/// The `Slot` guard pattern for the variable `var`, compiled once per name per process.
+fn guard_of(var: &str) -> Regex {
+    static GUARDS: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Mutex::default);
+    GUARDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(var.to_string())
+        .or_insert_with(|| {
+            Regex::new(&format!(r"Slot::(?:new\(\s*{var}\b|on\([^,]+,\s*{var}\b)")).unwrap()
+        })
+        .clone()
+}
 
 /// Every `fn` in `text` whose slot name has no `Slot::new`/`Slot::on` guard before the first run.
 fn late_guards(text: &str) -> Vec<String> {
-    let fn_start = Regex::new(r"(?m)^\s*(?:pub(?:\([a-z]+\))?\s+)?fn\s+(\w+)").unwrap();
-    let named = Regex::new(r#"unique_name\(\s*(?:&format!\(\s*)?"[^"]*_slot(?:_\w)?""#).unwrap();
-    let bound = Regex::new(
-        r#"let\s+(?:mut\s+)?(\w+)\s*=\s*(?:super::)?unique_name\(\s*(?:&format!\(\s*)?"[^"]*_slot(?:_\w)?""#,
-    )
-    .unwrap();
-    let run = Regex::new(
-        r"(?:\b\w*run\w*|\brivet_ok|\binit_ok|\bcycle|\bfull_cycle|pg_create_logical_replication_slot|Command::new|\.cli|\.spawn\w*)\(",
-    )
-    .unwrap();
+    let (fn_start, named, bound, run) = (&*FN_START, &*NAMED, &*BOUND, &*RUN);
     let starts: Vec<(usize, String)> = fn_start
         .captures_iter(text)
         .map(|c| (c.get(0).unwrap().start(), c[1].to_string()))
@@ -35,8 +64,7 @@ fn late_guards(text: &str) -> Vec<String> {
             let Some(first_run) = run.find(rest).map(|m| m.start()) else {
                 continue;
             };
-            let guard =
-                Regex::new(&format!(r"Slot::(?:new\(\s*{var}\b|on\([^,]+,\s*{var}\b)")).unwrap();
+            let guard = guard_of(var);
             if guard.find(rest).is_none_or(|g| g.start() > first_run) {
                 bad.push(format!(
                     "{name}: `{var}` has no Slot guard before its first run"

@@ -17,12 +17,12 @@ pub(crate) fn readback_only(rig: Rig) -> Rig {
 
 fn floats(of: &[&str]) -> Vec<Option<f64>> {
     of.iter()
-        .map(|v| (*v != "NULL").then(|| v.parse::<i128>().unwrap() as f64))
+        .map(|v| (*v != "NULL").then(|| f64_of(v.parse::<i128>().unwrap())))
         .collect()
 }
 
 fn id_floats(n: usize) -> Vec<Option<f64>> {
-    (1..=n).map(|i| Some(i as f64)).collect()
+    (1..=n).map(|i| Some(f64_of(i))).collect()
 }
 
 fn insert_rows(table: &str, values: &[&str]) -> String {
@@ -286,7 +286,7 @@ impl Eng {
     fn col(self, c: &str) -> String {
         match self {
             Eng::Oracle => c.to_uppercase(),
-            _ => c.to_string(),
+            Eng::Mysql | Eng::Postgres | Eng::Mssql => c.to_string(),
         }
     }
 
@@ -341,7 +341,7 @@ impl Eng {
                 c.batch_execute(&dml).unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec(&ddl);
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec(&dml);

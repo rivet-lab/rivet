@@ -6,12 +6,12 @@
 /// Uncoded error sites in product code under `src/`: `bail!(`, `ensure!(` and `anyhow!(`, outside
 /// test items, comments and literals. 673 on 2026-10-15, when the count widened from `bail!` alone
 /// (401 by the old count): a bare `bail!` rewritten as `anyhow!` no longer leaves the count.
-// 673 -> 554 (2026-10-15): every error site under `src/config/` carries a registered code (-119).
+// 673 -> 554 (2026-10-15): every error site under `crates/rivet-config/src/config/` carries a registered code (-119).
 // 554 -> 553 (2026-10-15): a fractional range-chunk key under `query:` is refused by code.
 // 553 -> 458 (2026-10-15): every error site under `src/load/` carries a registered code (-95).
 // 458 -> 338 (2026-10-15): every error site under `src/pipeline/`, the rebuilt resolve_url error in
 // `src/plan/build.rs`, and the two test-hook faults carry a registered code (-120).
-// 338 -> 152 (2026-10-15): every error site under `src/source/` (the five engines and the shared
+// 338 -> 152 (2026-10-15): every error site under `crates/rivet-source/src/source/` (the five engines and the shared
 // CDC, spill, checksum and validate modules) carries a registered code (-186).
 // 152 -> 0 (2026-10-15): every remaining site (cli, destination, plan, init, state, preflight,
 // enrich, format, manifest, mcp, types, connect, scalar, workers) carries a
@@ -115,12 +115,16 @@ pub(crate) fn code_only(text: &str) -> String {
     out
 }
 
-/// `text`'s product code: no comments, blank literals, and no `#[cfg(test)]` item (a `mod`, `fn` or `impl` with a body).
+/// `text`'s product code: no comments, blank literals, and no item under a `TEST_GATES` gate (a `mod`, `fn` or `impl` with a body).
 pub(crate) fn product_code(text: &str) -> String {
     let code = code_only(text);
     let mut out = String::new();
     let mut rest = code.as_str();
-    while let Some(at) = rest.find("#[cfg(test)]") {
+    while let Some((at, gate)) = TEST_GATES
+        .iter()
+        .filter_map(|g| rest.find(g).map(|at| (at, *g)))
+        .min()
+    {
         out.push_str(&rest[..at]);
         let after = &rest[at..];
         let head_end = after.find(['{', ';']).unwrap_or(after.len());
@@ -142,15 +146,15 @@ pub(crate) fn product_code(text: &str) -> String {
             }
             rest = &after[end..];
         } else {
-            out.push_str("#[cfg(test)]");
-            rest = &after["#[cfg(test)]".len()..];
+            out.push_str(gate);
+            rest = &after[gate.len()..];
         }
     }
     out.push_str(rest);
     out
 }
 
-/// Files a `#[cfg(test)] mod name;` declaration makes test-only: `name.rs` or `name/` beside it.
+/// Files a `#[cfg(test)] mod name;` or rivet-core `testkit` declaration makes test-only: `name.rs` or `name/` beside it.
 fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
     let dir = match file.file_stem().and_then(|s| s.to_str()) {
         Some("mod" | "lib" | "main") => file.parent().unwrap().to_path_buf(),
@@ -159,10 +163,15 @@ fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf
     };
     let mut out = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find("#[cfg(test)]") {
-        let after = &rest[at + "#[cfg(test)]".len()..];
+    let next_gate = |s: &str| TEST_GATES.iter().filter_map(|g| s.find(g)).min();
+    while let Some(at) = next_gate(rest) {
+        let Some(close) = rest[at..].find(']') else {
+            break;
+        };
+        let after = &rest[at + close + 1..];
         let decl = after.trim_start();
         let decl = decl.strip_prefix("pub(crate) ").unwrap_or(decl);
+        let decl = decl.strip_prefix("pub ").unwrap_or(decl);
         if let Some(name) = decl
             .strip_prefix("mod ")
             .and_then(|d| d.split_once(';'))
@@ -176,6 +185,9 @@ fn test_only_paths(file: &std::path::Path, text: &str) -> Vec<std::path::PathBuf
     }
     out
 }
+
+/// The attribute openings that make the next `mod` test-only: `cfg(test)`, and the rivet-core `testkit` gate.
+const TEST_GATES: [&str; 2] = ["#[cfg(test)]", "#[cfg(any(test, feature = "];
 
 /// Every `.rs` file under `dir`, recursively.
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -224,9 +236,10 @@ pub(crate) fn product_sources(dir: &str) -> Vec<(std::path::PathBuf, String)> {
 
 /// The uncoded error sites of `src/`'s product code.
 fn uncoded_sites() -> usize {
-    product_sources("src")
-        .iter()
-        .map(|(_, code)| bare_bails(code))
+    ["src", "crates"]
+        .into_iter()
+        .flat_map(product_sources)
+        .map(|(_, code)| bare_bails(&code))
         .sum()
 }
 
@@ -239,7 +252,7 @@ fn uncoded_bails_only_shrink() {
         if n > CEILING {
             format!(
                 "{n} uncoded error sites, ceiling {CEILING}: a new failure must carry a registered \
-                 code — `rivet_bail!(codes::…, …)`, adding the code to src/error.rs"
+                 code — `rivet_bail!(codes::…, …)`, adding the code to crates/rivet-core/src/error.rs"
             )
         } else {
             format!(
@@ -270,14 +283,14 @@ fn the_counter_sees_every_uncoded_form_and_only_product_code() {
                 fn g() { ensure!(y, \"q\") }";
     assert_eq!(bare_bails(&product_code(text)), 2);
     let decl = "#[cfg(test)]\nmod tests;\n#[cfg(test)]\npub(crate) mod replay;\n#[cfg(test)]\nfn helper() {}";
-    let file = std::path::Path::new("src/config/mod.rs");
+    let file = std::path::Path::new("crates/rivet-config/src/config/mod.rs");
     assert_eq!(
         test_only_paths(file, decl),
         [
-            "src/config/tests.rs",
-            "src/config/tests",
-            "src/config/replay.rs",
-            "src/config/replay"
+            "crates/rivet-config/src/config/tests.rs",
+            "crates/rivet-config/src/config/tests",
+            "crates/rivet-config/src/config/replay.rs",
+            "crates/rivet-config/src/config/replay"
         ]
         .map(std::path::PathBuf::from)
     );

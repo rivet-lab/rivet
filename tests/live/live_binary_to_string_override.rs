@@ -50,7 +50,7 @@ impl Eng {
     fn col(self) -> &'static str {
         match self {
             Eng::Oracle => "V",
-            _ => "v",
+            Eng::Mysql | Eng::Postgres | Eng::Mssql => "v",
         }
     }
 
@@ -105,7 +105,7 @@ impl Eng {
                 c.batch_execute(&dml).unwrap();
                 Box::new(g)
             }
-            _ => {
+            Eng::Mssql | Eng::Oracle => {
                 mssql_exec(&ddl);
                 let g = MssqlTable::adopt(table.clone());
                 mssql_exec(&dml);

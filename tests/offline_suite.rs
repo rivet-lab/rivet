@@ -7,11 +7,19 @@
 //! harness still collects every `#[test]` from each module.
 //!
 //! Run under cargo-nextest (process per test): the CI `Tests` shards do.
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "offline/attestation_matrix_guard.rs"]
 mod attestation_matrix_guard;
 #[path = "offline/audit_validate_warning_label.rs"]
 mod audit_validate_warning_label;
+#[path = "offline/bench_matrix_guard.rs"]
+mod bench_matrix_guard;
+#[path = "offline/capability_cells.rs"]
+mod capability_cells;
+#[path = "offline/capability_matrix_guard.rs"]
+mod capability_matrix_guard;
 #[path = "offline/cargo_manifest_chef.rs"]
 mod cargo_manifest_chef;
 #[path = "offline/cdc_axis_matrix_guard.rs"]
@@ -20,6 +28,10 @@ mod cdc_axis_matrix_guard;
 mod ci_gate_steps_guard;
 #[path = "offline/connect_error_hints.rs"]
 mod connect_error_hints;
+#[path = "offline/contract_cells_guard.rs"]
+mod contract_cells_guard;
+#[path = "offline/cycle_matrix_guard.rs"]
+mod cycle_matrix_guard;
 #[path = "offline/dead_upstream.rs"]
 mod dead_upstream;
 #[path = "offline/field_state_guard.rs"]
@@ -34,16 +46,24 @@ mod init_snowflake_flags;
 mod memory_throttle_wiring;
 #[path = "offline/one_sanitizer_guard.rs"]
 mod one_sanitizer_guard;
+#[path = "offline/one_seed_guard.rs"]
+mod one_seed_guard;
 #[path = "offline/property_no_debris_after_stop.rs"]
 mod property_no_debris_after_stop;
 #[path = "offline/property_no_silent_null_cloud_legs.rs"]
 mod property_no_silent_null_cloud_legs;
 #[path = "offline/renderer_locality_guard.rs"]
 mod renderer_locality_guard;
+#[path = "offline/rule_matrix_guard.rs"]
+mod rule_matrix_guard;
 #[path = "offline/seek_order_matrix.rs"]
 mod seek_order_matrix;
+#[path = "common/skip.rs"]
+mod skip;
 #[path = "offline/skip_is_not_a_pass_guard.rs"]
 mod skip_is_not_a_pass_guard;
+#[path = "offline/testkit_release_guard.rs"]
+mod testkit_release_guard;
 #[path = "offline/tls_ca_file_sole_anchor.rs"]
 mod tls_ca_file_sole_anchor;
 #[path = "offline/validate_cdc_union.rs"]
@@ -78,6 +98,8 @@ mod config_knob_counts;
 mod config_parse_errors;
 #[path = "offline/config_secrets.rs"]
 mod config_secrets;
+#[path = "offline/cross_crate_pub_guard.rs"]
+mod cross_crate_pub_guard;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]
@@ -86,10 +108,16 @@ mod error_sites_guard;
 mod examples_parse;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
+#[path = "offline/fail_loud_codes_guard.rs"]
+mod fail_loud_codes_guard;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
+#[path = "offline/guarantee_cells.rs"]
+mod guarantee_cells;
 #[path = "offline/guarantee_matrix_guard.rs"]
 mod guarantee_matrix_guard;
+#[path = "offline/harness_census_ratchet.rs"]
+mod harness_census_ratchet;
 #[path = "offline/harness_env_hygiene_guard.rs"]
 mod harness_env_hygiene_guard;
 #[path = "offline/harness_metrics_guard.rs"]
@@ -100,6 +128,8 @@ mod jemalloc_decay_guard;
 mod keyword_value_credentials;
 #[path = "offline/live_clickhouse_endpoint_guard.rs"]
 mod live_clickhouse_endpoint_guard;
+#[path = "offline/mssql_ag_setup_guard.rs"]
+mod mssql_ag_setup_guard;
 #[path = "offline/mssql_column_data_fixture_guard.rs"]
 mod mssql_column_data_fixture_guard;
 #[path = "offline/mutation_gate_config.rs"]
@@ -144,6 +174,8 @@ mod release_oracle_entrypoint_guard;
 mod resource_smoke;
 #[path = "offline/retry_integration.rs"]
 mod retry_integration;
+#[path = "offline/retry_pause_cell.rs"]
+mod retry_pause_cell;
 #[path = "offline/run_summary_contract.rs"]
 mod run_summary_contract;
 #[path = "offline/scheduler_contract.rs"]
@@ -151,10 +183,16 @@ mod scheduler_contract;
 
 #[path = "offline/cli_flag_coverage_guard.rs"]
 mod cli_flag_coverage_guard;
+#[path = "offline/cli_flag_matrix_guard.rs"]
+mod cli_flag_matrix_guard;
+#[path = "offline/cli_reference.rs"]
+mod cli_reference;
 #[path = "offline/compatibility_doc_guard.rs"]
 mod compatibility_doc_guard;
 #[path = "offline/compose_image_pins_guard.rs"]
 mod compose_image_pins_guard;
+#[path = "offline/doc_symbol_guard.rs"]
+mod doc_symbol_guard;
 #[path = "offline/engine_interface_ratchets.rs"]
 mod engine_interface_ratchets;
 #[path = "offline/error_code_ratchet.rs"]
@@ -163,6 +201,8 @@ mod error_code_ratchet;
 mod invariant_ratchets;
 #[path = "offline/known_red_guard.rs"]
 mod known_red_guard;
+#[path = "offline/live_call_graph.rs"]
+mod live_call_graph;
 #[path = "offline/live_only_purity_gate.rs"]
 mod live_only_purity_gate;
 #[path = "offline/live_service_ports_guard.rs"]
@@ -175,6 +215,9 @@ mod live_skip_policy_guard;
 mod load_allow_source_drift;
 #[path = "offline/module_layer_guard.rs"]
 mod module_layer_guard;
+#[allow(dead_code)]
+#[path = "common/need.rs"]
+mod need;
 #[path = "offline/nextest_groups_guard.rs"]
 mod nextest_groups_guard;
 #[path = "offline/property_refusal_names_true_cause.rs"]
@@ -193,28 +236,52 @@ mod schema_drift;
 mod schema_evolution;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
+#[path = "offline/seam_map_guard.rs"]
+mod seam_map_guard;
 #[path = "offline/silent_degrade_ratchet.rs"]
 mod silent_degrade_ratchet;
 #[path = "offline/site_ledger.rs"]
 mod site_ledger;
 #[path = "offline/slot_guard_order_guard.rs"]
 mod slot_guard_order_guard;
+#[path = "offline/source_tree.rs"]
+mod source_tree;
 #[path = "offline/sprawl_ratchets.rs"]
 mod sprawl_ratchets;
+#[path = "common/stand.rs"]
+mod stand;
+#[path = "offline/stand_census_ratchet.rs"]
+mod stand_census_ratchet;
+#[path = "offline/stand_database_owner_guard.rs"]
+mod stand_database_owner_guard;
+#[path = "offline/stand_needs_guard.rs"]
+mod stand_needs_guard;
+#[path = "offline/stand_readiness_guard.rs"]
+mod stand_readiness_guard;
+#[path = "offline/stand_refusal_guard.rs"]
+mod stand_refusal_guard;
 #[path = "offline/stand_registry_guard.rs"]
 mod stand_registry_guard;
 #[path = "offline/state_compat.rs"]
 mod state_compat;
+#[path = "offline/state_identity_pinned.rs"]
+mod state_identity_pinned;
 #[path = "offline/state_reset_family.rs"]
 mod state_reset_family;
+#[path = "offline/statement_census_ratchet.rs"]
+mod statement_census_ratchet;
 #[path = "offline/test_checks_guard.rs"]
 mod test_checks_guard;
+#[path = "offline/test_process_helpers.rs"]
+mod test_process_helpers;
 #[path = "offline/time_window.rs"]
 mod time_window;
 #[path = "offline/trust_artifacts_integration.rs"]
 mod trust_artifacts_integration;
 #[path = "offline/type_capability_matrix_guard.rs"]
 mod type_capability_matrix_guard;
+#[path = "offline/typed_seed_guard.rs"]
+mod typed_seed_guard;
 #[path = "offline/validate_historical.rs"]
 mod validate_historical;
 #[path = "offline/validate_recorded_delivery.rs"]

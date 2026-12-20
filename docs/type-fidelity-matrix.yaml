@@ -8,9 +8,10 @@
 #
 # Known sub-refinements (not missing type-family coverage, so not gaps): MySQL
 # BINARY(16)-as-uuid (only CHAR(36) uuid text is pinned), MSSQL nvarchar(max) (only
-# bounded NVARCHAR), and the absence of a direct `assert_mssql_doc_parquet_schema`
+# bounded NVARCHAR), and the absence of a direct MSSQL parquet-schema assert
 # helper (MSSQL Arrow types are pinned via the DuckDB autoload + checksum guard).
 
+axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
 
 scenarios:

@@ -54,11 +54,11 @@ jobs:
 
       - uses: ./.github/actions/free-disk
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # uv runs the rig's default oracle (dev/release_oracle/rig_oracle.py, pinned by uv.lock).
           tool: cargo-nextest,uv
@@ -91,7 +91,6 @@ jobs:
           # it every test that writes a shared workdir EACCESes — the first
           # nightly after the cdc-oracle suite landed failed exactly there.
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile pool --profile loaders --profile cdc --profile replica --profile governor --profile tz --profile mysql-stmt up -d postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz duckdb clickhouse postgres-cdc mysql-cdc mysql-reset mssql-cdc mysql-primary mysql-replica mysql-replica-nolog oracle mysql-stmt-84-lctn1 mongo
           uv run --frozen python -m dev.release_oracle.stand_stacks up full
           sudo chmod -R 0777 tests/.live-tmp
 
@@ -99,25 +98,12 @@ jobs:
         run: |
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
-          docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-          docker compose exec -T mssql-governor /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
 
-      - name: Seed light fixtures (orders, etc.)
-        run: |
-          PGPASSWORD=rivet psql -h localhost -U rivet -d rivet -v ON_ERROR_STOP=1 -f dev/e2e/seed_pg.sql
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
+      - name: Load every seed file of the registry the stand does not hold yet
+        run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
 
-      - name: Seed Oracle database
-        run: docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
-
-      - name: Seed MSSQL database
-        # Create the `rivet` database (no init hook in the SQL Server image) so
-        # the live_mssql_* recovery/resume/reconcile suites can connect + seed
-        # their own per-test tables.
-        run: |
-          docker compose cp dev/mssql/init.sql mssql:/tmp/init.sql
-          docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
+      - name: Read back every seeded stand entry
+        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
       - name: Seed heavy fixture (content_items)
         # tests/live_content_load.rs asserts count >= 50_000 for the
@@ -141,7 +127,7 @@ jobs:
 
       - name: Independent row-hash oracle deps
         # `xxhash` is what makes the row-hash check INDEPENDENT: it rebuilds the
-        # canonical image from the spec in src/enrich.rs and hashes it with a
+        # canonical image from the spec in crates/rivet-config/src/enrich.rs and hashes it with a
         # different library, so rivet is never compared against itself. Without
         # the package `live_batch_census` ASSERTS rather than falling back (the
         # self-oracle its helper refuses) — and that assert has failed this job
@@ -165,11 +151,12 @@ jobs:
             -E 'not (test(full_content_export_max_pressure) or test(validates) or test(edge_cases) or test(via_duckdb) or test(mongo) or test(warehouse_cell)
                  or test(readable_secondary) or test(mssql_checkpoint_follows_a_failover) or test(mssql_checkpoint_from_another_database)
                  or test(from_a_standby) or test(failover_to_the_standby) or test(bounded_on_a_standby) or test(on_a_standby)
-                 or test(doctor_is_not_green_where_the_cdc_run_refuses_a_replica)
+                 or test(doctor_is_not_green_where_the_cdc_run_refuses_mysql)
                  or test(loads_into_bigquery_or_refuses_by_column) or test(cleanup_source_never_deletes_parts)
                  or test(compact_after_a_source_alter) or test(a_non_unicode_database_round_trips) or test(range_chunk_shared_name_another_source_oracle)
                  or test(url_file_resolved_as_before_oracle) or test(url_file_follows_the_config_oracle)
                  or test(snapshot_b_killed_sqlite_state_oracle) or test(checkpointed_b_failed_postgres_state_oracle)
+                 or test(snapshot_b_failed_postgres_state_oracle) or test(checkpointed_b_killed_postgres_state_oracle) or test(checkpointed_b_failed_sqlite_state_oracle)
                  or test(a_read_blocked_longer_than_thirty_seconds_still_completes) or test(open_defect_))'
 
       # Which live cells were green tonight: recorded from nextest's junit into the evidence
@@ -233,11 +220,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # uv runs the rig's default oracle (dev/release_oracle/rig_oracle.py, pinned by uv.lock).
           tool: cargo-nextest,uv
@@ -250,7 +237,6 @@ jobs:
       - name: Start Mongo stack
         run: |
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile replica --profile shard up -d --wait mongo mongo-rs2-a mongo-rs2-b mongos toxiproxy minio fake-gcs duckdb clickhouse
           uv run --frozen python -m dev.release_oracle.stand_stacks up mongo
           sudo chmod -R 0777 tests/.live-tmp
 
@@ -264,7 +250,7 @@ jobs:
         # stack does not start (`live+gate-only`; the release gate runs it).
         run: |
           cargo nextest run --release --run-ignored ignored-only --no-fail-fast \
-            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(an_oplog_rolled_past_the_checkpoint) or test(open_defect_))'
+            -E 'binary(live_suite) and test(mongo) and not (test(the_duckdb_oracle_reaches_sql_server_and_mongodb_too) or test(are_refused_by_code_mongo) or test(open_defect_))'
 
       - name: Dump Mongo logs on failure
         if: failure()
@@ -324,11 +310,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # uv runs the rig's default oracle (dev/release_oracle/rig_oracle.py, pinned by uv.lock).
           tool: cargo-nextest,uv
@@ -338,8 +324,8 @@ jobs:
         run: |
           export ${{ matrix.env }}=${{ matrix.tag }}
           mkdir -p tests/.live-tmp
-          python3 -m dev.pytools.compose_up docker compose --profile cdc up -d mysql-cdc postgres-cdc
-          python3 -m dev.pytools.compose_up docker compose up -d --wait duckdb
+          uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-scout
+          uv run --frozen python -m dev.release_oracle.stand_stacks up reader
           sudo chmod -R 0777 tests/.live-tmp
       - name: MySQL 5.7 is refused (no binlog_row_metadata), the expected outcome
         if: matrix.engine == 'mysql' && matrix.tag == '5.7'
@@ -377,11 +363,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # uv runs the rig's default oracle (dev/release_oracle/rig_oracle.py, pinned by uv.lock).
           tool: cargo-nextest,uv
@@ -411,7 +397,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Start postgres
-        run: python3 -m dev.pytools.compose_up docker compose up -d postgres
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up compat
       - name: Exchange artifacts between the two versions
         # The axis the offline PR gate cannot run: an artifact written by one
         # version consumed by the other. It is where the sealed-plan integrity
@@ -438,19 +424,19 @@ jobs:
         run: echo "sunday=$([ "$(date -u +%u)" = "7" ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/free-disk
         if: steps.day.outputs.sunday == 'yes'
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
         if: steps.day.outputs.sunday == 'yes'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.day.outputs.sunday == 'yes'
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # uv runs the rig's default oracle (dev/release_oracle/rig_oracle.py, pinned by uv.lock).
           tool: cargo-nextest,uv
       - name: Start CDC stack
         if: steps.day.outputs.sunday == 'yes'
-        run: python3 -m dev.pytools.compose_up docker compose --profile cdc up -d mysql-cdc
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up cdc-soak
       - name: Build + soak 45m
         if: steps.day.outputs.sunday == 'yes'
         run: |
@@ -472,17 +458,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Start the statement-truth stand
-        run: python3 dev/pytools/statement_truth.py mysql up
-      - name: Regenerate the corpus from the servers and diff it against the fixtures
-        run: python3 dev/pytools/statement_truth.py mysql check
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: ./.github/actions/free-disk
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+      - name: Start the statement-truth stand
+        run: uv run --frozen python -m dev.release_oracle.stand_stacks up mysql-stmt
+      - name: Regenerate the corpus from the servers and diff it against the fixtures
+        run: python3 dev/pytools/statement_truth.py mysql check
       - name: Run the statement-seam cells against each stand
         run: |
           for port in 3331 3332 3333; do
@@ -506,13 +494,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: "1.94"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: e2e-debug
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
       - name: Build rivet and every test binary (debug), once
@@ -547,12 +535,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/free-disk
 
-      - name: Start services (in the background)
-        run: |
-          mkdir -p tests/.live-tmp
-          ( python3 -m dev.pytools.compose_up docker compose --profile pool --profile cdc --profile replica --profile governor --profile tz --profile mysql-stmt up -d postgres postgres-state mysql mssql mssql-governor minio fake-gcs azurite toxiproxy pgbouncer pgbouncer-state proxysql mysql-tz proxysql-tz clickhouse-tz postgres-cdc mysql-cdc mysql-reset mssql-cdc mysql-primary mysql-replica mysql-replica-nolog duckdb clickhouse oracle mysql-stmt-84-lctn1 mongo > "$RUNNER_TEMP/compose.log" 2>&1; echo $? > "$RUNNER_TEMP/compose.rc" ) &
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: ${{ matrix.leg == 'pre' }}
         with:
           toolchain: "1.94"
@@ -561,9 +544,14 @@ jobs:
         with:
           shared-key: e2e-debug
           save-if: false
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest,uv
+
+      - name: Start services (in the background)
+        run: |
+          mkdir -p tests/.live-tmp
+          ( uv run --frozen python -m dev.release_oracle.stand_stacks up full > "$RUNNER_TEMP/compose.log" 2>&1; echo $? > "$RUNNER_TEMP/compose.rc" ) &
 
       - name: Independent row-hash oracle deps
         run: python3 -m pip install --break-system-packages xxhash
@@ -589,7 +577,6 @@ jobs:
           fi
           cat "$RUNNER_TEMP/compose.log"
           [ "$(cat "$RUNNER_TEMP/compose.rc")" = 0 ]
-          uv run --frozen python -m dev.release_oracle.stand_stacks up full
           sudo chmod -R 0777 tests/.live-tmp
           df -h /
 
@@ -598,31 +585,11 @@ jobs:
           python3 -m dev.pytools.stand_wait
           docker compose exec -T postgres-state psql -U rivet -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE rivet_state_ci"
 
-      - name: Seed databases
-        run: |
-          PGPASSWORD=rivet psql -h 127.0.0.1 -U rivet -d rivet -v ON_ERROR_STOP=1 -f dev/e2e/seed_pg.sql
-          mysql -h 127.0.0.1 -u rivet -privet rivet < dev/e2e/seed_mysql.sql
+      - name: Load every seed file of the registry the stand does not hold yet
+        run: uv run --frozen python -m dev.pytools.stand_seed --load-absent
 
-      - name: Seed Oracle database
-        run: docker compose exec -T oracle sqlplus -s rivet/rivet@localhost/FREEPDB1 < seeds/common/oracle.sql > /dev/null
-
-      - name: Seed MSSQL database
-        run: |
-          docker compose cp dev/mssql/init.sql mssql:/tmp/init.sql
-          docker compose exec -T mssql /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b -i /tmp/init.sql
-
-      - name: Seed MSSQL-governor database
-        run: |
-          docker compose exec -T mssql-governor /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b \
-            -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
-
-      - name: Seed MSSQL-CDC database
-        run: |
-          docker compose exec -T mssql-cdc /opt/mssql-tools18/bin/sqlcmd \
-            -S localhost -U sa -P 'Rivet_Passw0rd!' -C -b \
-            -Q "IF DB_ID('rivet') IS NULL CREATE DATABASE rivet;"
+      - name: Read back every seeded stand entry
+        run: uv run --frozen python -m dev.pytools.stand_seed --read-back-seeded
 
       - name: Stand is ready
         id: stand
@@ -693,7 +660,7 @@ jobs:
           --skip readable_secondary --skip mssql_checkpoint_follows_a_failover \
           --skip mssql_checkpoint_from_another_database --skip from_a_standby \
           --skip failover_to_the_standby --skip bounded_on_a_standby --skip on_a_standby \
-          --skip doctor_is_not_green_where_the_cdc_run_refuses_a_replica \
+          --skip doctor_is_not_green_where_the_cdc_run_refuses_mysql \
           --skip loads_into_bigquery_or_refuses_by_column \
           --skip cleanup_source_never_deletes_parts --skip compact_after_a_source_alter \
           --skip a_non_unicode_database_round_trips \
@@ -702,6 +669,9 @@ jobs:
           --skip url_file_follows_the_config_oracle \
           --skip snapshot_b_killed_sqlite_state_oracle \
           --skip checkpointed_b_failed_postgres_state_oracle \
+          --skip snapshot_b_failed_postgres_state_oracle \
+          --skip checkpointed_b_killed_postgres_state_oracle \
+          --skip checkpointed_b_failed_sqlite_state_oracle \
           --skip a_read_blocked_longer_than_thirty_seconds_still_completes \
           --skip open_defect_ \
           --skip property_no_debris_after_stop

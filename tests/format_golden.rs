@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::sync::Arc;
 
 use arrow::array::*;
@@ -631,7 +633,9 @@ fn make_int_batch_n(n: usize) -> (Arc<Schema>, RecordBatch) {
     let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
     let batch = RecordBatch::try_new(
         schema.clone(),
-        vec![Arc::new(Int64Array::from_iter_values(0..n as i64))],
+        vec![Arc::new(Int64Array::from_iter_values(
+            0..i64::try_from(n).unwrap(),
+        ))],
     )
     .unwrap();
     (schema, batch)
@@ -708,7 +712,8 @@ fn parquet_row_group_total_row_count_matches_source() {
         .map(|i| meta.row_group(i).num_rows())
         .sum();
     assert_eq!(
-        counted as usize, total_rows,
+        usize::try_from(counted).unwrap(),
+        total_rows,
         "all {total_rows} rows must be accounted for in row group metadata; got {counted}"
     );
 }
