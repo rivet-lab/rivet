@@ -1,14 +1,14 @@
 id: operator-var-takes-no-fixed-name
 valid:
   - 'fn f(env: &str) { let _ = operator_var(env); }'
-  - 'fn f() { let _ = crate::host_env::operator_var(&self.password_env); }'
+  - 'fn f() { let _ = rivet_env::operator_var(&self.password_env); }'
   - 'fn f() { let _ = operator_var(&var); }'
   - 'fn f() { let _ = EnvVar::StateUrl.var(); }'
   - 'fn f() { let _ = other_var("RIVET_X"); }'
 invalid:
   - 'fn f() { let _ = operator_var("RIVET_X"); }'
-  - 'fn f() { let _ = crate::host_env::operator_var("RIVET_X"); }'
-  - 'fn f() { let _ = rivet_core::host_env::operator_var(r"RIVET_X"); }'
+  - 'fn f() { let _ = rivet_env::operator_var("RIVET_X"); }'
+  - 'fn f() { let _ = rivet_env::operator_var(r"RIVET_X"); }'
   - 'fn f() { let _ = operator_var(NAME); }'
   - 'fn f() { let _ = operator_var(&NAME); }'
   - 'fn f() { let _ = operator_var(consts::NAME); }'

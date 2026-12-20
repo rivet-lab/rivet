@@ -783,7 +783,7 @@ pub fn load_adc_credentials() -> Result<Option<AdcCredentials>> {
     // file is an ERROR, not "no credentials": the old Ok(None) fell through to
     // a hint telling the operator to set the very variable they had just set,
     // never mentioning the missing file (round-6 hostile-input probe).
-    if let Ok(p) = crate::host_env::EnvVar::GoogleApplicationCredentials.var()
+    if let Ok(p) = rivet_env::EnvVar::GoogleApplicationCredentials.var()
         && !std::path::Path::new(&p).exists()
     {
         crate::rivet_bail!(
@@ -819,15 +819,15 @@ fn urlenc(s: &str) -> String {
 }
 
 pub(crate) fn adc_path() -> Option<PathBuf> {
-    if let Ok(p) = crate::host_env::EnvVar::GoogleApplicationCredentials.var() {
+    if let Ok(p) = rivet_env::EnvVar::GoogleApplicationCredentials.var() {
         return Some(PathBuf::from(p));
     }
 
-    let config_dir = if let Ok(v) = crate::host_env::EnvVar::AppData.var() {
+    let config_dir = if let Ok(v) = rivet_env::EnvVar::AppData.var() {
         PathBuf::from(v)
-    } else if let Ok(v) = crate::host_env::EnvVar::XdgConfigHome.var() {
+    } else if let Ok(v) = rivet_env::EnvVar::XdgConfigHome.var() {
         PathBuf::from(v)
-    } else if let Ok(v) = crate::host_env::EnvVar::Home.var() {
+    } else if let Ok(v) = rivet_env::EnvVar::Home.var() {
         PathBuf::from(v).join(".config")
     } else {
         return None;
@@ -1099,7 +1099,7 @@ mod tests {
         let p = adc_path();
         // On a dev machine HOME is almost always set; just verify the function doesn't panic.
         // The path should end with the well-known gcloud file or come from GOOGLE_APPLICATION_CREDENTIALS.
-        assert!(p.is_some() || crate::host_env::EnvVar::Home.var().is_err());
+        assert!(p.is_some() || rivet_env::EnvVar::Home.var().is_err());
     }
 
     /// The `authorized_user` arm, unwrapped — panics on any other shape, so a

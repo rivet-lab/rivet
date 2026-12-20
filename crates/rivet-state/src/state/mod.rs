@@ -315,10 +315,7 @@ fn state_dir_exists(path: &std::path::Path) -> bool {
 
 /// The value of `RIVET_STATE_URL`, when it is set.
 pub(crate) fn state_url_var() -> Option<crate::secret::Secret> {
-    rivet_core::host_env::EnvVar::StateUrl
-        .var()
-        .ok()
-        .map(Into::into)
+    rivet_env::EnvVar::StateUrl.var().ok().map(Into::into)
 }
 
 /// The PostgreSQL URL a `RIVET_STATE_URL` value names, `None` for an empty one (SQLite).
@@ -950,7 +947,7 @@ mod probe_tests {
     /// `probe` names the SQLite file beside the config, and refuses one it cannot read or a directory that does not exist, creating nothing.
     #[test]
     fn a_sqlite_probe_names_the_file_and_refuses_what_it_cannot_read() {
-        if rivet_core::host_env::EnvVar::StateUrl
+        if rivet_env::EnvVar::StateUrl
             .var()
             .is_ok_and(|u| !u.is_empty())
         {
@@ -1071,7 +1068,7 @@ mod names_a_server_tests {
     /// The wrapper reads `RIVET_STATE_URL`: checked here against the value this process has, and, when it has none, once more in a child of this test binary that has a PostgreSQL URL.
     #[test]
     fn names_a_server_reads_rivet_state_url() {
-        let url = rivet_core::host_env::EnvVar::StateUrl.var().ok();
+        let url = rivet_env::EnvVar::StateUrl.var().ok();
         assert_eq!(
             StateStore::names_a_server(),
             StateStore::names_a_server_in(url.as_deref())

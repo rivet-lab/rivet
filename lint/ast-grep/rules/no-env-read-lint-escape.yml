@@ -1,7 +1,7 @@
 id: no-env-read-lint-escape
 language: rust
 severity: error
-message: "allow, expect or warn of clippy::disallowed_methods (or of a group that holds it) in product code: read the variable through rivet_core::host_env::EnvVar"
+message: "allow, expect or warn of clippy::disallowed_methods (or of a group that holds it) in product code: read the variable through rivet_env::EnvVar"
 files:
   - "**/*.rs"
   - "**/src/**"

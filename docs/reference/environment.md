@@ -1,6 +1,6 @@
 # Environment variables
 
-<!-- Generated from `EnvVar::ALL` in crates/rivet-core/src/host_env.rs; do not edit. Regenerate: RIVET_ENV_TABLE_WRITE=1 cargo test --test offline_suite env_table -->
+<!-- Generated from `EnvVar::ALL` in crates/rivet-env/src/host_env.rs; do not edit. Regenerate: RIVET_ENV_TABLE_WRITE=1 cargo test --test offline_suite env_table -->
 
 Every variable rivet reads by a fixed name. A config can also name its own variables (`url_env`, `password_env`, `${VAR}` placeholders), which are read as named.
 

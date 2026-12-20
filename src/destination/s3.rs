@@ -13,7 +13,7 @@ pub struct S3Backend;
 
 /// Read a credential from an env var into a [`crate::secret::Secret`].
 fn read_credential_env(env_name: &str, label: &str) -> Result<crate::secret::Secret> {
-    let value = crate::host_env::operator_var(env_name).map_err(|_| {
+    let value = rivet_env::operator_var(env_name).map_err(|_| {
         crate::error::coded(
             crate::error::codes::CONFIG_SECRET_UNSET,
             format!("env var '{}' not set for S3 {}", env_name, label),
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn aws_profile_does_not_mutate_aws_profile_env_var() {
-        let before = crate::host_env::EnvVar::AwsProfile.var().ok();
+        let before = rivet_env::EnvVar::AwsProfile.var().ok();
 
         let profile = "unit-test-profile-rivet";
         let cred_config = reqsign::AwsConfig {
@@ -208,7 +208,7 @@ mod tests {
         .from_env();
         drop(cred_config);
 
-        let after = crate::host_env::EnvVar::AwsProfile.var().ok();
+        let after = rivet_env::EnvVar::AwsProfile.var().ok();
         assert_eq!(
             before, after,
             "building AwsConfig with a named profile must not mutate the AWS_PROFILE env var"
@@ -261,7 +261,7 @@ session_token_env: AWS_SESSION_TOKEN
     #[test]
     fn read_credential_env_missing_var_errors_with_label() {
         let name = "RIVET_TEST_S3_TOKEN_DEFINITELY_UNSET_XYZ";
-        crate::host_env::remove(name);
+        rivet_env::remove(name);
         let err = super::read_credential_env(name, "session token").unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains(name), "missing env var name in error: {msg}");
@@ -274,9 +274,9 @@ session_token_env: AWS_SESSION_TOKEN
     #[test]
     fn read_credential_env_reads_value_into_zeroizing() {
         let name = "RIVET_TEST_S3_TOKEN_PRESENT_XYZ";
-        crate::host_env::set(name, "fake-token-value");
+        rivet_env::set(name, "fake-token-value");
         let zeroizing = super::read_credential_env(name, "session token").unwrap();
         assert_eq!(zeroizing.expose(), "fake-token-value");
-        crate::host_env::remove(name);
+        rivet_env::remove(name);
     }
 }

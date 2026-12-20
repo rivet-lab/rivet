@@ -340,7 +340,7 @@ mod tests {
     /// The Postgres accessor reads every integer width, NULL as None, and refuses a non-integer by name and type.
     #[test]
     fn pg_accessor_reads_every_integer_width_and_refuses_other_types() {
-        let Ok(url) = rivet_core::host_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {

@@ -669,8 +669,8 @@ pub fn install_logger(route: LogRoute) {
     use std::io::Write as _;
     let stderr_logger = env_logger::Builder::from_env(
         env_logger::Env::new()
-            .filter_or(crate::host_env::EnvVar::RustLog.name(), "warn")
-            .write_style(crate::host_env::EnvVar::RustLogStyle.name()),
+            .filter_or(rivet_env::EnvVar::RustLog.name(), "warn")
+            .write_style(rivet_env::EnvVar::RustLogStyle.name()),
     )
     .format(|buf, record| {
         let line = redacted_log_line(

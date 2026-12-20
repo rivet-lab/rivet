@@ -3913,6 +3913,7 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
+ "rivet-env",
  "rivet-scenarios",
  "rivet-source",
  "rivet-state",
@@ -3954,6 +3955,7 @@ dependencies = [
  "reqsign",
  "reqwest",
  "rivet-core",
+ "rivet-env",
  "schemars",
  "serde",
  "serde_json",
@@ -3989,6 +3991,7 @@ dependencies = [
  "proptest",
  "reqsign",
  "reqwest",
+ "rivet-env",
  "rsa",
  "rustix",
  "schemars",
@@ -4000,6 +4003,10 @@ dependencies = [
  "xxhash-rust",
  "zeroize",
 ]
+
+[[package]]
+name = "rivet-env"
+version = "0.34.0"
 
 [[package]]
 name = "rivet-scenarios"
@@ -4034,6 +4041,7 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
+ "rivet-env",
  "rustls",
  "serde",
  "serde_json",
@@ -4060,6 +4068,7 @@ dependencies = [
  "regex",
  "rivet-config",
  "rivet-core",
+ "rivet-env",
  "rusqlite",
  "serde",
  "serde_json",

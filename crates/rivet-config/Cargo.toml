@@ -34,6 +34,7 @@ postgres-native-tls = "0.5"
 reqsign = "0.16"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rivet-core = { path = "../rivet-core", version = "=0.34.0" }
+rivet-env = { path = "../rivet-env", version = "=0.34.0" }
 # JSON Schema generation for `rivet schema config` and the
 # `schemas/rivet.schema.json` checked-in artifact (v0.7.3 P0.1/P0.2).
 # `derive` feature gives us `#[derive(JsonSchema)]`; the `preserve_order`
@@ -51,11 +52,12 @@ zeroize = "1"
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 proptest = "1"
 rivet-core = { path = "../rivet-core", version = "=0.34.0", features = ["testkit"] }
+rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
 tempfile = "3"
 
 [features]
 seeded = ["rivet-core/seeded"]
-testkit = ["rivet-core/testkit"]
+testkit = ["rivet-core/testkit", "rivet-env/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

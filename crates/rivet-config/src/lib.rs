@@ -14,7 +14,6 @@ pub mod tuning;
 pub(crate) use rivet_core::engine;
 pub(crate) use rivet_core::error;
 pub(crate) use rivet_core::gcp_auth;
-pub(crate) use rivet_core::host_env;
 pub(crate) use rivet_core::redact;
 pub(crate) use rivet_core::secret;
 #[cfg(test)]

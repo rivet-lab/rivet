@@ -13,7 +13,7 @@ use crate::state::StateStore;
 use super::aggregate::ChildReports;
 use super::ipc::ChildEvent;
 use super::parent_ui::{ChildWaitStatus, UiMessage, sanitize_terminal};
-use crate::host_env::EnvVar;
+use rivet_env::EnvVar;
 
 /// Decode one stdout line from a CHILD PROCESS and adopt the process-local counters it carries into this process's totals.
 fn adopt_child_event(line: &str, retries_seen: &mut u64) -> serde_json::Result<ChildEvent> {

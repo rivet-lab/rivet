@@ -12,7 +12,6 @@ pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::enrich;
 pub(crate) use rivet_config::tuning;
 pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::host_env;
 #[cfg(test)]
 pub(crate) use rivet_core::object_name;
 #[cfg(test)]

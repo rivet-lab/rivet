@@ -2,9 +2,9 @@
 
 use super::TargetLoader;
 use super::snowflake_rest::SnowflakeApi;
-use crate::host_env::EnvVar;
 use crate::types::target::{SfType, TargetColumnSpec, TargetType};
 use anyhow::{Context, Result};
+use rivet_env::EnvVar;
 
 /// Loads Rivet Parquet from GCS into Snowflake.
 #[derive(Debug, Default, Clone)]
@@ -1915,9 +1915,9 @@ mod tests {
     #[ignore = "live: requires RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER and RIVET_SNOWFLAKE_KEY"]
     fn snowflake_live_adopts_a_full_load_table_as_the_changelog_baseline() {
         let (Ok(account), Ok(user), Ok(key)) = (
-            crate::host_env::EnvVar::SnowflakeAccount.var(),
-            crate::host_env::EnvVar::SnowflakeUser.var(),
-            crate::host_env::EnvVar::SnowflakeKey.var(),
+            rivet_env::EnvVar::SnowflakeAccount.var(),
+            rivet_env::EnvVar::SnowflakeUser.var(),
+            rivet_env::EnvVar::SnowflakeKey.var(),
         ) else {
             return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",
@@ -2278,9 +2278,9 @@ mod tests {
     #[ignore = "live: requires RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER and RIVET_SNOWFLAKE_KEY"]
     fn snowflake_live_a_multi_statement_request_is_one_transaction_and_a_failure_stops_the_rest() {
         let (Ok(account), Ok(user), Ok(key)) = (
-            crate::host_env::EnvVar::SnowflakeAccount.var(),
-            crate::host_env::EnvVar::SnowflakeUser.var(),
-            crate::host_env::EnvVar::SnowflakeKey.var(),
+            rivet_env::EnvVar::SnowflakeAccount.var(),
+            rivet_env::EnvVar::SnowflakeUser.var(),
+            rivet_env::EnvVar::SnowflakeKey.var(),
         ) else {
             return crate::skip_log::skip_live(
                 "RIVET_SNOWFLAKE_ACCOUNT, RIVET_SNOWFLAKE_USER or RIVET_SNOWFLAKE_KEY unset",

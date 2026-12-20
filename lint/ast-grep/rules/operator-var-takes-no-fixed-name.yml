@@ -1,7 +1,7 @@
 id: operator-var-takes-no-fixed-name
 language: rust
 severity: error
-message: "operator_var reads a name the operator chose: a fixed name is an EnvVar variant in crates/rivet-core/src/host_env.rs"
+message: "operator_var reads a name the operator chose: a fixed name is an EnvVar variant in crates/rivet-env/src/host_env.rs"
 files:
   - "**/*.rs"
   - "**/src/**"

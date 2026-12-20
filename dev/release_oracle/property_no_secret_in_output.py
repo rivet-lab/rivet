@@ -224,7 +224,7 @@ REDIRECT_ENV_NAME = re.compile(r"ENDPOINT|_HOST$|_ADDR$")
 
 def env_reads(text: str) -> list[str]:
     """The variable names a source file reads by a fixed name: a literal `env::var` or an `EnvVar` variant, named by its row in host_env.rs."""
-    names = dict(ENV_VAR_ROW.findall((REPO / "crates/rivet-core/src/host_env.rs").read_text()))
+    names = dict(ENV_VAR_ROW.findall((REPO / "crates/rivet-env/src/host_env.rs").read_text()))
     return ENV_READ.findall(text) + [names[v] for v in TYPED_READ.findall(text) if v in names]
 
 

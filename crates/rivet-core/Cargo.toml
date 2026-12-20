@@ -28,6 +28,7 @@ mysql = { version = "28.0.4", default-features = false, features = ["minimal", "
 opendal = { version = "0.55", features = ["blocking", "services-fs", "services-s3", "services-gcs", "services-azblob"] }
 percent-encoding = "2"
 postgres = { version = "0.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+rivet-env = { path = "../rivet-env", version = "=0.34.0" }
 reqsign = "0.16"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rsa = { version = "0.9", features = ["pem"] }
@@ -47,12 +48,13 @@ mach2 = "0.6"
 [dev-dependencies]
 mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 proptest = "1"
+rivet-env = { path = "../rivet-env", version = "=0.34.0", features = ["testkit"] }
 rustix = { version = "1.1", default-features = false, features = ["std", "process", "system", "time"] }
 
 [features]
 oracle = []
 seeded = []
-testkit = ["dep:rustix"]
+testkit = ["dep:rustix", "rivet-env/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

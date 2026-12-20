@@ -40,7 +40,7 @@ struct Args {
     stdio: bool,
 
     /// Postgres connection URL (overrides DATABASE_URL env var).
-    #[arg(long, env = rivet_core::host_env::EnvVar::DatabaseUrl.name(), value_name = "URL")]
+    #[arg(long, env = rivet_env::EnvVar::DatabaseUrl.name(), value_name = "URL")]
     pg_url: Option<rivet::secret::Secret>,
 
     /// MySQL connection URL.
@@ -64,10 +64,7 @@ mod tests {
     #[test]
     fn every_clap_env_is_an_env_var() {
         use clap::CommandFactory;
-        let names: Vec<&str> = rivet_core::host_env::EnvVar::ALL
-            .iter()
-            .map(|v| v.name())
-            .collect();
+        let names: Vec<&str> = rivet_env::EnvVar::ALL.iter().map(|v| v.name()).collect();
         let found: Vec<String> = Args::command()
             .get_arguments()
             .filter_map(|a| a.get_env())

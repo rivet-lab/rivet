@@ -63,7 +63,7 @@ harness needs it", not "public API".
 | `quality` | `pub(crate)` | Internal quality gate |
 | `sql` | `pub(crate)` | SQL identifier quoting (`quote_ident`) — internal utility, not a product surface |
 | `test_budget` | `pub(crate)` | Internal wall-clock ceilings of unit tests |
-| `host_env` | `pub(crate)` | Internal env reads, with a test-only overlay in place of set_var |
+| `host_env` | gone | Moved to the `rivet-env` crate (`rivet_env::EnvVar`, `rivet_env::operator_var`), with a test-only overlay in place of set_var |
 | `test_num` | `pub(crate)` | Internal integer to float conversions for unit tests |
 | `test_arrow` | `pub(crate)` | Internal coercion to an Arrow array ref for unit tests |
 | `test_hook` | `pub(crate)` | Internal fault-injection points for tests |

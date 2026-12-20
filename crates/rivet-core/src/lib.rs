@@ -6,7 +6,6 @@ pub mod seeded;
 pub mod engine;
 pub mod error;
 pub mod gcp_auth;
-pub mod host_env;
 #[cfg(any(test, feature = "testkit"))]
 pub mod object_name;
 pub mod redact;

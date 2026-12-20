@@ -112,7 +112,6 @@ pub use rivet_config::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
-pub(crate) use rivet_core::host_env;
 pub use rivet_core::redact;
 pub use rivet_core::secret;
 #[cfg(feature = "seeded")]

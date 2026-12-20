@@ -12,15 +12,16 @@ static OVERLAY: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::n
 /// Declares `EnvVar` from rows `Variant => "NAME";`, each under its one-line doc, which is also its row in docs/reference/environment.md.
 macro_rules! env_vars {
     ($(#[doc = $doc:literal] $variant:ident => $name:literal;)+) => {
-        crate::engine::enum_with_all! {
-            /// A process environment variable the product reads by a fixed name.
-            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-            pub enum EnvVar {
-                $(#[doc = $doc] $variant),+
-            }
+        /// A process environment variable the product reads by a fixed name.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum EnvVar {
+            $(#[doc = $doc] $variant),+
         }
 
         impl EnvVar {
+            /// Every variant, in declaration order.
+            pub const ALL: [EnvVar; [$($name),+].len()] = [$(EnvVar::$variant),+];
+
             /// The variable's name in the process environment.
             pub const fn name(self) -> &'static str {
                 match self {
@@ -144,10 +145,6 @@ impl EnvVar {
     }
 
     /// The variable's raw value in the process environment, or the test overlay's value for it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one raw read of a fixed name"
-    )]
     pub fn var_os(self) -> Option<OsString> {
         #[cfg(any(test, feature = "testkit"))]
         if let Some(shown) = overlay(self.name()) {
@@ -168,7 +165,6 @@ fn overlay(name: &str) -> Option<Option<String>> {
 }
 
 /// The value of the variable the operator named in config or on the command line, or the test overlay's value for it.
-#[expect(clippy::disallowed_methods, reason = "the one read by name")]
 pub fn operator_var(name: &str) -> Result<String, VarError> {
     #[cfg(any(test, feature = "testkit"))]
     if let Some(shown) = overlay(name) {

@@ -1,6 +1,6 @@
-//! docs/reference/environment.md is rendered from `EnvVar::ALL` (crates/rivet-core/src/host_env.rs).
+//! docs/reference/environment.md is rendered from `EnvVar::ALL` (crates/rivet-env/src/host_env.rs).
 
-use rivet_core::host_env::EnvVar;
+use rivet_env::EnvVar;
 
 /// The variable that makes `the_env_table_is_rendered_from_env_var_all` rewrite the page.
 const WRITE_ENV: &str = "RIVET_ENV_TABLE_WRITE";
@@ -22,7 +22,7 @@ fn render() -> String {
         .collect();
     format!(
         "# Environment variables\n\n\
-         <!-- Generated from `EnvVar::ALL` in crates/rivet-core/src/host_env.rs; do not edit. \
+         <!-- Generated from `EnvVar::ALL` in crates/rivet-env/src/host_env.rs; do not edit. \
          Regenerate: {WRITE_ENV}=1 cargo test --test offline_suite env_table -->\n\n\
          Every variable rivet reads by a fixed name. A config can also name its own \
          variables (`url_env`, `password_env`, `${{VAR}}` placeholders), which are read as named.\n\n\

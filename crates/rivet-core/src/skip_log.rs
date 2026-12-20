@@ -8,10 +8,10 @@ pub fn skip_live(why: &str) {
         .to_string();
     let line = format!("RIVET-SKIP {who} — {why}");
     eprintln!("{line}");
-    let path = crate::host_env::EnvVar::SkipLog.var().unwrap_or_else(|_| {
+    let path = rivet_env::EnvVar::SkipLog.var().unwrap_or_else(|_| {
         format!(
             "{}/rivet-skips.log",
-            crate::host_env::EnvVar::CargoTargetDir
+            rivet_env::EnvVar::CargoTargetDir
                 .var()
                 .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target").into())
         )

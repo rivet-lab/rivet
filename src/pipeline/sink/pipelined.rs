@@ -36,7 +36,7 @@ impl PipelinedSink {
 
     /// Resolve the encode-worker channel depth.
     fn configured_depth() -> Option<usize> {
-        match crate::host_env::EnvVar::PipelineWrites.var() {
+        match rivet_env::EnvVar::PipelineWrites.var() {
             Ok(v) if v == "0" => None,
             Ok(v) if v.is_empty() => Some(DEFAULT_CHANNEL_DEPTH),
             Ok(v) => Some(

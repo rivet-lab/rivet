@@ -38,9 +38,7 @@ pub(crate) fn multi_export_mode() -> bool {
 
 pub(crate) fn multi_export_concurrent() -> bool {
     MULTI_EXPORT_CONCURRENT.load(AtomicOrdering::Relaxed)
-        || crate::host_env::EnvVar::ConcurrentSiblings
-            .var_os()
-            .is_some()
+        || rivet_env::EnvVar::ConcurrentSiblings.var_os().is_some()
 }
 
 /// How a `rivet run` fans out: `(exports_in_parallel, snapshot_legs_may_fan_out)`.
@@ -235,9 +233,7 @@ pub(super) fn self_check_throughput(
         modes,
         is_reexecd_child(
             ipc::ipc_events_enabled(),
-            crate::host_env::EnvVar::ParentOwnsSelfCheck
-                .var_os()
-                .is_some(),
+            rivet_env::EnvVar::ParentOwnsSelfCheck.var_os().is_some(),
         ),
     );
 }
@@ -2582,10 +2578,7 @@ pub(crate) mod run_tail_tests {
             lines[0]
         );
 
-        if crate::host_env::EnvVar::ParentOwnsSelfCheck
-            .var_os()
-            .is_none()
-        {
+        if rivet_env::EnvVar::ParentOwnsSelfCheck.var_os().is_none() {
             super::self_check_throughput(&state, &entries, &RunModes::uniform("sequential"));
             assert_eq!(
                 captured_warnings_mentioning(export).len(),

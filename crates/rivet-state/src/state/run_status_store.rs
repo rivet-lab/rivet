@@ -461,7 +461,7 @@ impl StateStore {
 
     /// The Postgres state named by `RIVET_TEST_STATE_URL`, or `None` after recording the skip.
     pub fn postgres_for_test() -> Option<Self> {
-        let Ok(url) = rivet_core::host_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
             crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
             return None;
         };
@@ -811,7 +811,7 @@ mod tests {
 
     #[test]
     fn pg_shared_state_cross_connection_visibility_and_supersession() {
-        let Ok(url) = rivet_core::host_env::EnvVar::TestStateUrl.var() else {
+        let Ok(url) = rivet_env::EnvVar::TestStateUrl.var() else {
             return crate::skip_log::skip_live("RIVET_TEST_STATE_URL unset");
         };
         if !url.starts_with("postgres") {
