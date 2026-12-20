@@ -464,7 +464,7 @@ fn verify_one_prefix(
                 && run_cdc_pos_check
                 && export.format == crate::config::FormatType::Parquet
             {
-                match crate::source::cdc::validate::check_positions(&*dest, "") {
+                match crate::pipeline::validate_positions::check_positions(&*dest, "") {
                     Ok(pc) if pc.is_ok() => log::info!(
                         "export '{}': cdc __pos continuity OK — {} changes across {} parts, range {:?}..{:?}",
                         display_name,
@@ -501,10 +501,10 @@ fn verify_one_prefix(
                         },
                     );
                 }
-                match crate::source::value_checksum::validate_manifest_checksums(&*dest, "") {
+                match crate::pipeline::value_readback::validate_manifest_checksums(&*dest, "") {
                     Ok(Some(fault)) => {
                         use crate::pipeline::validate_manifest::Failure;
-                        use crate::source::value_checksum::ReadbackFault;
+                        use crate::pipeline::value_readback::ReadbackFault;
                         if let Some(ev) = all_results.last_mut() {
                             ev.verification.passed = false;
                             ev.verification.failures.push(match fault {

@@ -1906,7 +1906,7 @@ fn a_bounded_scalar_read_is_cancelled_at_its_budget_mysql() {
 #[cfg(feature = "oracle")]
 pub(crate) fn assert_oracle_scalar_within_obeys_its_budget() {
     let mut source =
-        rivet::source::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
+        rivet::engines::connect(rivet::config::SourceType::Oracle, ORACLE_URL, None, None).unwrap();
     assert_scalar_within_obeys_its_budget(
         source.as_mut(),
         &format!(

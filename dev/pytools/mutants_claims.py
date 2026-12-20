@@ -59,7 +59,7 @@ def split_anchor(anchored: str) -> tuple[str, str] | None:
         return None
     path, body = anchored.split(ANCHOR, 1)
     path = unescape(path)
-    ok = path.startswith("src/") and path.endswith(".rs") and re.fullmatch(r"[A-Za-z0-9/_.\-]+", path)
+    ok = path.startswith(("src/", "crates/")) and path.endswith(".rs") and re.fullmatch(r"[A-Za-z0-9/_.\-]+", path)
     return (path, body) if ok else None
 
 

@@ -1,0 +1,123 @@
+//! The SQL Server answers to the engine interface.
+
+use std::collections::HashMap;
+
+use crate::config::{MongoConfig, SourceType, TlsConfig};
+use crate::error::Result;
+use crate::source::Source;
+use crate::source::cdc::{
+    CdcConfig, CdcEngineOpts, ChangeStream, DrainMode, MSSQL_CDC_HINT, PeekBound, Position,
+    ensure_checkpoint_anchor, opts_of_another_engine, spill_dir_for, with_setup_hint,
+};
+use crate::source::engine_interface::{CdcAnchor, ColumnGrants, EngineInterface};
+
+/// The SQL Server engine, as the shared source code asks it.
+pub struct MssqlEngine;
+
+impl EngineInterface for MssqlEngine {
+    fn source_type(&self) -> SourceType {
+        SourceType::Mssql
+    }
+
+    fn connect(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _mongo: Option<&MongoConfig>,
+    ) -> Result<Box<dyn Source>> {
+        Ok(Box::new(super::MssqlSource::connect_with_tls(url, tls)?))
+    }
+
+    fn columns_from_grants_boundary(&self) -> &'static str {
+        super::column_grants::BOUNDARY
+    }
+
+    fn resolve_column_grants(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        tables: &[String],
+        declared: &HashMap<String, Vec<String>>,
+        capture_instance: Option<&str>,
+    ) -> Result<ColumnGrants> {
+        super::column_grants::resolve_grants(url, tls, tables, capture_instance, declared)
+    }
+
+    fn column_denied_by_server(&self, _err: &anyhow::Error) -> Option<String> {
+        None
+    }
+
+    fn refuse_unmet_cdc_prerequisites(
+        &self,
+        url: &str,
+        tls: Option<&TlsConfig>,
+        _tables: &[String],
+        _drain: DrainMode,
+        capture_instance: Option<&str>,
+        columns_from_grants: bool,
+    ) -> Result<()> {
+        match capture_instance {
+            Some(ci) => super::cdc::refuse_partial_row_image(url, ci, tls, columns_from_grants),
+            None => Ok(()),
+        }
+    }
+
+    fn ensure_cdc_anchor(&self, anchor: &CdcAnchor<'_>) -> Result<()> {
+        ensure_checkpoint_anchor(SourceType::Mssql, anchor.checkpoint, anchor.prior, |ckpt| {
+            super::cdc::pin_checkpoint_at_max_lsn(
+                anchor.url,
+                anchor.capture_instance.unwrap_or_default(),
+                ckpt,
+                anchor.tls,
+            )
+        })
+    }
+
+    fn open_change_stream(
+        &self,
+        url: &str,
+        cfg: &CdcConfig,
+        peek: PeekBound,
+    ) -> Result<Box<dyn ChangeStream>> {
+        match &cfg.engine {
+            CdcEngineOpts::Mssql {
+                capture_instance,
+                configured_tables,
+                resolved_grants,
+            } => {
+                let ci = capture_instance.as_deref().ok_or_else(|| {
+                    crate::error::coded(
+                        crate::error::codes::CONFIG_MODE_SETTING_INVALID,
+                        "sqlserver cdc requires a capture instance: set `cdc.capture_instance:` on the \
+                         export (or `--capture-instance` with `rivet cdc`), e.g. dbo_orders",
+                    )
+                })?;
+                let resume = match cfg.checkpoint.as_deref() {
+                    Some(p) => super::cdc::resume_from_checkpoint(
+                        Position::load(p)?.as_ref(),
+                        &p.display().to_string(),
+                    )?,
+                    None => super::cdc::resume_from_checkpoint(None, "")?,
+                };
+                Ok(Box::new(
+                    super::cdc::MssqlChangeStream::from_url(
+                        url,
+                        ci,
+                        resume,
+                        cfg.tls.as_ref(),
+                        peek,
+                        cfg.drain,
+                        configured_tables,
+                        spill_dir_for(cfg.checkpoint.as_deref(), &cfg.config_dir),
+                        resolved_grants.clone(),
+                    )
+                    .map_err(|e| with_setup_hint(e, MSSQL_CDC_HINT))?,
+                ))
+            }
+            other @ (CdcEngineOpts::Mysql { .. }
+            | CdcEngineOpts::Postgres { .. }
+            | CdcEngineOpts::Oracle { .. }
+            | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mssql, other)),
+        }
+    }
+}

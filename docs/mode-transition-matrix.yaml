@@ -10,182 +10,205 @@
 
 axis: SourceType
 engines: [postgres, mysql, mssql, mongo, oracle]
+ignore_reason: service
 
 scenarios:
   - id: full_then_incremental
     what: "MT1 — mode: full stores no cursor; the first incremental run is a full pass"
+    body: full_then_incremental
     postgres: { test: full_then_incremental_postgres }
     mysql:    { test: full_then_incremental_mysql }
     mssql:    { test: full_then_incremental_mssql }
-    mongo:    { test: full_then_resume_mongo }
+    mongo:    { test: full_then_resume_mongo, body: mongo_switch_to_resume, args: [None, false, Expect::FullPass] }
     oracle:   { test: full_then_incremental_oracle }
 
   - id: time_window_then_incremental
     what: "MT1 — time_window stores no cursor; full pass"
+    body: time_window_then_incremental
+    needs: [mode_chunked, mode_incremental, mode_time_window]
     postgres: { test: time_window_then_incremental_postgres }
     mysql:    { test: time_window_then_incremental_mysql }
     mssql:    { test: time_window_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: time_window_then_incremental_oracle }
 
   - id: range_chunked_then_incremental
     what: "MT1 — range chunking (chunk_column + chunk_checkpoint) keeps chunk_task state, never a cursor; full pass"
+    body: range_chunked_then_incremental
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: range_chunked_then_incremental_postgres }
     mysql:    { test: range_chunked_then_incremental_mysql }
     mssql:    { test: range_chunked_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: range_chunked_then_incremental_oracle }
 
   - id: keyset_then_incremental_same_key
     what: "MT2 — keyset without chunk_checkpoint still records its final high-water; incremental on the key continues"
+    body: keyset_then_incremental_same_key
     postgres: { test: keyset_then_incremental_same_key_postgres }
     mysql:    { test: keyset_then_incremental_same_key_mysql }
     mssql:    { test: keyset_then_incremental_same_key_mssql }
-    mongo:    { test: keyset_then_resume_mongo }
+    mongo:    { test: keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, false, Expect::Continues] }
     oracle:   { test: keyset_then_incremental_same_key_oracle }
 
   - id: keyset_checkpoint_then_incremental_same_key
     what: "MT2 — keyset with chunk_checkpoint (the init default); incremental on the key continues"
+    body: keyset_checkpoint_then_incremental_same_key
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: keyset_checkpoint_then_incremental_same_key_postgres }
     mysql:    { test: keyset_checkpoint_then_incremental_same_key_mysql }
     mssql:    { test: keyset_checkpoint_then_incremental_same_key_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: keyset_checkpoint_then_incremental_same_key_oracle }
 
   - id: parallel_keyset_then_incremental_same_key
     what: "MT2 — parallel keyset records the highest range max; incremental on the key continues"
+    body: parallel_keyset_then_incremental_same_key
     postgres: { test: parallel_keyset_then_incremental_same_key_postgres }
     mysql:    { test: parallel_keyset_then_incremental_same_key_mysql }
     mssql:    { test: parallel_keyset_then_incremental_same_key_mssql }
-    mongo:    { test: parallel_keyset_then_resume_mongo }
+    mongo:    { test: parallel_keyset_then_resume_mongo, body: mongo_switch_to_resume, args: [{ some: { str: "page_size: 4" } }, true, Expect::FullPass] }
     oracle:   { test: parallel_keyset_then_incremental_same_key_oracle }
 
   - id: keyset_then_incremental_other_column
     what: "MT3 — keyset on id, then incremental on server_time: refused, nothing exported; full pass after state reset (the field case)"
+    body: keyset_then_incremental_other_column
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: keyset_then_incremental_other_column_postgres }
     mysql:    { test: keyset_then_incremental_other_column_mysql }
     mssql:    { test: keyset_then_incremental_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: keyset_then_incremental_other_column_oracle }
 
   - id: keyset_incremental_key_change
     what: "MT3 — keyset_incremental on id, then on another unique key: BOTH keyset runners (sequential, and parallel, which reads the anchor in its own call) refuse their own anchor"
+    body: keyset_incremental_key_change
     postgres: { test: keyset_incremental_key_change_postgres }
     mysql:    { test: keyset_incremental_key_change_mysql }
     mssql:    { test: keyset_incremental_key_change_mssql }
-    mongo:    { na: "the Mongo keyset key is always _id (full_strategy, src/plan/build.rs) and chunk_by_key is refused outside mode: chunked (src/config/mod.rs:1360-1364), so the key cannot change" }
+    mongo:    { na: "the Mongo keyset key is always _id (full_strategy, src/plan/build.rs) and chunk_by_key is refused outside mode: chunked (crates/rivet-config/src/config/mod.rs:1360-1364), so the key cannot change" }
     oracle:   { test: keyset_incremental_key_change_oracle }
 
   - id: incremental_then_keyset_incremental_same_key
     what: "MT2 — incremental on id, then keyset_incremental on id: continues from the incremental cursor"
+    body: incremental_then_keyset_incremental_same_key
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_then_keyset_incremental_same_key_postgres }
     mysql:    { test: incremental_then_keyset_incremental_same_key_mysql }
     mssql:    { test: incremental_then_keyset_incremental_same_key_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_then_keyset_incremental_same_key_oracle }
 
   - id: incremental_cursor_change
     what: "MT3 — cursor_column changed without a reset: refused; full pass after state reset"
+    body: incremental_cursor_change
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_cursor_change_postgres }
     mysql:    { test: incremental_cursor_change_mysql }
     mssql:    { test: incremental_cursor_change_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_cursor_change_oracle }
 
   - id: incremental_single_to_coalesce
     what: "MT3 — single_column → coalesce on the same primary changes the identity: refused (rows with a NULL primary were never exported)"
+    body: incremental_single_to_coalesce
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_single_to_coalesce_postgres }
     mysql:    { test: incremental_single_to_coalesce_mysql }
     mssql:    { test: incremental_single_to_coalesce_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_single_to_coalesce_oracle }
 
   - id: incremental_adding_settle
     what: "MT2 — adding settle keeps the identity: continues"
+    body: incremental_adding_settle
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_adding_settle_postgres }
     mysql:    { test: incremental_adding_settle_mysql }
     mssql:    { test: incremental_adding_settle_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_adding_settle_oracle }
 
   - id: legacy_keyset_state_then_other_column
     what: "MT5 — a pre-v26 keyset cursor (no identity) is attributed to the keyset run that wrote it: refused"
+    body: legacy_keyset_state_then_other_column
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: legacy_keyset_state_then_other_column_postgres }
     mysql:    { test: legacy_keyset_state_then_other_column_mysql }
     mssql:    { test: legacy_keyset_state_then_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: legacy_keyset_state_then_other_column_oracle }
 
   - id: legacy_incremental_state_then_other_column
     what: "MT6 — a pre-v26 incremental cursor is attributed to the column the run's key descriptor (export_metrics.key_descriptor_json, v18+) names: refused; a row older than v18 records no identity anywhere — reset when changing the cursor"
+    body: legacy_incremental_state_then_other_column
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: legacy_incremental_state_then_other_column_postgres }
     mysql:    { test: legacy_incremental_state_then_other_column_mysql }
     mssql:    { test: legacy_incremental_state_then_other_column_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: legacy_incremental_state_then_other_column_oracle }
 
   - id: resumed_parallel_keyset_then_incremental
     what: "P-22 — a parallel keyset run resumed after a crash records the run's highest key: incremental on the key delivers nothing again"
+    body: resumed_parallel_keyset_then_incremental
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: resumed_parallel_keyset_then_incremental_postgres }
     mysql:    { test: resumed_parallel_keyset_then_incremental_mysql }
     mssql:    { test: resumed_parallel_keyset_then_incremental_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: resumed_parallel_keyset_then_incremental_oracle }
 
   - id: incremental_source_url_respelled
     what: "P-18 — the same source spelled without its default port keeps its cursor: continues (the stored source key always names the port)"
+    body: source_url_without_its_default_port_continues
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: source_url_without_its_default_port_continues_postgres }
     mysql:    { test: source_url_without_its_default_port_continues_mysql }
     mssql:    { test: source_url_without_its_default_port_continues_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: source_url_without_its_default_port_continues_oracle }
 
   - id: incremental_query_filter_edited
     what: "MT8 — an edited `query:` filter under the same FROM is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the filter restored continues, `state reset` delivers the new filter's rows in full, `state accept` keeps the cursor (the new filter's rows above it only, journaled, and the run after it continues), another destination is refused again"
+    body: incremental_query_filter_edited
+    args: [true]
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_query_filter_edited_postgres }
     mysql:    { test: incremental_query_filter_edited_mysql }
     mssql:    { test: incremental_query_filter_edited_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_filter_edited_oracle }
 
   - id: incremental_query_filter_edited_refusal
     what: "MT8 — the edited-filter refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full"
+    body: incremental_query_filter_edited
+    args: [false]
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_query_filter_edited_is_refused_twice_postgres }
     mysql:    { test: incremental_query_filter_edited_is_refused_twice_mysql }
     mssql:    { test: incremental_query_filter_edited_is_refused_twice_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_filter_edited_is_refused_twice_oracle }
 
   - id: incremental_query_cosmetic_edit_accepted
     what: "MT8 — a cosmetic edit of the text after FROM (an alias renamed, two predicates swapped) is refused twice like any other edit; `rivet state accept` keeps the cursor, the acceptance is in the journal, and the next two runs continue from it"
+    body: incremental_query_cosmetic_edit_is_refused_until_accepted
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_query_cosmetic_edit_is_refused_until_accepted_postgres }
     mysql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mysql }
     mssql:    { test: incremental_query_cosmetic_edit_is_refused_until_accepted_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_cosmetic_edit_is_refused_until_accepted_oracle }
 
   - id: incremental_query_param_value_changes
     what: "MT8 — a `${param}` in the filter whose value changes between runs (by --param, then by the environment) is the same stream: the run continues from the stored cursor with no refusal and no new WARN line; an edit of the query text around the placeholder is refused twice"
+    body: incremental_query_param_value_changes_between_runs
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: incremental_query_param_value_changes_between_runs_postgres }
     mysql:    { test: incremental_query_param_value_changes_between_runs_mysql }
     mssql:    { test: incremental_query_param_value_changes_between_runs_mssql }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { test: incremental_query_param_value_changes_between_runs_oracle }
 
   - id: incremental_other_schema_same_table_refusal
     what: "MT8 — the other-schema refusal alone, twice, nothing written; no remedy is walked, so a Postgres-state run grades it in full"
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: same_table_in_another_schema_is_refused_twice_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
 
   - id: incremental_other_schema_same_table
     what: "MT8 — the same table name in another schema (search_path in the URL) is another stream: refused twice (RIVET_STATE_CURSOR_STREAM_MISMATCH); the source restored continues, `state reset` delivers the other schema's rows in full, `state accept` keeps the cursor (the other schema's rows above it only), another destination is refused again"
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: same_table_in_another_schema_is_another_stream_postgres }
     mysql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
     mssql:    { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc (validate_source_modes, src/config/mod.rs:543-554), so there is no incremental / chunked mode to switch from or into; the switch Mongo has (into page_size + resume) is graded by the three *_then_resume_mongo cells" }
     oracle:   { na: "the schema an unqualified table resolves in is not a source-URL option on this engine (search_path is PostgreSQL's)" }
   # Stream identity: the stored progress names the table / collection it was read from. Each cell
   # exports table A, switches the SAME export name and state to table B without a reset, requires the
@@ -194,14 +217,17 @@ scenarios:
 
   - id: incremental_repointed_at_another_table
     what: "one config repointed in place (table:): refused twice; full pass of the new table after state reset"
+    body: stream_repoint
+    args: [INCREMENTAL_ID]
+    needs: [mode_incremental]
     postgres: { test: incremental_repointed_at_another_table_postgres }
     mysql:    { test: incremental_repointed_at_another_table_mysql }
     mssql:    { test: incremental_repointed_at_another_table_mssql }
     oracle:   { test: incremental_repointed_at_another_table_oracle }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc; its stored-cursor continuation (page_size + resume) is the keyset_incremental_repointed row" }
 
   - id: incremental_query_repointed_at_another_table
     what: "the rivet init shape (query:): a column added to the SELECT keeps the cursor; another FROM table is refused twice"
+    body: stream_query_repoint
     postgres: { test: incremental_query_repointed_at_another_table_postgres }
     mysql:    { test: incremental_query_repointed_at_another_table_mysql }
     mssql:    { test: incremental_query_repointed_at_another_table_mssql }
@@ -210,14 +236,18 @@ scenarios:
 
   - id: keyset_incremental_repointed_at_another_table
     what: "keyset_incremental high-water (Mongo: resume) repointed in place: refused twice"
+    body: stream_repoint
+    args: [KEYSET_INCREMENTAL_ID]
     postgres: { test: keyset_incremental_repointed_at_another_table_postgres }
     mysql:    { test: keyset_incremental_repointed_at_another_table_mysql }
     mssql:    { test: keyset_incremental_repointed_at_another_table_mssql }
     oracle:   { test: keyset_incremental_repointed_at_another_table_oracle }
-    mongo:    { test: resume_repointed_at_another_collection_mongo }
+    mongo:    { test: resume_repointed_at_another_collection_mongo, body: mongo_stream, args: [false] }
 
   - id: parallel_keyset_incremental_repointed_at_another_table
     what: "parallel keyset_incremental anchor repointed in place: refused twice"
+    body: stream_repoint
+    args: [PARALLEL_KEYSET_INCREMENTAL_ID]
     postgres: { test: parallel_keyset_incremental_repointed_at_another_table_postgres }
     mysql:    { test: parallel_keyset_incremental_repointed_at_another_table_mysql }
     mssql:    { test: parallel_keyset_incremental_repointed_at_another_table_mssql }
@@ -226,11 +256,13 @@ scenarios:
 
   - id: shared_name_another_table
     what: "two configs, one export name, one state database, two tables: the second is refused twice until it has its own name (separate config files on a Postgres state; on SQLite the second config takes the first one's directory, where its state file lives)"
+    body: stream_shared_name
+    args: [INCREMENTAL_ID]
     postgres: { test: incremental_shared_name_another_table_postgres }
     mysql:    { test: incremental_shared_name_another_table_mysql }
     mssql:    { test: incremental_shared_name_another_table_mssql }
     oracle:   { test: incremental_shared_name_another_table_oracle }
-    mongo:    { test: resume_shared_name_another_collection_mongo }
+    mongo:    { test: resume_shared_name_another_collection_mongo, body: mongo_stream, args: [true] }
 
   # Record kind: a stream's stored record is either a committed high-water (any mode may meet it, MT2)
   # or an interrupted run owned by the mode that opened it. Each cell crashes a checkpointed run after
@@ -240,35 +272,43 @@ scenarios:
 
   - id: crashed_keyset_then_incremental_finish_the_run
     what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; the keyset settings restored finish the run, and incremental then continues from its high-water"
+    body: crashed_keyset_then_incremental
+    args: [Remedy::FinishTheRun]
+    needs: [mode_incremental]
     postgres: { test: crashed_keyset_then_incremental_finish_the_run_postgres }
     mysql:    { test: crashed_keyset_then_incremental_finish_the_run_mysql }
     mssql:    { test: crashed_keyset_then_incremental_finish_the_run_mssql }
     oracle:   { test: crashed_keyset_then_incremental_finish_the_run_oracle }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc, so there is no incremental mode to switch into" }
 
   - id: crashed_keyset_then_incremental_reset
     what: "MT9 — crashed keyset checkpoint run, then incremental: refused twice; `rivet state reset` abandons the run and incremental does a full pass"
+    body: crashed_keyset_then_incremental
+    args: [Remedy::Reset]
+    needs: [mode_incremental]
     postgres: { test: crashed_keyset_then_incremental_reset_postgres }
     mysql:    { test: crashed_keyset_then_incremental_reset_mysql }
     mssql:    { test: crashed_keyset_then_incremental_reset_mssql }
     oracle:   { test: crashed_keyset_then_incremental_reset_oracle }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc, so there is no incremental mode to switch into" }
 
   - id: crashed_range_chunk_then_incremental_finish_the_run
     what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; the chunk settings restored finish the run, and incremental then does its MT1 full pass"
+    body: crashed_range_chunk_then_incremental
+    args: [Remedy::FinishTheRun]
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: crashed_range_chunk_then_incremental_finish_the_run_postgres }
     mysql:    { test: crashed_range_chunk_then_incremental_finish_the_run_mysql }
     mssql:    { test: crashed_range_chunk_then_incremental_finish_the_run_mssql }
     oracle:   { test: crashed_range_chunk_then_incremental_finish_the_run_oracle }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc, so there is no incremental mode to switch into" }
 
   - id: crashed_range_chunk_then_incremental_reset
     what: "MT9 — crashed range-chunk checkpoint run, then incremental: refused twice; `rivet state reset-chunks` abandons the run and incremental does a full pass"
+    body: crashed_range_chunk_then_incremental
+    args: [Remedy::Reset]
+    needs: [mode_chunked, mode_incremental]
     postgres: { test: crashed_range_chunk_then_incremental_reset_postgres }
     mysql:    { test: crashed_range_chunk_then_incremental_reset_mysql }
     mssql:    { test: crashed_range_chunk_then_incremental_reset_mssql }
     oracle:   { test: crashed_range_chunk_then_incremental_reset_oracle }
-    mongo:    { na: "a Mongo export accepts only mode: full or cdc, so there is no incremental mode to switch into" }
 
   # The checkpoint is part of what continues an interrupted run. Each cell crashes a checkpointed run after
   # its first unit, removes the checkpoint setting (same mode, no reset), requires the refusal (exit 5,
@@ -278,19 +318,23 @@ scenarios:
 
   - id: crashed_range_chunk_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_finish
+    args: [RANGE_CHUNK_RUN]
+    needs: [mode_chunked]
     postgres: { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_mssql }
     oracle:   { test: crashed_range_chunk_then_checkpoint_removed_finish_the_run_oracle }
-    mongo:    { na: "a Mongo export has no range chunking (mode: full or cdc only)" }
 
   - id: crashed_range_chunk_then_checkpoint_removed_reset
     what: "MT10 — crashed range-chunk checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset-chunks` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_reset
+    args: [RANGE_CHUNK_RUN]
+    needs: [mode_chunked]
     postgres: { test: crashed_range_chunk_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_range_chunk_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_range_chunk_then_checkpoint_removed_reset_mssql }
     oracle:   { test: crashed_range_chunk_then_checkpoint_removed_reset_oracle }
-    mongo:    { na: "a Mongo export has no range chunking (mode: full or cdc only)" }
 
   # The same two cells over a 3-row table (chunk_size 4): the planner runs the uncheckpointed stage as one
   # pass (`export_metrics.mode = full`, asserted), and the refusal must still be the checkpoint one. Open
@@ -299,67 +343,79 @@ scenarios:
 
   - id: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run
     what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_finish
+    args: [ONE_CHUNK_RANGE_RUN]
+    needs: [mode_chunked]
     postgres: { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_postgres }
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql }
     mssql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mssql }
     oracle:   { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_oracle }
-    mongo:    { na: "a Mongo export has no range chunking (mode: full or cdc only)" }
 
   - id: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
     what: "MT10 — crashed range-chunk checkpoint run over a table that fits in one chunk, then the same mode without `chunk_checkpoint` (planned as a single pass): refused twice with the checkpoint wording; `rivet state reset-chunks` abandons the run; the single pass then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_reset
+    args: [ONE_CHUNK_RANGE_RUN]
+    needs: [mode_chunked]
     postgres: { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_postgres }
     mysql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql }
     mssql:    { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mssql }
     oracle:   { test: a_one_chunk_range_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_oracle }
-    mongo:    { na: "a Mongo export has no range chunking (mode: full or cdc only)" }
 
   - id: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run
+    needs: [mode_chunked]
     what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; the checkpoint restored finishes the run; the single pass then delivers the source as it is"
     postgres: { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     mysql:    { test: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_finish_the_run_mysql }
     mssql:    { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     oracle:   { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
-    mongo:    { na: "a Mongo export has no `mode: chunked`" }
 
   - id: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset
+    needs: [mode_chunked]
     what: "MT10 — the same over MySQL's auto-selected keyset key (no `chunk_column`, no single-integer primary key): refused twice with the checkpoint wording; `rivet state reset` abandons the run; the single pass then delivers the source as it is"
     postgres: { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     mysql:    { test: a_one_chunk_auto_keyset_run_without_its_checkpoint_is_refused_as_its_own_mode_reset_mysql }
     mssql:    { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
     oracle:   { na: "the planner pages a unique key by keyset on its own only on MySQL (ADR-0020); elsewhere a table with no single-integer primary key and no `chunk_column` is refused" }
-    mongo:    { na: "a Mongo export has no `mode: chunked`" }
 
   - id: crashed_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_finish
+    args: [KEYSET_RUN]
     postgres: { test: crashed_keyset_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_finish_the_run_mssql }
     oracle:   { test: crashed_keyset_then_checkpoint_removed_finish_the_run_oracle }
-    mongo:    { test: crashed_resume_then_resume_removed_finish_the_run_mongo }
+    mongo:    { test: crashed_resume_then_resume_removed_finish_the_run_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::FinishTheRun] }
 
   - id: crashed_keyset_then_checkpoint_removed_reset
     what: "MT10 — crashed keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_reset
+    args: [KEYSET_RUN]
     postgres: { test: crashed_keyset_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_keyset_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_keyset_then_checkpoint_removed_reset_mssql }
     oracle:   { test: crashed_keyset_then_checkpoint_removed_reset_oracle }
-    mongo:    { test: crashed_resume_then_resume_removed_reset_mongo }
+    mongo:    { test: crashed_resume_then_resume_removed_reset_mongo, body: crashed_resume_then_resume_removed_mongo, args: [Remedy::Reset] }
 
   - id: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run
     what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; the checkpoint restored finishes the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_finish
+    args: [PARALLEL_KEYSET_RUN]
     postgres: { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_postgres }
     mysql:    { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mysql }
     mssql:    { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_mssql }
     oracle:   { test: crashed_parallel_keyset_then_checkpoint_removed_finish_the_run_oracle }
-    mongo:    { na: "`source.mongo.resume: true` is refused together with `parallel` (src/config/mod.rs), so a parallel Mongo reader keeps no resumable run" }
+    mongo:    { na: "`source.mongo.resume: true` is refused together with `parallel` (crates/rivet-config/src/config/mod.rs), so a parallel Mongo reader keeps no resumable run" }
 
   - id: crashed_parallel_keyset_then_checkpoint_removed_reset
     what: "MT10 — crashed parallel keyset checkpoint run, then the same mode without `chunk_checkpoint` (Mongo: without `resume`): refused twice; `rivet state reset` abandons the run; the uncheckpointed run then delivers the source as it is, and the checkpoint back on starts a fresh run"
+    body: crashed_checkpoint_removed_reset
+    args: [PARALLEL_KEYSET_RUN]
     postgres: { test: crashed_parallel_keyset_then_checkpoint_removed_reset_postgres }
     mysql:    { test: crashed_parallel_keyset_then_checkpoint_removed_reset_mysql }
     mssql:    { test: crashed_parallel_keyset_then_checkpoint_removed_reset_mssql }
     oracle:   { test: crashed_parallel_keyset_then_checkpoint_removed_reset_oracle }
-    mongo:    { na: "`source.mongo.resume: true` is refused together with `parallel` (src/config/mod.rs), so a parallel Mongo reader keeps no resumable run" }
+    mongo:    { na: "`source.mongo.resume: true` is refused together with `parallel` (crates/rivet-config/src/config/mod.rs), so a parallel Mongo reader keeps no resumable run" }
 
   # A range-chunk run belongs to its source: config A crashes after chunk 0; config B (same export name,
   # table name and chunk settings, ANOTHER database on the same server) delivers all 30 of its own ids,
@@ -367,16 +423,18 @@ scenarios:
 
   - id: range_chunk_shared_name_another_source
     what: "two configs, one export name, one state database, two databases: neither adopts the other's interrupted chunk run"
+    body: range_chunk_shared_name_another_source
+    needs: [mode_chunked]
     postgres: { test: range_chunk_shared_name_another_source_postgres }
     mysql:    { test: range_chunk_shared_name_another_source_mysql }
     mssql:    { test: range_chunk_shared_name_another_source_mssql }
     oracle:   { test: range_chunk_shared_name_another_source_oracle }
-    mongo:    { na: "a Mongo export has no range chunking (mode: full or cdc only)" }
 
   # `state reset` on a `partition_by` export (tests/live/live_state_reset_partition.rs): the export's progress is held per partition child.
 
   - id: partition_reset_parent
     what: "PR1 — `state reset -e <parent>` of an incremental `partition_by` export clears the cursor and progression rows of every stored partition (and the export's own); the next run into an empty destination delivers every source row, read back from the parquet"
+    body: partition_reset_parent
     postgres: { test: partition_reset_parent_postgres }
     mysql:    { test: partition_reset_parent_mysql }
     mssql:    { test: partition_reset_parent_mssql }
@@ -385,6 +443,7 @@ scenarios:
 
   - id: partition_reset_child
     what: "PR2 — `state reset -e <parent>__<value>`, the name every cursor refusal prints, clears that partition only; the next run delivers that partition's rows and no other partition's"
+    body: partition_reset_child
     postgres: { test: partition_reset_child_postgres }
     mysql:    { test: partition_reset_child_mysql }
     mssql:    { test: partition_reset_child_mssql }
@@ -393,6 +452,7 @@ scenarios:
 
   - id: partition_reset_unknown_child
     what: "PR3 — `state reset -e <parent>__<value>` of a partition the state does not hold is refused with RIVET_CLI_EXPORT_UNKNOWN and changes no row"
+    body: partition_reset_unknown_child
     postgres: { test: partition_reset_unknown_child_postgres }
     mysql:    { test: partition_reset_unknown_child_mysql }
     mssql:    { test: partition_reset_unknown_child_mssql }
@@ -401,6 +461,7 @@ scenarios:
 
   - id: partition_reset_full
     what: "PR4 — mode full + `partition_by` keeps no cursor: `state reset` prints its line, changes no row, and the next run delivers every row again"
+    body: partition_reset_full
     postgres: { test: partition_reset_full_postgres }
     mysql:    { test: partition_reset_full_mysql }
     mssql:    { test: partition_reset_full_mssql }
@@ -409,6 +470,7 @@ scenarios:
 
   - id: partition_reset_plain
     what: "PR5 — a plain incremental export: `state reset` clears its one cursor row and the next run delivers every row"
+    body: partition_reset_plain
     postgres: { test: partition_reset_plain_postgres }
     mysql:    { test: partition_reset_plain_mysql }
     mssql:    { test: partition_reset_plain_mssql }
@@ -417,6 +479,8 @@ scenarios:
 
   - id: partition_reset_family
     what: "PR6 — `state reset -e <parent>` of a family larger than the files one process may hold open (300 stored partitions, 256-file cap, SQLite state) clears every partition and the next run delivers every row"
+    body: reset_of_a_family_larger_than_the_open_file_limit
+    args: [None]
     postgres: { test: partition_reset_family_postgres }
     mysql:    { test: partition_reset_family_mysql }
     mssql:    { test: partition_reset_family_mssql }
@@ -425,6 +489,9 @@ scenarios:
 
   - id: partition_reset_family_pg_state
     what: "PR7 — the same family on a Postgres state: every partition goes and the next run delivers every row"
+    body: reset_of_a_family_larger_than_the_open_file_limit
+    args: [{ some: { str: family_pg } }]
+    state: postgres-state
     postgres: { test: partition_reset_family_pg_state_postgres }
     mysql:    { test: partition_reset_family_pg_state_mysql }
     mssql:    { test: partition_reset_family_pg_state_mssql }
@@ -433,6 +500,7 @@ scenarios:
 
   - id: partition_reset_respelled
     what: "PR8 — partitions stored under the source spelled without its default port, with no boundary row, go with a reset of the parent and the next run delivers every row"
+    body: partition_reset_respelled
     postgres: { test: partition_reset_respelled_postgres }
     mysql:    { test: partition_reset_respelled_mysql }
     mssql:    { test: partition_reset_respelled_mssql }
@@ -441,6 +509,7 @@ scenarios:
 
   - id: partition_reset_cross_source
     what: "PR9 — a reset of the parent leaves the same-named export's partition of another source: its cursor row and boundary row stay"
+    body: partition_reset_cross_source
     postgres: { test: partition_reset_cross_source_postgres }
     mysql:    { test: partition_reset_cross_source_mysql }
     mssql:    { test: partition_reset_cross_source_mssql }
@@ -449,6 +518,8 @@ scenarios:
 
   - id: partition_reset_child_lease
     what: "PR10 — a live run holding one partition's lease stops `state reset -e <parent>`: `--lock-wait 0` with RIVET_STATE_RUN_IN_PROGRESS, `--lock-wait 2` with RIVET_STATE_LOCK_TIMEOUT and \"nothing was done\", state untouched in both; a wait that outlasts the run clears every partition"
+    body: reset_beside_a_run_of_one_partition
+    args: [None]
     postgres: { test: partition_reset_child_lease_postgres }
     mysql:    { test: partition_reset_child_lease_mysql }
     mssql:    { test: partition_reset_child_lease_mssql }
@@ -457,6 +528,9 @@ scenarios:
 
   - id: partition_reset_child_lease_pg_state
     what: "PR11 — the same live run on a Postgres state"
+    body: reset_beside_a_run_of_one_partition
+    args: [{ some: { str: lease_pg } }]
+    state: postgres-state
     postgres: { test: partition_reset_child_lease_pg_state_postgres }
     mysql:    { test: partition_reset_child_lease_pg_state_mysql }
     mssql:    { test: partition_reset_child_lease_pg_state_mssql }
@@ -465,6 +539,7 @@ scenarios:
 
   - id: partition_reset_labels
     what: "PR12 — a reset of the parent takes the stored names whose suffix is a day, month, year or null label and leaves an undeclared `<parent>__archive`, an impossible date and `<parent>__x__<date>` as they were; the next run delivers every row"
+    body: partition_reset_labels
     postgres: { test: partition_reset_labels_postgres }
     mysql:    { test: partition_reset_labels_mysql }
     mssql:    { test: partition_reset_labels_mssql }
@@ -473,6 +548,8 @@ scenarios:
 
   - id: partition_reset_granularity
     what: "PR15 — an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row"
+    body: reset_after_a_granularity_change_takes_every_partition
+    args: [None]
     postgres: { test: partition_reset_granularity_postgres }
     mysql:    { test: partition_reset_granularity_mysql }
     mssql:    { test: partition_reset_granularity_mssql }
@@ -481,6 +558,9 @@ scenarios:
 
   - id: partition_reset_granularity_pg_state
     what: "PR16 — the same on a Postgres state: an export whose `partition_granularity` was changed after its partitions were stored: `state progression --export` shows the partitions stored under the old labels, a reset of the export clears every one of them, and the next run at the old granularity delivers every row"
+    body: reset_after_a_granularity_change_takes_every_partition
+    args: [{ some: { str: gran_pg } }]
+    state: postgres-state
     postgres: { test: partition_reset_granularity_pg_state_postgres }
     mysql:    { test: partition_reset_granularity_pg_state_mysql }
     mssql:    { test: partition_reset_granularity_pg_state_mssql }
@@ -489,6 +569,7 @@ scenarios:
 
   - id: partition_reset_inspect
     what: "PR13 — `state files|chunks|progression`, `journal` and `metrics` with `--export <parent>__typo` or a label the state does not hold are refused with RIVET_CLI_EXPORT_UNKNOWN (exit 1), and `state progression --export <held partition>` shows that partition"
+    body: partition_reset_inspect
     postgres: { test: partition_reset_inspect_postgres }
     mysql:    { test: partition_reset_inspect_mysql }
     mssql:    { test: partition_reset_inspect_mssql }
@@ -497,6 +578,7 @@ scenarios:
 
   - id: partition_reset_chunked
     what: "PR14 — a chunked export with `partition_by`: a reset of the parent clears the boundary of a partition whose chunk runs are of this source and keeps the boundary of a partition whose chunk runs are all of another source; the next run delivers every row"
+    body: partition_reset_chunked
     postgres: { test: partition_reset_chunked_postgres }
     mysql:    { test: partition_reset_chunked_mysql }
     mssql:    { test: partition_reset_chunked_mssql }

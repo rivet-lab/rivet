@@ -15,19 +15,19 @@
 
 use mysql::prelude::Queryable;
 
+use crate::common::need::{DuckDb, Held, Mysql, needs};
 use crate::common::*;
 
-/// Bring up a temporary MySQL table from inline DDL, run a Rivet export
-/// (parquet, zstd) into a shared DuckDB workdir, return the container-side glob
-/// and the raw export `Output` (callers decide success vs expected failure).
+/// Create a MySQL table from inline DDL, export it as zstd Parquet into a shared DuckDB workdir, and return the container glob and the raw `Output`.
 fn mysql_edge_export(
+    mysql: &Held<Mysql>,
     setup_sql: &str,
     query: &str,
     label: &str,
     overrides_yaml: &str,
 ) -> (String, std::process::Output) {
     let table = unique_name(label);
-    let pool = mysql::Pool::new(MYSQL_URL).expect("mysql pool");
+    let pool = mysql::Pool::new(mysql.url().as_str()).expect("mysql pool");
     let mut conn = pool.get_conn().expect("mysql conn");
     conn.query_drop(format!("DROP TABLE IF EXISTS {table}"))
         .unwrap();
@@ -46,7 +46,7 @@ fn mysql_edge_export(
         r#"
 source:
   type: mysql
-  url: "{MYSQL_URL}"
+  url: "{mysql_url}"
 exports:
   - name: {export_name}
     query: "{}"
@@ -60,6 +60,7 @@ exports:
 "#,
         query.replace("{table_name}", &table),
         out_dir = host_dir.display(),
+        mysql_url = mysql.url(),
     );
     let cfg_path = write_config(&cfg_dir, &yaml);
     let out = run_rivet_export(&cfg_path, &export_name);
@@ -67,8 +68,15 @@ exports:
     (format!("{container_dir}/*.parquet"), out)
 }
 
-fn mysql_edge_export_ok(setup_sql: &str, query: &str, label: &str, overrides_yaml: &str) -> String {
-    let (glob, out) = mysql_edge_export(setup_sql, query, label, overrides_yaml);
+/// The container glob of a `mysql_edge_export` that must succeed.
+fn mysql_edge_export_ok(
+    mysql: &Held<Mysql>,
+    setup_sql: &str,
+    query: &str,
+    label: &str,
+    overrides_yaml: &str,
+) -> String {
+    let (glob, out) = mysql_edge_export(mysql, setup_sql, query, label, overrides_yaml);
     assert!(
         out.status.success(),
         "edge-case export `{label}`: {}",
@@ -82,7 +90,9 @@ fn mysql_edge_export_ok(setup_sql: &str, query: &str, label: &str, overrides_yam
 #[test]
 #[ignore = "live: requires docker compose mysql + duckdb"]
 fn mysql_edge_decimal_boundaries_resolve_without_override() {
+    let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let glob = mysql_edge_export_ok(
+        &mysql,
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
             d38_0 DECIMAL(38, 0),
@@ -139,7 +149,9 @@ fn mysql_edge_datetime_boundaries_round_trip() {
     // MySQL TIMESTAMP is limited to 1970–2038; pre-epoch / far-future must use
     // DATETIME (naive). TIMESTAMP carries the UTC instant (rivet pins the
     // session to +00:00).
+    let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let glob = mysql_edge_export_ok(
+        &mysql,
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
             dt_pre DATETIME(6),
@@ -183,7 +195,9 @@ fn mysql_edge_datetime_boundaries_round_trip() {
 #[test]
 #[ignore = "live: requires docker compose mysql + duckdb"]
 fn mysql_edge_json_content_round_trip() {
+    let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let glob = mysql_edge_export_ok(
+        &mysql,
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
             j_deep JSON, j_unicode JSON, j_bignum JSON, j_mixed JSON
@@ -220,7 +234,9 @@ fn mysql_edge_json_content_round_trip() {
 #[test]
 #[ignore = "live: requires docker compose mysql + duckdb"]
 fn mysql_edge_string_extremes_round_trip() {
+    let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let glob = mysql_edge_export_ok(
+        &mysql,
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
             s_empty TEXT, s_ws TEXT, s_huge LONGTEXT
@@ -256,7 +272,9 @@ fn mysql_edge_string_extremes_round_trip() {
 #[test]
 #[ignore = "live: requires docker compose mysql + duckdb"]
 fn mysql_edge_native_types_round_trip() {
+    let (mysql, _duckdb) = needs::<(Mysql, DuckDb)>();
     let glob = mysql_edge_export_ok(
+        &mysql,
         "CREATE TABLE {table_name} (
             id INT PRIMARY KEY,
             c_bit8 BIT(8),

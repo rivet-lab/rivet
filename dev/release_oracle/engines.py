@@ -7,13 +7,23 @@ parse credentials from the URL and route to the container that serves it.
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
-from .core import Proc
+from .core import ROOT, Proc
+
+MAINTENANCE_DATABASE = {"mssql": "master"}
+
+
+def in_maintenance_database(engine: str, url: str, statement: str) -> Proc | None:
+    """Run `statement` in the database the engine's first boot runs its non-seed init files in, before the seeded database exists; None when the engine has none."""
+    if engine not in MAINTENANCE_DATABASE:
+        return None
+    return sql(engine, urlsplit(url)._replace(path=f"/{MAINTENANCE_DATABASE[engine]}").geturl(), statement)
 
 
 def sql(engine: str, url: str, statement: str) -> Proc:
-    """Run `statement` on the SQL engine behind `url`."""
-    from .cdc import _mysql, _psql, _sqlcmd
+    """Run `statement` on the engine behind `url`: SQL, or a mongosh script on Mongo."""
+    from .cdc import _mongosh, _mysql, _psql, _sqlcmd
 
     if engine == "oracle":
         return _oracle(url, statement)
@@ -21,6 +31,8 @@ def sql(engine: str, url: str, statement: str) -> Proc:
         return _psql(url, sql=statement)
     if engine == "mysql":
         return _mysql(url, statement)
+    if engine == "mongo":
+        return _mongosh(url, statement)
     return _sqlcmd(url, q=statement)
 
 
@@ -40,24 +52,64 @@ def rows(engine: str, url: str, table: str) -> int | None:
     elif engine == "mysql":
         p = _mysql(url, f"SELECT COUNT(*) FROM {table};")
     elif engine == "mssql":
-        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.{table}")
+        p = _sqlcmd(url, q=f"SET NOCOUNT ON; SELECT COUNT(*) FROM {table if "." in table else f"dbo.{table}"}")
     else:
         p = _mongosh(url, f"db.{table}.countDocuments({{}})")
     nums = re.findall(r"\d+", p.stdout or "") if p.ok else []
     return int(nums[-1]) if nums else None
 
 
+QUOTE_CLOSE = {"[": "]", "{": "}", "(": ")", "<": ">"}
+
+
+def _token_end(text: str, i: int) -> int:
+    """The end of the quoted token (`'...'`, `"..."`, `q'[...]'`) that opens at `i`, or -1 when none opens there; an unterminated one runs to the end."""
+    n, c = len(text), text[i]
+    if c in "qQ" and text[i + 1 : i + 2] == "'" and i + 2 < n and not text[i + 2].isspace():
+        j = i - 1 - (i > 0 and text[i - 1] in "nN")
+        if j < 0 or not (text[j].isalnum() or text[j] in "_$#\"'"):
+            end = text.find(QUOTE_CLOSE.get(text[i + 2], text[i + 2]) + "'", i + 3)
+            return n if end < 0 else end + 2
+    if c == '"':
+        end = text.find('"', i + 1)
+        return n if end < 0 else end + 1
+    if c == "'":
+        j = i + 1
+        while True:
+            end = text.find("'", j)
+            if end < 0:
+                return n
+            if text[end + 1 : end + 2] != "'":
+                return end + 1
+            j = end + 2
+    return -1
+
+
 def split_statements(text: str) -> list[str]:
-    """`text` cut at every `;` outside a single-quoted literal, each part stripped, empty parts dropped."""
-    out, cur, quote = [], "", False
-    for c in text:
-        quote ^= c == "'"
-        if c == ";" and not quote:
-            out.append(cur)
-            cur = ""
+    """`text` cut at every `;` outside a quoted token, with its `--` and `/* */` comments replaced by a space and its `/*+ */` hints kept, each part stripped, empty parts dropped."""
+    out, cur, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        end = _token_end(text, i)
+        if end >= 0:
+            cur.append(text[i:end])
+            i = end
+        elif c == ";":
+            out.append("".join(cur))
+            cur, i = [], i + 1
+        elif text.startswith("--", i):
+            nl = text.find("\n", i)
+            cur.append(" ")
+            i = n if nl < 0 else nl
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            cur.append(text[i:end] if text.startswith("/*+", i) else " ")
+            i = end
         else:
-            cur += c
-    return [s for s in (x.strip() for x in [*out, cur]) if s]
+            cur.append(c)
+            i += 1
+    return [x for x in (y.strip() for y in [*out, "".join(cur)]) if x]
 
 
 def _oracle(url: str, statement: str) -> Proc:

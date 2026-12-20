@@ -76,7 +76,7 @@ the code LOOKS covered. Of 64 closed on 2026-08-02:
 - **62 had no test at all** — `parse_time_str_to_micros`, the `Value::Time` arm
   of `RivetValue::from_mysql`, `pg_interval_to_iso8601`, `pg_type_to_rivet`.
   Pure functions reachable only through a live export, so the `--lib` cycle
-  never touched them. `src/source/postgres/arrow_convert.rs` — 1059 lines — had
+  never touched them. `crates/rivet-source/src/source/postgres/arrow_convert.rs` — 1059 lines — had
   no `#[cfg(test)]` module whatsoever.
 - **2 had EIGHT tests that could not SEE the mutation**, because the fixture
   sat exactly where the mutated operators AGREE:

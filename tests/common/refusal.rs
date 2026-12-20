@@ -17,13 +17,13 @@ use super::state_db::StateAt;
 pub use rivet_scenarios::leftover::{FAILED_RUN_LEAVES_ENV, Leftover};
 use rivet_scenarios::leftover::{Role, STATE_TABLES, role_of};
 
-/// The fault hooks (src/test_hook.rs) that make an invocation fail where the test said to.
+/// The fault hooks (crates/rivet-core/src/test_hook.rs) that make an invocation fail where the test said to.
 const FAULT_ENVS: &[&str] = &["RIVET_TEST_PANIC_AT", "RIVET_TEST_ERROR_AT"];
 
 /// Product defects every failed run may show until the product is fixed: the kind and why (pinned by tests/offline/rig_oracle_ratchet.rs; the list only shrinks).
 pub(crate) const KNOWN_PRODUCT_DEFECTS: &[(Leftover, &str)] = &[(
     Leftover::ObservedSchema,
-    "known defect: a first batch run that fails stores the drift baseline (src/pipeline/job.rs `capture_open_forensics`, `store_schema_if_absent`) in export_schema, which src/state/migrations.rs v18 documents as success-only",
+    "known defect: a first batch run that fails stores the drift baseline (src/pipeline/job.rs `capture_open_forensics`, `store_schema_if_absent`) in export_schema, which crates/rivet-state/src/state/migrations.rs v18 documents as success-only",
 )];
 
 /// The kinds a failed run may leave with no declaration: its own record of the stop.
@@ -1030,7 +1030,7 @@ mod tests {
         assert_eq!(
             unnamed,
             Vec::<String>::new(),
-            "state tables the default oracle has no role for (add them to STATE_TABLES)"
+            "state tables the default oracle has no role for (declare one in rivet::state::for_tests::TABLE_ROLES)"
         );
     }
 

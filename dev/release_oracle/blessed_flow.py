@@ -67,7 +67,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import blessed_path, cdc, gcp, scenarios, stand_health
+from . import blessed_path, cdc, gcp, readiness, scenarios
 from ..pytools import registry
 from .core import (
     Ledger, SkipCause,
@@ -565,7 +565,7 @@ def _meta_rows(cell: Cell, work: Path, state_url: str, mark: int,
     """Did THIS run record itself, on whichever backend this cell uses?
 
     Scoped by run_id — ALL THREE tables. `export_metrics` DOES have a run_id column
-    (src/state/metrics.rs), so the old `id > mark` watermark (a workaround for a
+    (crates/rivet-state/src/state/metrics.rs), so the old `id > mark` watermark (a workaround for a
     limitation that never existed) is dropped: under the parallel gate a concurrent
     sibling 'flow' cell inserts id>mark rows on the shared Postgres ledger, so the
     watermark counted a sibling's row and an export_metrics-specific writer regression
@@ -1367,7 +1367,7 @@ def sc_blessed_flow(led: Ledger, engine: str, tag: str, url: str,
         if cell.store != "local" and not scenarios.store_up(cell.store):
             led.skipped(cell.engine, tag, "flow:chain", cell.store,
                         f"{cell.engine} {cell.label} — {cell.store} store not up", cause=SkipCause.ENV,
-                        target=stand_health.store_target(cell.store))
+                        target=readiness.store_target(cell.store))
             continue
         tasks.append((cell, key, u))
 

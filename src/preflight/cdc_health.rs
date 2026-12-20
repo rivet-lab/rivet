@@ -5,22 +5,9 @@ use crate::error::Result;
 
 use super::doctor::DoctorCheck;
 use crate::source::mssql::InstanceState;
-
-/// A slot pinning more retained WAL than this fails the check.
-const PG_RETAINED_WAL_FAIL_BYTES: i64 = 1 << 30;
-
-/// The bar, with a test seam.
-fn retained_wal_bar() -> i64 {
-    std::env::var("RIVET_TEST_SLOT_WAL_BAR")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(PG_RETAINED_WAL_FAIL_BYTES)
-}
-
-#[expect(clippy::as_conversions)]
-fn mib(bytes: i64) -> String {
-    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-}
+use crate::source::postgres::slot_retention::{
+    PG_RETAINED_WAL_FAIL_BYTES, mib, pg_foreign_slots_warning, pg_retained_wal_warning,
+};
 
 fn check(name: String, ok: bool, detail: Option<String>, hint: Option<String>) -> DoctorCheck {
     DoctorCheck {
@@ -101,87 +88,6 @@ pub(super) fn collect(
 struct PgSlot {
     active: bool,
     retained_bytes: i64,
-}
-
-/// Verdict for the export's own slot.
-pub(crate) fn pg_retained_wal_warning(
-    slot: &str,
-    retained_bytes: i64,
-    active: bool,
-) -> Option<String> {
-    if retained_bytes < retained_wal_bar() {
-        return None;
-    }
-    Some(format!(
-        "slot '{slot}' is pinning {} of WAL (active={active}) — the source disk is filling. \
-         This run will drain it, but a drain that far behind takes time and the WAL keeps \
-         growing meanwhile. If capture here is retired instead: \
-         SELECT pg_drop_replication_slot('{slot}'); consider max_slot_wal_keep_size as a \
-         blast-radius bound",
-        mib(retained_bytes)
-    ))
-}
-
-/// The same question for slots the CALLER did not name as its own.
-pub(crate) fn pg_foreign_slots_warning(
-    foreign: &[(String, i64, String)],
-    may_be_owned_elsewhere: bool,
-) -> Option<String> {
-    let bar = retained_wal_bar();
-    let total: i64 = foreign.iter().map(|(_, b, _)| *b).sum();
-    if foreign.is_empty() {
-        return None;
-    }
-    if total < bar {
-        return None;
-    }
-    let mut sorted: Vec<&(String, i64, String)> = foreign.iter().collect();
-    sorted.sort_by_key(|(_, b, _)| -*b);
-    let listing = sorted
-        .iter()
-        .take(10)
-        .map(|(n, b, kind)| {
-            if kind == "physical" {
-                format!(
-                    "{n} ({}, PHYSICAL — a standby's, not a CDC leftover)",
-                    mib(*b)
-                )
-            } else {
-                format!("{n} ({})", mib(*b))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = foreign.len().saturating_sub(10);
-    let tail = if more > 0 {
-        format!(" and {more} more")
-    } else {
-        String::new()
-    };
-    let head = format!(
-        "inactive slot(s) are pinning WAL: {listing}{tail} — {} across {} slot(s)",
-        mib(total),
-        foreign.len()
-    );
-    Some(if may_be_owned_elsewhere {
-        format!(
-            "{head}. This run drains ONE export's slot and cannot tell whether another \
-             export in your config, or another tool, owns the rest — `rivet doctor -c \
-             <your config>` sees them all and will say which are genuinely unclaimed. \
-             Do NOT drop a slot on this warning alone"
-        )
-    } else {
-        format!(
-            "{head}, and none belongs to this config. If the consumer is gone for good: \
-             SELECT pg_drop_replication_slot('{}') — but never for a slot marked \
-             PHYSICAL, which is a standby's",
-            sorted
-                .iter()
-                .find(|(_, _, k)| k != "physical")
-                .map(|(n, _, _)| n.as_str())
-                .unwrap_or("<slot>")
-        )
-    })
 }
 
 /// `resume_ckpt`: a checkpoint file exists AND carries a position.
@@ -518,6 +424,17 @@ struct MssqlHealth {
     agent_running: Option<bool>,
 }
 
+impl From<crate::source::mssql::MssqlCdcProbe> for MssqlHealth {
+    /// The doctor's reading of one CDC probe.
+    fn from(p: crate::source::mssql::MssqlCdcProbe) -> Self {
+        Self {
+            cdc_enabled: p.cdc_enabled,
+            instance: p.instance,
+            agent_running: p.agent_running,
+        }
+    }
+}
+
 fn mssql_verdicts(
     export: &str,
     ci: Option<&str>,
@@ -685,11 +602,7 @@ fn mssql_checks(
                 }
             }
         };
-        let mssql_health = MssqlHealth {
-            cdc_enabled: health.cdc_enabled,
-            instance: health.instance,
-            agent_running: health.agent_running,
-        };
+        let mssql_health = MssqlHealth::from(health);
         if let Some(why) = ckpt_error {
             checks.push(check(
                 format!("CDC checkpoint (export '{}')", e.name),

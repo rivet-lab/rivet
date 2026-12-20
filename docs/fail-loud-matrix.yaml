@@ -19,14 +19,16 @@ engines: [postgres, mysql, mssql, mongo, oracle]
 scenarios:
   - id: cdc_vanished_anchor_loud
     what: "CDC resume anchor gone (slot dropped / binlog purged / LSN past retention) → loud error naming the re-baseline, never a silent re-anchor that skips changes"
+    code: [RIVET_SOURCE_CDC_LOG_GAP]
     postgres: { test: pg_cdc_vanished_slot_with_checkpoint_fails_loudly_not_recreates }
     mysql:    { test: cdc_resume_from_missing_binlog_fails_loudly_not_silently }
     mssql:    { test: mssql_cdc_resume_past_retention_errors_not_a_silent_gap }
-    mongo:    { na: "an oplog-rolled-past resume token surfaces the driver's ChangeStreamHistoryLost directly (rivet does not swallow it — src/source/mongo/cdc.rs); forcing an oplog rollover live is impractical (documented NA in cdc_conformance_gate.rs). The adjacent corrupt-checkpoint case IS tested: roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor" }
+    mongo:    { na: "an oplog-rolled-past resume token surfaces the driver's ChangeStreamHistoryLost directly (rivet does not swallow it — crates/rivet-source/src/source/mongo/cdc.rs); forcing an oplog rollover live is impractical (documented NA in cdc_conformance_gate.rs). The adjacent corrupt-checkpoint case IS tested: roast_corrupt_checkpoint_fails_loudly_not_silent_reanchor" }
     oracle:   { test: oracle_cdc_resume_past_log_retention_fails_loudly }
 
   - id: cdc_unroutable_configured_table_loud
     what: "a configured `table:` that NO change event can ever name (a PostgreSQL partitioned parent / view / matview; a MySQL VIEW, whose binlog Table_map names the BASE table; a SQL Server capture instance whose catalog identity differs) → loud AT OPEN, before any ack, never a 0-row `status: success` past an advanced cursor. Which LOUD is owed follows the error's permanence, and the split is load-bearing rather than a softening: a relation that EXISTS and can never emit under the configured name is a permanent error → BAIL (the three SQL engines; downgrading one to a warning is this shape's mutant). A name that is merely ABSENT and would become valid at the first write is pending, not wrong → loud WARNING naming what the catalog does hold (Mongo, where a collection is born on its first write; on the SQL engines the absent name is already loud through the schema probe, so no engine trades a bail for a warning)"
+    code: [RIVET_SOURCE_CDC_TABLE_UNRESOLVED]
     postgres: { test: roast_pg_cdc_refuses_a_partitioned_parent_before_acking_the_slot }
     mssql:    { test: mssql_cdc_capture_instance_name_must_not_decide_the_table }
     mysql:    { test: roast_mysql_cdc_refuses_a_view_whose_binlog_identity_is_the_base_table }
@@ -35,6 +37,7 @@ scenarios:
 
   - id: cdc_truncate_loud_not_a_silent_divergence
     what: "a TRUNCATE on a captured table → loud bail naming the re-baseline, never a silent drop that leaves the destination holding rows the source no longer has (no DELETE events carry them, so no later capture can reconcile it)"
+    code: [RIVET_SOURCE_CDC_TRUNCATED]
     postgres: { test: roast_pg_cdc_refuses_a_truncate_instead_of_silently_diverging }
     mysql:    { test: roast_mysql_cdc_refuses_a_truncate_instead_of_silently_diverging }
     mssql:    { na: "SQL Server REFUSES the truncate itself — `TRUNCATE TABLE` on a CDC-enabled table raises Msg 4711 (measured 2026-08-24 on rivet-mssql-cdc-1), so the divergence cannot be created and there is nothing for rivet to detect" }
@@ -43,6 +46,7 @@ scenarios:
 
   - id: hostile_numeric_value_loud
     what: "a non-finite value (NaN/Inf) in a lossy fixed-point numeric → loud error, never a silent NULL / truncate-to-zero"
+    code: [RIVET_SOURCE_CDC_CELL_UNSUPPORTED]
     postgres: { test: pg_cdc_hostile_floats_match_batch_and_nan_numeric_fails_loudly }
     mysql:    { na: "MySQL DECIMAL cannot hold NaN/Inf; float NaN is representable in Parquet (preserved, not degraded) — no lossy-numeric bail path" }
     mssql:    { na: "SQL Server MONEY is a scaled 64-bit integer: it holds no NaN or Infinity and decodes to an exact Numeric at scale 4 (a value past 2^53 scaled units is delivered, a narrower decimal override refuses a value it would round: a_narrower_decimal_override_over_money_refuses_a_value_it_would_round)" }
@@ -51,6 +55,7 @@ scenarios:
 
   - id: override_unread_value_never_nulled
     what: "a `columns:` override whose declared type cannot read a source value (an integer under float8, a double under int8) → the value delivered exactly, or a coded refusal naming the column and the remedy, never a NULL column with exit 0"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     postgres: { test: a_declared_override_delivers_the_source_or_refuses_by_code_postgres }
     mysql:    { test: a_value_the_declared_type_does_not_read_is_refused_never_nulled_mysql }
     mssql:    { test: a_declared_override_delivers_the_source_or_refuses_by_code_mssql }
@@ -59,6 +64,7 @@ scenarios:
 
   - id: json_override_over_text_that_is_not_json_is_refused
     what: "a `columns: {c: json}` override over a text or character value (and a PostgreSQL jsonpath or range) that is not one JSON document → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) naming the column, never the value, with the `c: text` remedy that delivers the server's text; a full or incremental run stops before any write, a chunked run keeps the earlier chunks of that run without _SUCCESS; after the remedy an incremental run continues from the same state and a chunked --resume gives RIVET_STATE_RUN_SHAPE_CHANGED (exit 5); a MySQL blob or geometry is refused by type with RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1); JSON of any depth and number range delivers as before, and a native json column without an override is not re-read; a declared native PostgreSQL json holding a lone high surrogate escape (u+d800) is refused with exit 5, undeclared it is delivered (batch converter and CDC flush share one check)"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, RIVET_STATE_RUN_SHAPE_CHANGED]
     postgres: { test: a_json_override_delivers_json_text_or_refuses_by_code_postgres }
     mysql:    { test: a_json_override_delivers_json_text_or_refuses_by_code_mysql }
     mssql:    { test: a_json_override_delivers_json_text_or_refuses_by_code_mssql }
@@ -66,6 +72,7 @@ scenarios:
     oracle:   { test: a_json_override_delivers_json_text_or_refuses_by_code_oracle }
   - id: json_override_over_never_json_text_refused
     what: "a `columns: {c: json}` override over a column whose text is never JSON (a date, time, timestamp, uuid or interval; a PostgreSQL xml document; a PostgreSQL bytea; a PostgreSQL type with no Arrow mapping whose text is never JSON (inet, cidr, macaddr, macaddr8, timetz, geometric types, int4range, int8range, daterange, tsvector, tsquery, pg_lsn, tid, money, aclitem, pg_node_tree, gtsvector, pg_mcv_list, pg_brin_*_summary, hstore, cube, isbn, isbn13, issn, ismn, ean13, geometry, geography, box2d, box3d, raster, sparsevec, any composite type, record, txid_snapshot, pg_snapshot); on SQL Server also xml, a CLR UDT, a sql_variant and binary or varbinary; MySQL bit, binary, varbinary and the blob family; Oracle RAW, LONG RAW and BLOB) → RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) at check and at run, on batch and on the CDC baseline and stream legs (a_json_override_over_a_type_that_is_never_json_is_refused_by_the_stream_{postgres,mysql}, a_json_override_over_json_text_is_delivered_on_the_stream_{postgres,mssql,oracle}, a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_{postgres,mysql,mssql,oracle}, whose SQL Server rows include binary and varbinary); an Oracle XMLTYPE under json is refused on batch only (a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_oracle, whose remedy delivers the document), and an Oracle LONG RAW and BLOB likewise (batch only), because every CDC run of a table holding one stops RIVET_SOURCE_CDC_TABLE_UNSUPPORTED before any override is read (a_json_override_over_a_never_json_column_is_refused_alike_on_every_leg_oracle); the message names the `text` remedy only where both CDC legs deliver `text` alike, and every printed remedy is run over the leftover state by those cells; a type that can hold JSON is delivered as before, and a json override over an integer, boolean, float or numeric column is delivered on the CDC stream as before and is not routed to the batch table, a PostgreSQL array stays refused at run (an_array_under_a_json_override_is_refused_at_run_on_the_stream_postgres); a type that can hold JSON is read value by value by json_override_over_text_that_is_not_json_is_refused"
+    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, RIVET_SOURCE_CDC_TABLE_UNSUPPORTED]
     postgres: { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_postgres }
     mysql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mysql }
     mssql:    { test: a_json_override_over_a_type_that_is_never_json_is_refused_and_the_rest_is_delivered_mssql }
@@ -74,6 +81,7 @@ scenarios:
 
   - id: override_value_refusal_one_code_on_every_leg
     what: "a value a `columns:` override cannot hold → RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot leg and the CDC stream leg alike; RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) only for a wire type the declared type cannot read; a decimal with more fraction digits than the declared scale is a value refusal on the stream as on batch"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE, RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     postgres: { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
     mysql:    { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
     mssql:    { test: an_override_refusal_by_value_carries_the_value_code_as_batch_does }
@@ -82,6 +90,7 @@ scenarios:
 
   - id: override_text_over_a_server_text_column_is_refused_on_a_pending_cdc_baseline
     what: "a PostgreSQL date, time, timestamp, timestamptz or non-`numeric` array column declared `text` under `columns:` (a `numeric[]` is admitted on every leg) on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's text while the change stream renders the cell in its own form; removing the declaration delivers the column's own type; a temporal cursor_column declared `text` is refused RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED (exit 5)"
+    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, RIVET_PLAN_CURSOR_TYPE_UNSUPPORTED]
     postgres: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
     mysql:    { na: "the server-text projection of a declared text column is a PostgreSQL batch path (col::text); MySQL reads its temporal values through its own converter on every leg" }
     mssql:    { na: "SQL Server refuses a datetime2 under a text override on a CDC baseline and on a stream-only export (mssql_a_datetime2_declared_text_is_delivered_by_batch_and_refused_on_every_cdc_leg), so no server text reaches a baseline" }
@@ -98,6 +107,7 @@ scenarios:
 
   - id: override_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline
     what: "a PostgreSQL bytea, real or double precision column, or a SQL Server bit, float, real, time, binary, varbinary or image column, declared `text` under `columns:` on a batch export or a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) naming the column, the wire type and the remedy, because the change stream renders these cells in its own form (bytes as UTF-8 or `\\x` hex, a float through Rust's shortest decimal, a bit as true/false, a time with nine fraction digits) while the server's text is another; a stream-only export is admitted as before and keeps the stream's own form"
+    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     postgres: { test: a_pending_baseline_declared_text_over_a_column_the_stream_spells_otherwise_is_refused_and_its_remedy_delivers_postgres }
     mysql:    { na: "the MySQL override table is not changed by this class" }
     mssql:    { test: a_declared_text_over_a_typed_column_the_stream_spells_otherwise_is_refused_on_the_baseline }
@@ -106,6 +116,7 @@ scenarios:
 
   - id: override_text_baseline_check_that_could_not_run_warns
     what: "a pending CDC baseline leg whose text-declaration check could not run draws a WARN naming the export, the failed step (connect or describe), the credential-masked cause and that the check did not run, and the WARN never calls the leg admitted: the connect-failure WARN is drawn by check only, because doctor fails its connectivity check (RIVET_CLI_PREFLIGHT_UNVERIFIED, exit 2) before it plans the leg and run refuses at connect (RIVET_SOURCE_CONNECT_FAILED, exit 2); a describe failure on a reachable source can reach all three; a leg declaring no text column draws no WARN"
+    code: [RIVET_CLI_PREFLIGHT_UNVERIFIED, RIVET_SOURCE_CONNECT_FAILED]
     postgres: { test: an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect }
     mysql:    { na: "the text-declaration check is a PostgreSQL guard; a MySQL baseline leg has no server-text projection to check" }
     mssql:    { na: "SQL Server refuses a datetime2 under a text override on a CDC baseline and on a stream-only export, so there is no declaration the check could miss" }
@@ -114,6 +125,7 @@ scenarios:
 
   - id: override_integer_text_whole_cell_only
     what: "a text cell under an integer override is an integer only when the whole cell is one: `1.5`, `1.0`, `1e3`, `12abc`, a cell with a space, empty and `-` are refused RIVET_SOURCE_VALUE_UNREPRESENTABLE (exit 5) on the batch converter, the CDC snapshot and the CDC stream through one reading (`whole_int_text`), never cut to a leading prefix or truncated to its integer part"
+    code: [RIVET_SOURCE_VALUE_UNREPRESENTABLE]
     postgres: { na: "a text column under an integer override is refused at plan time on the baseline leg and on a stream-only export alike (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, a_text_under_an_integer_override_is_refused_alike_on_every_leg_postgres), so no text cell is read as an integer" }
     mysql:    { test: whole_int_text_accepts_only_a_whole_cell_integer }
     mssql:    { na: "a text column under an integer override is refused at plan time on the baseline leg and on a stream-only export alike (RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH, a_text_under_an_integer_override_is_refused_alike_on_every_leg_mssql), so no text cell is read as an integer" }
@@ -122,6 +134,7 @@ scenarios:
 
   - id: check_refuses_an_override_it_could_not_admit
     what: "a `columns:` override that `check`, `doctor` or `plan` could not check against the catalog because the source connection failed → RIVET_SOURCE_CONNECT_FAILED (exit 2) naming the export, never a pass that leaves run to refuse RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH; an export with no override plans as before"
+    code: [RIVET_SOURCE_CONNECT_FAILED]
     postgres: { na: "plan_and_admit is one engine-agnostic seam (src/pipeline/planning.rs) — pinned once through a MySQL config by an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan" }
     mysql:    { test: an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan }
     mssql:    { na: "plan_and_admit is one engine-agnostic seam — pinned once through a MySQL config" }
@@ -130,6 +143,7 @@ scenarios:
 
   - id: sparse_range_plan_guard
     what: "a sparse range-chunk key that would blow up into thousands of near-empty windows → bail (PG/MSSQL, scan-free estimate proves ≥4×) or loud warn (MySQL, no trustworthy estimate)"
+    code: [RIVET_PLAN_CHUNK_KEY_SPARSE]
     postgres: { test: stand_sparse_guard_postgres }
     mysql:    { test: stand_sparse_guard_mysql }
     mssql:    { test: stand_sparse_guard_mssql }
@@ -138,6 +152,7 @@ scenarios:
 
   - id: unusable_keyset_key_loud
     what: "keyset requested on a key that isn't single-column NOT NULL UNIQUE/PK (or a heterogeneous BSON _id on Mongo) → bail pointing at the fix; the full scan stays the working remediation"
+    code: [RIVET_PLAN_CHUNK_KEY_UNUSABLE, RIVET_SOURCE_KEYSET_KEY_UNORDERED]
     postgres: { test: stand_keyset_non_usable_bail_postgres }
     mysql:    { test: stand_keyset_non_usable_bail_mysql }
     mssql:    { na: "the refusal is engine-agnostic plan logic (src/plan/build.rs, is_usable_keyset_key); only the ACCEPT side is engine-specific (mssql_keyset_on_non_pk_unique_index) — pinned once on PG+MySQL" }
@@ -146,6 +161,7 @@ scenarios:
 
   - id: strict_mode_unsafe_type_gates
     what: "--strict + an unsafe/unsupported source type (or a target-Fail type) → non-zero exit naming the column; without --strict, a printed un-gated note"
+    code: [RIVET_TYPE_UNSAFE_MAPPING]
     postgres: { test: check_strict_exits_nonzero_for_unsafe_type }
     mysql:    { na: "the --strict gate is engine-agnostic (src/preflight) — it gates on the type report, not the source engine; the PG unsafe-type fixture pins the gate" }
     mssql:    { na: "same engine-agnostic strict gate; pinned once on Postgres" }
@@ -154,6 +170,7 @@ scenarios:
 
   - id: cross_shape_manifest_clobber_refused
     what: "a batch export and a CDC export sharing one destination prefix → refused (their manifests would clobber), never a silent overwrite"
+    code: [RIVET_DEST_PREFIX_MODE_MISMATCH]
     postgres: { test: cross_shape_overwrite_is_refused_same_shape_allowed }
     mysql:    { test: cdc_scaffold_gets_its_own_prefix_and_cross_shape_overwrite_is_refused }
     mssql:    { test: a_batch_export_over_a_cdc_prefix_is_refused_before_a_plan_anchor_or_cursor_is_stored_mssql }
@@ -163,13 +180,14 @@ scenarios:
   - id: remote_plaintext_tls_refused
     what: "a remote (non-loopback) plaintext connection with no tls: block → refused on policy (CWE-319), not attempted; loopback plaintext stays allowed"
     postgres: { test: sec_remote_plaintext_pg_is_loud }
-    mysql:    { na: "require_tls_or_loopback is one shared gate reached from every engine's connect path (src/source/mod.rs) — pinned by the PG live test + offline units gate_refuses_remote_plaintext_only" }
+    mysql:    { na: "require_tls_or_loopback is one shared gate reached from every engine's connect path (crates/rivet-source/src/source/mod.rs) — pinned by the PG live test + offline units gate_refuses_remote_plaintext_only" }
     mssql:    { na: "same engine-agnostic TLS gate; pinned once on Postgres" }
     mongo:    { na: "same engine-agnostic TLS gate; pinned once on Postgres" }
     oracle:   { na: "require_tls_or_loopback is the shared gate; oracle::connect calls it first — pinned once on Postgres" }
 
   - id: remote_plaintext_sink_refused
     what: "a remote (non-loopback) plaintext http:// ClickHouse load.url or Slack webhook_url → refused at config load with RIVET_CONFIG_REMOTE_PLAINTEXT (exit 1); a remote http:// RIVET_BQ_API_ENDPOINT stops the BigQuery load with the same code; https and loopback stay allowed"
+    code: [RIVET_CONFIG_REMOTE_PLAINTEXT]
     postgres: { test: every_refusal_is_coded_and_names_the_true_cause }
     mysql:    { test: every_refusal_is_coded_and_names_the_true_cause }
     mssql:    { test: every_refusal_is_coded_and_names_the_true_cause }
@@ -178,6 +196,7 @@ scenarios:
 
   - id: remote_plaintext_spelling_cannot_hide_the_host
     what: "the remote-plaintext and cloud-endpoint loopback gates read a URL with the parser the HTTP client uses, so `http:/host`, `http:host`, `ht<TAB>tp://host` and `http://host\\@127.0.0.1` are refused with RIVET_CONFIG_REMOTE_PLAINTEXT (ClickHouse `load.url`, Slack `webhook_url`) or RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE (S3/GCS/Azure `endpoint`), and a URL that does not parse is refused with the same plaintext code; the host the client dials is the host named"
+    code: [RIVET_CONFIG_REMOTE_PLAINTEXT, RIVET_CONFIG_DESTINATION_ENDPOINT_UNSAFE]
     postgres: { test: a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused }
     mysql:    { test: a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused }
     mssql:    { test: a_remote_plaintext_url_in_a_spelling_the_client_normalises_is_refused }
@@ -190,7 +209,7 @@ scenarios:
     mysql:    { test: mysql_wrong_ca_is_refused }
     mssql:    { test: mssql_wrong_ca_is_refused }
     mongo:    { test: mongo_wrong_ca_is_refused }
-    oracle:   { na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built" }
+    oracle:   { na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built" }
 
   - id: ca_file_is_the_only_trust_anchor
     what: "`tls.ca_file` is the only trust anchor: a server certificate a system-trusted CA signed is refused when ca_file names another CA (libpq sslrootcert semantics); without ca_file the system store decides"
@@ -198,7 +217,7 @@ scenarios:
     mysql:    { test: mysql_system_store_is_not_a_second_anchor }
     mssql:    { test: mssql_system_store_is_not_a_second_anchor }
     mongo:    { test: mongo_system_store_is_not_a_second_anchor }
-    oracle:   { na: "an Oracle source refuses tls.ca_file by code (src/source/oracle/mod.rs), so no trust anchor is built" }
+    oracle:   { na: "an Oracle source refuses tls.ca_file by code (crates/rivet-source/src/source/oracle/mod.rs), so no trust anchor is built" }
 
   - id: uint64_overflow_is_warn_not_bail
     what: "UInt64 > INT64_MAX is NOT a fail-loud condition by design — Parquet holds it losslessly (TypeFidelity::Exact); the divergence is warehouse autoload, a WARN + load-schema note, excluded from --strict's fatal gate"
@@ -217,6 +236,7 @@ scenarios:
   # of the commands that share the contract".
   - id: cli_unknown_export_loud
     what: "a typo'd -e/--export on ANY inspect command (state files/chunks/progression, metrics, journal, reset) → loud error naming the known exports, never a silent empty-state exit 0 (dogfood MED: files/chunks/progression accepted an unknown name silently while metrics/journal/reset rejected it — the wired-into-only-some class)"
+    code: [RIVET_CLI_EXPORT_UNKNOWN]
     postgres: { test: inspect_handlers_reject_an_unknown_export }
     mysql:    { na: "CLI inspect validation is engine-agnostic (src/pipeline/cli.rs::require_known_export, reached from every inspect handler regardless of source engine) — pinned once; the sibling commands are covered by show_journal_run_id_validates_export_and_cross_checks_ownership + reset_state_unknown_export_bails_with_hint" }
     mssql:    { na: "same engine-agnostic require_known_export gate" }
@@ -225,14 +245,16 @@ scenarios:
 
   - id: cli_unresolved_placeholder_loud
     what: "an unresolved ${var} in the config (run / plan / check) → loud error that names --param AND the env var, never a silent empty-string substitution (dogfood MED: the message used to blame only the environment variable)"
+    code: [RIVET_CONFIG_SECRET_UNSET]
     postgres: { test: env_var_substitution_missing_var_is_hard_error }
-    mysql:    { na: "config placeholder resolution is engine-agnostic (src/config/resolve.rs::resolve_vars), the same text for every source" }
+    mysql:    { na: "config placeholder resolution is engine-agnostic (crates/rivet-config/src/config/resolve.rs::resolve_vars), the same text for every source" }
     mssql:    { na: "same engine-agnostic resolver" }
     mongo:    { na: "same engine-agnostic resolver" }
     oracle:   { na: "same engine-agnostic resolver" }
 
   - id: cli_malformed_param_loud
     what: "a malformed --param foo (no '=') → loud error, never silently dropped and then surfaced downstream as a misleading 'environment variable foo is not set' (dogfood LOW)"
+    code: [RIVET_CLI_VALUE_INVALID]
     postgres: { test: parse_params_no_equals_is_a_loud_error }
     mysql:    { na: "CLI --param parsing is engine-agnostic (src/cli/params.rs::parse_params)" }
     mssql:    { na: "same engine-agnostic --param parser" }
@@ -242,21 +264,23 @@ scenarios:
   - id: cdc_ndjson_binary_lossless
     what: "a genuinely-binary column (bytea / uuid / GUID bytes) in CDC NDJSON stdout → lossless PG-style hex (\\x…), never a silent from_utf8_lossy U+FFFD replacement that destroys the bytes (dogfood MED)"
     postgres: { test: to_json_bytes_are_lossless_utf8_verbatim_binary_hex }
-    mysql:    { na: "the NDJSON Bytes renderer is engine-agnostic (src/source/cdc/value.rs::to_json), shared by every CDC adapter — pinned once" }
+    mysql:    { na: "the NDJSON Bytes renderer is engine-agnostic (crates/rivet-source/src/source/cdc/value.rs::to_json), shared by every CDC adapter — pinned once" }
     mssql:    { na: "same shared to_json Bytes path" }
     mongo:    { na: "same shared to_json Bytes path" }
     oracle:   { na: "same shared to_json Bytes path (engine-agnostic) — pinned once" }
 
   - id: load_lease_keeper_unavailable_loud
     what: "a PostgreSQL-state `rivet load` whose lease keeper cannot connect (the state role's connection limit is spent) → RIVET_STATE_LEASE_KEEPER_UNAVAILABLE on every cycle, no warehouse table, no lease row and no ledger row; never LOAD OK under a lease nothing renews"
+    code: [RIVET_STATE_LEASE_KEEPER_UNAVAILABLE]
     postgres: { test: a_load_that_cannot_open_its_lease_keeper_refuses_twice_then_loads }
-    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (src/state/load_lease.rs) — pinned once" }
+    mysql:    { na: "`rivet load` never reads the source: it loads the Parquet a run left in the bucket, and the lease is the state backend's (crates/rivet-state/src/state/load_lease.rs) — pinned once" }
     mssql:    { na: "same source-agnostic load path" }
     mongo:    { na: "same source-agnostic load path" }
     oracle:   { na: "same source-agnostic load path" }
 
   - id: load_lease_lost_mid_load_loud
     what: "a PostgreSQL-state `rivet load` stalled past its lease TTL while another holder takes the lease → RIVET_STATE_LEASE_LOST before the warehouse write, the ledger row `refused`, the other holder's row untouched; the next load loads the table"
+    code: [RIVET_STATE_LEASE_LOST]
     postgres: { test: a_load_whose_lease_is_taken_mid_load_writes_nothing_and_is_recorded_refused }
     mysql:    { na: "`rivet load` never reads the source: the lease is the state backend's — pinned once" }
     mssql:    { na: "same source-agnostic load path" }
@@ -265,6 +289,7 @@ scenarios:
 
   - id: load_lease_lost_during_the_write_loud
     what: "a PostgreSQL-state `rivet load` stalled while it writes the warehouse, its lease taken by another holder → RIVET_LOAD_LEASE_LOST_DURING_WRITE (exit 3) after the write, the ledger row `failed` (the table stays rivet's own), never a `success`; the next load loads the table"
+    code: [RIVET_LOAD_LEASE_LOST_DURING_WRITE]
     postgres: { test: a_load_whose_lease_is_taken_during_the_write_fails_and_is_recorded_failed }
     mysql:    { na: "`rivet load` never reads the source: the lease is the state backend's — pinned once" }
     mssql:    { na: "same source-agnostic load path" }
@@ -281,6 +306,7 @@ scenarios:
 
   - id: override_text_over_a_date_time_is_refused_on_a_pending_mssql_cdc_baseline
     what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a CDC export with a pending baseline is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, because the baseline would write the server's own text while the change stream renders the same cell in its own form; the batch export is not refused, and a stream-only export is refused the same (override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export)"
+    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     postgres: { na: "the PostgreSQL pending-baseline refusal is a separate guard in its own change" }
     mysql:    { na: "the MySQL override table is not changed by this class" }
     mssql:    { test: a_cdc_baseline_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }
@@ -289,6 +315,7 @@ scenarios:
 
   - id: override_text_over_a_date_time_is_refused_on_a_stream_only_mssql_export
     what: "a SQL Server datetime2, datetimeoffset, datetime or smalldatetime column declared `text` under `columns:` on a stream-only CDC export is refused RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH (exit 1) by check, doctor and run before a row is delivered, as the pending baseline leg refuses it, because batch delivers the server's own text while the change stream renders the same cell in its own form; a datetime2 or datetimeoffset message names the timestamp or timestamp_tz declaration that delivers the full range at microseconds on the stream"
+    code: [RIVET_SOURCE_OVERRIDE_WIRE_MISMATCH]
     postgres: { na: "the PostgreSQL stream-only refusal is a_done_baseline_and_a_stream_only_export_declared_text_are_refused_as_a_pending_baseline_is_postgres; this row is the SQL Server date-time class" }
     mysql:    { na: "the MySQL override table is not changed by this class" }
     mssql:    { test: a_stream_only_export_declared_text_over_a_date_time_is_refused_and_its_remedy_delivers }

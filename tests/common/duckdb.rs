@@ -21,6 +21,20 @@ use std::process::Command;
 use super::env::DUCKDB_CONTAINER;
 use super::state::state_attach_sql;
 
+/// The `server_text` render the type ledger declares for `engine`.
+fn ledger_server_text(engine: &str) -> &'static str {
+    static LEDGER: std::sync::OnceLock<serde_yaml_ng::Value> = std::sync::OnceLock::new();
+    let doc = LEDGER.get_or_init(|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/type-capability-matrix.yaml");
+        let text = std::fs::read_to_string(&path).expect("the type ledger is readable");
+        serde_yaml_ng::from_str(&text).expect("the type ledger parses")
+    });
+    doc["engines"][engine]["renders"]["server_text"]["server"]
+        .as_str()
+        .unwrap_or_else(|| panic!("engines.{engine}.renders has no `server_text` server render"))
+}
+
 /// Re-exported under the historical `duckdb_*` names so existing call sites
 /// keep working. The implementations live in [`super::env`] because both
 /// the DuckDB and ClickHouse helpers point at the same bind mount.
@@ -563,9 +577,7 @@ impl OracleEngine {
     /// The server's own text of `{c}` (its type output function), where the engine has one.
     pub fn server_text(self) -> Option<&'static str> {
         match self {
-            Self::Postgres | Self::PostgresCdc => {
-                Some("CASE WHEN {c} IS NOT NULL THEN format('%s', {c}) END")
-            }
+            Self::Postgres | Self::PostgresCdc => Some(ledger_server_text("postgres")),
             Self::MysqlMain
             | Self::MssqlMain
             | Self::MongoMain

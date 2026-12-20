@@ -123,19 +123,37 @@ impl Eng {
         }
     }
 
-    /// The matrix's TIMEZONE-AWARE timestamp column, per engine.
-    ///
-    /// The names genuinely differ (`created_at_ts` on MySQL, `created_at_tz` on
-    /// PostgreSQL and SQL Server), and the value-consumer guard needs to point
-    /// its uniqueness gate at THIS column rather than at `id`: an integer key
-    /// renders on every build, so a check over it cannot notice a rendering
-    /// failure — the guard's own uniqueness leg was inert until it aimed here.
-    fn tz_column(self) -> &'static str {
+    /// The engine's key in docs/type-capability-matrix.yaml and its seed's name under seeds/generated.
+    fn ledger_key(self) -> &'static str {
         match self {
-            Eng::My => "created_at_ts",
-            Eng::Pg | Eng::Ms => "created_at_tz",
-            Eng::Or => unreachable!("Oracle's type matrix is live_oracle's own fixture"),
+            Eng::Pg => "postgres",
+            Eng::My => "mysql",
+            Eng::Ms => "mssql",
+            Eng::Or => "oracle",
         }
+    }
+
+    /// The generated type matrix's timezone-aware column: the column of the ledger dialect's `seed.tz_native` type in `seeds/generated/<engine>.sql`.
+    fn tz_column(self) -> String {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let read =
+            |p: String| std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {p}: {e}"));
+        let ledger: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&read(format!("{root}/docs/type-capability-matrix.yaml")))
+                .expect("the type ledger parses");
+        let native = ledger["engines"][self.ledger_key()]["seed"]["tz_native"]
+            .as_str()
+            .unwrap_or_else(|| panic!("engines.{}.seed.tz_native is missing", self.ledger_key()))
+            .to_string();
+        read(format!("{root}/seeds/generated/{}.sql", self.ledger_key()))
+            .lines()
+            .filter_map(|l| l.trim().strip_suffix(','))
+            .find_map(|d| {
+                d.strip_suffix(native.as_str())
+                    .and_then(|n| n.strip_suffix(' '))
+            })
+            .unwrap_or_else(|| panic!("the generated seed declares no {native} column"))
+            .to_string()
     }
 
     fn rig(self, table: &str) -> Rig {
@@ -344,10 +362,9 @@ fn run_pool_split_rerun_with(
         primed.status,
         String::from_utf8_lossy(&primed.stderr)
     );
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
 
     // Run 1: split + crash a unit mid-way.
     let crashed = run_rivet_env(
@@ -1853,7 +1870,7 @@ fn stand_time_window_mssql() {
 // ── cross-config scenarios (docs/cross-config-matrix.yaml) ──────────────────
 
 /// `meta_columns` — the export gains `_rivet_exported_at` + `_rivet_row_hash`.
-/// Engine-agnostic post-read enrichment (src/enrich.rs), so one e2e run proves
+/// Engine-agnostic post-read enrichment (crates/rivet-config/src/enrich.rs), so one e2e run proves
 /// the columns actually land in a real export (previously unit-only).
 fn run_meta_columns(eng: Eng) {
     eng.require();
@@ -2470,54 +2487,7 @@ fn stand_environment_profile_mssql() {
 
 // ─── range bounds that cannot be read must not become an empty export ────────
 
-/// A range-chunked export whose min/max the planner cannot read as `i64` must
-/// NOT report success having written nothing.
-///
-/// `detect::detect` reads the window bounds as
-/// `src.query_scalar(min|max)?.and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(0)`
-/// (src/pipeline/chunked/detect.rs:316-323). Three different inputs land on the
-/// same `0`, and only the first is legitimate:
-///
-///   1. the scalar is NULL — the table really is empty, one empty window is right;
-///   2. the text does not parse as `i64` — a DECIMAL/NUMERIC/float key;
-///   3. `query_scalar` cannot render the type at all — PostgreSQL's
-///      (src/source/postgres/mod.rs) tries i64, i32, f64, timestamp, date, uuid,
-///      String and falls through to `Ok(None)`; NUMERIC matches no arm.
-///
-/// With min = max = 0 the plan is the single window `(0, 0)` and the runner
-/// emits `WHERE col BETWEEN 0 AND 0`. PostgreSQL compares numeric to integer
-/// happily, so the query is VALID and returns nothing: the export writes no
-/// parts and reports `status: success`, exit 0.
-///
-/// Measured on this stand, `numeric(20,0)` PK with 100 rows:
-///   `chunk_column `id` range 0 .. 0` → `0 rows  0 files  0 B` → `status: success`
-/// One hundred rows of a hundred, gone, with a green run.
-///
-/// PER-ENGINE, and the matrix is what established it: only PostgreSQL goes RED.
-/// MySQL and SQL Server return the DECIMAL bound as the text `"1"`, which parses
-/// as `i64` and chunks correctly — they are the CONTROL arms here, not padding.
-/// PostgreSQL is alone in case 3: its `query_scalar` renders no numeric OID at
-/// all, so the bound never reaches the parser. Stating this as "decimal keys are
-/// broken" would have been wrong on two engines out of three; the engine axis is
-/// what made the claim precise enough to act on.
-///
-/// The plan-time guard does not save it: `build.rs` only verifies the column is
-/// integer-family when introspection SUCCEEDED, and the `query:`-form path warns
-/// and emits the Chunked plan anyway. The warning is also wrong about the
-/// damage — it says "silently drops rows between windows" when the outcome is
-/// every row.
-///
-/// Two things in the same file show this is an oversight, not a decision. Sixty
-/// lines above, the DATE branch hard-errors on both a NULL bound and an
-/// unparseable one (detect.rs:240-266). And the shared, error-RETURNING
-/// `parse_scalar_i64` (src/scalar.rs:52) is used at detect.rs:25 for the
-/// `COUNT(*)` — where a wrong value is harmless — and not for the bounds, where
-/// it is catastrophic.
-///
-/// The existing unit test `integer_range_null_minmax_collapses_to_zero_zero`
-/// pins case 1 with `null(), null()`, which is correct for an EMPTY table. No
-/// test covers a NON-empty table whose bounds cannot be read — that is the hole
-/// this fills.
+/// A range-chunked export whose min/max the planner cannot read as `i64` must not report success having written nothing.
 // AUDIT-RED chunk-bounds-collapse: unreadable min/max → `unwrap_or(0)` → one `BETWEEN 0 AND 0` window → 0 of N rows exported, status success, exit 0. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_unreadable_range_bounds_must_not_export_nothing(eng: Eng) {
     eng.require();
@@ -2662,35 +2632,7 @@ fn seed_partial_unique(eng: Eng, dups: i64, live: i64) -> (String, StandCleanup)
     (table, guard)
 }
 
-/// A keyset key backed only by a PARTIAL (filtered) unique index must not be
-/// accepted — the index does not make the key unique over the rows being read.
-///
-/// Keyset's entire correctness argument is that the key is GLOBALLY unique, so
-/// `WHERE k > <last> ORDER BY k LIMIT n` cannot skip a row sharing the boundary
-/// key. The introspection that is supposed to supply that guarantee asks
-/// `i.indisunique AND i.indnkeyatts = 1 AND a.attnotnull` on PostgreSQL
-/// (src/source/postgres/mod.rs:380) and `i.is_unique = 1 AND c.is_nullable = 0`
-/// on SQL Server (src/source/mssql/mod.rs:1132). Neither excludes a PARTIAL /
-/// FILTERED index — `i.indpred IS NOT NULL` on PG, `i.has_filter = 1` on MSSQL —
-/// and PG additionally never checks `i.indisvalid`.
-///
-/// The shape is not exotic; it is the standard soft-delete index:
-///   `CREATE UNIQUE INDEX ON users (email) WHERE deleted_at IS NULL`
-/// Duplicates are legal among the soft-deleted rows, so a run of them straddles
-/// a page boundary and everything past the first page is skipped.
-///
-/// Measured on this stand (postgres, 50 duplicate + 50 distinct, page size 10):
-///   `rivet check` → `Strategy: keyset(k, size=10)`, `Verdict: ACCEPTABLE`
-///   `rivet run`   → `status: success`, 60 of 100 rows
-/// and the reason the loss survives every ordinary check: the duplicate key
-/// contributes exactly ONE page (10 of its 50 rows), so all 51 DISTINCT key
-/// values are present. A `count(DISTINCT k)` comparison against the source
-/// matches perfectly while 40 rows are gone.
-///
-/// MySQL is the CONTROL arm, not padding: it cannot express a partial index, so
-/// its `NON_UNIQUE = 0` genuinely means globally unique and the equivalent seed
-/// (a plain non-unique index) must be REFUSED. The guard is real on the one
-/// engine that never needed it.
+/// A keyset key backed only by a PARTIAL (filtered) unique index must not be accepted: the index does not make the key unique over the rows read.
 // AUDIT-RED keyset-partial-unique: a partial/filtered unique index is accepted as a keyset key; duplicates past the first page are dropped, status success. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn run_partial_unique_index_is_not_a_keyset_key(eng: Eng) {
     eng.require();
@@ -2908,10 +2850,9 @@ fn stand_pool_split_skewed_keyset_key_cuts_units_by_key_value_postgres() {
         );
     };
     apply(&[]);
-    for d in [rig.out_dir(), rig.out_dir_for(&sibling)] {
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-    }
+    let d = rig.out_dir();
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
     apply(&["--split"]);
     let mut units: Vec<(String, i64)> = recorded_export_runs(&cfg, &[rig.export_name()])
         .into_iter()

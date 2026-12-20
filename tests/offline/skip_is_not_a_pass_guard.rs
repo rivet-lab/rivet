@@ -279,7 +279,7 @@ fn a_missing_env_var_returns_through_skip_live() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut offenders = Vec::new();
     let mut seen = 0usize;
-    let mut stack = vec![root.join("src"), root.join("tests")];
+    let mut stack = vec![root.join("src"), root.join("crates"), root.join("tests")];
     while let Some(dir) = stack.pop() {
         for p in std::fs::read_dir(&dir)
             .expect("read dir")

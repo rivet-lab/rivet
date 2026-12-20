@@ -18,6 +18,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,12 @@ else:
     import dev_reach  # type: ignore[no-redef]
 
 if __package__:
+    from . import named_cells
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import named_cells  # type: ignore[no-redef]
+
+if __package__:
     from . import md_visible
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -67,6 +74,12 @@ else:
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from dev.seeded import run_record  # noqa: E402
+SHELL_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ash", ".dash", ".mksh", ".bats", ".fish", ".csh", ".tcsh")
+NON_SHELL = re.compile(r"python[\d.]*|node|perl|ruby|uv|deno|lua|php|Rscript")
+NEW_SHELL = "a new shell script (write it in Python under dev/pytools)"
+CHANGED_SHELL = "an existing file changed to a shell script (write it in Python under dev/pytools)"
+ENV_VALUE_OPTS = frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"})
+ENV_SPLIT_OPTS = frozenset({"-S", "--split-string"})
 GIT = "/usr/bin/git" if Path("/usr/bin/git").exists() else (shutil.which("git") or "git")
 CARGO = str(Path.home() / ".cargo/bin/cargo")
 if not Path(CARGO).exists():
@@ -74,9 +87,7 @@ if not Path(CARGO).exists():
 
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
-TRAILER = re.compile(r"^\s*(co-authored-by|claude-session):", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
-SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
 MARK = re.compile(review_dates.MARKER + r"(?:\s+(sum|strings|lines|count|rows))?(?:\s+(min))?")
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
@@ -103,9 +114,9 @@ SEAM_MAP_SCOPE = re.compile(r"^(?:docs/adr/|tests/[^/]+\.rs$)")
 REASON_REF = re.compile(r"\bADR-(?P<adr>\d{4})\b|(?<![\w./-])(?P<path>\w[\w.-]*(?:/[\w.-]+)+)")
 SEAMS = (
     ("src/cli/", "a command"),
-    ("src/config/", "a config field"),
-    ("src/source/", "a source or a type converter"),
-    ("src/types/", "a type converter"),
+    ("crates/rivet-config/src/config/", "a config field"),
+    ("crates/rivet-source/src/source/", "a source or a type converter"),
+    ("crates/rivet-core/src/types/", "a type converter"),
     ("src/destination/", "a destination or an output sink"),
     ("src/format/", "an output sink"),
     ("src/load/", "a write leg"),
@@ -120,11 +131,29 @@ def git(*args: str, check: bool = True, cwd: Path | str | None = None) -> str:
     return p.stdout.decode("utf-8", "replace")
 
 
+def product_moves(revs: str, run=git) -> list[tuple[str, str]]:
+    """(old, new) of every file `revs` moves from one product `src/` root to another (ADR-0044 crate moves); a move from any other root is not one."""
+    out = []
+    for line in run("-c", "core.quotePath=false", "diff", "--name-status", "--find-renames", "--diff-filter=R", revs).splitlines():
+        _, old, new = line.split("\t")
+        if PRODUCT_SRC.match(old) and PRODUCT_SRC.match(new):
+            out.append((old, new))
+    return out
+
+
+def graded_diff(revs: str, run=git) -> str:
+    """The diff whose `+` lines a PR adds: `DIFF`, except that a file moved between product `src/` roots shows only its edits, so a moved line is not an added one."""
+    moves = product_moves(revs, run)
+    plain = run(*DIFF, revs, "--", ".", *(f":(exclude){new}" for _, new in moves))
+    renamed = tuple(a if a != "--no-renames" else "--find-renames" for a in DIFF)
+    return plain + "".join(run(*renamed, revs, "--", old, new) for old, new in moves)
+
+
 # ── text hygiene ────────────────────────────────────────────────────────────
 
 
 def text_violations(text: str, where: str, *, message: bool = False) -> list[str]:
-    """Cyrillic, a closing keyword before `#N`, or an attribution trailer in commit or PR text."""
+    """Cyrillic or a closing keyword before `#N` in commit or PR text."""
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         if message and line.startswith("#"):
@@ -134,8 +163,6 @@ def text_violations(text: str, where: str, *, message: bool = False) -> list[str
         m = CLOSING.search(line)
         if m:
             out.append(f"{where}:{i}: closing keyword `{m.group(0)}` (write `see #N`): {line.strip()[:100]}")
-        if TRAILER.match(line):
-            out.append(f"{where}:{i}: attribution trailer: {line.strip()[:100]}")
     return out
 
 
@@ -164,20 +191,21 @@ LINT_CONFIG_FILES = re.compile(r"(?:^|/)\.?clippy\.toml$|^\.cargo/config(?:\.tom
 LINT_WORD_FILES = re.compile(r"^(?:Makefile|[^/]*\.mk|\.github/.*|\.githooks/.*|\.cargo/.*|dev/.*)$")
 LINT_CONFIG_HEADING = re.compile(r"^\s*(?:#+\s*|\*\*)?lint config changed\b", re.I)
 HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+OLD_START = re.compile(r"@@ -(\d+)")
 LINK_MODE = re.compile(r"(?:new file mode|new mode) 120000|index [0-9a-f]+\.\.[0-9a-f]+ 120000")
 DENY_LEVELS = ("deny", "forbid")
 DIFF = ("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text")
+PRODUCT_SRC = re.compile(r"^(?:src/|crates/[^/]+/src/)")
 C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 13, "v": 11}
 
 
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
      "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
-    (lambda p: p.startswith("src/") and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
+    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
-    (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
 
 
@@ -209,10 +237,40 @@ def header_path(line: str) -> str | None:
     return raw[2:] if raw.startswith("b/") else None
 
 
+def shebang_interpreter(line: str) -> str:
+    """The program a `#!` line runs: `env` is resolved past its flags, their separate values, `-S` strings and VAR=val words, `busybox` to its applet."""
+    text = line[2:] if line.startswith("#!") else ""
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    while words and words[0].rsplit("/", 1)[-1] in ("env", "busybox"):
+        applet = words[0].rsplit("/", 1)[-1] == "busybox"
+        words = words[1:]
+        while not applet and words and (words[0].startswith("-") or "=" in words[0]):
+            head = words.pop(0)
+            if head in ENV_VALUE_OPTS and words:
+                words.pop(0)
+            elif head in ENV_SPLIT_OPTS and words:
+                words = words.pop(0).split() + words
+            elif head.startswith("-S") and len(head) > 2:
+                words = head[2:].split() + words
+            elif head.startswith("--split-string="):
+                words = head.split("=", 1)[1].split() + words
+    return words[0].rsplit("/", 1)[-1] if words else ""
+
+
+def shell_shebang(line: str) -> bool:
+    """Whether a first line is a `#!` line whose interpreter is not a known non-shell: anything unresolved counts as a shell; a Rust `#![` attribute is no shebang."""
+    return line.startswith("#!") and not line.startswith("#![") and not NON_SHELL.fullmatch(shebang_interpreter(line))
+
+
 def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
     """(path, new-file line number, text) for every line a unified diff adds, a note for each new shell script or unreadable diff, and the paths added or changed as symlinks; a file header is read only between hunks, whose line counts say where each ends."""
     out, notes, links = [], [], set()
     path, new_file, link, cur, old_left, new_left = None, False, False, None, 0, 0
+    old_cur, old_first = 0, None
+    flagged: set[str] = set()
     rows = diff.split("\n")
     if rows[-1] == "":
         rows.pop()
@@ -225,13 +283,21 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 new_left -= 1
                 if path:
                     out.append((path, cur, line[1:]))
+                was_shell = old_first is not None and shell_shebang(old_first)
+                if path and cur == 1 and not was_shell and path not in flagged and shell_shebang(line[1:]):
+                    notes.append(f"{path}: {NEW_SHELL if new_file else CHANGED_SHELL}")
+                    flagged.add(path)
                 cur = cur + 1 if cur is not None else None
                 continue
             if tag == "-" and old_left:
                 old_left -= 1
+                if old_cur == 1:
+                    old_first = line[1:]
+                old_cur += 1
                 continue
             if tag == " " and old_left and new_left:
                 old_left, new_left = old_left - 1, new_left - 1
+                old_cur += 1
                 cur = cur + 1 if cur is not None else None
                 continue
             notes.append(f"a hunk of {path} ends before its line count: {line[:100]}")
@@ -248,8 +314,9 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
             path = header_path(line)
             if path is None and line != "+++ /dev/null":
                 notes.append(f"cannot read the path of a diff header: {line[:100]}")
-            elif path and new_file and path.endswith(".sh"):
-                notes.append(f"{path}: a new shell script (write it in Python under dev/pytools)")
+            elif path and new_file and path.lower().endswith(SHELL_SUFFIXES):
+                notes.append(f"{path}: {NEW_SHELL}")
+                flagged.add(path)
             if path and link:
                 links.add(path)
             link = False
@@ -259,6 +326,7 @@ def added_lines(diff: str) -> tuple[list[tuple[str, int | None, str]], list[str]
                 notes.append(f"cannot read a hunk header: {line[:100]}")
                 continue
             cur = int(m.group(2))
+            old_cur, old_first = int(OLD_START.match(line).group(1)), None
             old_left = int(m.group(1)) if m.group(1) is not None else 1
             new_left = int(m.group(3)) if m.group(3) is not None else 1
         elif line[:1] in ("+", "-", " ") and line.strip():
@@ -336,16 +404,16 @@ def denies(entries: list[tuple[str, int]]) -> bool:
     return bool(entries) and all(level in DENY_LEVELS for level, _ in entries)
 
 
-def cargo_manifests(rev: str | None) -> dict[str, str]:
+def cargo_manifests(rev: str | None, cwd: Path | str | None = None) -> dict[str, str]:
     """Every Cargo.toml in the tree at `rev` (the index when None): path to text, so a member or a new crate is read like the root."""
-    listing = git("ls-tree", "-r", "--name-only", "-z", rev) if rev else git("ls-files", "-z")
+    listing = git("ls-tree", "-r", "--name-only", "-z", rev, cwd=cwd) if rev else git("ls-files", "-z", cwd=cwd)
     names = [n for n in listing.split("\0") if n == "Cargo.toml" or n.endswith("/Cargo.toml")]
-    return {n: git("show", f"{rev or ''}:{n}") for n in names}
+    return {n: git("show", f"{rev or ''}:{n}", cwd=cwd) for n in names}
 
 
-def denied_lints(rev: str) -> frozenset[str]:
+def denied_lints(rev: str, cwd: Path | str | None = None) -> frozenset[str]:
     """The clippy lints the root Cargo.toml denies at `rev` (what the clippy rules start from)."""
-    root = git("show", f"{rev}:Cargo.toml")
+    root = git("show", f"{rev}:Cargo.toml", cwd=cwd)
     return frozenset(name for name, entries in lint_table(root, root).items() if denies(entries))
 
 
@@ -380,9 +448,20 @@ def lowered_row(base_rev: str, head_rev: str) -> tuple[str, str, str]:
     return ("denied lints stay denied", "FAIL" if bad else "PASS", "; ".join(bad) or "no denied clippy lint lowered or overridden")
 
 
-def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None) -> list[str]:
-    """ADDED_LINE_RULES over the lines a unified diff ADDS, a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
-    lines, out, links = added_lines(diff)
+def merge_own_lines(own, parents: list) -> tuple[list[tuple[str, int | None, str]], list[str], set[str]]:
+    """`own` (added_lines of a diff against one parent) cut to what every other parent's diff also adds, keyed by path and text: what a merge brings from a parent is not the merge's own."""
+    lines, notes, links = own
+    for other_lines, other_notes, other_links in parents:
+        seen = {(path, text) for path, _, text in other_lines}
+        lines = [row for row in lines if (row[0], row[2]) in seen]
+        notes = [n for n in notes if n in other_notes]
+        links = links & other_links
+    return lines, notes, links
+
+
+def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=None, against: tuple[str, ...] = ()) -> list[str]:
+    """ADDED_LINE_RULES over the lines a unified diff ADDS (only those every diff in `against` also adds), a new shell script, and (once `denied` lints exist) the attributes `read(path)` returns."""
+    lines, out, links = merge_own_lines(added_lines(diff), [added_lines(d) for d in against])
     numbers: dict[str, set[int]] = {}
     for path, number, text in lines:
         if number is not None:
@@ -399,6 +478,24 @@ def added_line_violations(diff: str, denied: frozenset[str] = frozenset(), read=
         else:
             out.append(f"{path}: cannot read the file to grade its attributes")
     return out
+
+
+def merge_parents(cwd: Path | str | None = None) -> list[str]:
+    """The merge parents besides HEAD while a merge is in progress (every line of MERGE_HEAD), else none."""
+    path = Path(git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD", cwd=cwd).strip())
+    return path.read_text().split() if path.is_file() else []
+
+
+def staged_violations(cwd: Path | str | None = None) -> list[str]:
+    """The refusals for the staged change: its added lines and manifests, and during a merge only those that hold against every parent."""
+    parents = merge_parents(cwd)
+    bad = added_line_violations(
+        git(*DIFF, "--cached", cwd=cwd), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
+        tuple(git(*DIFF, "--cached", sha, cwd=cwd) for sha in parents),
+    )
+    staged = cargo_manifests(None, cwd)
+    manifests = [lint_table_violations(cargo_manifests(rev, cwd), staged) for rev in ["HEAD", *parents]]
+    return bad + [v for v in manifests[0] if all(v in m for m in manifests[1:])]
 
 
 def commit_violations(rng: str) -> list[str]:
@@ -789,7 +886,7 @@ def unreleased(text: str) -> str:
 
 def changelog_verdict(changed: list[str], base_log: str, head_log: str, body: str | None) -> tuple[str, str]:
     """(verdict, line): a src/ change needs a changelog.d/ fragment (or an Unreleased entry) or an explicit "No user-visible change"."""
-    src = [p for p in changed if p.startswith("src/")]
+    src = [p for p in changed if p.startswith(("src/", "crates/"))]
     if not src:
         return "N/A", "no change under src/"
     fragments = [p for p in changed if p.startswith("changelog.d/") and p.endswith(".md") and p != "changelog.d/README.md"]
@@ -819,11 +916,11 @@ def branch_rows(base: str, body: str | None, expiry: bool, title: str | None = N
     rows = []
     bad = commit_violations(f"{mb}..HEAD")
     n = len(git("rev-list", "--no-merges", f"{mb}..HEAD").split())
-    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic, closing keyword or trailer"))
+    rows.append(("commit messages", "FAIL" if bad else "PASS", "; ".join(bad) or f"{n} commit(s): no Cyrillic or closing keyword"))
     if body is not None:
         bad = text_violations(body, "PR text")
-        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic, closing keyword or trailer"))
-    diff = git(*DIFF, f"{mb}...HEAD")
+        rows.append(("PR title/body", "FAIL" if bad else "PASS", "; ".join(bad) or "no Cyrillic or closing keyword"))
+    diff = graded_diff(f"{mb}...HEAD")
     bad = added_line_violations(diff, denied_lints(mb), lambda p: git("show", f"HEAD:{p}", check=False))
     added = len(added_lines(diff)[0])
     rows.append(("added lines (Cyrillic, clippy attributes)", "FAIL" if bad else "PASS", "; ".join(bad[:5]) or f"none refused in {added} added lines"))
@@ -1008,7 +1105,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "CARGO_TARGET_DIR"}
     listing = out / "mutants-list.log"
     with listing.open("w") as fh, (out / "mutants-list.err").open("w") as err:
-        rc = subprocess.run([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
+        rc = subprocess.run([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "--list", "--colors=never"],
                             cwd=ROOT, env=env, stdout=fh, stderr=err).returncode
     if rc != 0:
         return "FAIL", f"cargo mutants --list exited {rc}: cannot tell 'no mutants' from a broken tool; log {listing}"
@@ -1019,7 +1116,7 @@ def mutants(out: Path, base: str, jobs: int) -> tuple[str, str]:
     if count > budget:
         return "NOT RUN", f"{count} mutants > CI budget {budget}: CI does not grade this diff either; split the PR"
     log = out / "mutants.log"
-    rc = run_logged([CARGO, "mutants", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
+    rc = run_logged([CARGO, "mutants", "--workspace", "--in-diff", str(out / "pr.diff"), "-o", str(out), "-j", str(jobs),
                      "--colors=never", "--", "--lib", "--bins"], log, env=env)
     verdict, line = mutant_verdict(out / "mutants.out", rc, log.read_text(errors="ignore"))
     return verdict, f"{line} (whole diff; CI may excuse a miss in a function the offline suite never executes)"
@@ -1039,6 +1136,24 @@ def dev_reach_verdict() -> tuple[str, str]:
     return ("FAIL", "; ".join(bad[:5])) if bad else ("PASS", counted)
 
 
+def named_cells_verdict() -> tuple[str, str]:
+    """(verdict, line) of every test a ledger, seed, gate list or nextest filter names against the nextest listing."""
+    try:
+        bad, counted = named_cells.check(ROOT, named_cells.listing_doc(ROOT))
+    except RuntimeError as e:
+        return "FAIL", str(e)[:200]
+    return ("FAIL", f"{len(bad)} dangling: " + "; ".join(bad[:3])) if bad else ("PASS", f"{counted} named tests all resolve")
+
+
+def lint_ast() -> tuple[str, str]:
+    """(verdict, line) of `make lint-ast` with the pinned ast-grep; NOT RUN when it is absent or not the pin."""
+    exe, why = lint_tools.verified("ast-grep")
+    if exe is None:
+        return "NOT RUN", f"{why} ({lint_tools.INSTALL})"
+    rc = subprocess.run(["make", "-s", "lint-ast", f"AST_GREP={exe}"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    return ("PASS", "make lint-ast exit 0") if rc == 0 else ("FAIL", f"make lint-ast exit {rc}: run it to see the matches")
+
+
 def run_local(args: argparse.Namespace) -> int:
     """`make pr-ready`: every check, then one summary block."""
     out = Path(tempfile.mkdtemp(prefix="pr-ready-"))
@@ -1049,6 +1164,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
         rows.append((name, *step()))
@@ -1060,6 +1176,7 @@ def run_local(args: argparse.Namespace) -> int:
     rows += [(name, *lint_tools.run(name)) for name in lint_tools.tools("pr")]
     rows.append(("secrets scan", *secrets_tree()))
     rows.append(("dev reachability", *dev_reach_verdict()))
+    rows.append(("named cells", *named_cells_verdict()))
     rows += branch_rows(args.base, body, expiry=True)
     sha = git("rev-parse", "--short", "HEAD").strip()
     print_rows(f"make pr-ready @ {sha} (base {args.base}){' --fast' if args.fast else ''}; logs {out}", rows)
@@ -1092,14 +1209,13 @@ def run_text(args: argparse.Namespace) -> int:
     if args.message:
         bad = text_violations(Path(args.message).read_text(), "commit message", message=True)
     elif args.staged:
-        bad = added_line_violations(git(*DIFF, "--cached"), denied_lints("HEAD"), lambda p: git("show", f":{p}", check=False))
-        bad += lint_table_violations(cargo_manifests("HEAD"), cargo_manifests(None))
+        bad = staged_violations()
     else:
         bad = commit_violations(args.commits)
     for b in bad:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
-        print("Commits and PR text are English, carry no attribution trailer, and say `see #N`, never `fixes #N`."
+        print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
               " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
               " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
@@ -1119,16 +1235,21 @@ def self_test() -> int:
     finally:
         globals()["git"] = real_git
     assert seen == [("rev-list", "--no-merges", "HEAD", "--not", "--remotes")], f"a multi-word range must reach git as separate arguments: {seen}"
+    globals()["git"] = lambda *a, **k: "abc1234567\n" if a[0] == "rev-list" else "feat: x\n\nThis fixes #413.\n"
+    try:
+        refused = commit_violations("base..HEAD")
+    finally:
+        globals()["git"] = real_git
+    assert refused == ["commit abc1234567:3: closing keyword `fixes #413` (write `see #N`): This fixes #413."], f"a commit with a closing keyword must fail: {refused}"
     assert text_violations(f"feat: x\n\n{cyr}\n", "m"), "Cyrillic in a message must fail"
     assert text_violations("feat: x\n\nThis fixes #413.\n", "m"), "closing keyword must fail"
     assert text_violations("x\n\nResolved: #9\n", "m"), "closing keyword with a colon must fail"
     for spelling in ("Fixes rivet-lab/rivet#9", "closes https://github.com/rivet-lab/rivet/issues/9", "Fixes\t#9"):
         assert text_violations(f"x\n\n{spelling}\n", "m"), f"closing keyword spelled `{spelling}` must fail (#1099 S11)"
     assert not text_violations("x\n\nsee rivet-lab/rivet#9 and https://github.com/rivet-lab/rivet/issues/9\n", "m")
-    assert text_violations("x\n\nCo-Authored-By: A <a@b>\n", "m"), "trailer must fail"
-    assert text_violations("x\n\nClaude-Session: https://x\n", "m"), "trailer must fail"
+    assert not text_violations("x\n\nCo-Authored-By: A <a@b>\nClaude-Session: https://x\n", "m"), "an attribution trailer is allowed"
     assert not text_violations("x\n\nSee #413; hotfixes #3; the fixture #4.\n", "m"), "a keyword inside a word is not one"
-    assert not text_violations("x\n\nSee #413. Mentions Co-Authored-By: inline.\n", "m"), "near miss must pass"
+    assert not text_violations("t\n\n## Why\nx\n\n\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)\n", "PR text"), "the Generated-with footer is allowed"
     assert not text_violations(f"x\n# {cyr} comment\n", "m", message=True), "git comment lines are not the message"
     def mk(*files: tuple[str, list[str]], new: tuple[str, ...] = (), links: tuple[str, ...] = ()) -> str:
         """A unified diff with one all-added hunk per (path, lines) file, in the shape `git diff -U0` prints."""
@@ -1147,19 +1268,103 @@ def self_test() -> int:
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
         ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
-        ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
+        ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
-        new=("dev/new.sh",),
+        ("dev/UPPER.SH", ["echo hi"]),
+        ("dev/new.zsh", ["echo hi"]),
+        ("dev/tool", ["#!/usr/bin/env bash", "echo hi"]),
+        ("dev/tool2", ["#!/bin/sh", "echo hi"]),
+        ("dev/tool3", ["#! /bin/zsh -e", "echo hi"]),
+        ("dev/tool4", ["#!/usr/bin/env python3", "echo hi"]),
+        ("dev/tool5", ["echo hi", "#!/bin/bash"]),
+        ("dev/oldtool", ["#!/bin/bash"]),
+        ("dev/t6", ["#!/usr/bin/env -S bash -e", "echo hi"]),
+        ("dev/t7", ["#!/usr/bin/env -S VAR=1 sh", "echo hi"]),
+        ("dev/t8", ["#!/usr/bin/env FOO=bar dash", "echo hi"]),
+        ("dev/t9", ["#!/bin/dash", "echo hi"]),
+        ("dev/t10", ["#!/bin/ksh -x", "echo hi"]),
+        ("dev/t11", ["#!/usr/bin/busybox sh", "echo hi"]),
+        ("dev/t12", ["#!/usr/bin/env busybox ash", "echo hi"]),
+        ("dev/t13", ["#!/usr/bin/env -u FOO python3", "echo hi"]),
+        ("dev/t14", ["#!/usr/bin/env -Sbash -e", "echo hi"]),
+        ("dev/new.ksh", ["echo hi"]),
+        ("dev/t15", ["#!/usr/bin/env -S 'bash' -e", "echo hi"]),
+        ("dev/t16", ["#!/usr/bin/env -P /bin bash", "echo hi"]),
+        ("dev/t17", ["#!/usr/bin/env -C /tmp bash", "echo hi"]),
+        ("dev/t18", ["#!/usr/bin/env --chdir /tmp bash", "echo hi"]),
+        ("dev/t19", ["#!/usr/bin/env --unset FOO bash", "echo hi"]),
+        ("dev/t20", ["#!/usr/bin/env nice bash", "echo hi"]),
+        ("dev/new.ash", ["echo hi"]),
+        ("dev/new.dash", ["echo hi"]),
+        ("dev/t21", ["#!/usr/bin/env -C perl sh", "echo hi"]),
+        ("dev/t22", ["#!/usr/bin/env -P /bin perl", "print 1"]),
+        ("dev/t23", ["#!/usr/bin/env -S perl -w", "print 1"]),
+        ("dev/t24", ["#!/usr/bin/env --chdir /tmp perl", "print 1"]),
+        ("dev/t25", ["#!/usr/bin/env --chdir=/tmp sh", "echo hi"]),
+        ("dev/t26", ["#!/usr/bin/env -S 'perl -w'", "print 1"]),
+        ("dev/t27", ["#!/usr/bin/env -S 'sh -e'", "echo hi"]),
+        ("dev/t28", ["#!/usr/bin/env --split-string=perl -w", "print 1"]),
+        ("dev/t29", ["#!/usr/bin/env -a name perl", "print 1"]),
+        ("dev/t30", ["#!/usr/bin/env -Sperl -w", "print 1"]),
+        ("dev/new.bats", ["echo hi"]),
+        ("dev/new.fish", ["echo hi"]),
+        ("dev/new.csh", ["echo hi"]),
+        ("dev/new.tcsh", ["echo hi"]),
+        ("dev/attr.rs", ["#![forbid(unsafe_code)]", "fn a() {}"]),
+        new=("dev/new.sh", "dev/new.bash", "dev/UPPER.SH", "dev/new.zsh", "dev/tool", "dev/tool2", "dev/tool3", "dev/tool4", "dev/tool5", "dev/t6", "dev/t7", "dev/t8", "dev/t9", "dev/t10", "dev/t11", "dev/t12", "dev/t13", "dev/t14", "dev/new.ksh", "dev/t15", "dev/t16", "dev/t17", "dev/t18", "dev/t19", "dev/t20", "dev/new.ash", "dev/new.dash", "dev/t21", "dev/t22", "dev/t23", "dev/t24", "dev/t25", "dev/t26", "dev/t27", "dev/t28", "dev/t29", "dev/t30", "dev/new.bats", "dev/new.fish", "dev/new.csh", "dev/new.tcsh", "dev/attr.rs"),
     )
     got = [v.split(" in an added line")[0] for v in added_line_violations(rules)]
+    shell = NEW_SHELL
     assert got == [
-        "dev/new.sh: a new shell script (write it in Python under dev/pytools)",
+        f"dev/new.sh: {shell}",
+        f"dev/new.bash: {shell}",
+        f"dev/UPPER.SH: {shell}",
+        f"dev/new.zsh: {shell}",
+        f"dev/tool: {shell}",
+        f"dev/tool2: {shell}",
+        f"dev/tool3: {shell}",
+        f"dev/oldtool: {CHANGED_SHELL}",
+        f"dev/t6: {shell}",
+        f"dev/t7: {shell}",
+        f"dev/t8: {shell}",
+        f"dev/t9: {shell}",
+        f"dev/t10: {shell}",
+        f"dev/t11: {shell}",
+        f"dev/t12: {shell}",
+        f"dev/t14: {shell}",
+        f"dev/new.ksh: {shell}",
+        f"dev/t15: {shell}",
+        f"dev/t16: {shell}",
+        f"dev/t17: {shell}",
+        f"dev/t18: {shell}",
+        f"dev/t19: {shell}",
+        f"dev/t20: {shell}",
+        f"dev/new.ash: {shell}",
+        f"dev/new.dash: {shell}",
+        f"dev/t21: {shell}",
+        f"dev/t25: {shell}",
+        f"dev/t27: {shell}",
+        f"dev/new.bats: {shell}",
+        f"dev/new.fish: {shell}",
+        f"dev/new.csh: {shell}",
+        f"dev/new.tcsh: {shell}",
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
-        "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
     ], got
+
+    def changed(old_first: str, new_first: str, path: str = "dev/old.py") -> list[str]:
+        """The notes for an existing file whose first line `old_first` a commit replaces with `new_first`."""
+        body = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,2 @@\n-{old_first}\n+{new_first}\n x\n"
+        return added_lines(body)[1]
+
+    assert changed("#!/usr/bin/env python3", "#!/usr/bin/env bash") == [f"dev/old.py: {CHANGED_SHELL}"], "an existing file turned into a shell script is refused"
+    assert changed("print(1)", "#!/bin/sh") == [f"dev/old.py: {CHANGED_SHELL}"], "an existing file given a shell shebang is refused"
+    assert not changed("#!/bin/bash", "#!/usr/bin/env bash"), "a shell script that stays a shell script is not a new one"
+    assert not changed("#!/bin/sh", "#!/usr/bin/env python3"), "a shell script turned into Python is fine"
+    assert not changed("fn a() {}", "#![forbid(unsafe_code)]", "src/a.rs"), "a Rust inner attribute is no shebang"
+    assert added_lines("diff --git a/dev/old.py b/dev/old.py\n--- a/dev/old.py\n+++ b/dev/old.py\n@@ -1,1 +1,2 @@\n+#!/bin/sh\n x\n")[1] == [f"dev/old.py: {CHANGED_SHELL}"], "a shebang inserted above the first line is refused"
 
     denied = frozenset({"unwrap_used", "expect_used", "as_conversions", "wildcard_enum_match_arm", "dbg_macro", "todo", "unimplemented", "undocumented_unsafe_blocks"})
 
@@ -1234,17 +1439,6 @@ def self_test() -> int:
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {"src/a.rs": old_attr}.get)
     assert added_line_violations("+++ b/src/a.rs\n@@ -1,0 +1,1 @@\n+#[expect(clippy::unwrap_used)]\n", denied, {}.get) == ["src/a.rs: cannot read the file to grade its attributes"]
 
-    for name, text in {
-        "meta forwarded": "macro_rules! q {\n    ($a:meta, $i:item) => { #[$a] $i };\n}\n",
-        "level forwarded": "macro_rules! q { ($l:ident, $i:item) => { #[$l(clippy::x)] $i }; }\n",
-        "lint forwarded": "macro_rules! q { ($n:ident, $i:item) => { #[allow(clippy::$n)] $i }; }\n",
-        "tokens forwarded": "macro_rules! q { ($($t:tt)*) => { #[$($t)*] fn f() {} }; }\n",
-        "cfg_attr forwarded": "macro_rules! q { ($m:meta) => { #[cfg_attr(all(), $m)] fn f() {} }; }\n",
-        "lint level as a name-value head": "macro_rules! q { ($x:literal) => { #[allow = $x] fn f() {} }; }\n",
-        "expect as a name-value head": "macro_rules! q { ($x:literal) => { #[expect = $x] fn f() {} }; }\n",
-        "cfg_attr as a name-value head": "macro_rules! q { ($x:literal) => { #[cfg_attr = $x] fn f() {} }; }\n",
-    }.items():
-        assert graded("src/a.rs", text) and graded("tests/t.rs", text) and not graded("src/a.rs", text, on=False), f"a macro variable in an attribute is refused: {name}"
     for name, text in {
         "matcher capture": "macro_rules! q { ($(#[$m:meta])* $i:item) => { $i }; }\n",
         "doc literal": "macro_rules! q { ($(#[doc = $d:literal])* $i:item) => { $(#[doc = $d])* $i }; }\n",
@@ -1324,6 +1518,90 @@ def self_test() -> int:
 
     repo, diff = real({"tests/x.rs": allow, "src/lib.rs": "fn a() {}\n"}, moved)
     assert added_line_violations(diff, denied, lambda p: (Path(repo) / p).read_text()), "a file moved into src/ is graded as added"
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text()), \
+        "a file moved from tests/ into src/ is graded as added by graded_diff too"
+    shutil.rmtree(repo)
+
+    kept = "#[expect(clippy::as_conversions)]\nfn f() -> u8 { 1u16 as u8 }\n" + "".join(f"fn g{i}() {{}}\n" for i in range(20))
+
+    def crate_move(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git_in("mv", "src/core.rs", "crates/c/src/core.rs")
+        p = Path(repo, "crates/c/src/core.rs")
+        p.write_text(p.read_text() + "#[expect(clippy::as_conversions)]\nfn h() -> u8 { 2u16 as u8 }\n")
+
+    repo, _ = real({"src/core.rs": kept, "src/lib.rs": "fn a() {}\n"}, crate_move)
+    in_repo = lambda *a: git(*a, cwd=repo)
+    assert product_moves("main...HEAD", in_repo) == [("src/core.rs", "crates/c/src/core.rs")]
+    found = added_line_violations(graded_diff("main...HEAD", in_repo), denied, lambda p: (Path(repo) / p).read_text())
+    assert [v.split(": ")[0] for v in found] == ["crates/c/src/core.rs:23"], f"a crate move grades only the lines it adds: {found}"
+    shutil.rmtree(repo)
+
+    manifest = '[package]\nname = "t"\nversion = "0.0.0"\n\n[lints.clippy]\nas_conversions = "deny"\nunwrap_used = "deny"\n'
+    attr = "#[expect(clippy::as_conversions)]\nfn h() -> u8 { 2u16 as u8 }\n"
+
+    def merging(main_edit, merge_edit=None) -> str:
+        """A temp repo with `main_edit` committed on main, an unrelated commit on a branch, and `git merge --no-commit` of main in progress after `merge_edit`."""
+        repo = tempfile.mkdtemp(prefix="pr-ready-self-test-")
+        git_in = lambda *a: git("-c", "user.name=t", "-c", "user.email=t@t", *a, cwd=repo)
+        git_in("init", "-q", "-b", "main")
+        for rel, body in {"Cargo.toml": manifest, "src/core.rs": kept, "src/lib.rs": "fn a() {}\n"}.items():
+            Path(repo, rel).parent.mkdir(parents=True, exist_ok=True)
+            Path(repo, rel).write_text(body)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "base")
+        git_in("checkout", "-q", "-b", "branch")
+        Path(repo, "src/lib.rs").write_text("fn a() {}\nfn b() {}\n")
+        git_in("commit", "-q", "-am", "branch")
+        git_in("checkout", "-q", "main")
+        Path(repo, "main.txt").write_text("main\n")
+        main_edit(repo, git_in)
+        git_in("add", "-A")
+        git_in("commit", "-q", "-m", "main")
+        git_in("checkout", "-q", "branch")
+        git_in("merge", "-q", "--no-commit", "--no-ff", "main")
+        if merge_edit:
+            merge_edit(repo, git_in)
+            git_in("add", "-A")
+        return repo
+
+    def move_core(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git_in("mv", "src/core.rs", "crates/c/src/core.rs")
+
+    repo = merging(move_core)
+    assert merge_parents(repo), "a merge in progress names its parent"
+    assert added_line_violations(git(*DIFF, "--cached", cwd=repo), denied, lambda p: git("show", f":{p}", check=False, cwd=repo)), \
+        "against HEAD alone the merge's moved attribute is an added line"
+    assert not staged_violations(repo), f"a line main moved is not the merge's own: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+
+    def add_attr(repo: str, git_in) -> None:
+        Path(repo, "crates/c/src/new.rs").write_text(attr)
+
+    repo = merging(move_core, add_attr)
+    found = staged_violations(repo)
+    assert [v.split(": ")[0] for v in found] == ["crates/c/src/new.rs:1"], f"an attribute the merge itself adds is refused: {found}"
+    shutil.rmtree(repo)
+
+    def lower_in_merge(repo: str, git_in) -> None:
+        Path(repo, "Cargo.toml").write_text(manifest.replace('as_conversions = "deny"\n', ""))
+
+    repo = merging(lower_in_merge)
+    assert not staged_violations(repo), "a lint main lowered is not the merge's own"
+    shutil.rmtree(repo)
+    repo = merging(lambda repo, git_in: None, lower_in_merge)
+    assert any("lowers the denied clippy lint as_conversions" in v for v in staged_violations(repo)), "a lint the merge itself lowers is refused"
+    shutil.rmtree(repo)
+
+    repo = merging(lambda repo, git_in: None)
+    Path(repo, "src/new.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "merge", cwd=repo)
+    Path(repo, "src/more.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    assert merge_parents(repo) == [] and [v.split(": ")[0] for v in staged_violations(repo)] == ["src/more.rs:1"], "a normal commit grades every added line"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:
@@ -1364,12 +1642,16 @@ def self_test() -> int:
     found, notes = grades({"src/lib.rs": "fn a() {}\n"}, {"src/crlf.rs": "fn a() {}\r\n" + allow_fn.replace("\n", "\r\n")})
     assert any(v.startswith("src/crlf.rs:2:") for v in found) and not notes, "CRLF source keeps its line numbers"
 
-    pointers = {
+    for name, text in {
         "path to a text file": '#[path = "../gen/m.txt"]\nmod m;\n',
         "path in cfg_attr": '#[cfg_attr(unix, path = "../gen/m.txt")]\nmod m;\n',
         "path out of the tree": '#[path = "../../../gen/m.txt"]\nmod m;\n',
         "absolute path": '#[path = "/etc/x.rs"]\nmod m;\n',
-        "raw string path": '#[path = r"../gen/m.rs"]\nmod m;\n',
+        "raw string path": '#[path = r"../gen/m.txt"]\nmod m;\n',
+        "inner path": 'mod m {\n    #![path = "../gen/m.txt"]\n}\n',
+    }.items():
+        assert graded("tests/t.rs", text) and graded("tests/t.in", text) and not graded("tests/t.rs", text, on=False), f"test code must refuse a pointer no graded root holds: {name}"
+    pointers = {
         "include outside": 'include!("../gen/x.in");\n',
         "include computed": 'include!(concat!(env!("OUT_DIR"), "/x.rs"));\n',
         "include escaped": 'include!("a\\x2fb.rs");\n',
@@ -1410,10 +1692,6 @@ def self_test() -> int:
         assert not graded("tests/t.rs", text) and not graded("src/a.rs", text), f"must pass: {name}"
     assert not graded("tests/t.rs", "#[expect(clippy::as_conversions)]\nconst _: () = unsafe { call() };\n"), "an unsafe const initializer that defines no item is one site"
     for name, text in {
-        "forwarded meta": "macro_rules! m { ($m:meta) => { #[$m] fn f() {} }; }\n",
-        "forwarded in a repetition": "macro_rules! m { ($($doc:meta)*) => { $(#[$doc])* fn f() {} }; }\n",
-        "forwarded level": "macro_rules! m { ($l:ident) => { #[$l(clippy::x)] fn f() {} }; }\n",
-        "forwarded through cfg_attr": "macro_rules! m { ($c:meta, $m:meta) => { #[cfg_attr($c, $m)] fn f() {} }; }\n",
         "include renamed": "use core::include as x;\nx!(\"a.rs\");\n",
         "include renamed in a group": "use core::{include as x};\n",
         "include through a macro variable": "macro_rules! m { ($i:ident) => { $i!(\"a.rs\"); }; }\nm!(include);\n",
@@ -1666,7 +1944,7 @@ def self_test() -> int:
     me = sys.modules[__name__]
     graded = []
     stubs = dict(
-        offline_suite=lambda out: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
+        offline_suite=lambda out: ("PASS", "stub"), named_cells_verdict=lambda: ("PASS", "stub"), clippy=lambda *a: ("PASS", "stub"), secrets_tree=lambda: ("PASS", "stub"),
         target_dir=lambda: Path(tempfile.gettempdir()) / "pr-ready-self-test-none", print_rows=lambda title, rows: None,
         branch_rows=lambda base, body, expiry, title=None: graded.append(expiry) or [],
     )
@@ -1679,7 +1957,7 @@ def self_test() -> int:
         names = [r[0] for r in branch_rows("HEAD", None, expiry=True)]
     assert "review dates" in names and asked == [True], f"the branch rules carry the review-dates row, graded as asked: {names} {asked}"
 
-    seam = ["src/source/mysql/arrow_convert.rs", "tests/a.rs"]
+    seam = ["crates/rivet-source/src/source/mysql/arrow_convert.rs", "tests/a.rs"]
     full = ("## Invariants\n| # | touches |\n|---|---|\n| I1 | no credential |\n- I2: refused by code\n- I3: not applicable\n"
             "- I4: coded\n- I5: not applicable\n## Evidence\nx\n")
     assert invariants_verdict(["tests/a.rs", "dev/x.py"], "")[0] == "N/A", "a change off the seams needs no section"

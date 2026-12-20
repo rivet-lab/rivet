@@ -2,14 +2,13 @@
 
 #![allow(dead_code, unused_imports)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 mod bigquery;
 mod canon;
 mod cells;
 pub mod child_process;
 mod clickhouse;
 mod destination;
+mod driven;
 mod duckdb;
 mod env;
 mod forward;
@@ -18,8 +17,8 @@ mod mongo;
 mod mongo_hold;
 mod mssql;
 mod mysql;
-#[path = "../../src/test_num.rs"]
-mod num;
+pub mod need;
+use rivet_core::test_num as num;
 #[cfg(feature = "oracle")]
 mod oracle;
 mod parquet;
@@ -48,6 +47,7 @@ pub use canon::*;
 pub use cells::*;
 pub use clickhouse::*;
 pub use destination::*;
+pub use driven::{Driven, drove, drove_key, drove_url, reach_second_service, require_gate_only};
 pub use duckdb::*;
 pub use env::*;
 pub use forward::*;
@@ -67,14 +67,13 @@ pub use runner::*;
 pub use skip::skip_live;
 pub use snowflake::*;
 pub use sql_engine::*;
+pub use stand::readiness::{require_open, tcp_open};
 pub use state::*;
 pub use storage::*;
 pub use tls_stub::*;
 pub use toxi::*;
 pub(crate) use verify::oracle_python;
 pub use warehouse::*;
-
-static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// What a live test needs that a hosted runner does not hold; the gate routes a test needing any of these to the devbox half.
 #[derive(Clone, Copy, Debug)]
@@ -430,10 +429,15 @@ pub fn says_text_remedy(said: &str, column: &str) -> bool {
     flat(said).contains(&flat(&text_remedy(column)))
 }
 
-pub fn unique_name(prefix: &str) -> String {
-    let c = NAME_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let pid = std::process::id();
-    format!("{prefix}_{pid}_{c}")
+pub use rivet_core::object_name::unique_name;
+
+/// Whether the stand registry's object-name grammar reads `name` as minted by this process, the owner a stand sweep can judge.
+pub fn minted_here(name: &str) -> bool {
+    static GRAMMAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    GRAMMAR
+        .get_or_init(|| regex::Regex::new(registry::stand_object_name()).unwrap())
+        .captures(name)
+        .is_some_and(|c| c["pid"] == std::process::id().to_string())
 }
 
 /// The 8-hex FNV-1a tag of `host`, the value `dev/pytools/registry.py::host_tag` computes for this machine.
@@ -449,7 +453,7 @@ pub fn i64_trunc(f: f64) -> i64 {
     format!("{:.0}", f.trunc()).parse().unwrap()
 }
 
-/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>_<n>`, so only a sweep on this machine may judge its pid dead.
+/// A `unique_name` that also carries this machine's tag, `<prefix>_h<tag>_<pid>r<n>`, so only a sweep on this machine may judge its pid dead.
 pub fn host_unique_name(prefix: &str) -> String {
     let nodename = rustix::system::uname();
     unique_name(&format!(
@@ -463,10 +467,11 @@ pub fn cross_process_serial(name: &str) -> held_lock::HeldLock {
     held_lock::HeldLock::take(&format!("rivet_qa_serial_{name}.lock"))
 }
 
-/// The stand's pgBouncer (one server connection) for one cell alone.
+/// The stand's pgBouncer (one server connection) for one cell alone, its readiness asked under the lock.
 pub fn pgbouncer_alone() -> held_lock::HeldLock {
+    let alone = cross_process_serial("pgbouncer");
     require_alive(LiveService::PgBouncer);
-    cross_process_serial("pgbouncer")
+    alone
 }
 
 /// Make the pooler's one server connection forget every prepared statement.
@@ -566,30 +571,62 @@ pub fn quiet_window_guard() -> held_lock::HeldLock {
 mod unique_name_tests {
     use super::*;
 
-    /// A name is `<prefix>_<pid>_<n>` and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
+    /// The owner the registry's object-name grammar reads from `name`: the whole match's start, the pid and the host tag.
+    fn owner(name: &str) -> (usize, String, Option<String>) {
+        let grammar = regex::Regex::new(registry::stand_object_name()).unwrap();
+        let m = grammar.captures(name).unwrap();
+        (
+            m.get(0).unwrap().start(),
+            m["pid"].to_string(),
+            m.name("host").map(|h| h.as_str().to_string()),
+        )
+    }
+
+    /// A name is `<prefix>_<pid>r<n>` in the registry's grammar and nothing more: Oracle (30 bytes) and a MySQL user (32) leave no room for a third part.
     #[test]
     fn a_name_is_the_prefix_plus_pid_and_counter_only() {
         let prefix = "pm_check_equals_run_u";
         let name = unique_name(prefix);
-        let rest = name
-            .strip_prefix(prefix)
-            .and_then(|r| r.strip_prefix('_'))
-            .unwrap();
-        let parts: Vec<&str> = rest.split('_').collect();
-        assert_eq!(parts.len(), 2, "{name}");
-        assert_eq!(parts[0], std::process::id().to_string(), "{name}");
-        assert!(parts[1].parse::<u64>().is_ok(), "{name}");
-        assert!(prefix.len() + "_99999_999".len() <= 32, "{name}");
+        let (start, pid, host) = owner(&name);
+        assert_eq!(&name[..start], prefix, "{name}");
+        assert_eq!(pid, std::process::id().to_string(), "{name}");
+        assert_eq!(host, None, "{name}");
+        assert!(prefix.len() + "_99999r999".len() <= 32, "{name}");
     }
 
-    /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes.
+    /// The grammar reads no owner from a name it did not mint: no counter, an unmarked counter, a fixed name or a suffix after the counter.
+    #[test]
+    fn the_grammar_reads_no_owner_from_a_name_it_did_not_mint() {
+        let grammar = regex::Regex::new(registry::stand_object_name()).unwrap();
+        let pid = std::process::id();
+        for name in [
+            format!("perf_pg_{pid}"),
+            format!("perf_pg_{pid}r"),
+            format!("rivet_x_{pid}_0"),
+            "app_2024_1".to_string(),
+            "perf_pg".to_string(),
+            format!("{}_other", unique_name("oc_ckshare_slot")),
+        ] {
+            assert!(!grammar.is_match(&name), "`{name}` was read as minted");
+        }
+        assert!(
+            grammar.is_match(&unique_name("perf_pg").to_uppercase()),
+            "a name an engine folded to upper case is still minted"
+        );
+    }
+
+    /// The tag is the FNV-1a of the hostname, the value the Python sweep pins for the same bytes, and the grammar reads it back.
     #[test]
     fn the_host_tag_is_the_fnv_1a_the_sweep_recomputes() {
         assert_eq!(host_tag_of(b"rivet-host"), "a715c858");
         let name = host_unique_name("hints_xe");
-        let parts: Vec<&str> = name.split('_').collect();
-        assert_eq!(parts.len(), 5, "{name}");
-        assert!(parts[2].starts_with('h') && parts[2].len() == 9, "{name}");
-        assert_eq!(parts[3], std::process::id().to_string(), "{name}");
+        let (start, pid, host) = owner(&name);
+        assert_eq!(&name[..start], "hints_xe", "{name}");
+        assert_eq!(pid, std::process::id().to_string(), "{name}");
+        assert_eq!(
+            host,
+            Some(host_tag_of(rustix::system::uname().nodename().to_bytes())),
+            "{name}"
+        );
     }
 }

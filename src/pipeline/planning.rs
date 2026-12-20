@@ -366,7 +366,7 @@ pub(crate) fn plan_run(
             .flatten(),
         StateStore::open_beside_if_present(config_dir)?
     );
-    let mut src = match crate::source::create_source(&config.source) {
+    let mut src = match crate::engines::create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
             return Err(super::attach_connect_hint(e, &config.source));
@@ -755,10 +755,8 @@ mod tests {
 
     /// The captured WARN lines that mention the export `parent`.
     fn warnings_of(parent: &str) -> Vec<String> {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
-        crate::pipeline::run::run_tail_tests::captured_warnings_mentioning(&format!(
-            "export '{parent}'"
-        ))
+        crate::test_stub::warn_log::install_warn_capture();
+        crate::test_stub::warn_log::captured_warnings_mentioning(&format!("export '{parent}'"))
     }
 
     /// A connector that always fails with a password-bearing URL in its message.
@@ -769,7 +767,7 @@ mod tests {
     /// A baseline leg whose source cannot be reached is not refused by the text guard and draws one warning naming the export, the step, the masked cause and that the check did not run, without claiming admission.
     #[test]
     fn an_unreachable_source_leaves_the_text_guard_with_one_masked_warning() {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let pg = one_export_config("postgres", "");
         let leg = named_leg(&pg, "warn_connect");
         assert!(run(&pg, &leg, &declared_text_plan("d"), unreachable).is_ok());
@@ -786,7 +784,7 @@ mod tests {
     /// A catalog describe that fails is not refused by the text guard and draws one warning naming the describe step and masking the cause.
     #[test]
     fn a_failed_describe_leaves_the_text_guard_with_one_masked_warning() {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let pg = one_export_config("postgres", "");
         let leg = named_leg(&pg, "warn_describe");
         let admitted = run(&pg, &leg, &declared_text_plan("d"), |_| {
@@ -805,7 +803,7 @@ mod tests {
     /// The connection the caller already holds answers the check, so no second connection is opened, and a failure on it warns the same way.
     #[test]
     fn the_callers_probe_answers_the_check_without_a_second_connection() {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let pg = one_export_config("postgres", "");
         let column = crate::types::SourceColumn::simple("d", "date", true);
         let mapping =
@@ -875,9 +873,9 @@ mod tests {
     #[test]
     fn an_unreachable_postgres_baseline_leg_warns_unchecked_and_plan_and_admit_refuses_the_connect()
     {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let (config, leg) = declared_text_leg("agree_unreachable");
-        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
@@ -902,11 +900,11 @@ mod tests {
     /// An unreachable PostgreSQL baseline leg declaring only a non-text override is still refused as not admitted, and draws no text-check warning.
     #[test]
     fn an_unreachable_postgres_baseline_leg_with_an_int_override_is_refused_without_a_warning() {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let mut config = one_export_config("postgres", "");
         config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
         let leg = named_leg(&config, "agree_int_only");
-        let mut src = crate::source::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
@@ -928,7 +926,7 @@ mod tests {
     /// Where the check has nothing to read or no text to check, or reads and finds nothing, an unreachable source and a clean read stay silent.
     #[test]
     fn the_inputs_next_to_an_unchecked_leg_stay_silent() {
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let pg = one_export_config("postgres", "");
         let mysql = one_export_config("mysql", "");
         let mut int_only = crate::plan::test_support::test_plan();
@@ -987,7 +985,7 @@ mod tests {
                 Box::new(move |_| anyhow::bail!("connect refused for {name}"))
             };
             assert!(run(config, &export, &plan, connect).is_ok(), "{name}");
-            let said = crate::pipeline::run::run_tail_tests::captured_warnings_mentioning(name);
+            let said = crate::test_stub::warn_log::captured_warnings_mentioning(name);
             assert!(said.is_empty(), "{name}: {said:?}");
         }
     }
@@ -1259,7 +1257,7 @@ mod tests {
     #[test]
     fn an_unreadable_sql_server_baseline_leg_warns_unchecked() {
         use crate::types::RivetType;
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let mssql = one_export_config("mssql", "");
         let mut plan = crate::plan::test_support::test_plan();
         plan.column_overrides = declare(RivetType::Text);
@@ -1299,7 +1297,7 @@ mod tests {
     #[test]
     fn a_sql_server_baseline_leg_connects_only_to_check_a_text_declaration() {
         use crate::types::{RivetType, TimeUnit};
-        crate::pipeline::run::run_tail_tests::install_warn_capture();
+        crate::test_stub::warn_log::install_warn_capture();
         let mssql = one_export_config("mssql", "");
         let mut plan = crate::plan::test_support::test_plan();
         plan.column_overrides = declare(RivetType::Timestamp {

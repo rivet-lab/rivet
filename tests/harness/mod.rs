@@ -89,10 +89,11 @@ static MY_CLIENT: LazyLock<[&str; 6]> =
 static MY_SCHEMA_QUAL: LazyLock<String> =
     LazyLock::new(|| format!("table_schema='{}' AND ", stand_bench_db()));
 
-/// The PostgreSQL soak lane's slot, named for this process so the stand sweep drops it once the
-/// process is gone (a fixed name was never swept and pinned the CDC stand's WAL past 1 GiB).
+/// The PostgreSQL soak lane's slot, minted once per process so the stand sweep can judge its owner.
 fn soak_slot() -> String {
-    format!("rivet_matrix_soak_{}_0", std::process::id())
+    static SLOT: LazyLock<String> =
+        LazyLock::new(|| rivet_core::object_name::unique_name("rivet_matrix_soak"));
+    SLOT.clone()
 }
 
 /// The resolved `(engine, mode)` target — the single home for per-engine truth

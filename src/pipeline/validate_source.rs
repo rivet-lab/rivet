@@ -216,7 +216,7 @@ pub(crate) fn grade_export(
     dest: &dyn crate::destination::Destination,
 ) -> Result<Vec<Failure>> {
     use crate::manifest::{MANIFEST_FILENAME, join_key};
-    use crate::source::value_checksum::{
+    use crate::pipeline::value_readback::{
         latest_split_generation, materialize_committed_parts, split_unit_manifests,
     };
 
@@ -233,7 +233,7 @@ pub(crate) fn grade_export(
         Err(detail) => return Ok(vec![Failure::SourceReadbackMismatch { detail }]),
     };
 
-    let mut src = crate::source::create_source(source)
+    let mut src = crate::engines::create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
     let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
     let base_query = projected

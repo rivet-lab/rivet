@@ -1969,28 +1969,73 @@ fn mysql_trio(label: &str) -> ([String; 3], [Table; 3], mysql::PooledConn) {
     (names.clone(), names.map(Table), c)
 }
 
-#[test]
-#[ignore = "live: requires docker compose postgres (wal_level=logical) + the rivet-duckdb oracle"]
-fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let (t, _guards, mut c) = pg_trio("cdc_rejoin");
-    let slot = unique_name("rivet_rejoin_slot");
-    let _slot = Slot::new(slot.clone());
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::pg_cdc(&t[0], &slot),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| c.batch_execute(&op.sql(t)).unwrap(),
-    );
+/// How a churn reaches one table of a [`Trio`].
+type Churner = Box<dyn FnMut(&str, Churn)>;
+
+/// Three captured tables of the source `kind`, the rig that streams the first, how a churn reaches each, and what it holds: the tables' guards and the stand lock the engine's CDC needs.
+struct Trio {
+    rig: Rig,
+    names: [String; 3],
+    exec: Churner,
+    _held: Box<dyn std::any::Any>,
 }
 
-#[test]
-#[ignore = "live: requires docker compose --profile cdc mysql-cdc + the rivet-duckdb oracle"]
-fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined() {
-    let (t, _guards, mut c) = mysql_trio("cdc_rejoin");
-    a_table_put_back_is_refused_until_rebaselined(
-        Rig::mysql_cdc(&t[0]),
-        [&t[0], &t[1], &t[2]],
-        &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
-    );
+/// [`Trio`] of the source `kind` under `tag`; SQL Server builds no three-table capture.
+fn cdc_trio(kind: SourceType, tag: &str) -> Trio {
+    match LiveSource::of(kind) {
+        LiveSource::Sql(SqlEngine::Pg) => {
+            let (names, guards, mut c) = pg_trio(tag);
+            let slot = unique_name("rivet_rejoin_slot");
+            Trio {
+                rig: Rig::pg_cdc(&names[0], &slot),
+                names,
+                exec: Box::new(move |t, op| c.batch_execute(&op.sql(t)).unwrap()),
+                _held: Box::new((Slot::new(slot), guards)),
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mysql) => {
+            let (names, guards, mut c) = mysql_trio(tag);
+            Trio {
+                rig: Rig::mysql_cdc(&names[0]),
+                names,
+                exec: Box::new(move |t, op| c.query_drop(op.sql(t)).unwrap()),
+                _held: Box::new(guards),
+            }
+        }
+        LiveSource::Sql(SqlEngine::Mssql) => no_cell(kind),
+        #[cfg(feature = "oracle")]
+        LiveSource::Sql(SqlEngine::Oracle) => {
+            let serial = cross_process_serial("oracle_cdc");
+            let (tables, names) = crate::live_cdc_oracledb::ora_trio(tag);
+            Trio {
+                rig: Rig::oracle_cdc(tables[0].name()),
+                names,
+                exec: Box::new(|t, op| ora_exec(&op.sql(t))),
+                _held: Box::new((tables, serial)),
+            }
+        }
+        LiveSource::Mongo => {
+            let db = unique_name(tag);
+            let m = MongoTest::connect(mongo_rs_port(), &db);
+            let guard = MongoDbGuard {
+                port: mongo_rs_port(),
+                db: db.clone(),
+            };
+            Trio {
+                rig: Rig::mongo_cdc("a").source_url(&MongoTest::url(mongo_rs_port(), &db)),
+                names: ["a", "b", "c"].map(String::from),
+                exec: Box::new(move |t, op| crate::live_cdc_mongo::mongo_churn(&m, t, op)),
+                _held: Box::new(guard),
+            }
+        }
+    }
+}
+
+/// RIVET_STATE_CDC_TABLE_REJOINED: a table of a stream of the source `kind` removed from `tables:` and put back is refused until it is re-baselined.
+fn a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(kind: SourceType) {
+    let mut trio = cdc_trio(kind, "cdc_rejoin");
+    let [a, b, c] = &trio.names;
+    a_table_put_back_is_refused_until_rebaselined(trio.rig, [a, b, c], &mut *trio.exec);
 }
 
 #[test]
@@ -2601,13 +2646,19 @@ fn pg_cdc_a_numeric_declared_text_is_one_string_in_the_snapshot_and_the_stream()
         .export_line("columns: { n: text }")
         .dest_path(out.clone());
 
-    let snapshot = run_cells(&rig.run(), &out.join("snapshot"), "id", &["n"])
-        .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
+    let snapshot = run_cells(
+        &rig.run(),
+        Side::Stream,
+        &out.join("snapshot"),
+        "id",
+        &["n"],
+    )
+    .unwrap_or_else(|e| panic!("the snapshot leg was refused: {e}"));
     c.batch_execute(&format!(
         "INSERT INTO {tbl} VALUES (4, 2.50), (5, 0), (6, 10)"
     ))
     .unwrap();
-    let stream = run_cells(&rig.run(), &out, "id", &["n"])
+    let stream = run_cells(&rig.run(), Side::Stream, &out, "id", &["n"])
         .unwrap_or_else(|e| panic!("the stream leg was refused: {e}"));
 
     let server: std::collections::BTreeMap<i64, String> = c
@@ -5070,12 +5121,7 @@ fn roast_pg_cdc_oversized_transaction_bails_loud_not_oom() {
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-standby on :5436)"]
 fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
     let standby_url = PG_STANDBY_URL;
-    if std::net::TcpStream::connect_timeout(
-        &"127.0.0.1:5436".parse().unwrap(),
-        std::time::Duration::from_millis(500),
-    )
-    .is_err()
-    {
+    if !tcp_open("127.0.0.1:5436") {
         skip_live(
             "roast_pg_cdc_bounded_on_a_standby_fails_loud: cdc-standby not up on :5436 \
              (bring it up with `python3 -m dev.pytools.cdc_stand standby`)",
@@ -5117,15 +5163,8 @@ fn roast_pg_cdc_bounded_on_a_standby_fails_loud() {
 #[ignore = "live+gate-only: requires the cdc-standby profile — python3 -m dev.pytools.cdc_stand standby (pg-cdc-primary :5437 → pg-cdc-standby :5436)"]
 fn pg_cdc_streams_changes_from_a_standby_in_continuous_mode() {
     let (primary_url, standby_url) = (PG_STANDBY_PRIMARY_URL, PG_STANDBY_URL);
-    for port in ["5436", "5437"] {
-        if std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().unwrap(),
-            std::time::Duration::from_millis(500),
-        )
-        .is_err()
-        {
-            panic!("fixture: the cdc-standby pair is not up on :{port}");
-        }
+    for port in [5436, 5437] {
+        require_open(port, "the cdc-standby pair");
     }
     let mut p = postgres::Client::connect(primary_url, postgres::NoTls).expect("connect primary");
     let mut sb = postgres::Client::connect(standby_url, postgres::NoTls).expect("connect standby");
@@ -5214,15 +5253,8 @@ fn run_on(rig: &Rig, url: &str) -> std::process::Output {
 
 /// The capture before the switch, and the rows the standby holds after it.
 fn pg_failover(tag: &str, with_checkpoint: bool, mark: impl FnOnce(Rig) -> Rig) -> PgFailover {
-    for port in ["5436", "5437"] {
-        assert!(
-            std::net::TcpStream::connect_timeout(
-                &format!("127.0.0.1:{port}").parse().unwrap(),
-                std::time::Duration::from_millis(500),
-            )
-            .is_ok(),
-            "fixture: the cdc-standby pair is not up on :{port}"
-        );
+    for port in [5436, 5437] {
+        require_open(port, "the cdc-standby pair");
     }
     let mut p = postgres::Client::connect(PG_FAILOVER_PRIMARY, postgres::NoTls).unwrap();
     let mut sb = postgres::Client::connect(PG_FAILOVER_STANDBY, postgres::NoTls).unwrap();
@@ -9082,9 +9114,9 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
             .unwrap();
     }
     let declared = "columns: {dt0: text, dt3: text, dt6: text, ts0: text, ts6: text, dtn: text}";
-    let leg = |rig: Rig, out: &std::path::Path| {
+    let leg = |rig: Rig, side: Side, out: &std::path::Path| {
         let run = rig.export_line(declared).run();
-        run_cells(&run, out, "id", &MYSQL_STAMP_COLS)
+        run_cells(&run, side, out, "id", &MYSQL_STAMP_COLS)
     };
     let batch_leg = |name: &str| {
         let out = d.path().join(name);
@@ -9093,6 +9125,7 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
             Rig::mysql_batch(&t)
                 .source_url(mysql_cdc_url())
                 .dest_path(out.clone()),
+            Side::Batch,
             &out,
         )
     };
@@ -9104,13 +9137,14 @@ fn mysql_cdc_a_datetime_or_timestamp_as_text_is_the_batch_text_byte_for_byte() {
     }
     let snapshot = leg(
         cdc_rig(&t, &ckpt, &snap).cdc("initial: snapshot"),
+        Side::Stream,
         &snap.join("snapshot"),
     )
     .unwrap_or_else(|e| panic!("snapshot was refused: {e}"));
     for change in MYSQL_STAMP_CHANGES {
         c.query_drop(change.replace("{t}", &t)).unwrap();
     }
-    let stream = leg(cdc_rig(&t, &ckpt, &stream), &stream)
+    let stream = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let after = batch_leg("after").unwrap_or_else(|e| panic!("batch after was refused: {e}"));
     let cell = |m: &std::collections::BTreeMap<String, String>, k: String| {
@@ -9157,9 +9191,9 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     ))
     .unwrap();
     let declared = "columns: {dt: text}";
-    let leg = |rig: Rig, out: &std::path::Path| {
+    let leg = |rig: Rig, side: Side, out: &std::path::Path| {
         let run = rig.export_line(declared).run();
-        run_cells(&run, out, "id", &["dt"])
+        run_cells(&run, side, out, "id", &["dt"])
     };
     let ckpt = d.path().join("cdc.ckpt");
     let (snap, stream, batch) = (
@@ -9172,13 +9206,14 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
     }
     leg(
         cdc_rig(&t, &ckpt, &snap).cdc("initial: snapshot"),
+        Side::Stream,
         &snap.join("snapshot"),
     )
     .unwrap_or_else(|e| panic!("snapshot was refused: {e}"));
     c.query_drop("SET SESSION sql_mode=''").unwrap();
     c.query_drop(format!("INSERT INTO {t} VALUES (2, '0000-00-00 00:00:00')"))
         .unwrap();
-    let streamed = leg(cdc_rig(&t, &ckpt, &stream), &stream)
+    let streamed = leg(cdc_rig(&t, &ckpt, &stream), Side::Stream, &stream)
         .unwrap_or_else(|e| panic!("stream was refused: {e}"));
     let batched = leg(
         Rig::mysql_batch(&t)
@@ -9187,6 +9222,7 @@ fn open_defect_a_mysql_zero_datetime_declared_text_is_the_batch_text_on_the_stre
             .no_oracle(
                 "the oracle reads a zero datetime as NULL, so it cannot grade the batch text",
             ),
+        Side::Batch,
         &batch,
     )
     .unwrap_or_else(|e| panic!("batch was refused: {e}"));
@@ -9221,13 +9257,19 @@ fn open_defect_a_pg_timestamp_declared_text_is_one_verdict_on_batch_and_the_stre
     let stream = Rig::pg_cdc("public.tst", &slot)
         .source_url(cdc_db.url())
         .export_line(declared);
-    let streamed = run_cells(&stream.run(), &stream.out_dir(), "id", &["t", "z"]);
+    let streamed = run_cells(
+        &stream.run(),
+        Side::Stream,
+        &stream.out_dir(),
+        "id",
+        &["t", "z"],
+    );
     let out = tempfile::tempdir().unwrap();
     let batch = Rig::pg_batch("public.tst")
         .source_url(cdc_db.url())
         .dest_path(out.path().to_path_buf())
         .export_line(declared);
-    let batched = run_cells(&batch.run(), out.path(), "id", &["t", "z"]);
+    let batched = run_cells(&batch.run(), Side::Batch, out.path(), "id", &["t", "z"]);
     let word = |v: &Result<_, String>| match v {
         Ok(_) => "delivered".to_string(),
         Err(e) => e.clone(),
@@ -9294,3 +9336,36 @@ fn mysql_cdc_added_table_snapshot_that_failed_validate_is_taken_again() {
         &mut |t, op| c.query_drop(op.sql(t)).unwrap(),
     );
 }
+
+// @generated begin: python3 -m dev.pytools.contract_cells --write
+
+#[test]
+#[ignore = "live: requires docker compose pg18-cdc"]
+fn pg_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_postgres() {
+    let _driven = Driven::stack(SourceType::Postgres);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Postgres)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mysql80-cdc"]
+fn mysql_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_mysql() {
+    let _driven = Driven::stack(SourceType::Mysql);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mysql)
+}
+
+#[cfg(feature = "oracle")]
+#[test]
+#[ignore = "live: requires docker compose oracle"]
+fn oracle_cdc_table_removed_from_tables_and_put_back_is_refused_until_rebaselined_oracle() {
+    let _driven = Driven::stack(SourceType::Oracle);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Oracle)
+}
+
+#[test]
+#[ignore = "live: requires docker compose mongo80-cdc"]
+fn mongo_cdc_collection_removed_from_tables_and_put_back_is_refused_until_rebaselined_mongo() {
+    let _driven = Driven::stack(SourceType::Mongo);
+    a_table_removed_from_tables_and_put_back_is_refused_until_rebaselined(SourceType::Mongo)
+}
+
+// @generated end

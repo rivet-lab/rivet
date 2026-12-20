@@ -165,7 +165,7 @@ destination:
 ```
 
 No `credentials_file:` needed.  See `gcp_auth::try_authorized_user_loader`
-in `src/gcp_auth.rs` for the detection.
+in `crates/rivet-core/src/gcp_auth.rs` for the detection.
 
 ### Path B — Service account JSON
 

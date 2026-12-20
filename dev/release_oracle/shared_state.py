@@ -22,27 +22,18 @@ project/bucket or `gcloud` (the REST token).
 from __future__ import annotations
 
 import os
-import socket
 import re
 import tempfile
 from pathlib import Path
 from collections.abc import Callable
 
+from . import readiness
 from .core import GREEN_CELLS, RAN_LIVE_TESTS, SKIP_ALLOWED, Ledger, SkipCause, self_skipped, ROOT, have, nextest_filter, nextest_passed, rivet_bin, run, test_passed
 
 TESTS = (
     "same_named_configs_share_a_postgres_state_cdc_cycle",
     "same_named_configs_share_a_postgres_state_batch_cycle",
 )
-
-
-def _listening(port: int) -> bool:
-    """Whether something accepts TCP connections on localhost:`port`."""
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=2):
-            return True
-    except OSError:
-        return False
 
 
 def run_rig_tests(led: Ledger, scenario: str, tests: tuple[str, ...],
@@ -62,7 +53,7 @@ def run_rig_tests(led: Ledger, scenario: str, tests: tuple[str, ...],
         checks += [("gcloud", have("gcloud")), ("Postgres state URL", state.startswith("postgres")),
                    ("a Google credential (BQ_ORACLE_PROJECT)", bool(os.environ.get("BQ_ORACLE_PROJECT")))]
         env["RIVET_TEST_STATE_URL"] = state
-    checks += [(f"{name} (:{port})", _listening(port)) for name, port in services]
+    checks += [(f"{name} (:{port})", readiness.port_up(port)) for name, port in services]
     missing = [w for w, ok in checks if not ok]
     if missing:
         led.skipped("-", scenario, "rig", "postgres",
