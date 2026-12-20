@@ -1,5 +1,6 @@
 //! The shared CDC builders graded under each warehouse's dialect.
 
+#[cfg(test)]
 use crate::load::cdc::*;
 use crate::load::target::Warehouse;
 

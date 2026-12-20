@@ -1,5 +1,6 @@
 //! The ClickHouse loader built the way the target choice builds it.
 
+#[cfg(test)]
 /// build_loader marks a CDC plan's loader as CDC.
 #[test]
 fn build_loader_wires_the_cdc_flag_from_the_plan_mode() {

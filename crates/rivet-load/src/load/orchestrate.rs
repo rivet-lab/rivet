@@ -222,11 +222,7 @@ pub(crate) fn command_result(
 }
 
 /// What `plan`'s table is worked on through, named by its loader's own `fqtn` (building a loader does no I/O).
-pub(super) fn address_of(
-    plan: &load::plan::LoadPlan,
-    run_id: &str,
-    done: &str,
-) -> load::result::Address {
+pub fn address_of(plan: &load::plan::LoadPlan, run_id: &str, done: &str) -> load::result::Address {
     let loader = plan.targets.build_loader(plan, run_id, &Default::default());
     let changes = loader.fqtn(&format!("{}__changes", plan.table));
     let keeps_log = plan.mode != load::plan::LoadMode::Full;
@@ -247,7 +243,7 @@ pub(super) fn address_of(
 }
 
 /// One journal per plan, naming jobs where the plan's warehouse does.
-pub(crate) fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
+pub fn journals_of(plans: &[load::plan::LoadPlan]) -> Vec<load::result::JobJournal> {
     plans
         .iter()
         .map(|p| load::result::JobJournal::new(p.load.target.names_jobs()))
@@ -2324,82 +2320,6 @@ mod overwritten_delta_tests {
             });
         assert_eq!((table.rows(), log.rows()), (7, 40));
         assert_eq!((table.wrote(), log.wrote()), ("p.d.t", "p.d.t__changes"));
-    }
-
-    /// A load names the object it writes, a compact the base it writes and the buffer it reads, each through the loader's own `fqtn`.
-    #[test]
-    fn each_command_names_what_it_works_on_by_its_loaders_fqtn() {
-        use crate::load::plan::{CdcLayout, LoadMode, test_plan};
-        use crate::load::result::Address;
-        let at = |target: &str, buffer: Option<&str>| Address {
-            target: target.into(),
-            buffer: buffer.map(str::to_string),
-        };
-        let full = test_plan(
-            LoadMode::Full,
-            "gs://b/p/",
-            std::sync::Arc::new(crate::load::target::NoTargets),
-        );
-        let log = test_plan(
-            LoadMode::Cdc,
-            "gs://b/p/",
-            std::sync::Arc::new(crate::load::target::NoTargets),
-        );
-        let mut base = test_plan(
-            LoadMode::Incremental,
-            "gs://b/p/",
-            std::sync::Arc::new(crate::load::target::NoTargets),
-        );
-        base.layout = CdcLayout::BaseAndBuffer;
-        let address = crate::load::orchestrate::address_of;
-        assert_eq!(address(&full, "r", "loaded"), at("p.d.orders", None));
-        assert_eq!(
-            address(&log, "r", "loaded"),
-            at("p.d.orders__changes", None)
-        );
-        assert_eq!(
-            address(&base, "r", "loaded"),
-            at("p.d.orders__changes", None)
-        );
-        assert_eq!(address(&full, "r", "compacted"), at("p.d.orders", None));
-        assert_eq!(address(&log, "r", "compacted"), at("p.d.orders", None));
-        let mut snowflake = test_plan(
-            LoadMode::Full,
-            "gs://b/p/",
-            std::sync::Arc::new(crate::load::target::NoTargets),
-        );
-        snowflake.load.target = crate::load::plan::LoadTarget::Snowflake {
-            account: "a".into(),
-            user: "u".into(),
-            private_key_path: "/k.p8".into(),
-            role: None,
-            warehouse: "w".into(),
-            database: "DB".into(),
-            schema: "SC".into(),
-            storage_integration: "i".into(),
-        };
-        let journals = crate::load::orchestrate::journals_of(&[full.clone(), snowflake.clone()]);
-        let ids = |j: &crate::load::result::JobJournal| {
-            crate::load::result::table_result(
-                "e",
-                "t",
-                &at("t", None),
-                "loaded",
-                &Ok(crate::load::result::TableDone::Skipped("up_to_date")),
-                j,
-            )
-            .warehouse_job_ids
-        };
-        assert_eq!(
-            journals.iter().map(ids).collect::<Vec<_>>(),
-            [Some(vec![]), None],
-            "BigQuery names its jobs, Snowflake none"
-        );
-        assert_eq!(address(&snowflake, "r", "loaded"), at("DB.SC.orders", None));
-        assert_eq!(
-            address(&base, "r", "compacted"),
-            at("p.d.orders", Some("p.d.orders__changes"))
-        );
     }
 }
 

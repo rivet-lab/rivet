@@ -535,6 +535,40 @@ pub fn check_spec_fit(plan: &LoadPlan) -> Result<()> {
     Ok(())
 }
 
+/// The meta columns an export adds to its rows, typed for the load target and appended to `specs`.
+fn push_meta_columns(
+    export: &crate::config::ExportConfig,
+    load: &LoadSection,
+    specs: &mut Vec<TargetColumnSpec>,
+) -> Result<()> {
+    let mut meta_specs: Vec<(&str, crate::types::RivetType)> = Vec::new();
+    if export.meta_columns.exported_at {
+        meta_specs.push((
+            crate::enrich::COL_EXPORTED_AT,
+            crate::types::RivetType::Timestamp {
+                unit: crate::types::TimeUnit::Microsecond,
+                timezone: Some("UTC".into()),
+            },
+        ));
+    }
+    if export.meta_columns.row_hash.enabled() {
+        meta_specs.push((crate::enrich::COL_ROW_HASH, crate::types::RivetType::Int64));
+    }
+    if !meta_specs.is_empty() {
+        let target = crate::types::target::ExportTarget::parse(load.target.name())
+            .with_context(|| format!("unknown load target `{}`", load.target.name()))?;
+        for (name, rivet_type) in &meta_specs {
+            specs.push(target.resolve_column(crate::types::target::TargetInput {
+                column_name: name,
+                rivet_type,
+                arrow_type: None,
+                fidelity: crate::types::TypeFidelity::Exact,
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// The **pure core** of [`plan_loads`]: map the resolver's type reports onto one [`LoadPlan`] per export, given the config and the shared `load:` section.
 pub fn build_plans_keyed(
     cfg: &crate::config::Config,
@@ -620,31 +654,7 @@ pub fn build_plans_keyed(
         let mut refusal = fold.as_ref().err().map(|e| format!("{e:#}"));
         let (renames, rename_warnings) = fold.unwrap_or_default();
 
-        let mut meta_specs: Vec<(&str, crate::types::RivetType)> = Vec::new();
-        if export.meta_columns.exported_at {
-            meta_specs.push((
-                crate::enrich::COL_EXPORTED_AT,
-                crate::types::RivetType::Timestamp {
-                    unit: crate::types::TimeUnit::Microsecond,
-                    timezone: Some("UTC".into()),
-                },
-            ));
-        }
-        if export.meta_columns.row_hash.enabled() {
-            meta_specs.push((crate::enrich::COL_ROW_HASH, crate::types::RivetType::Int64));
-        }
-        if !meta_specs.is_empty() {
-            let target = crate::types::target::ExportTarget::parse(load.target.name())
-                .with_context(|| format!("unknown load target `{}`", load.target.name()))?;
-            for (name, rivet_type) in &meta_specs {
-                specs.push(target.resolve_column(crate::types::target::TargetInput {
-                    column_name: name,
-                    rivet_type,
-                    arrow_type: None,
-                    fidelity: crate::types::TypeFidelity::Exact,
-                }));
-            }
-        }
+        push_meta_columns(export, load, &mut specs)?;
 
         let mode = load_mode_of(cfg, export);
         if matches!(export.mode, crate::config::ExportMode::TimeWindow) {

@@ -1,5 +1,6 @@
 //! The warehouse-neutral load driver over the fake loader and each warehouse dialect.
 
+#[cfg(test)]
 use crate::bq_rest::stand::StandApi as _;
 use crate::destination::gcs::GcsStore;
 use crate::error::Refused;

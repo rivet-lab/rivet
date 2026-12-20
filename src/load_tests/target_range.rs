@@ -1,5 +1,6 @@
 //! The staged-part range checks graded under each warehouse.
 
+#[cfg(test)]
 use crate::destination::gcs::GcsStore;
 use parquet::file::metadata::ParquetMetaData;
 use rivet_load::load::target_range::*;

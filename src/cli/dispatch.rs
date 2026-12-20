@@ -263,10 +263,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             params,
         } => dispatch_reconcile(config, export, format, output, params),
         Commands::Repair(args) => dispatch_repair(args),
-        Commands::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
-            Ok(())
-        }
+        Commands::Completions { shell } => dispatch_completions(shell),
         Commands::Metrics {
             config,
             export,
@@ -282,6 +279,12 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Commands::Schema { what } => dispatch_schema(what),
         Commands::State { action } => dispatch_state(action),
     }
+}
+
+/// `rivet completions`: the shell's completion script on stdout.
+fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
+    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    Ok(())
 }
 
 fn dispatch_schema(what: SchemaKind) -> Result<()> {

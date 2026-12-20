@@ -1,5 +1,6 @@
 //! The BigQuery loader built the way the target choice builds it, graded against a loopback API stand.
 
+#[cfg(test)]
 use crate::load::*;
 use anyhow::Result;
 use rivet_load_bigquery::bigquery::*;

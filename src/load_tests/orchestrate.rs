@@ -1,5 +1,6 @@
 //! The load orchestrator graded over the fake loader and the real warehouse dialects.
 
+#[cfg(test)]
 use crate::error::Result;
 use crate::load;
 use crate::load::ledger::ledger_status;
@@ -4192,6 +4193,70 @@ mod live_only_decisions {
         assert!(
             id.len() > 8,
             "a pid alone is not a per-invocation id — the microsecond stamp is missing: {id}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    /// A load names the object it writes, a compact the base it writes and the buffer it reads, each through the loader's own `fqtn`.
+    #[test]
+    fn each_command_names_what_it_works_on_by_its_loaders_fqtn() {
+        use crate::load::plan::{CdcLayout, LoadMode};
+        use crate::load::result::Address;
+        use crate::load_tests::test_plan;
+        let at = |target: &str, buffer: Option<&str>| Address {
+            target: target.into(),
+            buffer: buffer.map(str::to_string),
+        };
+        let full = test_plan(LoadMode::Full, "gs://b/p/");
+        let log = test_plan(LoadMode::Cdc, "gs://b/p/");
+        let mut base = test_plan(LoadMode::Incremental, "gs://b/p/");
+        base.layout = CdcLayout::BaseAndBuffer;
+        let address = crate::load::orchestrate::address_of;
+        assert_eq!(address(&full, "r", "loaded"), at("p.d.orders", None));
+        assert_eq!(
+            address(&log, "r", "loaded"),
+            at("p.d.orders__changes", None)
+        );
+        assert_eq!(
+            address(&base, "r", "loaded"),
+            at("p.d.orders__changes", None)
+        );
+        assert_eq!(address(&full, "r", "compacted"), at("p.d.orders", None));
+        assert_eq!(address(&log, "r", "compacted"), at("p.d.orders", None));
+        let mut snowflake = test_plan(LoadMode::Full, "gs://b/p/");
+        snowflake.load.target = crate::load::plan::LoadTarget::Snowflake {
+            account: "a".into(),
+            user: "u".into(),
+            private_key_path: "/k.p8".into(),
+            role: None,
+            warehouse: "w".into(),
+            database: "DB".into(),
+            schema: "SC".into(),
+            storage_integration: "i".into(),
+        };
+        let journals = crate::load::orchestrate::journals_of(&[full.clone(), snowflake.clone()]);
+        let ids = |j: &crate::load::result::JobJournal| {
+            let result: crate::load::result::TableResult = crate::load::result::table_result(
+                "e",
+                "t",
+                &at("t", None),
+                "loaded",
+                &Ok(crate::load::result::TableDone::Skipped("up_to_date")),
+                j,
+            );
+            result.warehouse_job_ids
+        };
+        assert_eq!(
+            journals.iter().map(ids).collect::<Vec<_>>(),
+            [Some(vec![]), None],
+            "BigQuery names its jobs, Snowflake none"
+        );
+        assert_eq!(address(&snowflake, "r", "loaded"), at("DB.SC.orders", None));
+        assert_eq!(
+            address(&base, "r", "compacted"),
+            at("p.d.orders", Some("p.d.orders__changes"))
         );
     }
 }

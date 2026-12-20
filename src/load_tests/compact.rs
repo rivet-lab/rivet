@@ -1,5 +1,6 @@
 //! The compaction driver graded over the fake loader.
 
+#[cfg(test)]
 use crate::config::load::BaseSupport;
 use crate::load;
 use crate::load::ledger::ledger_status;

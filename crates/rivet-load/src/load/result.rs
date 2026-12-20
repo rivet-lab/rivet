@@ -10,7 +10,7 @@ pub(crate) const UP_TO_DATE: &str = "up_to_date";
 
 /// What one table of a load or compact came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TableDone {
+pub enum TableDone {
     /// The command did its work.
     Work(Work),
     /// Nothing to do, for a word of the command's closed set of skip reasons.
@@ -151,7 +151,7 @@ fn sum_reported(jobs: &[WarehouseJob], field: fn(&WarehouseJob) -> Option<u64>) 
 
 /// The warehouse objects a table's command works on, named by its loader's own `fqtn`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Address {
+pub struct Address {
     /// What the command writes: a load's table or change log, a compact's base.
     pub target: String,
     /// The buffer a compact reads from; `None` for a load and for a table without one.
@@ -160,7 +160,7 @@ pub(crate) struct Address {
 
 /// One `per_table[]` entry.
 #[derive(Debug, Serialize)]
-pub(crate) struct TableResult {
+pub struct TableResult {
     pub export: String,
     pub table: String,
     pub target: String,
@@ -175,7 +175,7 @@ pub(crate) struct TableResult {
     pub base_rows_after: Option<u64>,
     pub files: Option<u64>,
     pub runs: Option<u64>,
-    pub(crate) warehouse_job_ids: Option<Vec<String>>,
+    pub warehouse_job_ids: Option<Vec<String>>,
     pub bytes_processed: Option<u64>,
     pub bytes_billed: Option<u64>,
     pub error: Option<serde_json::Value>,
@@ -189,7 +189,7 @@ pub(crate) struct CommandResult {
 }
 
 /// The entry of table `table` of export `export`.
-pub(crate) fn table_result(
+pub fn table_result(
     export: &str,
     table: &str,
     address: &Address,

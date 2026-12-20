@@ -3,6 +3,7 @@ seams:
   - id: manifest-census
     owner: crates/rivet-delivery/src/manifest/census.rs::ManifestCensus
     reads: "the run manifests under one prefix: which runs live there, their family, split units, supersession and claimed parts"
+    scope: [src/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/]
     also_in: [crates/rivet-delivery/src/manifest.rs]
     bypass:
       - "is_run_unique_manifest_name ("

@@ -1,5 +1,6 @@
 //! Load planning graded under each warehouse.
 
+#[cfg(test)]
 fn build_plans(
     cfg: &crate::config::Config,
     load: &crate::config::load::LoadSection,
