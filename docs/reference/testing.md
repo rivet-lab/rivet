@@ -275,11 +275,12 @@ pair (`--no-capture`) for that.
 
 `module_layer_guard.rs` reads the modules ADR-0044 step 1 moves into the `rivet-core`
 crate from the ADR-0044 placement table, which must place every module of `LAYERS`
-exactly once. A reference from a `rivet-core` module to a module outside it fails,
-from product code and from `#[cfg(test)]` code alike, because a crate's tests cannot
-name a crate above it. The ones still open are `CORE_OPEN` (`from -> to`, a dated
-reason), under the shrink-only pin `core-open-edges`; a row whose reference is gone
-fails until it is deleted. A module outside a crate (`rivet-core` and every crate above it)
+exactly once. That a crate names no crate above it is not a test of this guard: rustc
+refuses a path to a crate with no manifest edge, `cargo deny check` refuses a manifest
+edge the `[bans]` wrappers do not list, and the `Check (macOS)` job of `ci.yml`
+(`cargo check --workspace --all-targets --locked`) compiles the `cfg(target_os = "macos")`
+code that the Linux jobs never build.
+A module outside a crate (`rivet-core` and every crate above it)
 that names a test-gated item or module of it fails unless that item is gated
 `#[cfg(any(test, feature = "testkit"))]`: the crate's `testkit` feature declares it, so no
 list pins it. The names read are the item's own path, the path a `pub use` (named or
@@ -296,8 +297,8 @@ below).
 Each crate under `crates/` holds exactly the modules the ADR-0044 placement table puts
 in it, and `src/` holds none of them. A module of `rivet-config`, `rivet-state` or
 `rivet-source` may reference only its own crate's modules and those of the crates its
-manifest's `[dependencies]` name, directly or through another extracted crate (code and
-test alike). `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
+manifest's `[dependencies]` name (code and test alike); the compiler and `cargo deny
+check` hold that, not this guard. `tests/offline/cross_crate_pub_guard.rs` reads every extracted crate:
 a `pub` item that no file outside its crate names fails unless `PUB_UNNAMED_OUTSIDE`
 pins it with a dated reason.
 
