@@ -21,7 +21,9 @@ CLOSE = "// @generated end"
 CONTRACT = "// @generated begin: python3 -m dev.pytools.contract_cells --write"
 CYCLE = "// @generated begin: RIVET_CYCLE_MATRIX_WRITE=1 cargo test --test offline_suite cycle_matrix"
 CYCLE_FILE = "tests/live/live_three_cycles.rs"
-MARKERS = (CONTRACT, CYCLE)
+RULE = "// @generated begin: RIVET_RULE_MATRIX_WRITE=1 cargo test --test offline_suite rule_matrix"
+RULE_FILE = "crates/rivet-config/src/config/tests/rules.rs"
+MARKERS = (CONTRACT, CYCLE, RULE)
 SKIP_DIRS = frozenset({"target", ".git", ".claude", ".venv", "node_modules"})
 
 

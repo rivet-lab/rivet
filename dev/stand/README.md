@@ -40,17 +40,23 @@ Every published host port and every credential in a stand DSN is a compose varia
 
 The live cells read the Mongo replica set at `RIVET_TEST_MONGO_RS_PORT` (default 27018, the
 canonical compose `mongo-rs`). The version is the stand's choice: point the variable at a CDC
-instance of this stand and the same test body runs on that server.
+instance of this stand, name that server's version in `MONGO_VERSION`, and the same test body runs on it.
 
 ```bash
 docker compose --profile cdc up -d --wait mongo44-cdc mongo50-cdc mongo80-cdc
-RIVET_TEST_MONGO_RS_PORT=27208 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
+MONGO_VERSION=4.4 RIVET_TEST_MONGO_RS_PORT=27204 python3 dev/pytools/live_slot.py -- cargo nextest run --test live_suite \
   --run-ignored all -E 'test(live_clickhouse_load::a_mongo_)'      # 27204 = 4.4, 27205 = 5.0, 27208 = 8.0
 docker compose --profile cdc rm -sf -v mongo44-cdc mongo50-cdc mongo80-cdc
 ```
 
-Each cell prints `mongo-server: <version>` so the run shows what it ran on. Port 27017 to 27020
-on a machine with a tunnel to another host may belong to that host: read the printed version.
+Every cell asks the entry who answers on the port (`buildInfo`, before any login) and refuses to run when the answer is not
+the entry's version, graded STAND-DOWN:
+
+```text
+stand entry `mongo-rs` is DOWN: 127.0.0.1:27018 answers as <version>, the entry is <version>: another server holds the port (a tunnel or a stale container)
+```
+
+Port 27017 to 27020 on a machine with a tunnel to another host belongs to that host, and the refusal names it.
 
 The sharded cluster (two shards, a config server and `mongos` on 27991, every data directory a
 tmpfs) is the canonical compose profile `shard`; `MONGO_VERSION` picks the image:
