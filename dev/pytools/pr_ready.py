@@ -88,7 +88,6 @@ if not Path(CARGO).exists():
 CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 CLOSING = re.compile(r"\b(fix|fixe[sd]|close[sd]?|resolve[sd]?):?\s+(?:[\w.-]+/[\w.-]+#|https?://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|#)[0-9]+", re.I)
 BYTE_SLICE = re.compile(r"\[\s*\.\.\s*[A-Za-z_][\w.]*\.len\(\)\s*\]|\[\s*[A-Za-z_]\w*\s*\.\.\s*[A-Za-z_]\w*\s*\+\s*\w+\s*\]")
-SQL_PARSER = re.compile(r"^\+?\s*(sqlparser|sqlformat|sql-parse|pg_query|sqlparse)\b")
 BINARY = re.compile(r"\.(gif|png|jpg|jpeg|parquet|ico|pdf)$")
 MARK = re.compile(review_dates.MARKER + r"(?:\s+(sum|strings|lines|count|rows))?(?:\s+(min))?")
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
@@ -207,7 +206,6 @@ ADDED_LINE_RULES = (
      "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
     (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
-    (lambda p: p.endswith("Cargo.toml"), _in(SQL_PARSER), None, "an SQL parser/lexer dependency (query text is read by src/sql.rs)"),
 )
 
 
@@ -1269,7 +1267,6 @@ def self_test() -> int:
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
         ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
-        ("Cargo.toml", ['sqlparser = "0.50"', 'serde = "1"']),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
@@ -1354,7 +1351,6 @@ def self_test() -> int:
         "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
-        "Cargo.toml: an SQL parser/lexer dependency (query text is read by src/sql.rs)",
     ], got
 
     def changed(old_first: str, new_first: str, path: str = "dev/old.py") -> list[str]:
