@@ -224,6 +224,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 ## Open items (owner 2026-12-13)
 
 - **`pipeline` stays one crate in this ADR.** Its internal split is out of scope. It has the largest churn (68,966 lines, *Context*; 1027 file touches since 2026-09-13, *Context*, edit census), and it holds the runners and the code they share. Its split needs its own decision.
+- **The batch/CDC split of `pipeline` is decided in ADR-0045 (proposed 2026-12-20):** not split now; the census and the reopen condition are in its D6.
 
 ## Relation to other ADRs
 
