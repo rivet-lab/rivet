@@ -471,7 +471,7 @@ fn transient_reply(status: u16, body: &str) -> anyhow::Error {
 }
 
 /// A non-success answer of the statements API, coded by what its status says.
-pub fn statement_error(status: u16, body: &str) -> anyhow::Error {
+pub(crate) fn statement_error(status: u16, body: &str) -> anyhow::Error {
     let detail = error_detail(status, body);
     let message = if status == 401 {
         format!(
