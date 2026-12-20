@@ -97,3 +97,32 @@ pub fn no_shape_control_note(warehouse: &dyn Warehouse, fqtn: &str) -> String {
         warehouse.label()
     )
 }
+
+/// A target choice for tests that never reach a warehouse.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct NoTargets;
+
+#[cfg(test)]
+impl Targets for NoTargets {
+    fn warehouse_of(&self, _: &crate::config::load::LoadTarget) -> &'static dyn Warehouse {
+        unreachable!("a test that reaches a warehouse takes the bin's target choice")
+    }
+
+    fn build_loader(
+        &self,
+        _: &crate::load::plan::LoadPlan,
+        _: &str,
+        _: &crate::load::result::JobJournal,
+    ) -> Box<dyn crate::load::TargetLoader> {
+        unreachable!("a test that reaches a loader takes the bin's target choice")
+    }
+
+    fn ask_warehouse(
+        &self,
+        _: &crate::config::load::LoadTarget,
+        _: &crate::config::DestinationCredential,
+    ) -> Result<Option<crate::load::Missing>> {
+        unreachable!("a test that reaches a warehouse takes the bin's target choice")
+    }
+}

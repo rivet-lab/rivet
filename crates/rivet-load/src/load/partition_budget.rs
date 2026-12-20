@@ -898,7 +898,7 @@ mod tests {
         let store = GcsStore::open_fs(dir.path().to_str().unwrap()).unwrap();
         let uris = vec!["gs://b/wide.parquet".to_string()];
 
-        let mut plan = test_plan(LoadMode::Full, "gs://b/");
+        let mut plan = test_plan(LoadMode::Full, "gs://b/", std::sync::Arc::new(crate::load::target::NoTargets));
         assert_eq!(super::partition_label(&plan), "none");
         assert!(
             super::partition_budget_ok(&store, &plan, &uris).is_ok(),
