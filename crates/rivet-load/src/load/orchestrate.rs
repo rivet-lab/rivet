@@ -694,7 +694,7 @@ pub fn prepare_load(
             }
             Err(e) => {
                 log::warn!(
-                    "load: cannot read the already-loaded set for {target_fqtn} ({e:#}) — \
+                    target: "rivet::load::orchestrate", "load: cannot read the already-loaded set for {target_fqtn} ({e:#}) — \
                      harmless here because this mode OVERWRITES the latest run and never \
                      consults the set"
                 );
@@ -1850,7 +1850,7 @@ fn load_one_incremental(
         Ok(rows) => rows.unwrap_or_default(),
         Err(e) => {
             log::warn!(
-                "could not read the load ledger for `{fqtn}`, so this load cannot tell whether an \
+                target: "rivet::load::orchestrate", "could not read the load ledger for `{fqtn}`, so this load cannot tell whether an \
                  earlier load overwrote it with only one run's keys: {e:#}"
             );
             Vec::new()
@@ -1859,7 +1859,7 @@ fn load_one_incremental(
     if let Some(warning) =
         overwritten_delta_warning(plan.continued_key, &loads, &fqtn, &plan.export_name, config)
     {
-        log::warn!("{warning}");
+        log::warn!(target: "rivet::load::orchestrate", "{warning}");
     }
     load_incremental_job(
         job,

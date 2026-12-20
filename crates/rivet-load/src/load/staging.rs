@@ -19,7 +19,7 @@ pub fn writers_before_fetch(state: Option<&StateStore>, prefix: &str) -> Option<
         Ok(a) => Some(a),
         Err(e) => {
             log::warn!(
-                "load: cannot tell which runs are writing into {prefix} at fetch time ({e:#}) — \
+                target: "rivet::load::staging", "load: cannot tell which runs are writing into {prefix} at fetch time ({e:#}) — \
                  this cycle will not record any run as consumed, so nothing they write \
                  later is stranded"
             );
@@ -42,7 +42,7 @@ pub fn writers_at_record(
         }
         Err(e) => {
             log::warn!(
-                "load: cannot tell which runs are still writing into {prefix} ({e:#}) — not \
+                target: "rivet::load::staging", "load: cannot tell which runs are still writing into {prefix} ({e:#}) — not \
                  recording any run as consumed this cycle, so nothing they write later is \
                  stranded. The next load re-evaluates them."
             );

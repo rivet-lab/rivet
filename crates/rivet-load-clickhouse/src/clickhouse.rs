@@ -198,7 +198,7 @@ impl ClickhouseLoader {
                 Err(e) => e,
             };
             if retry_after(failure, repeat, attempt) {
-                log::warn!("ClickHouse attempt {attempt} failed, retrying: {err:#}");
+                log::warn!(target: "rivet::load::clickhouse", "ClickHouse attempt {attempt} failed, retrying: {err:#}");
                 std::thread::sleep(Duration::from_millis(crate::tuning::retry_backoff_ms(
                     RETRY_BASE_MS,
                     attempt,
@@ -465,7 +465,7 @@ impl ClickhouseLoader {
             .zip(canonical.split('\t'))
             .collect();
         for warning in zone_less_columns(&TargetLoader::fqtn(self, &name), &existing, &wanted) {
-            log::warn!("{warning}");
+            log::warn!(target: "rivet::load::clickhouse", "{warning}");
         }
         Ok(changelog_conflict(
             &TargetLoader::fqtn(self, &name),

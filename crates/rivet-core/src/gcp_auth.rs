@@ -7,7 +7,7 @@
 //! - [`AdcUserTokenLoader`] — async, plugged into opendal's
 //!   `customized_token_loader` for the GCS destination.
 //! - [`BlockingAdcTokenSource`] — blocking, for the synchronous BigQuery REST
-//!   loader (`src/load/bq_rest.rs`).
+//!   loader (`crates/rivet-load-bigquery/src/bq_rest.rs`).
 //!
 //! Both read the file through [`load_adc_credentials`], send the body
 //! [`AdcCredentials::grant_body`] builds, POST it to

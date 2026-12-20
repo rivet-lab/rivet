@@ -148,7 +148,7 @@ pub fn warehouse_table_name(table: &str, export_name: &str) -> String {
     }
     let folded = folded_table(table);
     log::info!(
-        "export '{export_name}': source table `{table}` is schema-qualified; the warehouse table \
+        target: "rivet::load::plan", "export '{export_name}': source table `{table}` is schema-qualified; the warehouse table \
          is `{folded}` (a dot would be read as part of the dataset name)"
     );
     folded

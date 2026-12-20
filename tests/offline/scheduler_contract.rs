@@ -46,7 +46,7 @@ const COMPACT_SKIP: &[&str] = &[
     "warehouse_never_compacts",
 ];
 
-/// Each compact skip reason and a fragment of the text `src/load/compact.rs` prints for it.
+/// Each compact skip reason and a fragment of the text `crates/rivet-load/src/load/compact.rs` prints for it.
 const COMPACT_SKIP_TEXT: &[(&str, &str)] = &[
     ("no_buffer", "COMPACT SKIP [{}]: no `{}__changes` buffer"),
     ("full_load", "\"a full load overwrites its table;"),
@@ -1115,7 +1115,7 @@ fn the_fixture_texts_are_the_products_own() {
         run.contains(r#""{} export(s) failed{}; representative error follows (also: {others})""#),
         "fold_failures changed its text: update json_errors.json and folded_text"
     );
-    let load = source("src/load/orchestrate.rs");
+    let load = source("crates/rivet-load/src/load/orchestrate.rs");
     assert!(
         load.contains(r#""{} load(s) failed; representative error follows (also: {others})""#),
         "aggregate_load_failures changed its text: update json_errors_load.json and folded_text"
@@ -1139,7 +1139,7 @@ fn the_fixture_texts_are_the_products_own() {
         "exited with status signal",
         "the entry keeps the text the parent stores, which has no export prefix"
     );
-    let compact = source("src/load/compact.rs");
+    let compact = source("crates/rivet-load/src/load/compact.rs");
     let predicate = compact
         .split("fn compact_skip_reason(")
         .nth(1)

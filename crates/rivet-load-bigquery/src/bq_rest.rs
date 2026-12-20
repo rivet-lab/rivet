@@ -129,7 +129,7 @@ impl BigQueryApi {
                 Ok(loc) => loc,
                 Err(e) => {
                     log::warn!(
-                        "BigQuery datasets.get for {dataset} failed ({e:#}); polling without a \
+                        target: "rivet::load::bq_rest", "BigQuery datasets.get for {dataset} failed ({e:#}); polling without a \
                          location"
                     );
                     None
@@ -315,7 +315,7 @@ impl BigQueryApi {
                 Ok(v) => v,
                 Err(e) => {
                     log::warn!(
-                        "BigQuery jobs.list of script {} failed ({e:#}); its row counts are unknown",
+                        target: "rivet::load::bq_rest", "BigQuery jobs.list of script {} failed ({e:#}); its row counts are unknown",
                         parent.job_id
                     );
                     return None;
@@ -597,7 +597,7 @@ impl Auth {
                     http,
                 );
                 log::info!(
-                    "BigQuery: authenticating with ADC {} credentials as {}",
+                    target: "rivet::load::bq_rest", "BigQuery: authenticating with ADC {} credentials as {}",
                     src.credential_kind(),
                     src.principal()
                 );
@@ -620,7 +620,7 @@ impl Auth {
         })?;
         let src = gcp_auth::shared_blocking_source(creds, http);
         log::info!(
-            "BigQuery: authenticating with the destination's {} key as {}",
+            target: "rivet::load::bq_rest", "BigQuery: authenticating with the destination's {} key as {}",
             src.credential_kind(),
             src.principal()
         );

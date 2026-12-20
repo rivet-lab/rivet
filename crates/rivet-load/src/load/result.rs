@@ -559,7 +559,7 @@ pub(crate) mod tests {
     /// A fixture of the scheduler contract (ADR-0039).
     pub(crate) fn fixture(name: &str) -> serde_json::Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/scheduler")
+            .join("../../tests/fixtures/scheduler")
             .join(name);
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
     }

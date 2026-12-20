@@ -528,7 +528,7 @@ pub fn probe_with(
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
             log::warn!(
-                "check: did not ask {} with the credential of export '{}': the {} s `rivet \
+                target: "rivet::load", "check: did not ask {} with the credential of export '{}': the {} s `rivet \
                  check` gives the warehouse were spent",
                 section.target.place(),
                 export.name,
@@ -540,7 +540,7 @@ pub fn probe_with(
             Ok(Some(Missing { code, text })) => return Err(crate::error::coded(code, text)),
             Ok(None) => {}
             Err(e) => log::warn!(
-                "check: could not confirm {} exists ({e:#}); `rivet load` asks the warehouse with \
+                target: "rivet::load", "check: could not confirm {} exists ({e:#}); `rivet load` asks the warehouse with \
                  the same credential",
                 section.target.place()
             ),

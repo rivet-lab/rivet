@@ -174,7 +174,7 @@ pub fn gc_orphans(
         }
         if active && !terminal.contains(&key) {
             log::warn!(
-                "gc_orphans: sparing unmanifested `{key}` — a run is active on this prefix \
+                target: "rivet::load::reconcile", "gc_orphans: sparing unmanifested `{key}` — a run is active on this prefix \
                  (run-status ledger); it is GC'd once no run is active or it gets a manifest"
             );
             continue;

@@ -11,7 +11,7 @@ pub fn ownership_of(state: Option<&StateStore>, fqtn: &str, op: &str) -> load::O
             Ok(false) => load::Ownership::Foreign,
             Err(e) => {
                 log::warn!(
-                    "{op}: the ownership probe for {fqtn} failed ({e:#}) — refusing rather \
+                    target: "rivet::load::ledger", "{op}: the ownership probe for {fqtn} failed ({e:#}) — refusing rather \
                      than treating it as a stateless {op}"
                 );
                 load::Ownership::Unreadable
