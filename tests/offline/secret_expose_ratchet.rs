@@ -26,7 +26,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/pipeline/cdc_release.rs", 2),
     ("src/pipeline/incarnation.rs", 1),
     ("src/pipeline/mongo_parallel.rs", 2),
-    ("src/plan/build.rs", 2),
+    ("crates/rivet-plan/src/plan/build.rs", 2),
     ("src/preflight/cdc_health.rs", 1),
     ("src/preflight/mod.rs", 2),
     ("src/preflight/type_report.rs", 3),

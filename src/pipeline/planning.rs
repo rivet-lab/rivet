@@ -47,6 +47,7 @@ pub(crate) fn plan_batch_export(
     #[expect(clippy::as_conversions)]
     let plan = crate::plan::build::build_plan_on(
         probe.as_deref_mut().map(|s| s as &mut dyn Source),
+        crate::engines::of,
         config,
         export,
         config_dir,
@@ -62,15 +63,11 @@ pub(crate) fn plan_batch_export(
         config,
         export,
         &plan,
-        crate::plan::build::connect_source,
+        |source| crate::plan::build::connect_source(crate::engines::of, source),
     )?;
-    refuse_text_the_stream_renders_otherwise(
-        config,
-        export,
-        &plan,
-        probe,
-        crate::plan::build::connect_source,
-    )?;
+    refuse_text_the_stream_renders_otherwise(config, export, &plan, probe, |source| {
+        crate::plan::build::connect_source(crate::engines::of, source)
+    })?;
     let diags = crate::plan::validate_plan(&plan);
     if let Some(err) = log_plan_diagnostics(&plan.export_name, &diags) {
         return Err(err);
@@ -451,7 +448,7 @@ pub(crate) fn build_plan_coded(
     config_dir: &std::path::Path,
     params: Option<&std::collections::HashMap<String, String>>,
 ) -> crate::error::Result<crate::plan::ResolvedRunPlan> {
-    crate::plan::build_plan(config, export, config_dir, false, false, false, params)
+    crate::plan::build_plan(crate::engines::of, config, export, config_dir, params)
         .map_err(missing_relation_of(export))
 }
 
@@ -1430,10 +1427,9 @@ mod tests {
         );
 
         let state = StateStore::open(config_path.to_str().unwrap()).unwrap();
-        let key =
-            crate::plan::build_plan(&wrote, &wrote.exports[0], dir, false, false, false, None)
-                .unwrap()
-                .progress_key();
+        let key = crate::plan::build_plan(crate::engines::of, &wrote, &wrote.exports[0], dir, None)
+            .unwrap()
+            .progress_key();
         state.update_with_column(&key, "10").unwrap();
         let before = stored_rows(dir);
         assert_eq!(before.len(), 1, "{before:?}");
@@ -1474,7 +1470,7 @@ mod tests {
             "planning completed the legacy row"
         );
         let key =
-            crate::plan::build_plan(&config, &config.exports[0], dir, false, false, false, None)
+            crate::plan::build_plan(crate::engines::of, &config, &config.exports[0], dir, None)
                 .unwrap()
                 .progress_key();
         state.claim(key).unwrap();
