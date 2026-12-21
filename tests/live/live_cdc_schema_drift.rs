@@ -3,7 +3,7 @@
 //! full once the operator switches to `warn`. MongoDB is out of scope: its CDC
 //! schema is the fixed document blob, so a field's type cannot drift a column.
 
-use crate::common::need::{Mongo, needs};
+use crate::common::need::{MongoRs, needs};
 use crate::common::*;
 use mysql::prelude::Queryable as _;
 
@@ -1008,7 +1008,7 @@ fn pg_cdc_a_stop_after_the_column_added_roll_resumes_at_the_row_that_carried_it(
 #[test]
 #[ignore = "live: requires docker compose mongo replica set"]
 fn mongo_cdc_a_field_added_while_a_run_is_open_is_in_the_document() {
-    let _mongo = needs::<Mongo>();
+    let _mongo = needs::<MongoRs>();
     let db = unique_name("hot_field");
     let m = MongoTest::connect(mongo_rs_port(), &db);
     let _guard = MongoDbGuard {
