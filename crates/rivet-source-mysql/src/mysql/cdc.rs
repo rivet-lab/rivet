@@ -14,12 +14,13 @@ use serde_json::{Value as Json, json};
 
 use crate::config::TlsConfig;
 use crate::error::Result;
+use crate::mysql::column_grants::NAMES_MATCH;
+use crate::mysql::statement::{SqlMode, Tok, tokens};
 use crate::source::cdc::checkpoint_identity::IdentityVerdict;
+use crate::source::cdc::identity::CapturedTable;
 use crate::source::cdc::value::{RivetValue, WireLabels};
 use crate::source::cdc::{ChangeEvent, ChangeOp, ChangeStream, DrainMode, Position};
 use crate::source::column_grants as grants;
-use crate::source::mysql::column_grants::NAMES_MATCH;
-use crate::source::mysql::statement::{SqlMode, Tok, tokens};
 
 /// A blocking iterator of canonical [`ChangeEvent`]s over a MySQL binlog stream.
 type CachedTableMap = (
@@ -97,8 +98,8 @@ impl MysqlChangeStream {
     }
 
     /// `binlog_row_image` decides the image: `FULL` keeps a whole row, `MINIMAL` and `NOBLOB` do not; rivet's change stream refuses those.
-    pub(crate) fn row_image_verdict(image: Option<&str>) -> super::super::cdc::RowImage {
-        use super::super::cdc::RowImage;
+    pub(crate) fn row_image_verdict(image: Option<&str>) -> crate::source::cdc::RowImage {
+        use crate::source::cdc::RowImage;
         let Some(image) = image else {
             return RowImage::Whole;
         };
@@ -144,7 +145,7 @@ impl MysqlChangeStream {
     }
 
     pub fn resume_from_checkpoint(
-        pos: Option<&super::super::cdc::Position>,
+        pos: Option<&crate::source::cdc::Position>,
         path: &str,
     ) -> Result<Option<(String, u64)>> {
         let Some(pos) = pos else {
@@ -377,7 +378,7 @@ impl MysqlChangeStream {
     }
 
     /// The binlog row-image verdict, asked on a connection the caller holds.
-    fn row_image_on(conn: &mut mysql::Conn) -> super::super::cdc::RowImage {
+    fn row_image_on(conn: &mut mysql::Conn) -> crate::source::cdc::RowImage {
         use mysql::prelude::Queryable;
         let image: Option<String> = conn
             .query_first("SELECT @@global.binlog_row_image")
@@ -450,7 +451,8 @@ impl MysqlChangeStream {
                         .collect(),
                     None => matches.clone(),
                 };
-                let r = crate::source::cdc::identity::resolve_captured_table(cfg, &for_resolution)?;
+                let r: CapturedTable =
+                    crate::source::cdc::identity::resolve_captured_table(cfg, &for_resolution)?;
                 if let Some(note) = &r.note {
                     log::warn!(target: "rivet::source::mysql::cdc", "mysql cdc: {note}");
                 }
@@ -3709,7 +3711,7 @@ mod tests {
             ("a /*!80000 b */ c /* d */ e", "a   b   c   e"),
         ] {
             assert_eq!(
-                crate::source::mysql::statement::executable_text(sql, SqlMode::default()),
+                crate::mysql::statement::executable_text(sql, SqlMode::default()),
                 want,
                 "{sql:?}"
             );
@@ -3733,7 +3735,7 @@ mod tests {
         let ctx = mysql_common::binlog::BinlogCtx::new(
             raw.len(),
             fde,
-            crate::source::mysql::fake_server::event_type_byte(event_type),
+            crate::mysql::fake_server::event_type_byte(event_type),
         );
         T::deserialize(ctx, &mut mysql_common::io::ParseBuf(raw)).expect("an event")
     }
@@ -5745,9 +5747,13 @@ mod error_code_tests {
     fn an_unverifiable_anchor_and_a_disabled_binlog_are_refused_by_code() {
         let dir = tempfile::tempdir().unwrap();
         let ckpt = dir.path().join("c.ckpt");
-        let err =
-            MysqlChangeStream::write_anchor(&ckpt, "binlog.000001", 4, &Err(test_anyhow!("boom")))
-                .unwrap_err();
+        let err = MysqlChangeStream::write_anchor(
+            &ckpt,
+            "binlog.000001",
+            4,
+            &Err(anyhow::Error::from(std::io::Error::other("boom"))),
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_SOURCE_QUERY_FAILED", 1);
         let inner = crate::error::coded(crate::error::codes::SOURCE_CDC_PREREQUISITE, "x");
         let err =
@@ -5875,8 +5881,8 @@ mod commit_fingerprint {
 
 #[cfg(test)]
 mod engine_interface_tests {
+    use crate::mysql::MysqlEngine;
     use crate::source::cdc::*;
-    use crate::source::mysql::MysqlEngine;
 
     #[test]
     fn only_a_projecting_run_reads_a_denied_schema_read_as_moved_grants() {
@@ -5892,7 +5898,7 @@ mod engine_interface_tests {
         assert!(!grants_moved_mid_resolve(
             &[&MysqlEngine],
             true,
-            &test_anyhow!("other")
+            &anyhow::Error::from(std::io::Error::other("other"))
         ));
 
         let moved = schema_read_error(&[&MysqlEngine], true, "d.t", denied());
@@ -5901,7 +5907,10 @@ mod engine_interface_tests {
             Some(crate::error::codes::SOURCE_CDC_GRANTS_CHANGED)
         );
         assert!(format!("{moved:#}").contains("lost SELECT on a column of `d.t`"));
-        for (projecting, err) in [(false, denied()), (true, test_anyhow!("other"))] {
+        for (projecting, err) in [
+            (false, denied()),
+            (true, anyhow::Error::from(std::io::Error::other("other"))),
+        ] {
             let said = format!("{err:#}");
             let kept = schema_read_error(&[&MysqlEngine], projecting, "d.t", err);
             assert_eq!(crate::error::code_of(&kept), None);

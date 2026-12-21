@@ -18,11 +18,11 @@ arrow-schema = { version = "=59.0.0", features = ["canonical_extension_types"] }
 bigdecimal = "0.4"
 byteorder = "1"
 chrono = { version = "0.4", features = ["serde"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 futures-util = "0.3"
 libc = "0.2"
 log = "0.4"
 mongodb = "3.9.1"
-mysql_common = { version = "0.37", default-features = false, features = ["binlog"], optional = true }
 mysql = { version = "28.0.4", default-features = false, features = ["minimal", "native-tls", "binlog"] }
 oracledb = { version = "=26.0.0-beta.4", optional = true }
 parquet = { version = "=59.0.0", features = ["arrow", "zstd", "lz4", "flate2", "arrow_canonical_extension_types"] }
@@ -43,7 +43,6 @@ xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-mysql_common = { version = "0.37", default-features = false, features = ["binlog"] }
 proptest = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rivet-config = { path = "../rivet-config", version = "=0.34.0", features = ["testkit"] }
@@ -55,7 +54,7 @@ tempfile = "3"
 default = ["oracle"]
 oracle = ["dep:oracledb", "dep:rustls", "rivet-core/oracle"]
 seeded = ["rivet-config/seeded", "rivet-core/seeded"]
-testkit = ["dep:mysql_common", "rivet-config/testkit", "rivet-core/testkit"]
+testkit = ["dep:flate2", "rivet-config/testkit", "rivet-core/testkit"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }

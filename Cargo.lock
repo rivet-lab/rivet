@@ -3918,6 +3918,7 @@ dependencies = [
  "rivet-load-snowflake",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-mysql",
  "rivet-state",
  "rusqlite",
  "rustix",
@@ -4129,7 +4130,6 @@ dependencies = [
  "log",
  "mongodb",
  "mysql",
- "mysql_common",
  "oracledb",
  "parquet",
  "postgres",
@@ -4150,6 +4150,27 @@ dependencies = [
  "tokio-util",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-mysql"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "mysql",
+ "mysql_common",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

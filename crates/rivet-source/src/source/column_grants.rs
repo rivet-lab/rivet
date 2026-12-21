@@ -8,10 +8,10 @@ use crate::sql::dialect::SqlEngine;
 use crate::sql::quote_ident;
 
 /// How an engine compares two column names (MySQL folds ASCII case).
-pub(crate) type NamesMatch = fn(&str, &str) -> bool;
+pub type NamesMatch = fn(&str, &str) -> bool;
 
 /// `SELECT` of `columns` from `qualifier.table`, every name quoted for `engine`.
-pub(crate) fn projection_sql(
+pub fn projection_sql(
     engine: SqlEngine,
     qualifier: Option<&str>,
     table: &str,
@@ -27,11 +27,7 @@ pub(crate) fn projection_sql(
 }
 
 /// The positions in `names` of the columns in `readable`, names compared by `same`.
-pub(crate) fn kept_positions(
-    names: &[String],
-    readable: &[String],
-    same: NamesMatch,
-) -> Vec<usize> {
+pub fn kept_positions(names: &[String], readable: &[String], same: NamesMatch) -> Vec<usize> {
     names
         .iter()
         .enumerate()
@@ -41,7 +37,7 @@ pub(crate) fn kept_positions(
 }
 
 /// A projected update whose images are equal and fully decoded: only a hidden column changed.
-pub(crate) fn changes_only_hidden<T: PartialEq>(
+pub fn changes_only_hidden<T: PartialEq>(
     projected: bool,
     before: Option<&(Vec<T>, Vec<usize>)>,
     after: Option<&(Vec<T>, Vec<usize>)>,
@@ -51,15 +47,12 @@ pub(crate) fn changes_only_hidden<T: PartialEq>(
 }
 
 /// A present image that does not carry one value per column of the table map.
-pub(crate) fn is_partial<T>(full: usize, row: Option<&(Vec<T>, Vec<usize>)>) -> bool {
+pub fn is_partial<T>(full: usize, row: Option<&(Vec<T>, Vec<usize>)>) -> bool {
     row.is_some_and(|(vals, _)| vals.len() != full)
 }
 
 /// `row` cut to `keep`, its undecodable positions renumbered into the cut row.
-pub(crate) fn project_row<T>(
-    (vals, bad): (Vec<T>, Vec<usize>),
-    keep: &[usize],
-) -> (Vec<T>, Vec<usize>) {
+pub fn project_row<T>((vals, bad): (Vec<T>, Vec<usize>), keep: &[usize]) -> (Vec<T>, Vec<usize>) {
     let bad = keep
         .iter()
         .enumerate()
@@ -75,7 +68,7 @@ pub(crate) fn project_row<T>(
 }
 
 /// The catalog reads the key-readability check asks of an engine, per configured table.
-pub(crate) trait KeyCatalog {
+pub trait KeyCatalog {
     /// The table as the refusal names it (`db.table`).
     fn relation(&self, configured: &str) -> Result<String>;
     /// The primary key of the table in key order; empty for a table without one.
@@ -85,7 +78,7 @@ pub(crate) trait KeyCatalog {
 }
 
 /// Refuse a table whose key (its `load.pk` or its primary key) has a column the account may not read.
-pub(crate) fn require_readable_keys(
+pub fn require_readable_keys(
     engine: &str,
     catalog: &mut impl KeyCatalog,
     configured: &[String],

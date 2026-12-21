@@ -132,7 +132,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         1,
     ),
     (
-        "crates/rivet-source/src/source/mysql/cdc.rs::fill",
+        "crates/rivet-source-mysql/src/mysql/cdc.rs::fill",
         0,
         0,
         3,
@@ -275,7 +275,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // 2026-11-11: mysql_run_export entered the in-diff scope with the zero-date count; its Ok(0) stub is live-guarded, its inline decisions are pre-existing; closes when they move to named predicates.
     (
-        "crates/rivet-source/src/source/mysql/mod.rs::mysql_run_export",
+        "crates/rivet-source-mysql/src/mysql/mod.rs::mysql_run_export",
         1,
         0,
         1,

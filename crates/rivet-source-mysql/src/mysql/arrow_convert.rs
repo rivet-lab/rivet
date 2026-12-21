@@ -1764,7 +1764,7 @@ mod roast_mysql_bit_decode_tests {
     use super::{
         mysql_schema_and_arrow_types, nulled_dates, rows_to_record_batch_typed, zero_date_warning,
     };
-    use crate::source::mysql::fake_server::{
+    use crate::mysql::fake_server::{
         column_definition, handshake_greeting, lenc_bytes, read_packet, write_packet,
     };
     use crate::types::ColumnOverrides;

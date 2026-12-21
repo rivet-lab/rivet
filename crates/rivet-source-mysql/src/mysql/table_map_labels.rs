@@ -243,7 +243,7 @@ mod tests {
         let ctx = BinlogCtx::new(
             raw.len(),
             &fde,
-            crate::source::mysql::fake_server::event_type_byte(EventType::TABLE_MAP_EVENT),
+            crate::mysql::fake_server::event_type_byte(EventType::TABLE_MAP_EVENT),
         );
         TableMapEvent::deserialize(ctx, &mut ParseBuf(&raw))
             .expect("a table map")

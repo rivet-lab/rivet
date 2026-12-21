@@ -125,10 +125,10 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         220,
     ),
     (
-        "crates/rivet-source/src/source/mysql/arrow_convert.rs::build_array#1",
+        "crates/rivet-source-mysql/src/mysql/arrow_convert.rs::build_array#1",
         290,
     ),
-    ("crates/rivet-source/src/source/mysql/cdc.rs::fill#1", 228),
+    ("crates/rivet-source-mysql/src/mysql/cdc.rs::fill#1", 228),
     (
         "crates/rivet-source/src/source/oracle/arrow_convert.rs::build_column#1",
         155,

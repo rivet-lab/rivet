@@ -1,0 +1,27 @@
+//! Rivet's MySQL source engine (ADR-0044): its driver, row loop, decoders, CDC reader and catalog SQL text.
+
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
+#[macro_use]
+extern crate rivet_core;
+
+pub(crate) use rivet_core::rivet_bail;
+
+pub mod facade;
+
+mod mysql;
+
+pub(crate) use rivet_config::config;
+pub(crate) use rivet_config::tuning;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::sql;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_num;
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_source::source;

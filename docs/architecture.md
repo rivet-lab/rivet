@@ -187,7 +187,7 @@ an inexplicably long-running query or session-state leak:
   connection and is not detected, so nothing but the warning depends on
   it: a batch connection sends no session-level `SET` at all.
 
-- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source/src/source/mysql/proxy.rs` is a pure
+- **MySQL** — `classify_mysql_proxy` in `crates/rivet-source-mysql/src/mysql/proxy.rs` is a pure
   classifier over four signals, in this precedence order:
   1. `PROXYSQL INTERNAL SESSION` accepted as a query (strongest —
      ProxySQL intercepts this on its client port; vanilla MySQL returns

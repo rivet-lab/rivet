@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 /// What a statement did to the captured set, as the server or rivet judged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Class {
+pub enum Class {
     None,
     Truncate,
     Drop,
@@ -38,7 +38,7 @@ impl Class {
 
 /// The first line of a fixture: what produced it.
 #[derive(Debug, Deserialize)]
-pub(super) struct Header {
+pub struct Header {
     pub engine: String,
     pub schema: u32,
     pub server: String,
@@ -51,11 +51,11 @@ pub(super) struct Header {
 
 /// One statement the server was sent: its bytes in the client charset and the verdict the server's behaviour owes.
 #[derive(Debug, Deserialize)]
-pub(super) struct Row {
+pub struct Row {
     pub engine: String,
     pub id: String,
     pub case: String,
-    pub errno: u32,
+    pub(super) errno: u32,
     pub kind: String,
     pub touched: Vec<String>,
     pub src: String,
@@ -69,7 +69,7 @@ pub(super) struct Row {
 
 impl Row {
     /// The statement bytes exactly as the log carried them.
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         assert!(
             self.sql.len().is_multiple_of(2),
             "row {}: odd hex length",
@@ -87,7 +87,7 @@ impl Row {
     }
 
     /// The row as a failure message shows it: what the server did and the statement as sent.
-    pub(super) fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         format!(
             "{} [{}] errno {} server {} touched {:?} charset {}/{} sql {:?}",
             self.id,
@@ -102,14 +102,14 @@ impl Row {
     }
 
     /// The class the server's behaviour owes.
-    pub(super) fn owed(&self) -> Class {
+    pub fn owed(&self) -> Class {
         Class::named(&self.expect)
     }
 }
 
 /// A fixture: its header and every row.
 #[derive(Debug)]
-pub(super) struct Corpus {
+pub struct Corpus {
     pub header: Header,
     pub rows: Vec<Row>,
 }
@@ -122,7 +122,7 @@ pub(super) fn fixture_dir(engine: &str) -> PathBuf {
 }
 
 /// Every fixture of an engine; a missing directory or an empty one stops the run, never passes it.
-pub(super) fn corpora(engine: &str) -> Vec<Corpus> {
+pub fn corpora(engine: &str) -> Vec<Corpus> {
     let dir = fixture_dir(engine);
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| {
@@ -131,7 +131,10 @@ pub(super) fn corpora(engine: &str) -> Vec<Corpus> {
                 dir.display()
             )
         })
-        .map(|e| e.expect("fixture entry").path())
+        .map(|e| {
+            e.unwrap_or_else(|e| panic!("statement truth: bad fixture entry: {e}"))
+                .path()
+        })
         .filter(|p| p.to_string_lossy().ends_with(".jsonl.gz"))
         .collect();
     paths.sort();
@@ -164,8 +167,12 @@ pub(super) fn load(engine: &str, path: &Path) -> Corpus {
         .read_to_string(&mut text)
         .unwrap_or_else(|e| panic!("statement truth: cannot read {}: {e}", path.display()));
     let mut lines = text.lines();
-    let header: Header = serde_json::from_str(lines.next().expect("fixture header"))
-        .unwrap_or_else(|e| panic!("{}: bad header: {e}", path.display()));
+    let header: Header = serde_json::from_str(
+        lines
+            .next()
+            .unwrap_or_else(|| panic!("{}: no fixture header", path.display())),
+    )
+    .unwrap_or_else(|e| panic!("{}: bad header: {e}", path.display()));
     assert_eq!(
         header.schema,
         1,
@@ -200,7 +207,7 @@ pub(super) fn load(engine: &str, path: &Path) -> Corpus {
 
 /// Where a reader and the server disagreed on a statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Direction {
+pub enum Direction {
     Missed,
     Over,
     Wrong,
@@ -219,7 +226,7 @@ impl Direction {
 }
 
 /// An accepted disagreement: the cases it covers, why it is accepted, and the most rows it may hold.
-pub(super) struct Known {
+pub struct Known {
     pub direction: Direction,
     pub server: Option<&'static str>,
     pub case: &'static str,
@@ -348,7 +355,7 @@ pub(super) fn grade_ledger(corpus: &Corpus, t: &Tally, ledger: &[Known]) -> Resu
 }
 
 /// Grades every corpus against the ledger and returns what each server that disagrees reports.
-pub(super) fn ledger_failures<R: Fn(&Row) -> Class>(
+pub fn ledger_failures<R: Fn(&Row) -> Class>(
     corpora: &[Corpus],
     reader: impl Fn(&Corpus) -> R + Sync,
     ledger: &[Known],
@@ -365,7 +372,7 @@ pub(super) fn ledger_failures<R: Fn(&Row) -> Class>(
 }
 
 /// `f` of each item, each on its own thread, in the order of `items`.
-pub(super) fn per_item<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+pub fn per_item<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     std::thread::scope(|s| {
         let handles: Vec<_> = items.iter().map(|item| s.spawn(|| f(item))).collect();
         handles

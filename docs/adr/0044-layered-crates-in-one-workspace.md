@@ -208,6 +208,7 @@ Each row is the lowest crate that holds the module's code dependencies and that 
 | `tuning/` | `rivet-config` | none | crate table | 2 |
 | `state/` | `rivet-state` | none | crate table; it depends on `rivet-config` (corrections below) | 2 |
 | `source/` | `rivet-source` | the engine modules go to their engine crates | crate table | 3 |
+| `mysql/` | `rivet-source-mysql` | extracted by the step-3 part-3 PR (2026-12-19): `crates/rivet-source/src/source/mysql/` moved to `crates/rivet-source-mysql/src/mysql/`, the `rivet` root re-exports it as `rivet::source::mysql` through the crate facade and `src/engines.rs` names the crate; `source/mysql_wire.rs` stays in `rivet-source` (the shared binlog value readers `source::cdc::value` uses); `preflight/mysql.rs` stays in the bin (step 3, open for the preflight probes) | crate table (one crate per engine); its manifest names `rivet-source`, `rivet-config` and `rivet-core` only | 3 |
 | `connect/` | `rivet-source` | `connect/postgres.rs` goes to `rivet-source-pg` (corrections below) | crate table | 3 |
 | `format/` | `rivet-delivery` | none | crate table | 4 |
 | `destination/` | `rivet-delivery` | none | crate table | 4 |

@@ -85,7 +85,11 @@ pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::facade::resource;
 pub use rivet_core::facade::types;
-pub use rivet_source::source;
+/// The source layer under its old path, each extracted engine crate in it.
+pub mod source {
+    pub use rivet_source::source::*;
+    pub use rivet_source_mysql::facade::mysql;
+}
 pub use rivet_state::state;
 
 // Public for the `rivet-mcp` binary in src/bin/. Not part of any external

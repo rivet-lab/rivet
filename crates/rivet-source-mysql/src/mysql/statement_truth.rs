@@ -492,3 +492,11 @@ fn every_server_fixture_has_no_ascii_statement_that_passes_under_the_policy() {
         );
     }
 }
+
+#[test]
+fn the_mysql_corpus_is_not_empty() {
+    assert!(
+        !corpora("mysql").is_empty(),
+        "no mysql statement corpus found"
+    );
+}
