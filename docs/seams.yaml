@@ -3,12 +3,13 @@ seams:
   - id: manifest-census
     owner: crates/rivet-delivery/src/manifest/census.rs::ManifestCensus
     reads: "the run manifests under one prefix: which runs live there, their family, split units, supersession and claimed parts"
+    scope: [src/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/]
     also_in: [crates/rivet-delivery/src/manifest.rs]
     bypass:
       - "is_run_unique_manifest_name ("
       - "read_unit_manifests ("
     exceptions:
-      - {at: src/load/reconcile.rs::is_run_unique_manifest, dated: 2026-10-31, reason: "name wrapper feeding is_manifest_key for the GCS lister", closes: "ManifestCensus owns the name test; call it from fetch_manifests_keyed"}
+      - {at: crates/rivet-load/src/load/reconcile.rs::is_run_unique_manifest, dated: 2026-10-31, reason: "name wrapper feeding is_manifest_key for the GCS lister", closes: "ManifestCensus owns the name test; call it from fetch_manifests_keyed"}
       - {at: src/pipeline/manifest_reconcile.rs::reconcile_manifest_against_listing, dated: 2026-10-31, reason: "name filter of the untracked-object scan, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
       - {at: src/pipeline/prefix_verdict.rs::is_control_object, dated: 2026-12-04, reason: "name filter that keeps bookkeeping objects out of the verdict's untracked set, not a manifest read", closes: "ManifestCensus exposes the run-unique name test"}
   - id: prefix-verdict
@@ -36,7 +37,7 @@ seams:
   - id: run-set
     owner: crates/rivet-config/src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"
-    scope: [src/pipeline/, src/cli/, src/preflight/, src/load/, src/plan/]
+    scope: [src/pipeline/, src/cli/, src/preflight/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/, src/plan/]
     also_in: [src/pipeline/run_set.rs]
     bypass:
       - "backfill_recipe_names ("
@@ -85,9 +86,9 @@ seams:
       - "begin_run_under_lease ("
     exceptions: []
   - id: run-still-writing
-    owner: src/load/staging.rs::bucket_writers
+    owner: crates/rivet-load/src/load/staging.rs::bucket_writers
     reads: "which runs may still be writing into an export prefix: ledger rows, running markers, and a CDC run the ledger does not know"
-    scope: [src/load/]
+    scope: [crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/]
     bypass:
       - "ledger_writers ("
       - "active_running_run_ids ("
@@ -120,7 +121,7 @@ seams:
   - id: destination-credential
     owner: crates/rivet-config/src/config/destination_credential.rs::DestinationCredential
     reads: "the one credential a destination names: a GCS key file, S3 env keys or profile, Azure account key or SAS token, or anonymous"
-    scope: [crates/rivet-delivery/src/destination/, src/load/]
+    scope: [crates/rivet-delivery/src/destination/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/]
     bypass:
       - "config . credentials_file"
       - "config . aws_profile"

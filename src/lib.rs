@@ -70,7 +70,6 @@ pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::facade::engine;
 pub use rivet_core::facade::error;
 pub mod engines;
 pub(crate) use rivet_core::facade::gcp_auth;
@@ -80,8 +79,8 @@ pub(crate) use rivet_source::connect;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
 pub use rivet_config::journal;
-pub mod load;
 pub use rivet_delivery::manifest;
+pub use rivet_load::facade::load;
 pub mod pipeline;
 pub use rivet_config::tuning;
 pub use rivet_core::facade::resource;
@@ -172,6 +171,7 @@ pub(crate) use rivet_core::facade::test_hook;
 pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::test_stub;
+#[cfg(test)]
 pub(crate) use rivet_core::facade::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
@@ -188,3 +188,9 @@ pub(crate) use rivet_config::quality;
 pub(crate) use rivet_core::facade::scalar;
 pub(crate) use rivet_core::facade::sql;
 pub(crate) use rivet_core::facade::workers;
+#[cfg(test)]
+mod load_tests;
+pub(crate) mod targets;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;

@@ -17,6 +17,7 @@ use super::contract::{
 use crate::source::{missing_relation_refusal, names_a_missing_relation};
 pub use crate::types::parse_column_overrides as parse_column_overrides_pub;
 use crate::types::parse_column_overrides;
+pub(crate) use rivet_load::facade::load_settings::{continued_key, keyset_continued_key};
 
 /// The remedy a keyset key refusal ends with on a source where no timestamp is finer than a microsecond.
 const KEYSET_KEY_REMEDY: &str = "Key the keyset on an integer, text, uuid, date or timestamp column, \
@@ -385,33 +386,6 @@ pub(crate) fn export_as_planned(
         ExtractionStrategy::Incremental(_) | ExtractionStrategy::TimeWindow { .. } => {}
     }
     planned
-}
-
-/// The key a clean re-run continues past (SQL `keyset_incremental`, Mongo `source.mongo.resume`), or `None` when every run reads the whole range.
-pub(crate) fn continued_key<'a>(config: &'a Config, export: &'a ExportConfig) -> Option<&'a str> {
-    match export.mode {
-        ExportMode::Chunked => keyset_continued_key(export),
-        ExportMode::Full
-            if config.source.source_type == crate::config::SourceType::Mongo
-                && config
-                    .source
-                    .mongo
-                    .as_ref()
-                    .is_some_and(|m| m.resume && m.page_size.is_some()) =>
-        {
-            Some("_id")
-        }
-        ExportMode::Full | ExportMode::Incremental | ExportMode::TimeWindow | ExportMode::Cdc => {
-            None
-        }
-    }
-}
-
-/// The key a `keyset_incremental` export continues past: the config-free half of [`continued_key`].
-fn keyset_continued_key(export: &ExportConfig) -> Option<&str> {
-    export
-        .chunk_key_lead()
-        .filter(|_| export.keyset_incremental)
 }
 
 /// The strategy for `mode: full`.

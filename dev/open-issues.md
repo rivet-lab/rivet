@@ -37,10 +37,10 @@ transient source error on a `--resume` before the first NEW part becomes
   hand-fed decider input.
 
 ### P3. A manifest deleted between list and stat fails the whole load — pre-existing, now reachable via the branch — **FIXED** (8455923d)
-`load::reconcile::fetch_manifests_keyed` (`src/load/reconcile.rs:78`) lists keys, then
+`load::reconcile::fetch_manifests_keyed` (`crates/rivet-load/src/load/reconcile.rs:78`) lists keys, then
 stats+reads each via `GcsStore::read_each_within`, whose `try_collect`
 (`crates/rivet-delivery/src/destination/gcs.rs:140`) fails on the first error. `prepare_load` propagates it
-with `?` (`src/load/orchestrate.rs:995`); `pin_plan_to_its_run` (`:345`) already falls
+with `?` (`crates/rivet-load/src/load/orchestrate.rs:995`); `pin_plan_to_its_run` (`:345`) already falls
 back on the same error.
 
 - **Who deletes a listed key:** gc's marker sweep, and — new on this branch — an export
@@ -79,7 +79,7 @@ failed: MongoDB collection … does not exist`).
 
 ### P8. `expiration_days` lets BigQuery drop loaded rows on arrival — by config, reported late
 `load.partition.expiration_days: N` becomes the table option `partition_expiration_days = N`
-(`src/load/bigquery/shape.rs`). BigQuery then deletes every partition older than N days
+(`crates/rivet-load-bigquery/src/bigquery/shape.rs`). BigQuery then deletes every partition older than N days
 — including partitions a load is filling right now with historical rows. rivet issues no
 DELETE; the retention does. The count validation catches it (`loaded 0 rows, expected
 200`) but blames nothing: "investigate before re-running".
@@ -103,8 +103,8 @@ ledger the only writer of the counters (`record_part` + `adopt_part`); regressio
 `a_resume_after_a_failed_run_reports_the_rows_it_adopted`, RED on the old Skip arm.
 
 ### P9. `cleanup_source` decides "no live run" before the warehouse copy and deletes after it — found by reading, NOT measured
-`cleanup_target_leased` (`src/load/staging.rs`) asks `prefix_has_active_run` before
-`materialize`; the recursive `delete_under` runs in `maybe_cleanup` (`src/load/staging.rs`)
+`cleanup_target_leased` (`crates/rivet-load/src/load/staging.rs`) asks `prefix_has_active_run` before
+`materialize`; the recursive `delete_under` runs in `maybe_cleanup` (`crates/rivet-load/src/load/staging.rs`)
 after the copy and the count gate. An extract that STARTS during the copy writes its
 running marker and parts into a prefix that was already judged idle, and the delete takes
 them. The prefix lease covers load-vs-load only. Unverified: needs a live test that starts
@@ -112,7 +112,7 @@ an extract between the decision and the delete. Fix direction: re-check activity
 delete, not only at the decision — a refreshed census at the decision point does not
 close the window.
 The canonical `manifest.json` and `_SUCCESS` are the exception, closed 2026-11-01: each is
-re-read just before its own delete (`remove_cleanup`, `src/load/staging.rs`), leaving one
+re-read just before its own delete (`remove_cleanup`, `crates/rivet-load/src/load/staging.rs`), leaving one
 round trip; parts and run copies are still removed from the decision-time list.
 
 ### P5. A load whose statement landed but whose ledger row did not strands the table — pre-existing (on main)

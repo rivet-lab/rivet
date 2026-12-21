@@ -395,7 +395,7 @@ exclude_re = [
     # matches no real mutant.
     "replace < with <= in Governor::decision_cause",
     "replace match guard mssql_trusts_cert_without_verify\\(cfg\\) with (true|false) in tiberius_config",
-    # ── the `rivet load` ORCHESTRATOR (src/load/orchestrate.rs) ──────────────
+    # ── the `rivet load` ORCHESTRATOR (crates/rivet-load/src/load/orchestrate.rs) ──────────────
     # `run_loads` → `load_one*` → `execute_load` → `prepare_load` is the whole
     # warehouse-load script, live-only end to end: it opens a real state DB,
     # shells out to a `rivet check` subprocess for the type report, LISTS and
@@ -422,7 +422,7 @@ exclude_re = [
     # patterns: LoadMode::Cdc not covered`) instead of surviving under a `_`.
     # The three guards on a DESTRUCTIVE delete — `prefix_has_active_run`,
     # `cleanup_target`, `maybe_gc_orphans`, since moved with the staged-prefix
-    # lifecycle into src/load/staging.rs — are deliberately NOT excluded: they
+    # lifecycle into crates/rivet-load/src/load/staging.rs — are deliberately NOT excluded: they
     # take the caller's store now and are unit-tested against a filesystem-backed
     # one (`GcsStore::open_fs`) plus an in-memory ledger, so their body stubs die
     # offline. A guard on a recursive delete should not be gradable only against
@@ -586,9 +586,9 @@ exclude_re = [
     # Live: bigquery_changelog_follows_a_written_cluster_by_and_repartitions_only_on_rebuild
     # (changelog_drift) and bigquery_full_load_partitions_by_day_and_keeps_the_options_in_step
     # (adoption_drift — the refusal of a full load onto a differently partitioned table).
-    "replace BigQueryLoader::drift_of -> Result<Option<super::ChangelogDrift>>",
-    "replace <impl super::ShapeControl for BigQueryLoader>::changelog_drift -> Result<Option<super::ChangelogDrift>>",
-    "replace <impl super::ShapeControl for BigQueryLoader>::adoption_drift -> Result<Option<super::ChangelogDrift>>",
+    "replace BigQueryLoader::drift_of -> Result<Option<crate::load::ChangelogDrift>>",
+    "replace <impl crate::load::ShapeControl for BigQueryLoader>::changelog_drift -> Result<Option<crate::load::ChangelogDrift>>",
+    "replace <impl crate::load::ShapeControl for BigQueryLoader>::adoption_drift -> Result<Option<crate::load::ChangelogDrift>>",
     # run_cdc_inner (the drain): live full_cdc_cycle_{mysql,mssql,mongo}; offline stub graded only by seam_bypass_guard (2026-11-04).
     "replace run_cdc_inner -> \\(Vec<crate::manifest::RunManifest>, Result<\\(\\)>\\)",
     # `capture_load_units` connects to the source to type the load spec. Live:
@@ -735,8 +735,8 @@ exclude_re = [
     "replace <impl TargetLoader for BigQueryLoader>::adopt_as_changelog -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::create_view -> Result<\\(\\)>",
     "replace <impl TargetLoader for BigQueryLoader>::compact -> Result<crate::load::CompactReport>",
-    "replace <impl super::ShapeControl for BigQueryLoader>::rebuild_changelog -> Result<\\(\\)>",
-    "replace <impl super::ShapeControl for BigQueryLoader>::rebuild_leftovers -> Result<Vec<String>>",
+    "replace <impl crate::load::ShapeControl for BigQueryLoader>::rebuild_changelog -> Result<\\(\\)>",
+    "replace <impl crate::load::ShapeControl for BigQueryLoader>::rebuild_leftovers -> Result<Vec<String>>",
     "replace BigQueryApi::run_query_first_row -> Result<Vec<Option<String>>>",
     # The binary's entry — `main` (src/main.rs) and the `cli::run_binary` it calls — is the
     # same case: born MISSED under `--lib --bins`, which spawns no binary. Stubbing either to

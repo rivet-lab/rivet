@@ -450,8 +450,8 @@ Add a narrow, compatibility-aware path from extracted files into selected wareho
 - ✅ **native Parquet logical types (v0.7.8)** — UUID → `FixedSizeBinary(16) + LogicalType::Uuid` via `arrow.uuid` extension; JSON → `LogicalType::Json` via `arrow.json` extension. Downstream engines (DuckDB, ClickHouse 25.x+, pyarrow) recognise UUID/JSON natively without a cast; BigQuery autoload promotes UUID→BYTES exact (one documented gap: BQ does not lift `LogicalType::Json` to native `JSON` without an explicit `--schema=attrs:JSON`)
 - ✅ **MySQL driver fidelity fixes (v0.7.8)** — PG arrays preserve NULL elements; MySQL `ENUM`/`SET` flag detection so `rivet.logical_type=enum` survives; `native_type` distinguishes UNSIGNED, `TINYINT(1)`, `BIT(1)`, CHAR vs VARCHAR, BINARY vs VARBINARY
 - ✅ **direct load path** — `rivet load` (BigQuery free `LOAD DATA` + Snowflake `COPY`), config-driven from the top-level `load:` block; partition/cluster honored; source cleanup; per-job cost-attribution labels (`src/load/{bigquery,snowflake}.rs`)
-- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`src/load/cdc.rs`)
-- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`src/load/reconcile.rs`)
+- ✅ **CDC → warehouse** — `rivet load --cdc` appends the change log into `<table>__changes` and (re)builds the per-engine current-state dedup view ordered by (`__pos`, `__seq`) (`crates/rivet-load/src/load/cdc.rs`)
+- ✅ **end-to-end integrity** — the run manifests' summed `row_count` gates the warehouse `COUNT(*)` before any source cleanup (`crates/rivet-load/src/load/reconcile.rs`)
 
 ### Why this matters
 Useful, but this opens a new product layer and should follow extraction trust.

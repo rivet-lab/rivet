@@ -119,7 +119,10 @@ SEAMS = (
     ("crates/rivet-core/src/types/", "a type converter"),
     ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
     ("crates/rivet-delivery/src/format/", "an output sink"),
-    ("src/load/", "a write leg"),
+    ("crates/rivet-load/src/", "a write leg"),
+    ("crates/rivet-load-bigquery/src/", "a write leg"),
+    ("crates/rivet-load-clickhouse/src/", "a write leg"),
+    ("crates/rivet-load-snowflake/src/", "a write leg"),
 )
 
 

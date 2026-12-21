@@ -310,7 +310,7 @@ def audit(p2: list[str], caught: list[str]) -> tuple[list[str], list[str]]:
     except `Genre::StructField` (`delete field X from struct Y expression`),
     which is pushed straight onto `self.mutants`. So `--exclude-re` cannot
     remove one, from the CLI or from `.cargo/mutants.toml`. Probed directly on
-    the branch: `cargo mutants --list --file src/load/plan.rs` yields 56 names,
+    the branch: `cargo mutants --list --file crates/rivet-load/src/load/plan.rs` yields 56 names,
     and `--exclude-re .` — a pattern matching every one of them — leaves 4, all
     `StructField`. Those four leaked into the audit corpus, were caught (they
     sit in `table_load_prefix`, which `load::plan::tests` covers), and were read
@@ -407,9 +407,9 @@ _AUDIT_P2 = [
     "src/preflight/mod.rs:542:51: delete ! in check",
 ]
 _AUDIT_LEAK = [
-    "src/load/plan.rs:378:13: delete field destination_type from struct "
+    "crates/rivet-load/src/load/plan.rs:378:13: delete field destination_type from struct "
     "crate::config::DestinationConfig expression in table_load_prefix",
-    "src/load/plan.rs:379:13: delete field prefix from struct "
+    "crates/rivet-load/src/load/plan.rs:379:13: delete field prefix from struct "
     "crate::config::DestinationConfig expression in table_load_prefix",
 ] * 2
 

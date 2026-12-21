@@ -149,6 +149,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             pool,
             selection: load::plan::Selection { export, table },
             report: load_report(json, summary_output),
+            targets: crate::targets::targets(),
         }),
         Commands::Compact {
             config,
@@ -164,6 +165,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             pool,
             selection: load::plan::Selection { export, table },
             report: load_report(json, summary_output),
+            targets: crate::targets::targets(),
         }),
         Commands::Init {
             source,
@@ -261,10 +263,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             params,
         } => dispatch_reconcile(config, export, format, output, params),
         Commands::Repair(args) => dispatch_repair(args),
-        Commands::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
-            Ok(())
-        }
+        Commands::Completions { shell } => dispatch_completions(shell),
         Commands::Metrics {
             config,
             export,
@@ -280,6 +279,12 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Commands::Schema { what } => dispatch_schema(what),
         Commands::State { action } => dispatch_state(action),
     }
+}
+
+/// `rivet completions`: the shell's completion script on stdout.
+fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
+    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    Ok(())
 }
 
 fn dispatch_schema(what: SchemaKind) -> Result<()> {
@@ -496,7 +501,7 @@ fn dispatch_check(
     )?;
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
-    crate::load::probe_load_target(&cfg, &declared)?;
+    crate::load::probe_load_target(&cfg, &declared, &crate::targets::targets())?;
     if let Some(note) =
         crate::error::values_unread_note(crate::config::any_declares_columns(&declared))
     {

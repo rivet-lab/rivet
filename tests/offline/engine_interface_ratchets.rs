@@ -23,7 +23,7 @@ use crate::source_tree::product_texts;
 const ENGINE_ENUMS: &[(&str, &str)] = &[
     ("SourceType", "crates/rivet-core/src/engine.rs"),
     ("CdcEngineOpts", "crates/rivet-source/src/source/cdc/mod.rs"),
-    ("SourceEngine", "src/load/cdc.rs"),
+    ("SourceEngine", "crates/rivet-load/src/load/cdc.rs"),
     ("NanosSource", "crates/rivet-core/src/types/mod.rs"),
     ("SqlEngine", "crates/rivet-core/src/sql/dialect.rs"),
 ];
