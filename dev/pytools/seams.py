@@ -467,7 +467,7 @@ def self_test() -> int:
         assert all(not rx or re.compile(rx) for _, rx in s.witness), s
     assert len({s.name for s in SEAMS}) == len(SEAMS)
     files = {
-        "crates/rivet-source-pg/src/source/postgres/cdc.rs": "fn start() -> Result<()> { bail!(\"no slot\"); }\n",
+        "crates/rivet-source/src/source/postgres/cdc.rs": "fn start() -> Result<()> { bail!(\"no slot\"); }\n",
         "crates/rivet-source/src/source/mysql/cdc.rs": "fn start() {}\n",
         "crates/rivet-source/src/source/mongo/cdc.rs": "fn start() {}\n",
         "crates/rivet-source/src/source/mssql/cdc.rs": "fn start() {}\n",
