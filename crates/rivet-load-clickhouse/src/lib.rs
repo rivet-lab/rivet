@@ -1,0 +1,28 @@
+//! Rivet's clickhouse load target (ADR-0044): its loader, SQL dialect and type and partition rules.
+
+#![deny(clippy::disallowed_methods)]
+
+#[macro_use]
+extern crate rivet_core;
+
+pub(crate) use rivet_core::rivet_bail;
+
+pub mod facade;
+
+mod clickhouse;
+
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::tuning;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::host_env;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::secret;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_arrow;
+pub(crate) use rivet_core::facade::test_hook;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;
+pub(crate) use rivet_core::facade::unreachable;
+pub(crate) use rivet_load::facade::load;
+pub(crate) use rivet_source::source;

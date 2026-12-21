@@ -19,6 +19,7 @@
 //! test records a skip naming what is missing otherwise. The dataset and location default to the
 //! stand registry's (dev/stand/registry.yaml); `BIGQUERY_TEST_DATASET` and `BIGQUERY_TEST_LOCATION` override them.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -154,7 +155,7 @@ impl BqConfig {
 #[test]
 #[ignore = "live: requires BIGQUERY_TEST_PROJECT env + bq CLI"]
 fn bigquery_validates_postgres_type_matrix_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let Some(cfg) = bq_config() else {
         return;
     };
@@ -583,10 +584,11 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
             let defect = type_legs::leg_defect(
                 "oracle",
                 &native,
-                rivet::types::target::ExportTarget::BigQuery,
+                rivet_core::facade::types::target::ExportTarget::BigQuery,
             );
             let derived =
-                type_legs::row_leg(r, rivet::types::target::ExportTarget::BigQuery).map(|(_, t)| t);
+                type_legs::row_leg(r, rivet_core::facade::types::target::ExportTarget::BigQuery)
+                    .map(|(_, t)| t);
             OracleLeg {
                 native,
                 sample: r["sample"]
@@ -597,10 +599,11 @@ fn oracle_ledger_legs() -> Vec<OracleLeg> {
                     .collect(),
                 want: match defect {
                     Some(_) => derived,
-                    None => {
-                        type_legs::row_leg_today(r, rivet::types::target::ExportTarget::BigQuery)
-                            .or(derived)
-                    }
+                    None => type_legs::row_leg_today(
+                        r,
+                        rivet_core::facade::types::target::ExportTarget::BigQuery,
+                    )
+                    .or(derived),
                 }
                 .expect("a delivering Oracle row derives its bigquery type"),
                 declared_timestamp: r["refuses"].is_string(),

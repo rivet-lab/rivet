@@ -1,4 +1,4 @@
-//! A value a decoder cannot read is refused, never written as NULL or a default; each such shape under the `source/` of the source crate and of every engine crate is a line of the ledger.
+//! A value a decoder cannot read is refused, never written as NULL or a default; each such shape under an engine module parent (`crates/rivet-source/src/source/`, `crates/rivet-source-*/src/`) is a line of the ledger.
 
 use crate::site_ledger::{enclosing_fn, hold, number};
 
@@ -14,7 +14,10 @@ const SHAPES: &[&str] = &[
 ];
 
 fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-    for e in std::fs::read_dir(dir).expect("read a source dir").flatten() {
+    for e in std::fs::read_dir(dir)
+        .expect("read an engine module parent")
+        .flatten()
+    {
         let p = e.path();
         if p.is_dir() {
             rust_files(&p, out);
@@ -27,9 +30,9 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 #[test]
 fn silent_degrade_shapes_are_each_listed() {
     let mut files = Vec::new();
-    for dir in crate::module_layer_guard::source_layer_dirs() {
+    for parent in crate::nonvacuity::engine_module_parents() {
         rust_files(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(parent),
             &mut files,
         );
     }

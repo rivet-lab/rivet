@@ -22,8 +22,10 @@
 //!       cargo test --test live_differential -- --ignored`
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
 
 mod common;
+use common::need::{Postgres, needs};
 use common::*;
 use mysql::prelude::Queryable;
 use proptest::prelude::*;
@@ -553,9 +555,10 @@ exports:
 ///     and crucially NO `_SUCCESS` marker, so it's never mistaken for a clean export;
 ///   - the run still reports overall failure (non-zero exit).
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn multi_export_one_runtime_failure_does_not_poison_the_others() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("rivet_me");
     let _g = DropPg(table.clone());
     seed_pg_n(&table, 200);
@@ -567,7 +570,7 @@ fn multi_export_one_runtime_failure_does_not_poison_the_others() {
     std::fs::create_dir_all(&bad_out).unwrap();
     // bad_exp FIRST: a valid config whose query fails at runtime (missing table).
     let yaml = format!(
-        r#"source: {{type: postgres, url: "{POSTGRES_URL}"}}
+        r#"source: {{type: postgres, url: "{pg_url}"}}
 exports:
   - name: bad_exp
     query: "SELECT * FROM rivet_nonexistent_table_xyz"

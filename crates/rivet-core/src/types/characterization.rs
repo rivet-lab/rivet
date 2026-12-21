@@ -92,7 +92,7 @@ fn delivery(m: &TypeMapping) -> String {
 }
 
 /// The pinned line of a mapping: type, Arrow type, delivery, fidelity, and the override pairs read.
-pub fn line(engine: SourceType, m: &TypeMapping) -> String {
+pub(crate) fn line(engine: SourceType, m: &TypeMapping) -> String {
     format!(
         "{} | {} | {} | {} | reads {}",
         m.rivet_type.label(),

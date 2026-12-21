@@ -1,4 +1,4 @@
-//! Cross-crate `pub` items of each extracted crate under `crates/`: rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
+//! Cross-crate `pub` items of each extracted crate under `crates/` that has no facade yet (no `unreachable_pub = "deny"` with a `lib.rs` whose only `pub mod` is `facade`): rustc reports no unused `pub` item, so every one must be named outside its crate or pinned in `PUB_UNNAMED_OUTSIDE` (ADR-0044 steps 1 and 2, ADR-0042 *What the crate graph does not hold*).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -9,110 +9,6 @@ const OUTSIDE: &[&str] = &["src", "tests", "benches", "fuzz", "examples"];
 /// `pub` items of an extracted crate that no file outside it names, as (`file::item`, dated reason). Shrink-only.
 const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
     // ratchet-pin: core-pub-unnamed (review 2027-02-01) strings
-    (
-        "crates/rivet-config/src/config/cdc.rs::AutoWord",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` variant exposes it (`CdcBackfill::Auto`)",
-    ),
-    (
-        "crates/rivet-config/src/config/cdc.rs::CdcBackfill",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`CdcExportConfig::backfill`)",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::SettleConfig",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::settle`)",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::chunk_dense",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::query_as_written",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/export.rs::query_file",
-        "2026-12-16: a field the compiler keeps `pub` because `plan::build` and the `preflight` tests builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-config/src/config/format.rs::CompressionProfile",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::compression_profile`)",
-    ),
-    (
-        "crates/rivet-config/src/config/load.rs::LoadOverride",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field exposes it (`ExportConfig::load`)",
-    ),
-    (
-        "crates/rivet-config/src/journal.rs::JournalEntry",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` field and methods exposes it (`RunJournal::entries`, `RunJournal::files` and the other readers)",
-    ),
-    (
-        "crates/rivet-config/src/tuning/profile.rs::ResourceSummary",
-        "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`SourceTuning::resource_summary`)",
-    ),
-    (
-        "crates/rivet-config/src/tuning/profile.rs::max_value_mb",
-        "2026-12-16: a field the compiler keeps `pub` because `tests/live` (`TuningConfig`) builds the struct by a literal with `..`, which names only the fields it sets",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_CASE",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::CONFIG_COLUMN_OVERRIDE_TYPE_INVALID",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::CONFIG_CURSOR_COLUMN_CASE",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/error.rs::SOURCE_STATEMENT_TIMEOUT",
-        "2026-12-14: a code of the registry `codes::ALL`, raised inside rivet-core only",
-    ),
-    (
-        "crates/rivet-core/src/gcp_auth.rs::ServiceAccountKey",
-        "2026-12-14: the payload of the pub `AdcCredentials::ServiceAccount`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/gcp_auth.rs::UserCredentials",
-        "2026-12-14: the payload of the pub `AdcCredentials::User`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/sql/dialect.rs::CapFloors",
-        "2026-12-14: the return type of `cap_floors`, whose fields the batch controller reads without naming the type",
-    ),
-    (
-        "crates/rivet-core/src/types/delivery.rs::bit_string",
-        "2026-12-14: the canonical renderer of `TextForm::BitString` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
-    ),
-    (
-        "crates/rivet-core/src/types/delivery.rs::time_of_day_offset",
-        "2026-12-14: the canonical renderer of `TextForm::TimeOfDayOffset` (ADR-0038) that renderer_locality_guard requires; no engine delivers the form yet",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::TargetDelivery",
-        "2026-12-14: the `types` re-export of the return type of `TargetOutcome::deliver_to`",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::bit_string",
-        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::bit_string`",
-    ),
-    (
-        "crates/rivet-core/src/types/mod.rs::time_of_day_offset",
-        "2026-12-14: the `types` re-export of the canonical renderer pinned at `delivery.rs::time_of_day_offset`",
-    ),
-    (
-        "crates/rivet-core/src/types/outcome.rs::TargetDelivery",
-        "2026-12-14: the return type of `TargetOutcome::deliver_to`, which rivet calls without naming the type",
-    ),
-    (
-        "crates/rivet-core/src/types/target.rs::DuckType",
-        "2026-12-14: the payload of the pub `TargetType::DuckDb`, which rivet matches without naming it",
-    ),
-    (
-        "crates/rivet-core/src/url_text.rs::Authority",
-        "2026-12-14: the return type of `url_text::authority`, whose fields rivet reads without naming the type",
-    ),
     (
         "crates/rivet-state/src/state/copy.rs::CopyReport",
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` function exposes it (`state::copy::copy_sqlite_to_postgres`)",
@@ -130,6 +26,32 @@ const PUB_UNNAMED_OUTSIDE: &[(&str, &str)] = &[
         "2026-12-16: a type the compiler keeps `pub` because a used `pub` method exposes it (`StateStore::detect_shape_drift`)",
     ),
 ]; // ratchet-pin: end
+
+/// Whether the crate at the repo-relative `src` root has a facade: its manifest denies `unreachable_pub` and its `lib.rs` declares no `pub mod` or `pub use` but `pub mod facade`.
+fn facaded(repo: &Path, src: &str) -> bool {
+    let root = repo.join(src);
+    let denies = root
+        .parent()
+        .and_then(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).ok())
+        .is_some_and(|text| {
+            text.lines()
+                .any(|l| l.split_whitespace().collect::<String>() == "unreachable_pub=\"deny\"")
+        });
+    denies
+        && std::fs::read_to_string(root.join("lib.rs"))
+            .ok()
+            .and_then(|text| syn::parse_file(&text).ok())
+            .is_some_and(|file| {
+                let facade = |i: &syn::Item| {
+                    matches!(i, syn::Item::Mod(m) if public(&m.vis) && m.ident == "facade")
+                };
+                let other_pub = |i: &syn::Item| {
+                    matches!(i, syn::Item::Mod(m) if public(&m.vis)) && !facade(i)
+                        || matches!(i, syn::Item::Use(u) if public(&u.vis))
+                };
+                file.items.iter().any(facade) && !file.items.iter().any(other_pub)
+            })
+}
 
 /// Whether `attrs` hold `#[cfg(test)]`: such an item is compiled only for rivet-core's own unit tests.
 fn test_only(attrs: &[syn::Attribute]) -> bool {
@@ -359,7 +281,7 @@ fn every_pub_item_of_each_extracted_crate_is_named_outside_it_or_pinned() {
         "src_roots no longer lists crates/",
     );
     let mut found = Vec::new();
-    for src in &crates {
+    for src in crates.iter().filter(|c| !facaded(&repo, c)) {
         let inside = files_under(&repo, src);
         let mut outside = BTreeSet::new();
         let mut read = 0;
@@ -442,4 +364,45 @@ fn an_unnamed_pub_item_is_reported_and_test_items_crate_items_and_named_ones_are
              longer `pub`, delete its row",
         ]
     );
+}
+
+#[test]
+fn a_crate_is_facaded_only_when_it_denies_unreachable_pub_and_lib_rs_exposes_only_the_facade() {
+    let repo = tempfile::tempdir().unwrap();
+    let deny = "[lints.rust]\nunreachable_pub = \"deny\"\n";
+    let warn = "[lints.rust]\nunreachable_pub = \"warn\"\n";
+    let facade = "mod inner;\npub mod facade;\npub(crate) mod shared;\n";
+    for (name, manifest, lib) in [
+        ("held", deny, facade),
+        (
+            "deny_with_pub_mod",
+            deny,
+            "pub mod inner;\npub mod facade;\n",
+        ),
+        (
+            "deny_with_pub_use",
+            deny,
+            "pub use inner::X;\npub mod facade;\n",
+        ),
+        ("deny_no_facade", deny, "mod inner;\n"),
+        ("shape_without_deny", warn, facade),
+        ("bare", "[package]\nname = \"bare\"\n", facade),
+    ] {
+        let dir = repo.path().join("crates").join(name);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), lib).unwrap();
+    }
+    let facaded_of = |name: &str| facaded(repo.path(), &format!("crates/{name}/src"));
+    assert!(facaded_of("held"));
+    for not in [
+        "deny_with_pub_mod",
+        "deny_with_pub_use",
+        "deny_no_facade",
+        "shape_without_deny",
+        "bare",
+        "missing",
+    ] {
+        assert!(!facaded_of(not), "{not}");
+    }
 }

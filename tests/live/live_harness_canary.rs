@@ -14,13 +14,14 @@
 //! Every test is `#[ignore = "live: ..."]` so the default offline `cargo test`
 //! skips them.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn postgres_primary_is_reachable() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let mut c = pg_connect();
     let rows = c.query("SELECT 1::int AS v", &[]).unwrap();
     let v: i32 = rows[0].get("v");
@@ -137,9 +138,9 @@ fn unique_name_is_collision_free_across_repeated_calls() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_table_guard_seeds_and_drops_table_cleanly() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let name = {
         let t = seed_pg_numeric_table(10);

@@ -431,13 +431,18 @@ mod tests {
             path.display()
         );
 
-        let path = std::panic::catch_unwind(|| {
+        let spill_then_panic = || {
             let mut s = SpillFile::create(d.path(), "panicky").expect("create");
             s.push(b"payload").expect("push");
             let p = s.path.clone().expect("owned");
             std::panic::panic_any(p);
-        })
-        .expect_err("the closure panics on purpose");
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let caught = std::panic::catch_unwind(spill_then_panic);
+        let path = caught.expect_err("the closure panics on purpose");
         let path = path.downcast::<PathBuf>().expect("the path rode the panic");
         assert!(!path.exists(), "a panic must not leak a spill file");
     }
@@ -1131,7 +1136,7 @@ fn get_value_at(c: &mut Cur<'_>, depth: u32) -> Result<RivetValue> {
 }
 
 /// Encode one event for the spill — lossless, and type-decision-free.
-pub(crate) fn encode_event(ev: &ChangeEvent) -> Vec<u8> {
+pub fn encode_event(ev: &ChangeEvent) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     out.push(match ev.op {
         ChangeOp::Insert => 0,

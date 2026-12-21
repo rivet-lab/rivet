@@ -1,5 +1,8 @@
 //! Rivet's state layer (ADR-0044): the SQLite and PostgreSQL state store, its migrations, cursors, checkpoints and leases.
 
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
@@ -7,14 +10,14 @@ pub(crate) use rivet_core::rivet_bail;
 
 pub mod state;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::journal;
-pub(crate) use rivet_core::engine;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::redact;
-pub(crate) use rivet_core::secret;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::journal;
+pub(crate) use rivet_core::facade::engine;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::redact;
+pub(crate) use rivet_core::facade::secret;
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) use rivet_core::skip_log;
+pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
-pub(crate) use rivet_core::types;
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::types;

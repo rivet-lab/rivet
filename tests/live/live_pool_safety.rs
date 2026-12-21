@@ -41,19 +41,24 @@ use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
-use rivet::error::Result;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::ColumnOverrides;
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::ColumnOverrides;
 
 // ─── Sinks ─────────────────────────────────────────────────────────────────
 
 struct NullSink;
 impl BatchSink for NullSink {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -66,6 +71,10 @@ impl BatchSink for NullSink {
 /// verify the connection is left in a clean state after ROLLBACK.
 struct FailOnFirstBatch;
 impl BatchSink for FailOnFirstBatch {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -80,6 +89,10 @@ impl BatchSink for FailOnFirstBatch {
 /// guard's `Drop` can release the cursor + ROLLBACK the txn here.
 struct PanicOnFirstBatch;
 impl BatchSink for PanicOnFirstBatch {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -110,7 +123,7 @@ fn pg_show_statement_timeout(client: &mut PgClient) -> String {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_statement_timeout_not_leaked_after_successful_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _alone = pgbouncer_alone();
 
     let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
@@ -145,7 +158,7 @@ fn pg_statement_timeout_not_leaked_after_successful_export() {
 #[test]
 #[ignore = "live: requires docker compose --profile pool up -d pgbouncer (transaction mode, pool_size=1)"]
 fn pg_connection_usable_and_clean_after_failed_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let _alone = pgbouncer_alone();
 
     let mut source = PostgresSource::connect(PGBOUNCER_URL).unwrap();
@@ -194,13 +207,14 @@ fn pg_connection_usable_and_clean_after_failed_export() {
 /// guard had not rolled back, Postgres would reject the next statement with
 /// `current transaction is aborted` or block on an open BEGIN.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_panic_in_sink_releases_cursor_and_aborts_txn() {
     use std::panic::AssertUnwindSafe;
 
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
 
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = source.export(

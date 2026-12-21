@@ -8,14 +8,14 @@ use crate::source::engine_interface::EngineInterface;
 /// The engine that answers for `source_type`.
 pub fn of(source_type: SourceType) -> &'static dyn EngineInterface {
     match source_type {
-        SourceType::Postgres => &crate::source::postgres::PostgresEngine,
+        SourceType::Postgres => &rivet_source_pg::facade::source::postgres::PostgresEngine,
         SourceType::Mysql => &crate::source::mysql::MysqlEngine,
-        SourceType::Mssql => &crate::source::mssql::MssqlEngine,
+        SourceType::Mssql => &rivet_source_mssql::facade::mssql::MssqlEngine,
         #[cfg(feature = "oracle")]
-        SourceType::Oracle => &crate::source::oracle::OracleEngine,
+        SourceType::Oracle => &rivet_source_oracle::facade::source::oracle::OracleEngine,
         #[cfg(not(feature = "oracle"))]
         SourceType::Oracle => &without_oracle::OracleFeatureMissing,
-        SourceType::Mongo => &rivet_source_mongo::source::mongo::MongoEngine,
+        SourceType::Mongo => &rivet_source_mongo::facade::source::mongo::MongoEngine,
     }
 }
 
@@ -49,6 +49,7 @@ pub fn connect(
 #[cfg(not(feature = "oracle"))]
 mod without_oracle {
     use std::collections::HashMap;
+    use std::path::Path;
 
     use crate::config::{MongoConfig, SourceType, TlsConfig};
     use crate::error::Result;
@@ -120,6 +121,15 @@ mod without_oracle {
             _peek: PeekBound,
         ) -> Result<Box<dyn ChangeStream>> {
             Err(oracle_feature_missing())
+        }
+
+        fn refuse_unloadable_checkpoint_keys(
+            &self,
+            _checkpoint: Option<&str>,
+            _config_dir: &Path,
+            _collection: &str,
+        ) -> Result<()> {
+            Ok(())
         }
     }
 }

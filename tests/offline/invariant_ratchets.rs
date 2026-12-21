@@ -1,7 +1,7 @@
 //! ADR 0040 D5: the call-site shapes an owner seam replaces may only shrink, each counted by a structural read of `src/`.
 
-use crate::error_code_ratchet::product_sources;
 use crate::site_ledger::{enclosing_fn, hold, number, squash};
+use crate::source_tree::product_sources;
 
 /// `path` relative to the crate root, for a failure line.
 pub(crate) fn rel(path: &std::path::Path) -> String {
@@ -159,12 +159,12 @@ fn is_null_body(body: &str) -> bool {
         || s.strip_suffix("::default()").is_some_and(path)
 }
 
-/// Every wildcard arm answering NULL or a default in the product code under the `source/` of the source crate and of every engine crate.
+/// Every wildcard arm answering NULL or a default in the product code under every engine module parent.
 fn wildcard_null_arms() -> Vec<String> {
     number(
-        crate::module_layer_guard::source_layer_dirs()
+        crate::nonvacuity::engine_module_parents()
             .iter()
-            .flat_map(|d| product_sources(d))
+            .flat_map(|parent| product_sources(parent))
             .flat_map(|(file, code)| {
                 match_arms(&code)
                     .into_iter()

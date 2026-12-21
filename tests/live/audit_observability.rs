@@ -15,15 +15,16 @@
 //!   line; it never prints the produced file names that are stored in each
 //!   `FileWritten` journal event.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── Finding #9: metrics/journal must validate the --config PATH ───────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 // observability: `rivet metrics -c <missing>.yaml` must refuse the path and exit non-zero (fixed; it used to print "No metrics recorded yet" and exit 0).
 fn audit_metrics_refuses_a_missing_config_path() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Point --config at a path that does NOT exist, inside a *fresh* empty
     // tempdir so there is no adjacent `.rivet_state.db` either. The only reason
@@ -68,10 +69,10 @@ fn audit_metrics_refuses_a_missing_config_path() {
 // ─── Finding #24: journal must list the produced file names ────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 // AUDIT-RED observability: `rivet journal` prints only an aggregate `files: N rows: X` line, never the produced .parquet file names stored in each FileWritten event. Asserts CORRECT behavior; expected to FAIL until fixed.
 fn audit_journal_shows_file_names() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     // The canonical Rig, not a per-file config builder (rig-adoption ratchet).

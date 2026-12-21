@@ -42,7 +42,7 @@ scenarios:
       `current transaction is aborted`). The main live stack is postgres:16, where both
       spellings resolve, so the modern arm shipped with zero live coverage; it is covered now
       on two layers — the branch itself by `checkpoints_req_sql_matches_the_servers_catalog`
-      (offline, pure fn beside `checkpoints_req_sql` in crates/rivet-source/src/source/postgres/mod.rs) and the
+      (offline, pure fn beside `checkpoints_req_sql` in crates/rivet-source-pg/src/source/postgres/mod.rs) and the
       real catalog by `pg18_governor_samples_the_modern_checkpointer_catalog` (live, skips
       when the optional dev/stand pg18-batch on :5518 is down).
       The SHED half of THIS axis is proven by one live test per engine that has a sampler:

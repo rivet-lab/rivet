@@ -355,7 +355,7 @@ fn every_load_target_maps_to_its_warehouse_kind() {
         ),
         (
             LoadTarget::Clickhouse {
-                url: rivet::secret::Secret::new("http://h"),
+                url: rivet_core::facade::secret::Secret::new("http://h"),
                 database: "d".into(),
                 user: "u".into(),
                 password_env: "P".into(),

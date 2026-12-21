@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use arrow::datatypes::SchemaRef;
 use arrow::record_batch::RecordBatch;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use rivet::config::SourceType;
-use rivet::error::Result;
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::ColumnOverrides;
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::ColumnOverrides;
 
 /// A sink that counts rows and batch sizes.
 struct LoadSink {
@@ -36,6 +37,10 @@ impl LoadSink {
 }
 
 impl BatchSink for LoadSink {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -62,13 +67,14 @@ fn pg_checkpoints_req() -> Option<i64> {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres (content_items pre-seeded by seeds/fixture)"]
 fn pg_content_export_under_update_pressure() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let clone = clone_template(SourceType::Postgres, "content_items");
     let table = clone.name().to_string();
 
     let count: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
             .expect("count the clone")
             .get(0)
@@ -89,9 +95,10 @@ fn pg_content_export_under_update_pressure() {
         "UPDATE {table} SET view_count = view_count + 1, updated_at = NOW() \
          WHERE id BETWEEN $1 AND $1 + 199"
     );
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer connect");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("writer connect");
         let mut base_id: i64 = 1;
         while !stop_w.load(Ordering::Relaxed) {
             let _ = c.execute(&update_sql, &[&base_id]);
@@ -111,9 +118,10 @@ fn pg_content_export_under_update_pressure() {
                  'tester@test.local', 'draft', 0, 0, 0, 0, 'en') \
          ON CONFLICT (id) DO NOTHING"
     );
+    let thread_url = pg_url.clone();
     let inserter = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("insert connect");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("insert connect");
         let mut id_offset: i64 = 10_000_000;
         while !stop_i.load(Ordering::Relaxed) {
             let _ = c.execute(&add_sql, &[&id_offset]);
@@ -134,7 +142,7 @@ fn pg_content_export_under_update_pressure() {
     let tuning = SourceTuning::from_config(Some(&cfg));
 
     let started = Instant::now();
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = LoadSink::new();
 
     let result = source.export(
@@ -207,13 +215,14 @@ fn pg_content_export_under_update_pressure() {
 #[test]
 #[ignore = "live+gate-only: slow (~3–5 min), left to the release gate; requires docker compose up -d postgres with content_items seeded"]
 fn pg_full_content_export_max_pressure() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let clone = clone_template(SourceType::Postgres, "content_items");
     let table = clone.name().to_string();
 
     let count: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
             .expect("count")
             .get(0)
@@ -233,9 +242,10 @@ fn pg_full_content_export_max_pressure() {
         "UPDATE {table} SET comment_count = comment_count + 1 \
          WHERE id BETWEEN $1 AND $1 + 499"
     );
+    let thread_url = pg_url.clone();
     let writer = std::thread::spawn(move || {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).expect("writer");
+        let mut c = Client::connect(thread_url.as_str(), NoTls).expect("writer");
         let mut base: i64 = 1;
         while !stop_w.load(Ordering::Relaxed) {
             let _ = c.execute(&update_sql, &[&base]);
@@ -252,7 +262,7 @@ fn pg_full_content_export_max_pressure() {
     let tuning = SourceTuning::from_config(Some(&cfg));
 
     let started = Instant::now();
-    let mut source = PostgresSource::connect(POSTGRES_URL).unwrap();
+    let mut source = PostgresSource::connect(pg_url.as_str()).unwrap();
     let mut sink = LoadSink::new();
     let result = source.export(
         &ExportRequest {
@@ -295,7 +305,7 @@ fn pg_full_content_export_max_pressure() {
 
     let count_after: i64 = {
         use postgres::{Client, NoTls};
-        let mut c = Client::connect(POSTGRES_URL, NoTls).unwrap();
+        let mut c = Client::connect(pg_url.as_str(), NoTls).unwrap();
         c.query_one(&format!("SELECT COUNT(*) FROM {table}"), &[])
             .expect("count after")
             .get(0)

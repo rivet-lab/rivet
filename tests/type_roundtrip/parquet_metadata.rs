@@ -25,6 +25,7 @@ use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use super::helpers::{
@@ -89,9 +90,9 @@ fn assert_field_md(
 // ─── PostgreSQL matrix ─────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn parquet_metadata_pins_postgres_matrix_field_provenance() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("pmd_pg");
     let enum_type = setup_pg_matrix_table(&table_name);

@@ -59,7 +59,7 @@ CELLS = {
     "a_load_over_https_trusts_a_private_ca_only_through_ca_file": "tls:ca-file",
 }
 
-# The loader's own live tests: `#[ignore]` lib tests in src/load/clickhouse.rs, which
+# The loader's own live tests: `#[ignore]` lib tests in crates/rivet-load-clickhouse/src/clickhouse.rs, which
 # .cargo/mutants.toml cites as the kill for mutants the lib-only mutation gate cannot see.
 LIB_CELLS = {
     "the_change_log_keeps_the_latest_source_position_whatever_the_insert_order": "lib:version-order",

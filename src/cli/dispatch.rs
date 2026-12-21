@@ -142,14 +142,14 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             table,
             json,
             summary_output,
-        } => load::orchestrate::run_loads(load::orchestrate::LoadArgs {
+        } => dispatch_load(
             config,
             run_id,
             rebuild_changelog,
             pool,
-            selection: load::plan::Selection { export, table },
-            report: load_report(json, summary_output),
-        }),
+            load::plan::Selection { export, table },
+            load_report(json, summary_output),
+        ),
         Commands::Compact {
             config,
             run_id,
@@ -164,6 +164,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             pool,
             selection: load::plan::Selection { export, table },
             report: load_report(json, summary_output),
+            targets: crate::targets::targets(),
         }),
         Commands::Init {
             source,
@@ -261,10 +262,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             params,
         } => dispatch_reconcile(config, export, format, output, params),
         Commands::Repair(args) => dispatch_repair(args),
-        Commands::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
-            Ok(())
-        }
+        Commands::Completions { shell } => dispatch_completions(shell),
         Commands::Metrics {
             config,
             export,
@@ -280,6 +278,33 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Commands::Schema { what } => dispatch_schema(what),
         Commands::State { action } => dispatch_state(action),
     }
+}
+
+/// `rivet completions`: the shell's completion script on stdout.
+/// `rivet load` with the bin's target and engine assembly (ADR-0044 Rule 7).
+fn dispatch_load(
+    config: String,
+    run_id: Option<String>,
+    rebuild_changelog: bool,
+    pool: Option<usize>,
+    selection: load::plan::Selection,
+    report: load::result::Report,
+) -> Result<()> {
+    load::orchestrate::run_loads(load::orchestrate::LoadArgs {
+        config,
+        run_id,
+        rebuild_changelog,
+        pool,
+        selection,
+        report,
+        targets: crate::targets::targets(),
+        engines: crate::engines::of,
+    })
+}
+
+fn dispatch_completions(shell: clap_complete::Shell) -> Result<()> {
+    clap_complete::generate(shell, &mut Cli::command(), "rivet", &mut std::io::stdout());
+    Ok(())
 }
 
 fn dispatch_schema(what: SchemaKind) -> Result<()> {
@@ -496,7 +521,7 @@ fn dispatch_check(
     )?;
     let cfg = Config::load_with_params(&config, p.as_ref())?;
     let declared = crate::config::declared_exports(&cfg, export.as_deref())?;
-    crate::load::probe_load_target(&cfg, &declared)?;
+    crate::load::probe_load_target(&cfg, &declared, &crate::targets::targets())?;
     if let Some(note) =
         crate::error::values_unread_note(crate::config::any_declares_columns(&declared))
     {
@@ -1285,7 +1310,7 @@ mod check_plan_report_tests {
     #[test]
     fn a_refused_plan_is_printed_in_text_mode_only_and_refuses_in_both() {
         for json in [false, true] {
-            let plans = vec![("orders".to_string(), Err(anyhow::anyhow!("no table")))];
+            let plans = vec![("orders".to_string(), Err(test_anyhow!("no table")))];
             let (lines, refused) = super::plan_report(plans, json);
             let want: &[&str] = if json {
                 &[]
@@ -1512,12 +1537,7 @@ mod subcommand_error_tests {
             let plans = super::batch_plans(cfg.to_str().unwrap(), Some(name), None, false).unwrap();
             plans.into_iter().next().unwrap()
         };
-        let refusal = || {
-            (
-                "shared".to_string(),
-                Err(anyhow::anyhow!("override refused")),
-            )
-        };
+        let refusal = || ("shared".to_string(), Err(test_anyhow!("override refused")));
         let both = [built("kept"), built("shared"), refusal()];
         let both_reversed = [refusal(), built("shared"), built("kept")];
         for plans in [&both[..], &both_reversed[..]] {

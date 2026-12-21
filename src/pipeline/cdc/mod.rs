@@ -282,9 +282,7 @@ mod column_denial_breadth_tests {
                 let mut once = Some(denied());
                 let mut src =
                     ScriptedSource::over(ScriptedCatalog::default().mapping_with(move |_, _| {
-                        Err(once
-                            .take()
-                            .unwrap_or_else(|| anyhow::anyhow!("asked twice")))
+                        Err(once.take().unwrap_or_else(|| test_anyhow!("asked twice")))
                     }))
                     .engine(t);
                 let readable = ReadableColumns {

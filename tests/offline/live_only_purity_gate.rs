@@ -110,9 +110,27 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // Visible to this gate since 2026-09-23: the parser read only a bare leading
     // identifier, so every qualified whole-function exclusion was skipped and
     // these bodies were never counted. Entered at their counts that day.
-    ("src/load/bigquery/mod.rs::append_changelog", 0, 0, 1, 0),
-    ("src/load/bigquery/mod.rs::compact", 0, 0, 0, 1),
-    ("src/load/bigquery/mod.rs::rebuild_changelog", 0, 0, 0, 1),
+    (
+        "crates/rivet-load-bigquery/src/bigquery/mod.rs::append_changelog",
+        0,
+        0,
+        1,
+        0,
+    ),
+    (
+        "crates/rivet-load-bigquery/src/bigquery/mod.rs::compact",
+        0,
+        0,
+        0,
+        1,
+    ),
+    (
+        "crates/rivet-load-bigquery/src/bigquery/mod.rs::rebuild_changelog",
+        0,
+        0,
+        0,
+        1,
+    ),
     (
         "crates/rivet-source/src/source/mysql/cdc.rs::fill",
         0,
@@ -121,7 +139,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
         0,
     ),
     (
-        "crates/rivet-source/src/source/postgres/cdc.rs::fill",
+        "crates/rivet-source-pg/src/source/postgres/cdc.rs::fill",
         1,
         1,
         3,
@@ -129,7 +147,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // Excluded 2026-10-01; its transaction-group close moved out to `tx_buffer::close_runs`.
     (
-        "crates/rivet-source/src/source/mssql/cdc.rs::fill",
+        "crates/rivet-source-mssql/src/mssql/cdc.rs::fill",
         0,
         0,
         1,
@@ -146,14 +164,14 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // statement-timeout arm), not grown by the exclusion; shrink as they are extracted.
     // 2026-11-04: the CHAR(31) list parse extracted into `split_char31` (fix/seam-keyset-key-type); 2 -> 1.
     (
-        "crates/rivet-source/src/source/mssql/mod.rs::introspect_mssql_on",
+        "crates/rivet-source-mssql/src/mssql/mod.rs::introspect_mssql_on",
         0,
         0,
         1,
         0,
     ),
     (
-        "crates/rivet-source/src/source/oracle/mod.rs::export_within_budget",
+        "crates/rivet-source-oracle/src/source/oracle/mod.rs::export_within_budget",
         1,
         0,
         1,
@@ -163,7 +181,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-10-15: the three LogMiner-capability refusals extracted into `mineable` (a pure predicate).
     // 2026-10-20: the per-column refusals too, into `unmineable`, the predicate `rivet init` shares.
     (
-        "crates/rivet-source/src/source/oracle/cdc.rs::resolve_tables",
+        "crates/rivet-source-oracle/src/source/oracle/cdc.rs::resolve_tables",
         0,
         0,
         0,
@@ -171,7 +189,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ),
     // Excluded 2026-10-01 (its Ok(()) stub only) at its existing decisions; shrink as they are extracted.
     (
-        "crates/rivet-source/src/source/mssql/mod.rs::export",
+        "crates/rivet-source-mssql/src/mssql/mod.rs::export",
         2,
         1,
         1,
@@ -219,7 +237,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // 2026-08-29 after its stub proved CAUGHT by the offline battery. Its
     // inline decisions are graded per-diff by cargo-mutants now — a stronger
     // contract than this ceiling, which existed because they could not be.
-    // The `rivet load` orchestrator (src/load/orchestrate.rs). Six bodies are
+    // The `rivet load` orchestrator (crates/rivet-load/src/load/orchestrate.rs). Six bodies are
     // excluded there and FIVE are listed nowhere here, because they are clean:
     // every decision the in-diff gate reported alive in them was extracted into
     // a named predicate with a truth table (needs_source_engine,
@@ -228,8 +246,8 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     // append_done_line / full_done_line), and the mode router was made
     // exhaustive so its arm-deletion mutants stop compiling. The staged-prefix
     // predicates (ledger_says_active, prefix_is_active, cleanup_verdict) have
-    // since moved with their guards into src/load/staging.rs, and the other two
-    // excluded bodies with their commands: `run_compacts` into src/load/compact.rs, clean, so no row either.
+    // since moved with their guards into crates/rivet-load/src/load/staging.rs, and the other two
+    // excluded bodies with their commands: `run_compacts` into crates/rivet-load/src/load/compact.rs, clean, so no row either.
     //
     // `prepare_load`'s two remaining `&&` are LET-CHAINS (`if let Some(s) =
     // state && let Some((_, m)) = keyed.first()`), not boolean decisions: the
@@ -249,7 +267,7 @@ const BASELINE: &[(&str, usize, usize, usize, usize)] = &[
     ("src/init/mysql.rs::density_probe", 0, 0, 1, 1),
     ("src/init/postgres.rs::density_probe", 0, 0, 1, 0),
     (
-        "crates/rivet-source/src/source/postgres/mod.rs::pg_run_export",
+        "crates/rivet-source-pg/src/source/postgres/mod.rs::pg_run_export",
         0,
         0,
         1,

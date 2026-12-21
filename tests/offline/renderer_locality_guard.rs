@@ -36,11 +36,6 @@ const CANONICAL: &[(&str, &str, &[Shape])] = &[
         ],
     ),
     (
-        "time_of_day_offset",
-        "time_of_day_offset",
-        &[&["{:06}{sign}"]],
-    ),
-    (
         "time_beyond_day",
         "time_beyond_day",
         &[&["}:{:02}:{:02}.{:06}"]],
@@ -64,16 +59,6 @@ const CANONICAL: &[(&str, &str, &[Shape])] = &[
             &["hex::encode"],
             &["encode_hex"],
             &["encode_upper"],
-        ],
-    ),
-    (
-        "bit_string",
-        "bit_string",
-        &[
-            &["'1' } else { '0'"],
-            &["\"1\" } else { \"0\""],
-            &[":b}"],
-            &[":08b}"],
         ],
     ),
 ];
@@ -110,7 +95,6 @@ const CEILING: &[(&str, &[&str])] = &[
         "iso_timestamp_nanos",
         &["cdc/value.rs::render_str", "cdc/value.rs::to_json"],
     ),
-    ("time_of_day_offset", &[]),
     ("time_beyond_day", &[]),
     (
         "uuid36",
@@ -128,7 +112,6 @@ const CEILING: &[(&str, &[&str])] = &[
             "oracle/arrow_convert.rs::upper_hex",
         ],
     ),
-    ("bit_string", &[]),
 ]; // ratchet-pin: end
 
 /// Shape matches read and classified as NOT a value's delivered text: (form, site, why).
@@ -178,7 +161,7 @@ const NOT_A_VALUE: &[(&str, &str, &str)] = &[
 /// A file's `src/`-relative path and its production lines, each with its enclosing fn.
 type FileLines = (String, Vec<(String, &'static str)>);
 
-/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` and its production lines; scanned once per process.
+/// Every `.rs` file under `src/` and every `crates/*/src/`, in path order, as its path relative to that `src/` (under `source/` for an engine crate, its module path) and its production lines; scanned once per process.
 fn src_lines() -> &'static [FileLines] {
     static LINES: OnceLock<Vec<FileLines>> = OnceLock::new();
     LINES.get_or_init(|| {
@@ -195,13 +178,21 @@ fn src_lines() -> &'static [FileLines] {
             .iter()
             .flat_map(|src| {
                 let root = repo.join(src);
+                let under = if src.starts_with("crates/rivet-source-") {
+                    "source/"
+                } else {
+                    ""
+                };
                 source_tree::files(src, "rs").iter().map(move |p| {
                     let rel = p
                         .strip_prefix(&root)
                         .unwrap()
                         .to_string_lossy()
                         .replace('\\', "/");
-                    (rel, production_lines(source_tree::text(p).unwrap()))
+                    (
+                        format!("{under}{rel}"),
+                        production_lines(source_tree::text(p).unwrap()),
+                    )
                 })
             })
             .collect()

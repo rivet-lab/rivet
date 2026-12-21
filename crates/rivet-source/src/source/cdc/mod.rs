@@ -60,7 +60,7 @@ pub fn partial_image_refusal(schema: &str, table: &str, n: usize, names: usize) 
 }
 
 /// The refusal of a delete whose row image holds no value for the legacy LOB columns `cols` (SQL Server `text`, `ntext`, `image`).
-pub(crate) fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
+pub fn lob_delete_refusal(schema: &str, table: &str, cols: &[String]) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_CDC_PREREQUISITE,
         format!(
@@ -90,7 +90,7 @@ pub fn open_partial_image_refusal(engine: SourceType, why: &str) -> anyhow::Erro
 }
 
 /// `Err` naming the cause when `image` cannot represent the row, the refusal a stream's open raises, asked before the stream is opened.
-pub(crate) fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
+pub fn refuse_a_partial_image(engine: SourceType, image: RowImage) -> Result<()> {
     match image {
         RowImage::Partial { why } => Err(open_partial_image_refusal(engine, &why)),
         RowImage::Whole | RowImage::KeyOnlyDeletes { .. } => Ok(()),
@@ -284,16 +284,12 @@ pub struct TxnFramer;
 
 impl TxnFramer {
     /// Frame one committed source transaction: `position = commit` on all, `committed = true` on the last event only.
-    pub(crate) fn close_group(events: &mut [ChangeEvent], commit: &Position) {
+    pub fn close_group(events: &mut [ChangeEvent], commit: &Position) {
         Self::close_head_of_group(events, commit, 0);
     }
 
     /// Close the IN-MEMORY head of a transaction whose tail is still on disk.
-    pub(crate) fn close_head_of_group(
-        events: &mut [ChangeEvent],
-        commit: &Position,
-        tail_len: usize,
-    ) {
+    pub fn close_head_of_group(events: &mut [ChangeEvent], commit: &Position, tail_len: usize) {
         let n = events.len();
         for (i, ev) in events.iter_mut().enumerate() {
             ev.position = commit.clone();
@@ -302,7 +298,7 @@ impl TxnFramer {
     }
 
     /// Close ONE event of a spilled tail: `at` is its index within the tail, `tail_len` the tail's length.
-    pub(crate) fn close_tail_event(
+    pub fn close_tail_event(
         event: &mut ChangeEvent,
         commit: &Position,
         at: usize,
@@ -419,39 +415,25 @@ pub trait ChangeStream {
     fn next_change(&mut self) -> Option<Result<ChangeEvent>>;
 
     /// What the capture can supply for `tables`, asked on this stream's own connection.
-    fn row_image(&mut self, _tables: &[String]) -> RowImage {
-        RowImage::Whole
-    }
+    fn row_image(&mut self, _tables: &[String]) -> RowImage;
 
     /// Log this source retains on the reader's behalf, worth saying before the run; only a PostgreSQL slot pins log.
-    fn retention_warnings(&mut self) -> Vec<String> {
-        Vec::new()
-    }
+    fn retention_warnings(&mut self) -> Vec<String>;
 
     /// Acknowledge that every change up to and including `position` is **durably persisted** at the destination.
-    fn ack(&mut self, _position: &Position) -> Result<()> {
-        Ok(())
-    }
+    fn ack(&mut self, _position: &Position) -> Result<()>;
 
     /// The relation this stream's events will actually name, when the engine knows it from a CATALOG rather than from the configured string.
-    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
-        None
-    }
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)>;
 
     /// `columns_from: grants`: the columns of `configured` this run may deliver; `None` = all.
-    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
-        None
-    }
+    fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns>;
 
     /// After a clean drain, a position past everything read that nothing captured can precede.
-    fn drained_frontier(&self) -> Option<Position> {
-        None
-    }
+    fn drained_frontier(&self) -> Option<Position>;
 
     /// The checkpoint to persist for `position`; an engine adds what verifies a later resume.
-    fn checkpoint_of(&self, position: &Position) -> Position {
-        position.clone()
-    }
+    fn checkpoint_of(&self, position: &Position) -> Position;
 
     /// Which engine this stream speaks — required, never defaulted.
     fn engine(&self) -> SourceType;
@@ -699,7 +681,7 @@ impl DrainMode {
 }
 
 /// Memory backstop shared by every log/poll adapter.
-pub(crate) fn max_tx_rows() -> usize {
+pub fn max_tx_rows() -> usize {
     use std::sync::OnceLock;
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
@@ -711,7 +693,7 @@ pub(crate) fn max_tx_rows() -> usize {
 }
 
 /// Byte sibling of [`max_tx_rows`] (round-2 audit #9).
-pub(crate) fn max_tx_bytes() -> usize {
+pub fn max_tx_bytes() -> usize {
     use std::sync::OnceLock;
     static CELL: OnceLock<usize> = OnceLock::new();
     *CELL.get_or_init(|| {
@@ -748,7 +730,7 @@ pub enum PeekBound {
 
 impl PeekBound {
     /// Resolve to a positive `upto_nchanges`-style row cap the adapters clamp to their SQL arg width.
-    pub(crate) fn rows_capped(self) -> usize {
+    pub fn rows_capped(self) -> usize {
         match self {
             #[expect(clippy::as_conversions)]
             PeekBound::Sized(n) => n.clamp(1, i32::MAX as usize),
@@ -886,13 +868,13 @@ pub fn with_setup_hint(e: anyhow::Error, hint: &'static str) -> anyhow::Error {
 
 /// Setup/permission hints appended to a CDC start-up error.
 pub(crate) const MYSQL_CDC_HINT: &str = "if this is a permissions/setup error: MySQL CDC needs binlog_format=ROW plus a REPLICATION SLAVE + REPLICATION CLIENT grant (and SELECT on the table) — see the 'MySQL — the binlog grants' section of docs/reference/cdc.md";
-pub(crate) const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
-pub(crate) const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
-pub(crate) const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
+pub const PG_CDC_HINT: &str = "if this is a permissions/setup error: PostgreSQL CDC needs wal_level=logical and a role with the REPLICATION attribute — see the 'PostgreSQL — the logical slot' section of docs/reference/cdc.md";
+pub const MSSQL_CDC_HINT: &str = "if this is a permissions/setup error: SQL Server CDC must be enabled on the table (sys.sp_cdc_enable_table) with SQL Server Agent running, and the reader needs SELECT on the cdc schema — see the 'SQL Server — CDC change tables' section of docs/reference/cdc.md";
+pub const ORACLE_CDC_HINT: &str = "if this is a permissions/setup error: Oracle CDC mines redo with LogMiner from CDB$ROOT — the URL names the pluggable database's service, the user is a COMMON user (C##…) granted CREATE SESSION, SET CONTAINER, LOGMINING, EXECUTE_CATALOG_ROLE and SELECT on V_$DATABASE, V_$ARCHIVED_LOG, V_$LOG, V_$LOGFILE, V_$LOGMNR_CONTENTS, V_$LOGMNR_LOGS, V_$TRANSACTION with CONTAINER=ALL, plus SELECT on the captured tables — see the 'Oracle — LogMiner' section of docs/reference/cdc.md";
 pub const MONGO_CDC_HINT: &str = "if this is a setup error: MongoDB change streams require a replica set (a single-node replica set is fine) — a standalone mongod cannot watch(); the reader needs a role that can run changeStream (readAnyDatabase / read on the db) (connect with directConnection=true to a port-mapped single-node set) — see the 'Prerequisites' section of docs/reference/mongodb.md";
 
 /// Where an oversized transaction spills — `None` unless the operator named a directory in `RIVET_CDC_SPILL_DIR`.
-pub(crate) fn spill_dir_for(
+pub fn spill_dir_for(
     checkpoint: Option<&std::path::Path>,
     config_dir: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
@@ -941,9 +923,11 @@ pub fn create_change_stream(
 }
 
 /// Asserts a CDC open against a refused loopback port leads with the port, not the setup hint.
-#[cfg(test)]
-pub(crate) fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
-    let e = open.expect_err("nothing listens on 127.0.0.1:1");
+#[cfg(any(test, feature = "testkit"))]
+pub fn assert_names_refused_port(open: anyhow::Result<()>, hint: &'static str) {
+    let Err(e) = open else {
+        panic!("nothing listens on 127.0.0.1:1, yet the open succeeded");
+    };
     let shown = format!("{:#}", crate::source::cdc::with_setup_hint(e, hint));
     assert!(
         shown.starts_with("nothing is listening on 127.0.0.1:1"),
@@ -1307,7 +1291,7 @@ pub(crate) fn grants_moved_mid_resolve(
 }
 
 /// The CDC probe could not read a captured table for a reason the server named; nothing was read or written.
-pub(crate) fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
+pub fn table_unreadable(tag: &str, table: &str, said: &str) -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::SOURCE_QUERY_FAILED,
         format!("{tag} cdc: cannot read `{table}` ({said}); nothing was read or written."),
@@ -1596,7 +1580,7 @@ mod mod_decisions {
     #[test]
     fn a_failed_schema_read_is_a_grant_change_only_when_the_server_now_reads_another_set() {
         let before = readable(&["id", "name", "pass"]);
-        let failed = || anyhow::anyhow!("type probe failed");
+        let failed = || test_anyhow!("type probe failed");
         let run = |now: anyhow::Result<Option<Vec<&'static str>>>, err| {
             super::grants_moved_under_a_failed_read(&mut rereads(now), "d.t", &before, err)
         };
@@ -1611,7 +1595,7 @@ mod mod_decisions {
         for (now, err) in [
             (Ok(Some(vec!["id", "name", "pass"])), failed()),
             (Ok(None), failed()),
-            (Err(anyhow::anyhow!("connection lost")), failed()),
+            (Err(test_anyhow!("connection lost")), failed()),
         ] {
             let kept = run(now, err);
             assert_eq!(crate::error::code_of(&kept), None);
@@ -1680,11 +1664,36 @@ mod mod_decisions {
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 None
             }
+
             fn ack(&mut self, _position: &Position) -> Result<()> {
                 Ok(())
             }
             fn engine(&self) -> SourceType {
                 SourceType::Mongo
+            }
+
+            fn row_image(&mut self, _tables: &[String]) -> RowImage {
+                RowImage::Whole
+            }
+
+            fn retention_warnings(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+                None
+            }
+
+            fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+                None
+            }
+
+            fn drained_frontier(&self) -> Option<Position> {
+                None
+            }
+
+            fn checkpoint_of(&self, position: &Position) -> Position {
+                position.clone()
             }
         }
         assert_eq!(
@@ -1957,7 +1966,7 @@ mod setup_hint {
     fn a_setup_hint_is_added_to_driver_errors_and_withheld_from_rivets_own_verdicts() {
         let hint = super::PG_CDC_HINT;
 
-        let driver = anyhow::anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
+        let driver = test_anyhow!("db error: ERROR: logical decoding requires wal_level >= lo");
         let wrapped = format!("{:#}", super::with_setup_hint(driver, hint));
         assert!(
             wrapped.starts_with("if this is a permissions/setup error"),
@@ -1966,7 +1975,7 @@ mod setup_hint {
              for. Got: {wrapped}"
         );
 
-        let ours = anyhow::anyhow!(
+        let ours = test_anyhow!(
             "pg cdc: slot 'x' is missing but a resume checkpoint exists — the changes \
              since then are no longer in the log. Re-snapshot the table (mode: full)"
         );
@@ -1979,7 +1988,7 @@ mod setup_hint {
         );
 
         let sink =
-            anyhow::anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
+            test_anyhow!("cdc: rivet.t: a row image carries 1 value(s) under 3 column name(s)");
         assert!(
             format!("{:#}", super::with_setup_hint(sink, hint)).starts_with("cdc: rivet.t"),
             "an engine-agnostic sink refusal is rivet's verdict as much as an \
@@ -2003,7 +2012,7 @@ mod setup_hint {
             "a coded refusal is rivet's verdict whatever its words"
         );
         assert!(
-            hinted(anyhow::anyhow!(
+            hinted(test_anyhow!(
                 "db error: relation \"dns_cdc: zones\" does not exist"
             )),
             "a driver message that echoes `cdc:` mid-word is still an opaque driver error"
@@ -2013,7 +2022,7 @@ mod setup_hint {
             "db error:  cdc: stray",
         ] {
             assert!(
-                hinted(anyhow::anyhow!(opaque)),
+                hinted(test_anyhow!("{opaque}")),
                 "a segment ending ` cdc` after a spaced or empty engine is not rivet's prefix: {opaque}"
             );
         }
@@ -2023,7 +2032,7 @@ mod setup_hint {
             "cdc: rivet.t: a row image carries 1 value(s)",
             "opening the stream: pg cdc: slot 'x' is missing",
         ] {
-            assert!(!hinted(anyhow::anyhow!(rivet_own)), "{rivet_own}");
+            assert!(!hinted(test_anyhow!("{rivet_own}")), "{rivet_own}");
         }
         let wrapper = crate::error::coded(
             crate::error::codes::SOURCE_QUERY_FAILED,
@@ -2034,7 +2043,7 @@ mod setup_hint {
 
     #[test]
     fn a_tls_handshake_failure_does_not_get_the_setup_hint() {
-        let tls = anyhow::anyhow!("error performing TLS handshake: server does not support TLS");
+        let tls = test_anyhow!("error performing TLS handshake: server does not support TLS");
         let e = super::with_setup_hint(tls, super::PG_CDC_HINT);
         assert_eq!(
             format!("{e:#}"),
@@ -2127,6 +2136,34 @@ mod tests {
 
             fn next_change(&mut self) -> Option<Result<ChangeEvent>> {
                 self.0.pop_front().map(Ok)
+            }
+
+            fn row_image(&mut self, _tables: &[String]) -> RowImage {
+                RowImage::Whole
+            }
+
+            fn retention_warnings(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn ack(&mut self, _position: &Position) -> Result<()> {
+                Ok(())
+            }
+
+            fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+                None
+            }
+
+            fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+                None
+            }
+
+            fn drained_frontier(&self) -> Option<Position> {
+                None
+            }
+
+            fn checkpoint_of(&self, position: &Position) -> Position {
+                position.clone()
             }
         }
         let ev = |id: i64, committed: bool| ChangeEvent {
@@ -2284,7 +2321,7 @@ mod tests {
                     checkpoint: false,
                     snapshot: true,
                 },
-                |_| Err(anyhow::anyhow!("re-pinned")),
+                |_| Err(test_anyhow!("re-pinned")),
             )
             .expect_err("missing checkpoint + evidence must bail, not re-pin");
             let msg = err.to_string();
@@ -2391,6 +2428,34 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.take().map(Ok)
         }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     fn poison_event(table: &str) -> super::ChangeEvent {
@@ -2435,10 +2500,35 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
         }
+
         fn ack(&mut self, position: &Position) -> Result<()> {
             self.1
                 .push(position.json()["lsn"].as_str().unwrap().to_string());
             Ok(())
+        }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 
@@ -2520,11 +2610,36 @@ mod tests {
         fn engine(&self) -> crate::config::SourceType {
             crate::config::SourceType::Mysql
         }
+
         fn row_image(&mut self, _tables: &[String]) -> super::RowImage {
             self.1.clone()
         }
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             self.0.pop_front().map(Ok)
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
         }
     }
 
@@ -2865,6 +2980,34 @@ mod tests {
         fn next_change(&mut self) -> Option<Result<super::ChangeEvent>> {
             panic!("run must not poll the stream when --max-events 0");
         }
+
+        fn row_image(&mut self, _tables: &[String]) -> RowImage {
+            RowImage::Whole
+        }
+
+        fn retention_warnings(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn ack(&mut self, _position: &Position) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+            None
+        }
+
+        fn readable_columns(&self, _configured: &str) -> Option<ReadableColumns> {
+            None
+        }
+
+        fn drained_frontier(&self) -> Option<Position> {
+            None
+        }
+
+        fn checkpoint_of(&self, position: &Position) -> Position {
+            position.clone()
+        }
     }
 
     #[test]
@@ -3018,6 +3161,16 @@ mod error_code_tests {
         let err = super::raise_deferred(&Some("column(s) [c] hold a value".into())).unwrap_err();
         assert_coded(&err, "RIVET_SOURCE_CDC_CELL_UNSUPPORTED", 5);
         assert!(super::raise_deferred(&None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod refused_port_assertion_tests {
+    /// The refused-port assertion fails on an open that succeeded, so a cell that calls it cannot pass vacuously.
+    #[test]
+    #[should_panic(expected = "the open succeeded")]
+    fn the_refused_port_assertion_fails_on_an_open_that_succeeded() {
+        super::assert_names_refused_port(Ok(()), "hint");
     }
 }
 

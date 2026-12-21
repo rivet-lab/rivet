@@ -1,21 +1,27 @@
 //! Rivet's MongoDB source engine (ADR-0044): its session, document reader, catalog and change-stream reader, under its old path `source::mongo`.
 
+#![forbid(clippy::disallowed_macros, clippy::disallowed_types)]
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
+pub mod facade;
+
 /// The source layer as the engine sees it: the shared source code of `rivet-source` and this engine's module.
-pub mod source {
+mod source {
     pub(crate) use rivet_source::source::*;
-    pub mod mongo;
+
+    pub(crate) mod mongo;
 }
 
-pub(crate) use rivet_config::config;
+pub(crate) use rivet_config::facade::config;
 #[cfg(test)]
-pub(crate) use rivet_config::tuning;
-pub(crate) use rivet_core::error;
-pub(crate) use rivet_core::sql;
+pub(crate) use rivet_config::facade::tuning;
+pub(crate) use rivet_core::facade::error;
+pub(crate) use rivet_core::facade::sql;
 #[cfg(test)]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::types;
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;

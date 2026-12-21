@@ -16,7 +16,7 @@ const PG_NBASE: i64 = 10_000;
 
 /// Borrowed Postgres `numeric` OID payload (`Type::NUMERIC`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PgNumericWire<'a>(pub &'a [u8]);
+pub struct PgNumericWire<'a>(pub &'a [u8]);
 
 impl<'a> FromSql<'a> for PgNumericWire<'a> {
     fn from_sql(
@@ -35,7 +35,7 @@ impl<'a> FromSql<'a> for PgNumericWire<'a> {
 }
 
 /// PostgreSQL's own text for a non-finite `numeric`, or `None` for a finite one (and for a payload too short to carry a sign field).
-pub(crate) fn numeric_wire_special_text(wire: &[u8]) -> Option<&'static str> {
+pub fn numeric_wire_special_text(wire: &[u8]) -> Option<&'static str> {
     let mut cur = Cursor::new(wire);
     let _ndigits = cur.read_u16::<BigEndian>().ok()?;
     let _weight = cur.read_i16::<BigEndian>().ok()?;
@@ -48,7 +48,7 @@ pub(crate) fn numeric_wire_special_text(wire: &[u8]) -> Option<&'static str> {
 }
 
 /// Plain decimal text at the value's display scale, the digits PostgreSQL's own output function prints.
-pub(crate) fn numeric_wire_plain_at_display_scale(wire: &[u8]) -> Option<String> {
+pub fn numeric_wire_plain_at_display_scale(wire: &[u8]) -> Option<String> {
     let display_scale = i64::from(Cursor::new(wire.get(6..8)?).read_u16::<BigEndian>().ok()?);
     let bd = wire_to_big_decimal(wire)?.normalized();
     let natural_scale = bd.as_bigint_and_exponent().1;
@@ -61,7 +61,7 @@ pub(crate) fn numeric_wire_plain_at_display_scale(wire: &[u8]) -> Option<String>
     Some(bd.with_scale(scale).to_plain_string().trim().to_string())
 }
 
-pub(crate) fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
+pub fn wire_to_big_decimal(wire: &[u8]) -> Option<BigDecimal> {
     let mut cur = Cursor::new(wire);
     #[expect(clippy::as_conversions)]
     let ndigits = cur.read_u16::<BigEndian>().ok()? as usize;

@@ -1,0 +1,23 @@
+id: catch-unwind-site
+language: rust
+severity: error
+message: "catch_unwind in product code outside a coded site: a coded site is `#[expect(clippy::disallowed_methods, reason)]` on a `let x = std::panic::catch_unwind(body);` whose argument is a name, `&name` or `std::panic::AssertUnwindSafe(name)`"
+files:
+  - "src/**"
+  - "crates/**"
+rule:
+  any:
+    - kind: identifier
+    - kind: field_identifier
+  regex: '^(?:r#)?catch_unwind$'
+  not:
+    inside:
+      kind: let_declaration
+      stopBy: end
+      regex: '^let\s+(?:mut\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*std::panic::catch_unwind\(\s*(?:&?[A-Za-z_][A-Za-z0-9_]*|std::panic::AssertUnwindSafe\(\s*&?[A-Za-z_][A-Za-z0-9_]*\s*,?\s*\))\s*,?\s*\);$'
+      follows:
+        kind: attribute_item
+        regex: '^#\[expect\(\s*clippy::disallowed_methods\b'
+        stopBy:
+          not:
+            kind: attribute_item

@@ -16,6 +16,7 @@
 //! | PA-L9 | A degraded re-apply WARNs run-over-run | not ADR-0005 — the orchestrator-tail throughput self-check, which `apply` bypassed until round 7 |
 //! | PA-L10 | A replay of a full, chunked or keyset plan that applied to exit 0 answers with its run and writes nothing; every apply of an incremental plan delivers what arrived since; a died apply replays; another run's cursor move stays STALE | PA2, PA3, PA4, PA11 — retry matrix F3 |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -58,9 +59,10 @@ fn make_stale_plan(plan_json: &str) -> String {
 // ─── PA-L1: full-mode plan + apply round-trip ─────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_full_export_round_trip() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(30);
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -79,7 +81,7 @@ fn plan_and_apply_full_export_round_trip() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -117,7 +119,7 @@ fn plan_and_apply_full_export_round_trip() {
     // ── rivet apply ───────────────────────────────────────────────────────────
     let apply_out = run_rivet_env(
         &["apply", plan_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -145,9 +147,10 @@ fn plan_and_apply_full_export_round_trip() {
 // ─── PA-L2: chunked plan + apply — chunk_ranges pre-computed and replayed ─────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // 150 rows / chunk_size 50 → exactly 3 chunks.
     let table = seed_pg_numeric_table(150);
@@ -168,7 +171,7 @@ fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -203,7 +206,7 @@ fn plan_and_apply_chunked_export_round_trip_uses_precomputed_ranges() {
     // ── rivet apply ───────────────────────────────────────────────────────────
     let apply_out = run_rivet_env(
         &["apply", plan_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -362,9 +365,10 @@ fn apply_replay_case(extra_mode_lines: &str) {
 // ─── PA-L3: plan --format pretty prints human-readable summary to stdout ──────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_pretty_format_prints_summary_to_stdout() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -373,7 +377,7 @@ fn plan_pretty_format_prints_summary_to_stdout() {
 
     let plan_out = rig.cli_env(
         &["plan", "--export", table.name(), "--format", "pretty"],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -398,15 +402,15 @@ fn plan_pretty_format_prints_summary_to_stdout() {
 // ─── PA-L4: credential redaction (PA9) ────────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_json_redacts_plaintext_url_credentials() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let cfg_dir = tempfile::tempdir().unwrap();
 
     // Config uses a plaintext URL with embedded password.
-    // The POSTGRES_URL is "postgresql://rivet:rivet@127.0.0.1:5432/rivet".
+    // The pg_url.as_str() is "postgresql://rivet:rivet@127.0.0.1:5432/rivet".
     // Plaintext URL ON PURPOSE: this test asserts the credential is redacted
     // into the plan artifact, so it must NOT use url_env.
     let rig = Rig::pg_batch(table.name())
@@ -450,9 +454,10 @@ fn plan_json_redacts_plaintext_url_credentials() {
 // ─── PA-L5: expired plan rejected without --force (PA3) ───────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_rejects_expired_plan_without_force() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -471,7 +476,7 @@ fn apply_rejects_expired_plan_without_force() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
     assert!(plan_out.status.success(), "plan generation must succeed");
 
@@ -484,7 +489,7 @@ fn apply_rejects_expired_plan_without_force() {
     // Apply without --force must reject.
     let apply_out = run_rivet_env(
         &["apply", stale_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -504,9 +509,10 @@ fn apply_rejects_expired_plan_without_force() {
 // ─── PA-L6: --force bypasses the 24 h staleness gate ─────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_force_flag_bypasses_expired_plan() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
     let cfg_dir = tempfile::tempdir().unwrap();
@@ -525,7 +531,7 @@ fn apply_force_flag_bypasses_expired_plan() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
     assert!(plan_out.status.success(), "plan generation must succeed");
 
@@ -538,7 +544,7 @@ fn apply_force_flag_bypasses_expired_plan() {
     // Apply WITH --force must succeed despite staleness.
     let apply_out = run_rivet_env(
         &["apply", "--force", stale_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -566,9 +572,10 @@ fn apply_force_flag_bypasses_expired_plan() {
 // ─── PA-L8: plan --param substitutes query parameter ─────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_param_flag_substitutes_in_query() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // Seed 40 rows (ids 0–39); plan with param max_id=19 → 20 rows.
     let table = seed_pg_numeric_table(40);
@@ -595,7 +602,7 @@ fn plan_param_flag_substitutes_in_query() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -617,7 +624,7 @@ fn plan_param_flag_substitutes_in_query() {
     // Apply the plan and verify the row count.
     let apply_out = run_rivet_env(
         &["apply", plan_path.to_str().unwrap()],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -663,7 +670,7 @@ fn plan_param_flag_substitutes_in_query() {
 #[test]
 #[ignore = "live: requires docker compose (any)"]
 fn apply_missing_plan_file_exits_nonzero() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let apply_out = run_rivet_env(&["apply", "/tmp/rivet_nonexistent_plan_xyz.json"], &[]);
 
@@ -776,9 +783,10 @@ fn tput_success_rows(state_db: &std::path::Path, export: &str) -> Vec<TputRow> {
 /// prior success it has no baseline, so the line in run 2 is provably the
 /// run-over-run comparison firing and not something unconditional.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_warns_when_the_same_export_degrades_run_over_run() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     // No seeded table: `generate_series` supplies the rows and `pg_sleep`
     // supplies the wall time, so the fixture owns both of the self-check's
@@ -792,7 +800,7 @@ fn apply_warns_when_the_same_export_degrades_run_over_run() {
     let plan_dir = tempfile::tempdir().unwrap();
     let plan_fast = plan_dir.path().join("plan_fast.json");
     let plan_slow = plan_dir.path().join("plan_slow.json");
-    let envs = [("DATABASE_URL", POSTGRES_URL)];
+    let envs = [("DATABASE_URL", pg_url.as_str())];
 
     for (path, secs) in [(&plan_fast, 6), (&plan_slow, 14)] {
         let param = format!("sleep_secs={secs}");
@@ -927,9 +935,10 @@ fn apply_warns_when_the_same_export_degrades_run_over_run() {
 /// a parquet glob cannot see a run_id collision. Applies share `.rivet_state.db`
 /// next to the plan (apply_cmd.rs), so the resume anchor persists across them.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_keyset_apply_rotates_run_id_across_repeated_applies() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = unique_name("ks_apply_incr");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -961,7 +970,7 @@ fn incremental_keyset_apply_rotates_run_id_across_repeated_applies() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
     assert!(
         plan.status.success(),
@@ -972,7 +981,7 @@ fn incremental_keyset_apply_rotates_run_id_across_repeated_applies() {
     let apply = |label: &str| {
         let out = run_rivet_env(
             &["apply", plan_path.to_str().unwrap()],
-            &[("DATABASE_URL", POSTGRES_URL)],
+            &[("DATABASE_URL", pg_url.as_str())],
         );
         assert!(
             out.status.success(),
@@ -1026,15 +1035,16 @@ fn incremental_keyset_apply_rotates_run_id_across_repeated_applies() {
 
 /// P-26: a sealed plan keeps the `{date}` placeholder, so an apply writes under the date it runs on (ADR-0005 PA1).
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_sealed_plan_keeps_the_date_placeholder() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = seed_pg_numeric_table(10);
     let root = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(table.name())
         .source_url_env("DATABASE_URL")
         .dest_path(root.path().join("{date}"));
-    let envs = [("DATABASE_URL", POSTGRES_URL)];
+    let envs = [("DATABASE_URL", pg_url.as_str())];
     let plan = root.path().join("plan.json");
     let planned = rig.plan_json_env(&plan, &[], &envs);
     assert!(
@@ -1076,15 +1086,16 @@ fn a_sealed_plan_keeps_the_date_placeholder() {
 
 /// `rivet plan --date <day>` freezes `{date}` into the sealed plan: the apply writes under that day, whenever it runs.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_plan_date_freezes_the_date_into_the_sealed_plan() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table = seed_pg_numeric_table(10);
     let root = tempfile::tempdir().unwrap();
     let rig = Rig::pg_batch(table.name())
         .source_url_env("DATABASE_URL")
         .dest_path(root.path().join("{date}"));
-    let envs = [("DATABASE_URL", POSTGRES_URL)];
+    let envs = [("DATABASE_URL", pg_url.as_str())];
     let plan = root.path().join("plan.json");
     let planned = rig.plan_json_env(&plan, &["--date", "2001-02-03"], &envs);
     assert!(

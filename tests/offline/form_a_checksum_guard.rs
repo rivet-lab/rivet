@@ -15,17 +15,24 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The concatenated non-test Rust source of `source/<engine>` (dir) or `source/<engine>.rs` in the source crate or an engine crate.
+/// The concatenated non-test Rust source of `<parent>/<engine>` (dir) or `<parent>/<engine>.rs`, for every engine module parent.
 fn engine_source(engine: &str) -> String {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let roots = super::module_layer_guard::source_layer_dirs();
-    let Some(root) = roots
-        .iter()
-        .map(|d| repo.join(d))
-        .find(|r| r.join(engine).is_dir() || r.join(format!("{engine}.rs")).is_file())
-    else {
-        panic!("no source found for engine `{engine}` under {roots:?}");
-    };
+    let mut out = String::new();
+    for parent in crate::nonvacuity::engine_module_parents() {
+        out.push_str(&engine_source_under(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join(parent),
+            engine,
+        ));
+    }
+    assert!(
+        !out.is_empty(),
+        "no source found for engine `{engine}` under any engine module parent"
+    );
+    out
+}
+
+/// The concatenated Rust source of `root/<engine>` (dir) or `root/<engine>.rs`.
+fn engine_source_under(root: &Path, engine: &str) -> String {
     let mut out = String::new();
     let file = root.join(format!("{engine}.rs"));
     if file.is_file() {
@@ -44,11 +51,6 @@ fn engine_source(engine: &str) -> String {
             out.push_str(&std::fs::read_to_string(&f).unwrap());
         }
     }
-    assert!(
-        !out.is_empty(),
-        "no source found for engine `{engine}` under {}",
-        root.display()
-    );
     out
 }
 

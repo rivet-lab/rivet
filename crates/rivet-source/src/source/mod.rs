@@ -4,18 +4,14 @@ pub mod cdc;
 pub mod column_grants;
 pub mod cursor_plan;
 pub mod engine_interface;
-pub(crate) mod interval_iso;
+pub mod interval_iso;
 pub mod json_text;
 pub mod key_landing;
 pub mod keyset_key;
-pub mod mssql;
 pub mod mysql;
 pub(crate) mod mysql_wire;
-#[cfg(feature = "oracle")]
-pub mod oracle;
 pub mod partition_bucket;
 pub mod pg_numeric_wire;
-pub mod postgres;
 pub mod query;
 #[cfg(test)]
 mod statement_truth;
@@ -186,9 +182,9 @@ pub trait BatchSink {
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()>;
     fn on_batch(&mut self, batch: &RecordBatch) -> Result<()>;
     /// A source whose key type is richer than its output column can express reports its own keyset high-water mark here, as a lossless, engine-decodable token.
-    fn set_source_cursor(&mut self, _token: String) {}
+    fn set_source_cursor(&mut self, token: String);
     /// Reports `n` cells of `column` the source wrote as NULL because the target type cannot hold them.
-    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+    fn note_nulled(&mut self, column: &str, n: u64);
 }
 
 /// Read-only inputs for a single export call.
@@ -314,7 +310,7 @@ pub trait Source: Send {
     fn export(&mut self, request: &ExportRequest<'_>, sink: &mut dyn BatchSink) -> Result<()>;
 
     /// Read `collection` only as the incarnation a stored cursor was written against.
-    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+    fn pin_incarnation(&mut self, collection: &str, incarnation: &str);
 
     fn query_scalar(&mut self, sql: &str) -> Result<Option<String>>;
 
@@ -322,39 +318,23 @@ pub trait Source: Send {
     fn query_scalar_within(
         &mut self,
         sql: &str,
-        _statement_timeout_s: u64,
-    ) -> Result<Option<String>> {
-        self.query_scalar(sql)
-    }
+        statement_timeout_s: u64,
+    ) -> Result<Option<String>>;
 
     /// Whether the logical replication slot `slot` exists on the server this connection reads; only PostgreSQL has slots.
-    fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "replication slots are not supported for this source"
-        )
-    }
+    fn replication_slot_exists(&mut self, slot: &str) -> Result<bool>;
 
     /// The chunk planner's catalog probe of `qualified_table`, on this connection.
-    fn introspect_for_chunking(&mut self, _qualified_table: &str) -> Result<TableIntrospection> {
-        crate::rivet_bail!(
-            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
-            "chunked mode is not supported for this source"
-        )
-    }
+    fn introspect_for_chunking(&mut self, qualified_table: &str) -> Result<TableIntrospection>;
 
-    /// Refuse a table this source's change stream cannot capture whole; the default captures every table.
-    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
-        Ok(())
-    }
+    /// Refuse a table this source's change stream cannot capture whole; an engine that captures every table answers `Ok(())`.
+    fn refuse_unstreamable(&mut self, table: &str) -> Result<()>;
 
     /// The catalog this source answers check, plan and run from.
     fn catalog(&mut self) -> &mut dyn catalog::Catalog;
 
     /// Sample the monotonic FOREIGN-pressure counter for the OPT-2 concurrency governor.
-    fn sample_governor_pressure(&mut self) -> Option<u64> {
-        None
-    }
+    fn sample_governor_pressure(&mut self) -> Option<u64>;
 
     /// The Tier-2 source-harm counter snapshot (locks, rows read, buffer misses, temp spills) the pipeline deltas around a run window and stores in `export_harm`.
     fn harm_counters(&mut self) -> Option<Vec<(String, i64)>>;
@@ -364,7 +344,7 @@ pub trait Source: Send {
 }
 
 /// Split a catalog's unit-separator-joined key list; an empty list is no key.
-pub(crate) fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
+pub fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
     non_empty_keys(
         joined?
             .split('\u{1f}')
@@ -375,7 +355,6 @@ pub(crate) fn split_key_list(joined: Option<String>) -> Option<Vec<String>> {
 }
 
 /// The refusal for `source.type: oracle` in a build without the `oracle` feature.
-#[cfg_attr(feature = "oracle", allow(dead_code))]
 pub fn oracle_feature_missing() -> anyhow::Error {
     crate::error::coded(
         crate::error::codes::CONFIG_SOURCE_FEATURE_MISSING,
@@ -384,7 +363,7 @@ pub fn oracle_feature_missing() -> anyhow::Error {
 }
 
 /// The refusal every engine's schema probe raises when columns have no safe type mapping.
-pub(crate) fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
+pub fn unsafe_mapping_refusal(message: String) -> anyhow::Error {
     crate::error::coded(crate::error::codes::TYPE_UNSAFE_MAPPING, message)
 }
 
@@ -454,15 +433,8 @@ pub fn code_a_missing_relation(
 pub use crate::connect::driver_runtime;
 
 /// A key column list, or `None` when the table has no key.
-pub(crate) fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
+pub fn non_empty_keys(cols: Vec<String>) -> Option<Vec<String>> {
     (!cols.is_empty()).then_some(cols)
-}
-
-/// The production bridge — LIVE-ONLY BY CONSTRUCTION, and deliberately not unit-tested.
-impl crate::tuning::PressureSource for Box<dyn Source> {
-    fn sample(&mut self) -> Option<u64> {
-        Source::sample_governor_pressure(self.as_mut())
-    }
 }
 
 /// A reader of the source `config` names, its URL resolved, connected through `engine`.
@@ -491,6 +463,10 @@ impl std::error::Error for ProbeDone {}
 struct FirstBatchProbe;
 
 impl BatchSink for FirstBatchProbe {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _schema: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -507,7 +483,7 @@ fn is_wire_mismatch(err: &anyhow::Error) -> bool {
 }
 
 /// Turns the internal "no builder" stop of a zero-row build for a `columns:` override into the coded usage refusal naming the cause and the remedy.
-pub(crate) fn refuse_unbuildable_override<T>(
+pub fn refuse_unbuildable_override<T>(
     engine: &str,
     column: &str,
     declared: &crate::types::RivetType,
@@ -590,7 +566,7 @@ pub fn refuse_override_wire_mismatch(
 }
 
 /// Pre-allocation per-value size guard, shared by every engine's `arrow_convert`.
-pub(crate) fn value_within_ceiling(
+pub fn value_within_ceiling(
     column: &str,
     len: usize,
     max_value_bytes: Option<usize>,
@@ -681,7 +657,7 @@ pub fn refuse_non_json(batch: &RecordBatch, declared: impl Fn(&str) -> bool) -> 
 }
 
 /// The keyset keys among a table's single-column unique-index columns, given as (column, is the primary key).
-pub(crate) fn keyset_keys_primary_first(columns: &[(String, bool)]) -> Vec<String> {
+pub fn keyset_keys_primary_first(columns: &[(String, bool)]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for primary in [true, false] {
         let mut class: Vec<&String> = columns
@@ -845,7 +821,7 @@ mod tls_nudge_tests {
 }
 
 /// Batch positional-mapping guard: every engine's batch decoder indexes wire rows by the RESOLVE-time column order (`SELECT *` is positional at the protocol level), so a DDL slipping between chunk reads (parallel-worker idle gaps, a chunk retry on a fresh connection) would misalign values silently.
-pub(crate) fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<()> {
+pub fn verify_wire_columns(expected: &[&str], wire: &[&str]) -> anyhow::Result<()> {
     if expected.len() != wire.len()
         || expected
             .iter()
@@ -922,9 +898,9 @@ mod missing_relation_tests {
 
     /// A real `postgres::Error` carrying `sqlstate`, from a server that answers every statement with it.
     fn pg_error(sqlstate: &'static str) -> anyhow::Error {
-        use crate::connect::postgres::wire_recorder::{Answer, answering_server};
+        use crate::test_stub::pg_wire::{Answer, answering_server};
         let (url, queries) = answering_server(Answer::Error(sqlstate));
-        let mut client = crate::connect::postgres::connect_client(&url, None).unwrap();
+        let mut client = crate::config::dial::postgres::connect_client(&url, None).unwrap();
         let err = client
             .query("SELECT 1", &[])
             .expect_err("the server refuses every statement");
@@ -1002,7 +978,7 @@ mod missing_relation_tests {
             ),
             (
                 "a network error",
-                anyhow::anyhow!("connection reset by peer"),
+                test_anyhow!("connection reset by peer"),
                 false,
             ),
         ];
@@ -1252,7 +1228,7 @@ mod override_probe_tests {
         refuse_unbuildable_override("mysql", "n", &rivet, Ok(())).unwrap();
         let other = crate::error::coded(codes::SOURCE_OVERRIDE_WIRE_MISMATCH, "kept");
         refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(other)).unwrap();
-        refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(anyhow::anyhow!("plain")))
+        refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(test_anyhow!("plain")))
             .unwrap();
     }
 }
@@ -1294,7 +1270,7 @@ mod composite_key_read_tests {
     #[test]
     fn a_failed_key_read_stops_the_composite_key_check_before_it_reads_types() {
         let (intro, res, asked) =
-            read(ScriptedCatalog::default().key_with(|_| Err(anyhow::anyhow!("connection reset"))));
+            read(ScriptedCatalog::default().key_with(|_| Err(test_anyhow!("connection reset"))));
         assert_eq!(format!("{:#}", res.expect_err("stops")), "connection reset");
         assert!(intro.primary_key.is_empty() && intro.tuple_cursor_columns.is_empty());
         assert!(asked.is_empty(), "{asked:?}");

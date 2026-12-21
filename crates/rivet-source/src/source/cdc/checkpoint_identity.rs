@@ -14,6 +14,7 @@ pub const RECOVER: &str = "Re-baseline the stream in one run: delete the checkpo
      export does not re-baseline the stream.";
 
 /// A refusal of `code` whose text is `why`.
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded refusal")]
 fn refusal(code: crate::error::Code, why: impl Into<String>) -> anyhow::Error {
     if seeded!("cdc-refusal-without-a-code", true, false) {
         return anyhow::Error::msg(why.into());
@@ -205,7 +206,7 @@ pub fn claim_checkpoint(ckpt: &std::path::Path, me: &CheckpointOwner) -> Result<
 
 /// What a resume may do given the checkpoint's recorded identity and the server's.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum IdentityVerdict {
+pub enum IdentityVerdict {
     Ok,
     /// Resume proceeds, but nothing could be verified; the text says why.
     Unverifiable(String),
@@ -215,7 +216,7 @@ pub(crate) enum IdentityVerdict {
 
 impl IdentityVerdict {
     /// Refuse a foreign checkpoint as `SOURCE_CDC_FOREIGN_CHECKPOINT` (exit 5).
-    pub(crate) fn enforce(self) -> Result<()> {
+    pub fn enforce(self) -> Result<()> {
         match self {
             Self::Ok => Ok(()),
             Self::Unverifiable(why) => {

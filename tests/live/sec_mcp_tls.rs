@@ -11,7 +11,7 @@
 //!     hardcode `postgres::NoTls`, ignoring `sslmode=require`.
 //!   * V11 (LOW)    `src/mcp.rs:43` / `:86` / `:213` error paths return the raw
 //!     driver error to the client (`e.to_string()` / `format!("error: {e}")`)
-//!     with NO pass through `rivet::redact::redact_secrets`.
+//!     with NO pass through `rivet_core::facade::redact::redact_secrets`.
 //!
 //! ## Why these are NOT cleanly unit-testable from `tests/` (feasible = false)
 //!
@@ -50,16 +50,17 @@
 //!     when the URL enforces TLS.
 //!   * V11: wrap every mcp error-to-client boundary
 //!     (`run_stdio`'s `e.to_string()`, `dispatch`'s `format!("error: {e}")`,
-//!     `text`'s `format!("error: {e}")`) in `rivet::redact::redact_secrets`,
+//!     `text`'s `format!("error: {e}")`) in `rivet_core::facade::redact::redact_secrets`,
 //!     then unit-test that a credentialed URL embedded in an error is redacted
-//!     (the seam `rivet::redact::redact_secrets` is already `pub`).
+//!     (the seam `rivet_core::facade::redact::redact_secrets` is already `pub`).
 //!
 //! The tests below are written against the stable seams that DO exist today
-//! (the `rivet-mcp` binary + the `pub` `rivet::redact::redact_secrets`) so they
+//! (the `rivet-mcp` binary + the `pub` `rivet_core::facade::redact::redact_secrets`) so they
 //! compile now and document the SECURE behavior. They carry `#[ignore]` because
 //! they cannot be made reliably-RED until the production seam above exists; the
 //! fix wave converts them into true assertions on the shared TLS-aware builder.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 use std::io::{BufRead, BufReader, Write};
@@ -133,19 +134,10 @@ fn full_payload(resp: &Value) -> String {
     serde_json::to_string(resp).unwrap_or_default()
 }
 
-// SEC-RED V11: mcp error paths must redact credentialed URLs before returning
-// them to the prompt-injectable client. Drives the binary with a URL whose
-// userinfo carries a unique password and asserts the password never appears in
-// the JSON-RPC error body. Asserts SECURE behavior; expected to FAIL until the
-// mcp error boundary routes through `rivet::redact::redact_secrets`.
-//
-// NOTE (honesty): against today's well-behaved drivers this may pass even on
-// vulnerable code because the driver does not echo the password — see the file
-// header. The reliably-RED form is the unit assertion enabled by the fix.
 #[test]
 #[ignore = "live: pg (and not reliably RED until mcp routes errors through redact_secrets)"]
 fn sec_mcp_error_is_redacted_pg() {
-    require_alive(LiveService::Postgres);
+    let _pg_held = needs::<Postgres>();
     let secret = unique_name("leakpwpg");
     // Point at the live PG host but a non-existent database so the connect/auth
     // path errors with a credentialed URL in scope.
@@ -166,7 +158,7 @@ fn sec_mcp_error_is_redacted_pg() {
     // And the rivet redactor (the chokepoint the fix must use) does strip it,
     // proving the assertion is about wiring, not about the redactor itself.
     assert!(
-        !rivet::redact::redact_secrets(&payload).contains(&secret),
+        !rivet_core::facade::redact::redact_secrets(&payload).contains(&secret),
         "redact_secrets must strip the embedded URL password"
     );
 }
@@ -192,7 +184,7 @@ fn sec_mcp_error_is_redacted_mysql() {
          leaked secret {secret} in: {payload}"
     );
     assert!(
-        !rivet::redact::redact_secrets(&payload).contains(&secret),
+        !rivet_core::facade::redact::redact_secrets(&payload).contains(&secret),
         "redact_secrets must strip the embedded URL password"
     );
 }
@@ -208,7 +200,7 @@ fn sec_mcp_error_is_redacted_mysql() {
 #[test]
 #[ignore = "live: pg with TLS listener — docker pg is plaintext; fix routes mcp through source::postgres::connect_with_tls"]
 fn sec_mcp_pg_honors_sslmode() {
-    require_alive(LiveService::Postgres);
+    let _pg_held = needs::<Postgres>();
     // sslmode=require against a server that cannot do TLS must error, not
     // silently downgrade to NoTls. (Docker PG is plaintext, so today this hits
     // the hardcoded NoTls path and connects regardless of sslmode — the vuln.)

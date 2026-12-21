@@ -9,12 +9,12 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The CDC engine set, derived: every `crates/rivet-source*/src/source/<engine>/cdc.rs` in the tree.
+/// The CDC engine set, derived: every `crates/rivet-source/src/source/<engine>/cdc.rs` in the tree.
 fn cdc_engines() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for entry in super::module_layer_guard::source_layer_dirs()
+    for entry in super::nonvacuity::engine_module_parents()
         .iter()
-        .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read a source dir"))
+        .flat_map(|d| std::fs::read_dir(repo_root().join(d)).expect("read an engine parent"))
     {
         let path = entry.expect("dir entry").path();
         if path.join("cdc.rs").is_file()
@@ -25,7 +25,7 @@ fn cdc_engines() -> BTreeSet<String> {
     }
     assert!(
         out.len() >= 4,
-        "derived only {out:?} CDC engines from crates/rivet-source*/src/source/*/cdc.rs — the derivation is \
+        "derived only {out:?} CDC engines from crates/rivet-source/src/source/*/cdc.rs — the derivation is \
          broken, and a broken derivation grades nothing while looking green"
     );
     out

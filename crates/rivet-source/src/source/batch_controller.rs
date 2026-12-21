@@ -10,14 +10,14 @@ const BYTES_PER_MB: usize = 1024 * 1024;
 
 /// What the first batch measured: its Arrow bytes and its row count.
 #[derive(Clone, Copy)]
-pub(crate) struct FirstBatch {
+pub struct FirstBatch {
     arrow_bytes: usize,
     rows: usize,
 }
 
 impl FirstBatch {
     /// The first batch as the sink is about to receive it.
-    pub(crate) fn of(batch: &arrow::record_batch::RecordBatch) -> Self {
+    pub fn of(batch: &arrow::record_batch::RecordBatch) -> Self {
         Self {
             arrow_bytes: SourceTuning::batch_memory_bytes(batch),
             rows: batch.num_rows(),
@@ -25,21 +25,21 @@ impl FirstBatch {
     }
 
     /// A first batch of known measurements, for the tests that grade the rule without building a batch.
-    #[cfg(test)]
-    pub(crate) fn measured(arrow_bytes: usize, rows: usize) -> Self {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn measured(arrow_bytes: usize, rows: usize) -> Self {
         Self { arrow_bytes, rows }
     }
 }
 
 /// A server-side memory ceiling the engine reports, read at its own estimate of a row's width.
-pub(crate) struct ServerLimit {
+pub struct ServerLimit {
     pub bytes: usize,
-    pub(crate) width_percent: usize,
-    pub(crate) min_row_bytes: usize,
+    pub width_percent: usize,
+    pub min_row_bytes: usize,
 }
 
 /// The engine's inputs to the memory-cap rule: its floor, its row-width floor, its budget and its server ceiling.
-pub(crate) struct CapRule {
+pub struct CapRule {
     engine: SqlEngine,
     floor_rows: usize,
     min_arrow_row_bytes: usize,
@@ -55,7 +55,7 @@ struct Fit {
 
 impl CapRule {
     /// The rule of `engine`: its floors from the dialect module, the operator's budget (the default one where the engine has no server ceiling to hold it) and the server limit it reports.
-    pub(crate) fn for_engine(
+    pub fn for_engine(
         engine: SqlEngine,
         budget_mb: Option<usize>,
         server: Option<ServerLimit>,
@@ -131,7 +131,7 @@ fn rows_in(bytes: usize, row_bytes: usize, floor: usize) -> Option<usize> {
 }
 
 /// Owns the batch-size state machine shared by all engine export loops.
-pub(crate) struct AdaptiveBatchController {
+pub struct AdaptiveBatchController {
     effective: usize,
     base: usize,
     configured: usize,
@@ -144,7 +144,7 @@ pub(crate) struct AdaptiveBatchController {
 
 impl AdaptiveBatchController {
     /// `configured_batch_size` is the user's resolved `batch_size` — the size is never grown past it.
-    pub(crate) fn new(tuning: &SourceTuning, configured_batch_size: usize) -> Self {
+    pub fn new(tuning: &SourceTuning, configured_batch_size: usize) -> Self {
         let configured = configured_batch_size.max(1);
         let effective = configured.min(PROBE_BATCH_SIZE);
         Self {
@@ -160,30 +160,26 @@ impl AdaptiveBatchController {
     }
 
     /// Adopt the true configured ceiling once an engine that discovers its row width *mid-stream* can finally compute its memory-driven batch size.
-    pub(crate) fn raise_configured_ceiling(&mut self, new_configured: usize) {
+    pub fn raise_configured_ceiling(&mut self, new_configured: usize) {
         if !self.cap_applied {
             self.configured = self.configured.max(new_configured.max(1));
         }
     }
 
     /// Seed the adaptive baseline with a pre-loop pressure sample so the first adaptive decision compares against a real prior reading (matches the pre-extraction PG/MySQL behaviour).
-    pub(crate) fn seed_pressure(&mut self, initial: Option<u64>) {
+    pub fn seed_pressure(&mut self, initial: Option<u64>) {
         if self.adaptive {
             self.last_pressure = initial;
         }
     }
 
     /// Rows to request for the next batch.
-    pub(crate) fn target(&self) -> usize {
+    pub fn target(&self) -> usize {
         self.effective
     }
 
     /// One-shot cap from the first batch's measured row width: the smallest row count that every limit of `rule` allows.
-    pub(crate) fn cap_from_first_batch(
-        &mut self,
-        first: FirstBatch,
-        rule: &CapRule,
-    ) -> Option<usize> {
+    pub fn cap_from_first_batch(&mut self, first: FirstBatch, rule: &CapRule) -> Option<usize> {
         let fit = rule.fit(first)?;
         let new = self.apply_memory_cap(fit.rows);
         if let Some(rows) = new {
@@ -193,7 +189,7 @@ impl AdaptiveBatchController {
     }
 
     /// One-shot cap from a schema-derived row estimate, never below the batch size already requested.
-    pub(crate) fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
+    pub fn cap_to_estimate(&mut self, estimate: usize) -> Option<usize> {
         self.apply_memory_cap(estimate.max(self.effective))
     }
 
@@ -213,10 +209,7 @@ impl AdaptiveBatchController {
     }
 
     /// Call after emitting each batch.
-    pub(crate) fn after_batch(
-        &mut self,
-        sample: impl FnOnce() -> Option<u64>,
-    ) -> Option<(usize, bool)> {
+    pub fn after_batch(&mut self, sample: impl FnOnce() -> Option<u64>) -> Option<(usize, bool)> {
         self.batch_count += 1;
         if !self.adaptive || !self.batch_count.is_multiple_of(ADAPTIVE_SAMPLE_INTERVAL) {
             return None;
@@ -234,7 +227,7 @@ impl AdaptiveBatchController {
     }
 
     /// Pace the source after emitting a batch of `rows_in_batch` rows.
-    pub(crate) fn throttle(&self, rows_in_batch: usize) {
+    pub fn throttle(&self, rows_in_batch: usize) {
         let us = throttle_sleep_us(self.throttle_ms, rows_in_batch, self.configured);
         if us > 0 {
             std::thread::sleep(std::time::Duration::from_micros(us));
@@ -374,17 +367,38 @@ mod tests {
         }
     }
 
+    /// The `mod.rs` of the `label` engine module: in this crate, or in the engine crate beside it.
+    fn engine_mod_rs(label: &str) -> std::path::PathBuf {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let shared = here.join(format!("src/source/{label}/mod.rs"));
+        if shared.is_file() {
+            return shared;
+        }
+        std::fs::read_dir(here.join(".."))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("rivet-source-"))
+            .map(|e| e.path().join(format!("src/{label}/mod.rs")))
+            .find(|p| p.is_file())
+            .unwrap_or(shared)
+    }
+
     #[test]
     fn each_engine_module_builds_its_rule_for_its_own_engine() {
         for engine in SqlEngine::ALL {
             let label = engine.source_type().label();
-            let path = format!("{}/src/source/{label}/mod.rs", env!("CARGO_MANIFEST_DIR"));
-            let text: String = std::fs::read_to_string(&path)
+            let path = engine_mod_rs(label);
+            let path = path.display();
+            let text: String = std::fs::read_to_string(path.to_string())
                 .unwrap()
                 .split_whitespace()
                 .collect();
             let call = format!("CapRule::for_engine(SqlEngine::{engine:?},");
-            assert!(text.contains(&call), "{path} must contain {call}");
+            assert!(
+                text.contains(&call),
+                "{} must contain {call}",
+                path.display()
+            );
         }
     }
 

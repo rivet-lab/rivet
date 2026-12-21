@@ -12,6 +12,12 @@
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
 // against a second copy whose types are unrelated — the error is confusing and
@@ -24,27 +30,35 @@ extern crate rivet_core;
 pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
-pub use rivet_config::config;
-pub(crate) use rivet_core::engine;
-pub use rivet_core::error;
-pub(crate) use rivet_source::connect;
+pub use rivet_config::facade::config;
+pub use rivet_core::facade::error;
+/// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
+pub(crate) mod connect {
+    #[cfg(test)]
+    pub(crate) use rivet_source::connect::*;
+    pub(crate) use rivet_source_pg::facade::connect::*;
+}
 pub mod engines;
-pub mod format;
-pub(crate) use rivet_core::gcp_auth;
+pub(crate) use rivet_core::facade::gcp_auth;
+pub use rivet_delivery::format;
 // Fuzz-only entry points (feature = "fuzzing"); not part of the public API.
 #[cfg(feature = "fuzzing")]
 pub mod fuzz;
-pub use rivet_config::journal;
-pub mod load;
-pub mod manifest;
+pub use rivet_config::facade::journal;
+pub use rivet_delivery::manifest;
+pub use rivet_load::facade::load;
 pub mod pipeline;
-pub use rivet_config::tuning;
-pub use rivet_core::resource;
-pub use rivet_core::types;
-/// The source layer under its old path: the shared source code and each engine crate's module.
+pub use rivet_config::facade::tuning;
+pub use rivet_core::facade::resource;
+pub use rivet_core::facade::types;
+/// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::source::*;
-    pub use rivet_source_mongo::source::mongo;
+    pub use rivet_source_mssql::facade::mssql;
+    pub use rivet_source_mongo::facade::source::mongo;
+    pub use rivet_source_pg::facade::source::postgres;
+    #[cfg(feature = "oracle")]
+    pub use rivet_source_oracle::facade::source::oracle;
 }
 pub use rivet_state::state;
 
@@ -53,7 +67,7 @@ pub use rivet_state::state;
 pub mod mcp;
 
 // pub(crate) — internal implementation modules; not part of any external API contract
-pub(crate) mod destination;
+pub(crate) use rivet_delivery::destination;
 
 /// Test-only re-exports of the otherwise `pub(crate)` `destination` module.
 ///
@@ -111,27 +125,28 @@ pub mod google_auth {
 // Its clap help text indents shell examples, which rustdoc would compile as doctests.
 #[cfg(not(doctest))]
 pub mod cli;
-pub use rivet_config::enrich;
+pub use rivet_config::facade::enrich;
 pub(crate) mod init;
 pub(crate) mod notify;
 pub(crate) mod plan;
-pub(crate) use rivet_core::host_env;
-pub use rivet_core::redact;
-pub use rivet_core::secret;
+pub(crate) use rivet_core::facade::host_env;
+pub use rivet_core::facade::redact;
+pub use rivet_core::facade::secret;
 #[cfg(feature = "seeded")]
-pub(crate) use rivet_core::seeded;
+pub(crate) use rivet_core::facade::seeded;
 #[cfg(test)]
-pub(crate) use rivet_core::skip_log;
+pub(crate) use rivet_core::facade::skip_log;
 #[cfg(test)]
-pub(crate) use rivet_core::test_arrow;
+pub(crate) use rivet_core::facade::test_arrow;
 #[cfg(test)]
-pub(crate) use rivet_core::test_budget;
-pub(crate) use rivet_core::test_hook;
+pub(crate) use rivet_core::facade::test_budget;
+pub(crate) use rivet_core::facade::test_hook;
 #[cfg(test)]
-pub(crate) use rivet_core::test_num;
+pub(crate) use rivet_core::facade::test_num;
 #[cfg(test)]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::unreachable;
+pub(crate) use rivet_core::facade::test_stub;
+#[cfg(test)]
+pub(crate) use rivet_core::facade::unreachable;
 // Preflight diagnostics. The `check` and `doctor` entry points are invoked
 // from `src/cli/dispatch.rs` (binary-only) and the internal
 // `get_export_diagnostic` is used by `pipeline::plan_cmd` (lib + binary).
@@ -143,7 +158,13 @@ pub(crate) use rivet_core::unreachable;
 // `#[allow(dead_code)]` that silences genuine dead code inside the module.
 // Same "no external API contract" disclaimer as the other lib modules.
 pub mod preflight;
-pub(crate) use rivet_config::quality;
-pub(crate) use rivet_core::scalar;
-pub(crate) use rivet_core::sql;
-pub(crate) use rivet_core::workers;
+pub(crate) use rivet_config::facade::quality;
+pub(crate) use rivet_core::facade::scalar;
+pub(crate) use rivet_core::facade::sql;
+pub(crate) use rivet_core::facade::workers;
+#[cfg(test)]
+mod load_tests;
+pub(crate) mod targets;
+pub(crate) use rivet_load_bigquery::facade::{bigquery, bq_rest};
+pub(crate) use rivet_load_clickhouse::facade::clickhouse;
+pub(crate) use rivet_load_snowflake::facade::snowflake;
