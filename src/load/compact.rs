@@ -329,6 +329,10 @@ fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u64> 
 }
 
 /// Several tables' compaction failed: one line naming each, carrying the code of the most stop-worthy one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a multi-failure summary with no representative Code"
+)]
 fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
     let message = format!(
         "{n} of {attempted} compacted table(s) failed: {}",
@@ -568,7 +572,7 @@ mod document_tests {
                 entry(
                     "events",
                     "events",
-                    Err(anyhow::anyhow!("table 'events': connection reset by peer")),
+                    Err(test_anyhow!("table 'events': connection reset by peer")),
                 ),
             ],
         };
@@ -735,7 +739,7 @@ mod compact_gate_tests {
     #[test]
     fn several_failed_compactions_carry_the_representative_code() {
         let failures = vec![
-            anyhow::anyhow!("a transient blip"),
+            test_anyhow!("a transient blip"),
             load::refused(
                 crate::error::codes::LOAD_COMPACT_BASE_MISSING,
                 "no base".to_string(),

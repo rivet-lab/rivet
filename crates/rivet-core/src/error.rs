@@ -2244,7 +2244,7 @@ mod tests {
     #[test]
     fn transient_error_classifies_to_2_syntax_error_to_1() {
         // Transient (string fallback in retry::classify_error) → retryable.
-        let transient = anyhow::anyhow!("connection reset by peer");
+        let transient = test_anyhow!("connection reset by peer");
         assert_eq!(
             classify_exit(&transient),
             2,
@@ -2252,7 +2252,7 @@ mod tests {
         );
 
         // Permanent / generic → 1.
-        let syntax = anyhow::anyhow!("syntax error at or near \"SELET\"");
+        let syntax = test_anyhow!("syntax error at or near \"SELET\"");
         assert_eq!(classify_exit(&syntax), 1, "a syntax error is not retryable");
     }
 
@@ -2290,7 +2290,7 @@ mod tests {
         // Deliberate behavior change: classification is type-driven only. A bare
         // string that merely *reads* like a quality-gate failure (no marker) is
         // Generic — a visible signal a marker was dropped, not a silent rescue.
-        let bare = anyhow::anyhow!("export 'orders': 1 quality check(s) failed: row_count low");
+        let bare = test_anyhow!("export 'orders': 1 quality check(s) failed: row_count low");
         assert_eq!(
             classify_exit(&bare),
             1,
@@ -2550,9 +2550,9 @@ mod representative_failure_tests {
         // Data-integrity sits LAST so a naive "first failure" or a flipped
         // min/max selector would pick the generic error instead.
         let failures = vec![
-            anyhow::anyhow!("generic boom"),
+            test_anyhow!("generic boom"),
             SchemaDriftError::new("shape changed").into(),
-            anyhow::anyhow!("another generic"),
+            test_anyhow!("another generic"),
             DataIntegrityError::new("reconcile mismatch").into(),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
@@ -2567,7 +2567,7 @@ mod representative_failure_tests {
     fn schema_drift_outranks_retryable_and_generic() {
         // No data-integrity present → schema-drift (exit 4) is the scariest.
         let failures = vec![
-            anyhow::anyhow!("generic"),
+            test_anyhow!("generic"),
             SchemaDriftError::new("drift").into(),
         ];
         let idx = representative_failure_idx(&failures).unwrap();
@@ -2583,11 +2583,11 @@ mod representative_failure_tests {
             )
             .into()
         };
-        let failures = vec![refused(), anyhow::anyhow!("connection reset by peer")];
+        let failures = vec![refused(), test_anyhow!("connection reset by peer")];
         assert_eq!(classify_exit(&failures[1]), ExitClass::Retryable.code());
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
-        let failures = vec![refused(), anyhow::anyhow!("generic")];
+        let failures = vec![refused(), test_anyhow!("generic")];
         let idx = representative_failure_idx(&failures).unwrap();
         assert_eq!(classify_exit(&failures[idx]), ExitClass::Refusal.code());
     }
@@ -2596,7 +2596,7 @@ mod representative_failure_tests {
     #[test]
     fn the_worst_typed_failure_is_picked_by_code_class_or_decided_exit() {
         use super::{PreclassifiedExit, worst_typed_failure_idx};
-        let transient = || anyhow::anyhow!("connection reset by peer");
+        let transient = || test_anyhow!("connection reset by peer");
         assert_eq!(worst_typed_failure_idx(&[transient(), transient()]), None);
         let typed: [fn() -> anyhow::Error; 3] = [
             || crate::error::coded(crate::error::codes::RUN_UNITS_FAILED, "permanent"),
@@ -2691,7 +2691,7 @@ mod stop_marker_tests {
             format!("{out}"),
             "export 'o': the probe needs the URL: DB_URL is not set"
         );
-        let plain = anyhow::anyhow!("database is locked");
+        let plain = test_anyhow!("database is locked");
         let out = recoded(
             &plain,
             codes::STATE_NOT_WRITABLE,
@@ -2737,7 +2737,7 @@ mod stop_marker_tests {
 
     #[test]
     fn an_opendal_error_without_a_nested_code_stays_as_it_was() {
-        let temporary = opendal_carrying(Some(anyhow::anyhow!("a reset")), true);
+        let temporary = opendal_carrying(Some(test_anyhow!("a reset")), true);
         assert_eq!(
             (error_code(&temporary), classify_exit(&temporary)),
             (None, 2)

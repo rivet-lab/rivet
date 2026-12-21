@@ -1405,7 +1405,7 @@ mod tests {
             panic!("expected a failed job");
         };
         assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-        let err = crate::load::bigquery::augment_partition_limit(anyhow::anyhow!(
+        let err = crate::load::bigquery::augment_partition_limit(test_anyhow!(
             "{}",
             job_failed_message("job_x", &detail)
         ));

@@ -1631,7 +1631,7 @@ mod tests {
             self.0.read(k)
         }
         fn list_prefix(&self, _: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
-            anyhow::bail!("listing unavailable")
+            test_bail!("listing unavailable")
         }
 
         fn remove(&self, key: &str) -> Result<()> {
@@ -1689,7 +1689,7 @@ mod tests {
         }
         fn read(&self, k: &str) -> Result<Vec<u8>> {
             if k.ends_with(MANIFEST_FILENAME) {
-                anyhow::bail!("permission denied (simulated)")
+                test_bail!("permission denied (simulated)")
             }
             self.0.read(k)
         }
@@ -1747,7 +1747,7 @@ mod tests {
         }
         fn head(&self, k: &str) -> Result<Option<crate::destination::ObjectMeta>> {
             if k.ends_with(MANIFEST_FILENAME) {
-                anyhow::bail!("io timeout (simulated)")
+                test_bail!("io timeout (simulated)")
             }
             self.0.head(k)
         }
@@ -1810,7 +1810,7 @@ mod tests {
                 _ => true,
             };
             if hit && self.1 == op {
-                anyhow::bail!(
+                test_bail!(
                     "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?{SAS_IN_STORE_ERROR}, status: 500 }}"
                 )
             }

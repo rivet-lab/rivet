@@ -2153,9 +2153,9 @@ mod load_ledger_tests {
 
         let failed = failures_of(vec![
             Ok(()),
-            Err(anyhow::anyhow!("a")),
+            Err(test_anyhow!("a")),
             Ok(()),
-            Err(anyhow::anyhow!("b")),
+            Err(test_anyhow!("b")),
         ]);
         assert_eq!(
             failed.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
@@ -2858,7 +2858,7 @@ mod load_ledger_tests {
             first,
             |_| {},
             |_, _, _, _| -> Result<(u64, ())> {
-                anyhow::bail!("the insert into the swap table failed")
+                test_bail!("the insert into the swap table failed")
             },
             |_, _| {},
         );
@@ -4285,9 +4285,12 @@ mod load_ledger_tests {
         let dying = load::tests::fake_loader(1)
             .with_kind(table, Table)
             .probing(|_| panic!("KILL: the process dies at the ownership probe"));
-        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cycle(&dir, &state, &plan, "L1", dying)
-        }));
+        let dying_cycle = || cycle(&dir, &state, &plan, "L1", dying);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(dying_cycle));
         let payload = killed.expect_err("the load was killed, it did not return");
         assert!(
             payload
@@ -4378,9 +4381,9 @@ mod load_ledger_tests {
     #[test]
     fn several_load_failures_aggregate_instead_of_stopping_at_the_first() {
         let failures: Vec<anyhow::Error> = vec![
-            anyhow::anyhow!("boom alpha").context("load 'alpha'"),
-            anyhow::anyhow!("boom beta").context("load 'beta'"),
-            anyhow::anyhow!("boom gamma").context("load 'gamma'"),
+            test_anyhow!("boom alpha").context("load 'alpha'"),
+            test_anyhow!("boom beta").context("load 'beta'"),
+            test_anyhow!("boom gamma").context("load 'gamma'"),
         ];
         let text = format!(
             "{:#}",
@@ -4400,7 +4403,7 @@ mod load_ledger_tests {
 
         let one = format!(
             "{:#}",
-            aggregate_load_failures(vec![anyhow::anyhow!("boom solo").context("load 'solo'")])
+            aggregate_load_failures(vec![test_anyhow!("boom solo").context("load 'solo'")])
                 .expect("one failure is still an error")
         );
         assert!(one.contains("solo"), "got: {one}");
@@ -4698,7 +4701,7 @@ mod live_only_decisions {
             "refusing to overwrite `p.d.t`".into(),
         );
         assert_eq!(ledger_status(&stop), "refused");
-        let wrapped = load::before_write::<()>(Err(anyhow::anyhow!("no partition statistics")))
+        let wrapped = load::before_write::<()>(Err(test_anyhow!("no partition statistics")))
             .unwrap_err()
             .context("loading orders");
         assert_eq!(ledger_status(&wrapped), "refused");
@@ -4708,7 +4711,7 @@ mod live_only_decisions {
             "the message keeps its chain"
         );
         assert_eq!(
-            ledger_status(&anyhow::anyhow!("count validation failed")),
+            ledger_status(&test_anyhow!("count validation failed")),
             "failed"
         );
     }
@@ -4752,7 +4755,7 @@ mod live_only_decisions {
             "failed",
             "a leg landed, so the warehouse was written"
         );
-        let boom = anyhow::anyhow!("count validation failed");
+        let boom = test_anyhow!("count validation failed");
         assert_eq!(closing_status(&boom, &[]), "failed");
         assert_eq!(closing_status(&boom, &["run-a".to_string()]), "failed");
     }
@@ -5650,7 +5653,7 @@ mod live_only_decisions {
         assert!(!ledger_says_active(Some(Ok(false))));
         assert!(ledger_says_active(Some(Ok(true))));
         assert!(
-            ledger_says_active(Some(Err(anyhow::anyhow!("state db unreachable")))),
+            ledger_says_active(Some(Err(test_anyhow!("state db unreachable")))),
             "a ledger the load cannot read must not license a delete"
         );
     }

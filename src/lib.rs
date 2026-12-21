@@ -12,6 +12,12 @@
 //! **Stable for integration tests**: `config`, `format`, `pipeline`, `resource`, `state`.
 //! All other modules are `pub(crate)` and not reachable from external consumers.
 
+#![deny(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types
+)]
+
 // Re-exported so a downstream crate implementing `source::BatchSink` uses the
 // SAME arrow as this crate. Declaring arrow separately there would compile
 // against a second copy whose types are unrelated — the error is confusing and
@@ -20,6 +26,45 @@ pub use arrow;
 
 #[macro_use]
 extern crate rivet_core;
+
+/// An uncoded error built from `args` the way `anyhow!` builds it.
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a unit test builds an uncoded error"
+)]
+fn test_error(args: std::fmt::Arguments<'_>) -> anyhow::Error {
+    match args.as_str() {
+        Some(message) => anyhow::Error::msg(message),
+        None => anyhow::Error::msg(std::fmt::format(args)),
+    }
+}
+
+/// An uncoded error, as `anyhow!` builds it from a format string.
+#[cfg(test)]
+macro_rules! test_anyhow {
+    ($($arg:tt)+) => {
+        $crate::test_error(format_args!($($arg)+))
+    };
+}
+
+/// Return an uncoded error, as `bail!` does.
+#[cfg(test)]
+macro_rules! test_bail {
+    ($($arg:tt)+) => {
+        return Err(test_anyhow!($($arg)+))
+    };
+}
+
+/// Return an uncoded error unless `cond` holds, as `ensure!` does.
+#[cfg(test)]
+macro_rules! test_ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !($cond) {
+            test_bail!($($arg)+);
+        }
+    };
+}
 
 pub use rivet_core::{config_bail, rivet_bail};
 

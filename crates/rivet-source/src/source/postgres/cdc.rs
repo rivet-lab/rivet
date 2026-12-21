@@ -4717,7 +4717,7 @@ mod tests {
         fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
             self.seen.push((sql.to_string(), arg.to_string()));
             if self.fail {
-                anyhow::bail!("catalog down");
+                test_bail!("catalog down");
             }
             Ok(self.rows.clone())
         }

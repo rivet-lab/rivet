@@ -2040,7 +2040,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .push((from.to_string(), to.to_string()));
                 if self.fail {
-                    anyhow::bail!("simulated move failure")
+                    test_bail!("simulated move failure")
                 }
                 Ok(())
             }

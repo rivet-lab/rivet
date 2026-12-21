@@ -984,7 +984,7 @@ mod missing_relation_tests {
             ),
             (
                 "a network error",
-                anyhow::anyhow!("connection reset by peer"),
+                test_anyhow!("connection reset by peer"),
                 false,
             ),
         ];
@@ -1234,7 +1234,7 @@ mod override_probe_tests {
         refuse_unbuildable_override("mysql", "n", &rivet, Ok(())).unwrap();
         let other = crate::error::coded(codes::SOURCE_OVERRIDE_WIRE_MISMATCH, "kept");
         refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(other)).unwrap();
-        refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(anyhow::anyhow!("plain")))
+        refuse_unbuildable_override::<()>("mysql", "n", &rivet, Err(test_anyhow!("plain")))
             .unwrap();
     }
 }
@@ -1276,7 +1276,7 @@ mod composite_key_read_tests {
     #[test]
     fn a_failed_key_read_stops_the_composite_key_check_before_it_reads_types() {
         let (intro, res, asked) =
-            read(ScriptedCatalog::default().key_with(|_| Err(anyhow::anyhow!("connection reset"))));
+            read(ScriptedCatalog::default().key_with(|_| Err(test_anyhow!("connection reset"))));
         assert_eq!(format!("{:#}", res.expect_err("stops")), "connection reset");
         assert!(intro.primary_key.is_empty() && intro.tuple_cursor_columns.is_empty());
         assert!(asked.is_empty(), "{asked:?}");

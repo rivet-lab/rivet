@@ -259,10 +259,15 @@ mod tests {
     fn an_adopted_permit_is_released_by_a_panicking_worker() {
         let sem = Arc::new(Semaphore::new(1));
         sem.acquire();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let worker = || {
             let _p = TaskPermit::adopt(&sem);
             panic!("rivet test: injected worker panic (expected)");
-        }));
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test catches the panic it provokes"
+        )]
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(worker));
         assert!(outcome.is_err());
         assert!(
             acquires_within(&sem, 1, Duration::from_secs(5)),
@@ -475,13 +480,18 @@ mod tests {
         let finished = AtomicUsize::new(0);
 
         for panics in [true, false] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let task = || {
                 let _finish = WorkerFinished::new(&finished);
                 let _permit = TaskPermit::acquire(&sem);
                 if panics {
                     panic!("rivet test: injected pool-task panic (expected)");
                 }
-            }));
+            };
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test catches the panic it provokes"
+            )]
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
             assert_eq!(outcome.is_err(), panics, "task outcome (panics={panics})");
         }
 

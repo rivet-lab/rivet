@@ -1418,7 +1418,7 @@ pub(crate) mod tests {
                 hook(table);
             }
             if let Some(e) = &self.kind_error {
-                anyhow::bail!("{e}");
+                test_bail!("{e}");
             }
             Ok(self
                 .kinds
@@ -3812,8 +3812,8 @@ pub(crate) mod tests {
                 3,
                 None,
             ),
-            (|| anyhow::anyhow!("connection reset by peer"), 2, None),
-            (|| anyhow::anyhow!("no partition statistics"), 1, None),
+            (|| test_anyhow!("connection reset by peer"), 2, None),
+            (|| test_anyhow!("no partition statistics"), 1, None),
         ];
         for (cause, exit, code) in causes {
             let stop = crate::load::before_write::<()>(Err(cause()))

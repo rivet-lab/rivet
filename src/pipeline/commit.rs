@@ -719,7 +719,7 @@ pub(crate) mod tests {
             key: &str,
         ) -> Result<crate::destination::WriteOutcome> {
             if self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.ok {
-                return Err(anyhow::anyhow!("injected: write of '{key}' refused"));
+                return Err(test_anyhow!("injected: write of '{key}' refused"));
             }
             Ok(crate::destination::WriteOutcome { content_md5: None })
         }
