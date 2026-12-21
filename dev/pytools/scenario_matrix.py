@@ -1,87 +1,134 @@
-"""A scenario matrix generated from the scenario attribute registry in tests/scenarios (design rule 18, ADR-0042 D8 amendment of 2026-12-21).
-
-A row is one `Scenario` of `tests/scenarios/src/attr.rs`: its id, prose, axis and the test fn that grades each cell. A column is a
-value of the product enum the matrix is keyed on (`DestinationType::ALL`); a row that runs once carries one `cell:`. No cell is
-written by hand and no `na:` is written at all: a column with no body is refused by the registry before it reaches this file.
-
-The registry comes from the compiled harness on stdin (tests/offline/scenario_matrix_guard.rs builds it from `Scenario::ALL`).
-
-    <registry JSON> | python3 -m dev.pytools.scenario_matrix           # the matrix equals the output; the counts as JSON
-    <registry JSON> | python3 -m dev.pytools.scenario_matrix --write   # rewrite it
-    python3 -m dev.pytools.scenario_matrix --self-test
-    RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix   # the guard pipes the registry and writes
-"""
+"""Scenario matrices and their wrapper cells generated from the registry in tests/scenarios/src/attr.rs (design rule 18)."""
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from dev.pytools import generated_regions  # noqa: E402
 from dev.pytools.cycle_matrix import AxisError, first_difference  # noqa: E402
 
-HEADERS = {
-    "destination": """\
-# Destination-backend correctness matrix: one row per scenario body that grades the destination dimension.
-# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
-# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
-#
-# Row = one scenario body, declared once by the scenario attribute. Columns = `DestinationType::ALL`.
-# A row whose property has no destination axis says so in its attribute and carries one `cell:`.
-# A cell is a test fn; a column with no body and no product answer refusing it cannot be generated.
-
-""",
-}
+BEGIN = generated_regions.SCENARIO
+CELLS = generated_regions.SCENARIO_FILE
+CELLS_HEAD = "//! The generated wrapper cells of the scenario matrices: one test per cell whose body is a fn of tests/scenarios.\n"
+MAX_WIDTH = 100
 
 
-def text_of(registry: dict) -> str:
-    """The matrix file the registry's rows make."""
-    name = registry["matrix"]
-    if name not in HEADERS:
-        raise AxisError(f"no scenario matrix named {name!r}; known: {sorted(HEADERS)}")
-    ids = [r["id"] for r in registry["rows"]]
+def matrix_text(matrix: dict) -> str:
+    """The matrix file one registry entry makes."""
+    name = matrix["slug"]
+    ids = [r["id"] for r in matrix["rows"]]
     if len(set(ids)) != len(ids):
         raise AxisError(f"{name}: a row id is named twice: {sorted(i for i in ids if ids.count(i) > 1)}")
-    out = [HEADERS[name], f"axis: {registry['axis']}\n", f"engines: [{', '.join(registry['columns'])}]\n", "\nscenarios:\n"]
-    for row in registry["rows"]:
+    out = [matrix["header"], f"axis: {matrix['axis']}\n", f"engines: [{', '.join(matrix['columns'])}]\n", "\nscenarios:\n"]
+    for row in matrix["rows"]:
         out.append(f"  - id: {row['id']}\n    what: {json.dumps(row['what'], ensure_ascii=False)}\n")
         if row["axis"] == "once":
             (cell,) = row["cells"]
             out.append(f"    varies: none\n    cell: {{ test: {cell['test']} }}\n")
         else:
             columns = [c["column"] for c in row["cells"]]
-            if columns != registry["columns"]:
-                raise AxisError(f"{name}/{row['id']}: cells {columns} are not the columns {registry['columns']}")
+            if columns != matrix["columns"]:
+                raise AxisError(f"{name}/{row['id']}: cells {columns} are not the columns {matrix['columns']}")
             out.extend(f"    {c['column']}: {{ test: {c['test']} }}\n" for c in row["cells"])
         out.append("\n")
     return "".join(out).rstrip("\n") + "\n"
 
 
+def region_text(matrices: list[dict]) -> str | None:
+    """The wrapper tests of every cell whose body is a fn of tests/scenarios, as rustfmt writes them; None when no row has one."""
+    tests, uses = [], set()
+    for matrix in matrices:
+        for row in matrix["rows"]:
+            for c in row["cells"]:
+                w = c["wrapper"]
+                if w is None:
+                    continue
+                column = "None"
+                if w["column"] is not None:
+                    column = f"Some(DestinationType::{w['column']})"
+                    uses.add("use rivet::config::DestinationType;")
+                call = f"    Scenario::{w['scenario']}.run_cell({column});"
+                if len(call) > MAX_WIDTH:
+                    raise AxisError(f"{row['id']}: the wrapper line is wider than {MAX_WIDTH} columns")
+                tests.append(f"#[test]\nfn {c['test']}() {{\n{call}\n}}\n")
+    if not tests:
+        return None
+    head = "\n".join(sorted(uses | {"use rivet_scenarios::attr::Scenario;"})) + "\n"
+    return head + "\n" + "\n".join(tests)
+
+
+def cells_text(current: str, matrices: list[dict]) -> str:
+    """The wrapper file with its region replaced by the generator's output."""
+    try:
+        return generated_regions.with_regions(current, BEGIN, region_text(matrices))
+    except ValueError as e:
+        raise AxisError(str(e)) from e
+
+
+def wanted(root: Path, registry: dict) -> dict[str, str]:
+    """Every file the registry makes: each matrix file and the wrapper file."""
+    matrices = registry["matrices"]
+    cells = root / CELLS
+    out = {f"docs/{m['slug']}-matrix.yaml": matrix_text(m) for m in matrices}
+    out[CELLS] = cells_text(cells.read_text() if cells.exists() else CELLS_HEAD, matrices)
+    return out
+
+
+def difference(rel: str, have: str, want: str) -> str:
+    """The first differing line of a file, with the row or fn it falls in."""
+    message = first_difference(rel, have, want)
+    line = int(message.split(":")[1])
+    lines = want.splitlines()
+    if "committed nothing" in message:
+        while line < len(lines) and not lines[line - 1].strip():
+            line += 1
+        message = f"{rel}:{line}: committed nothing, generated `{lines[line - 1]}`"
+    named = [m.group(1) for text in lines[:line] if (m := re.match(r"\s*(?:- id: |fn )(\w+)", text))]
+    return f"{message} (row `{named[-1]}`)" if named else message
+
+
 def stale(root: Path, registry: dict) -> list[str]:
-    """The first difference between the committed matrix and the generator's output, if any."""
-    rel = f"docs/{registry['matrix']}-matrix.yaml"
-    path = root / rel
-    want = text_of(registry)
-    have = path.read_text() if path.exists() else ""
-    return [first_difference(rel, have, want)] if have != want else []
+    """The first difference of each file that is not the generator's output, and every region no generator owns."""
+    out = []
+    for rel, want in wanted(root, registry).items():
+        path = root / rel
+        have = path.read_text() if path.exists() else ""
+        if have != want:
+            out.append(difference(rel, have, want))
+    return out + [m for m in generated_regions.foreign(root, {BEGIN: {root / CELLS}}) if BEGIN in m]
 
 
 def write(root: Path, registry: dict) -> None:
-    """Rewrite the matrix to the generator's output."""
-    (root / f"docs/{registry['matrix']}-matrix.yaml").write_text(text_of(registry))
+    """Rewrite every file to the generator's output."""
+    for rel, text in wanted(root, registry).items():
+        (root / rel).write_text(text)
+
+
+def cell(column: str | None, test: str, scenario: str | None) -> dict:
+    """A fixture cell; a scenario name makes it a wrapped one."""
+    return {"column": column, "test": test, "wrapper": None if scenario is None else {"scenario": scenario, "column": column and column.capitalize()}}
 
 
 FIXTURE = {
-    "matrix": "destination",
-    "axis": "DestinationType",
-    "columns": ["local", "s3"],
-    "rows": [
-        {"id": "a_once", "what": "one body", "axis": "once", "cells": [{"column": None, "test": "t_once"}]},
-        {"id": "a_per_column", "what": "a body per column", "axis": "columns", "cells": [{"column": "local", "test": "t_local"}, {"column": "s3", "test": "t_s3"}]},
-    ],
+    "matrices": [
+        {
+            "slug": "destination",
+            "header": "# header\n\n",
+            "axis": "DestinationType",
+            "columns": ["local", "s3"],
+            "rows": [
+                {"id": "a_once", "what": "one body", "axis": "once", "cells": [cell(None, "a_once", "AOnce")]},
+                {"id": "a_external", "what": "a body elsewhere", "axis": "once", "cells": [cell(None, "t_external", None)]},
+                {"id": "a_per_column", "what": "one body, a cell per column", "axis": "columns", "cells": [cell("local", "a_per_column_on_local", "APerColumn"), cell("s3", "a_per_column_on_s3", "APerColumn")]},
+            ],
+        }
+    ]
 }
 
 
@@ -90,20 +137,32 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "docs").mkdir()
-        assert stale(root, FIXTURE)[0].startswith("docs/destination-matrix.yaml:"), "a missing matrix is stale"
+        (root / "tests/offline").mkdir(parents=True)
+        (root / CELLS).write_text(CELLS_HEAD)
+        assert "destination-matrix.yaml:" in stale(root, FIXTURE)[0], "a missing matrix is stale"
         write(root, FIXTURE)
         assert stale(root, FIXTURE) == [], stale(root, FIXTURE)
         text = (root / "docs/destination-matrix.yaml").read_text()
-        assert "  - id: a_once\n" in text and "    varies: none\n    cell: { test: t_once }\n" in text, text
-        assert "    local: { test: t_local }\n    s3: { test: t_s3 }\n" in text, text
-        assert "na:" not in text, text
-        (root / "docs/destination-matrix.yaml").write_text(text.replace("t_s3", "t_other"))
-        assert stale(root, FIXTURE), "a hand edit of a cell is stale"
-    short = dict(FIXTURE, rows=[dict(FIXTURE["rows"][1], cells=[FIXTURE["rows"][1]["cells"][0]])])
-    twice = dict(FIXTURE, rows=[FIXTURE["rows"][0], FIXTURE["rows"][0]])
-    for case, registry in {"a row with a missing column": short, "a row named twice": twice, "a matrix with no header": dict(FIXTURE, matrix="other")}.items():
+        assert "    varies: none\n    cell: { test: a_once }\n" in text and "    cell: { test: t_external }\n" in text, text
+        assert "    local: { test: a_per_column_on_local }\n    s3: { test: a_per_column_on_s3 }\n" in text and "na:" not in text, text
+        rust = (root / CELLS).read_text()
+        assert "Scenario::APerColumn.run_cell(Some(DestinationType::S3));" in rust and "Scenario::AOnce.run_cell(None);" in rust, rust
+        assert "t_external" not in rust, "a body elsewhere has no wrapper"
+        (root / "docs/destination-matrix.yaml").write_text(text.replace("a_per_column_on_s3", "other"))
+        assert "(row `a_per_column`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
+        (root / "docs/destination-matrix.yaml").write_text(text)
+        (root / CELLS).write_text(rust.replace("run_cell(None)", "run_cell(Some(DestinationType::S3))"))
+        assert "(row `a_once`)" in stale(root, FIXTURE)[0], stale(root, FIXTURE)
+        (root / CELLS).write_text(rust)
+        rows = FIXTURE["matrices"][0]["rows"]
+        grown = {"matrices": [dict(FIXTURE["matrices"][0], rows=rows + [dict(rows[0], id="a_new_row")])]}
+        assert "(row `a_new_row`)" in stale(root, grown)[0], stale(root, grown)
+    entry = FIXTURE["matrices"][0]
+    short = {"matrices": [dict(entry, rows=[dict(entry["rows"][2], cells=entry["rows"][2]["cells"][:1])])]}
+    twice = {"matrices": [dict(entry, rows=[entry["rows"][0], entry["rows"][0]])]}
+    for case, registry in {"a row with a missing column": short, "a row named twice": twice}.items():
         try:
-            text_of(registry)
+            matrix_text(registry["matrices"][0])
         except AxisError:
             continue
         raise AssertionError(f"{case}: generated without a refusal")
@@ -125,9 +184,10 @@ def main(argv: list[str]) -> int:
         bad = stale(ROOT, registry)
         if bad:
             print("\n".join(bad), file=sys.stderr)
-            print("the committed matrix is not the generator's output: RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix", file=sys.stderr)
+            print("the committed files are not the generator's output: RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix", file=sys.stderr)
             return 1
-        print(json.dumps({"rows": len(registry["rows"]), "cells": sum(len(r["cells"]) for r in registry["rows"])}, sort_keys=True))
+        rows = [r for m in registry["matrices"] for r in m["rows"]]
+        print(json.dumps({"rows": len(rows), "cells": sum(len(r["cells"]) for r in rows)}, sort_keys=True))
     except AxisError as e:
         print(e, file=sys.stderr)
         return 1

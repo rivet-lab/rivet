@@ -2,9 +2,7 @@
 # GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`
 # (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).
 #
-# Row = one scenario body, declared once by the scenario attribute. Columns = `DestinationType::ALL`.
-# A row whose property has no destination axis says so in its attribute and carries one `cell:`.
-# A cell is a test fn; a column with no body and no product answer refusing it cannot be generated.
+# Columns = `DestinationType::ALL`. A row that runs once says so in its declaration and carries one `cell:`.
 
 axis: DestinationType
 engines: [local, s3, gcs, azure, stdout]
