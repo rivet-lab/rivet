@@ -1,6 +1,6 @@
 //! End-to-end Parquet round-trip tests against live Postgres.
 //!
-//! QA backlog Task 2.2.  The existing `tests/format_golden.rs` covers writer
+//! QA backlog Task 2.2.  The existing `crates/rivet-delivery/tests/format_golden.rs` covers writer
 //! correctness in isolation; this file goes one level up and exercises the
 //! full pipeline:
 //!

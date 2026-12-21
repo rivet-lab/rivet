@@ -2,11 +2,13 @@
 //! refused at load time; the flag downgrades that to a warning. Graded over a SECOND run,
 //! since a load sums every unloaded run: one clean run and one drifted run.
 
-use rivet::load::reconcile::reconcile;
-use rivet::manifest::{
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rivet_delivery::manifest::{
     ExtractionMetadata, MANIFEST_VERSION, ManifestDestination, ManifestPart, ManifestSource,
     ManifestStatus, PartStatus, RunManifest,
 };
+use rivet_load::facade::load::reconcile::reconcile;
 
 /// A `Success` manifest with one committed part of `rows` rows and a probed source count.
 fn run_manifest(run_id: &str, rows: i64, source_rows: i64) -> RunManifest {
