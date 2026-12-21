@@ -470,7 +470,7 @@ struct Scenario {
     /// `flag` or `behaviour` on cli-flag-matrix.yaml; graded by `cli_flag_matrix_guard`.
     #[serde(default, rename = "kind")]
     _kind: Option<String>,
-    /// The registered code of a fail-loud row (`fail_loud_matrix_guard` grades it), or the one code a `refusal_*` row split by scenario walks.
+    /// The registered codes of a fail-loud row (`scenario_matrix_guard` grades them), or the one code a `refusal_*` row split by scenario walks.
     #[serde(default)]
     code: Option<serde_yaml_ng::Value>,
     /// The row whose cells grade this row's columns that hold no cell, `<matrix>#<row id>`; `dev/pytools/contract_cells.py` resolves it.

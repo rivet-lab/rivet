@@ -5,7 +5,9 @@
 
 use std::collections::BTreeSet;
 
+pub mod attr;
 pub mod leftover;
+pub mod refusal;
 pub mod side;
 pub use rivet::pipeline::UnitPhase;
 

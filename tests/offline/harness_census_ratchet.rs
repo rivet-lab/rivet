@@ -33,8 +33,9 @@ const COPIED_LINE_CEILING: u64 = 4850; // ratchet-pin: harness-copied-lines (rev
 const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-crash-lines (review 2027-02-01)
 // 1043 -> 713 (2026-12-15): sabotage and operator-contract rows whose na reason is the same for every engine declare `varies: none`. 713 -> 707 (2026-12-15): #1503 derives the na cells of `needs:` rows from the capability seam.
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
-// 687 -> 614 (2026-12-21): docs/fail-loud-matrix.yaml is generated from `codes::ALL` by dev/pytools/fail_loud_matrix.py; its 73 prose na cells are deleted (ADR-0042 D8 amendment).
-const PROSE_NA_CEILING: u64 = 614; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 687 -> 683 (2026-12-21): docs/destination-matrix.yaml is generated from the scenario registry; its 4 prose na cells are deleted.
+// 683 -> 610 (2026-12-21): docs/fail-loud-matrix.yaml is generated from the scenario registry; its 73 prose na cells are deleted (ADR-0042 D8 amendment).
+const PROSE_NA_CEILING: u64 = 610; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)
@@ -48,7 +49,7 @@ const PHASE_NA_CELL_CEILING: u64 = 0; // ratchet-pin: harness-phase-na-cells (re
 // 1166 -> 1102 (2026-12-17): the 64 engine cells of tests/live/live_state_reset_partition.rs are generated from docs/mode-transition-matrix.yaml by dev/pytools/contract_cells.py (ADR-0043 H11).
 // 1102 -> 943 (2026-12-17): the 159 engine cells of the 38 hand rows of docs/mode-transition-matrix.yaml (tests/live/live_mode_transition.rs) are generated from rows naming `body:` and `args:`.
 // 943 -> 386 (2026-12-18): the engine cells of docs/sabotage-matrix.yaml are generated, and the rows other matrices already generate cite them (`cites:`).
-// 386 -> 347 (2026-12-21): the hand test cells of docs/fail-loud-matrix.yaml are the 410 generated cells of `fail_loud` (ADR-0042 D8 amendment).
+// 386 -> 347 (2026-12-21): the hand test cells of docs/fail-loud-matrix.yaml are scenario rows of the registry (ADR-0042 D8 amendment).
 const HAND_CELL_CEILING: u64 = 347; // ratchet-pin: harness-hand-cells (review 2027-02-01)
 
 // 0 -> 2111 (2026-12-17): hand fns named `_<engine>` outside `@generated` regions, 2022 of them under tests/ (design rule 20, owner chat 2026-12-17); a family folded into a cells! body lowers it.

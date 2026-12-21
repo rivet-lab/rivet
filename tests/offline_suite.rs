@@ -109,10 +109,6 @@ mod error_sites_guard;
 mod examples_parse;
 #[path = "offline/extension_seam.rs"]
 mod extension_seam;
-#[path = "offline/fail_loud_cells.rs"]
-mod fail_loud_cells;
-#[path = "offline/fail_loud_matrix_guard.rs"]
-mod fail_loud_matrix_guard;
 #[path = "offline/format_fuzz.rs"]
 mod format_fuzz;
 #[path = "offline/guarantee_cells.rs"]
@@ -231,6 +227,10 @@ mod rig_oracle_ratchet;
 mod runner_frame_gate;
 #[path = "offline/scenario_artifact_matrix_guard.rs"]
 mod scenario_artifact_matrix_guard;
+#[path = "offline/scenario_cells.rs"]
+mod scenario_cells;
+#[path = "offline/scenario_matrix_guard.rs"]
+mod scenario_matrix_guard;
 #[path = "offline/schema_drift.rs"]
 mod schema_drift;
 #[path = "offline/schema_evolution.rs"]

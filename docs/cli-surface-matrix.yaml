@@ -19,7 +19,7 @@
 # Columns are the STATE-INSPECT commands that share these contracts. The
 # EXECUTION commands (`run`/`check`/`doctor`/`plan`) live on a different axis
 # (exit-code classification, ${param} placeholder resolution) and are tracked by
-# their own tests, not here.
+# their own tests + the `cli_*` rows in docs/fail-loud-matrix.yaml, not here.
 
 engines: [metrics, journal, files, chunks, progression, loads, runs]
 
