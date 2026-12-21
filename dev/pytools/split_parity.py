@@ -71,6 +71,7 @@ CUT_WORD = re.compile(r"\S*…")
 SPACES = re.compile(r"\s+")
 QUANTITY = re.compile(r"#(?:\.#)?\s?(?:ns|µs|us|ms|s|m|h|min|B|KB|MB|GB|TB|KiB|MiB|GiB)(?![A-Za-z])")
 QUANTITIES = re.compile(r"<qty>(?:\s*<qty>)+")
+MASK_RUN = re.compile(r"#(?:[^/\s#]{0,2}#)+")
 DIGEST_LETTERS = str.maketrans("0123456789", "ghijklmnop")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
@@ -671,6 +672,11 @@ def masked(value) -> str:
     return VOLATILE.sub("#", str(value))
 
 
+def path_shape(path: str) -> str:
+    """A file path masked, with masks joined by at most two other characters collapsed: a name cut to a fixed length cuts a wider number at another place."""
+    return MASK_RUN.sub("#", masked(path))
+
+
 def form(value) -> str:
     """`value` masked, with a quantity in any unit, spacing, runs of one rule character and a word cut short by `…` collapsed: what a wider or rescaled number shifts."""
     return SPACES.sub(" ", RULE.sub(r"\1", CUT_WORD.sub("…", QUANTITIES.sub("<qty>", QUANTITY.sub("<qty>", masked(value)))))).strip()
@@ -894,16 +900,16 @@ def flat(rec: dict, metas: list[dict]) -> tuple[dict[str, object], dict[str, lis
 
 
 def aligned(files: dict) -> tuple[dict, dict[str, list], dict]:
-    """Files keyed by their path with digit and hex runs masked; a shape several files share becomes one multiset group of their entries."""
+    """Files keyed by their path shape; a shape several files share becomes one multiset group of their entries."""
     by_shape: dict[str, list[tuple[str, dict]]] = defaultdict(list)
     for path, e in files.items():
-        by_shape[masked(path)].append((path, e))
+        by_shape[path_shape(path)].append((path, e))
     singles, groups = {}, {}
     for shape, members in by_shape.items():
         if len(members) == 1:
             singles[shape] = {"path": members[0][0], **members[0][1]}
         else:
-            groups[f"files.{shape}"] = [json.dumps({"path": masked(p), **e}, sort_keys=True) for p, e in members]
+            groups[f"files.{shape}"] = [json.dumps({"path": path_shape(p), **e}, sort_keys=True) for p, e in members]
     return singles, groups, {}
 
 
@@ -1014,18 +1020,33 @@ def moved_lines(lo: dict, ln: dict, la: dict) -> list[tuple[str, str]]:
     return pairs
 
 
+def settle_unchanged(recs: list[dict]) -> tuple[list[dict], list[str], list[str]]:
+    """Where a file one side wrote during its run is one another side left as it was, grade it as left as it was on every side; suspect when the two new runs agree on it, ungraded when they do not."""
+    kinds = [defaultdict(set) for _ in recs]
+    for side, r in zip(kinds, recs):
+        for k, e in (r.get("files") or {}).items():
+            side[path_shape(k)].add("unchanged" in e)
+    mixed = {shape for shape in set().union(*kinds) if len(set().union(*(side.get(shape, set()) for side in kinds))) > 1}
+    if not mixed:
+        return recs, [], []
+    out = [{**r, "files": {k: {"unchanged": True} if path_shape(k) in mixed else e for k, e in (r.get("files") or {}).items()}} for r in recs]
+    loose = sorted(sh for sh in mixed if kinds[1].get(sh) != kinds[2].get(sh))
+    return out, [f"files.{sh}: written during the run on some sides only" for sh in sorted(mixed) if sh not in loose], [f"files.{sh}: the two new runs disagree on whether it was written during the run" for sh in loose]
+
+
 def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple]) -> dict:
     """Grade one invocation: differs on any hard difference, else unstable on any ungraded leaf or group, else suspect on any suite-masked one, else same."""
     if new is None or again is None:
         return {"verdict": "unstable", "why": "the two new runs did not both make this invocation", "diffs": [], "suspect": [], "ungraded": []}
     if old is None:
         return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "suspect": [], "ungraded": []}
+    (old, new, again), settled, unsettled = settle_unchanged([old, new, again])
     (f_old, go, to, uo), (f_new, gn, tn, un), (f_again, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
     lo, la, ln = realign(f_new, f_old), realign(f_new, f_again), strip_counts(f_new)
     killed = any(str(r.get("exit", "")).startswith(("signal", "unobserved")) for r in (old, new, again))
     racy = killed or "file" in (new.get("streams") or {}).values()
-    diffs, suspect = [], []
-    ungraded = [f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []
+    diffs, suspect = [], [{"leaf": n, "old": "<as it was>", "new": "<written>", "moved": False} for n in settled]
+    ungraded = ([f"{uo + un + ua} file(s) the reader could not open"] if uo + un + ua else []) + unsettled
     if any("stdout" not in r for r in (old, new, again)):
         ungraded.append("a recorder did not finish this invocation")
     for r in (old, new, again):
@@ -1262,7 +1283,7 @@ def self_test() -> int:
     assert grade_group(["w 1", "w 1"], ["w 1", "w 2"], ["w 2", "w 1"])[0] == "suspect"
     files = lambda *ps: aligned({f"<ROOT0>/m_{i}.json": {"text": t} for i, t in ps})
     assert files((1, "a 5"), (2, "a 3"))[1] == {"files.<ROOT0>/m_#.json": [json.dumps({"path": "<ROOT0>/m_#.json", "text": "a 5"}, sort_keys=True), json.dumps({"path": "<ROOT0>/m_#.json", "text": "a 3"}, sort_keys=True)]}
-    parts = lambda s, bob: aligned({f"<ROOT0>/o_{s}_0.csv": {"text": f"id,ts\n1,2026-12-21T10:00:0{s}\n"}, f"<ROOT0>/o_{s}_1.csv": {"text": f"id,name\n2,{bob}\n"}})[1]["files.<ROOT0>/o_#_#.csv"]
+    parts = lambda s, bob: aligned({f"<ROOT0>/o_{s}_0.csv": {"text": f"id,ts\n1,2026-12-21T10:00:0{s}\n"}, f"<ROOT0>/o_{s}_1.csv": {"text": f"id,name\n2,{bob}\n"}})[1]["files.<ROOT0>/o_#.csv"]
     assert grade_group(parts(1, "BOB"), parts(2, "bob"), parts(3, "bob"))[0] == "differs"
     assert grade_group(parts(1, "bob"), parts(2, "bob"), parts(3, "bob"))[0] == "same"
     assert lettered("0a9f") == "gapf" and masked(lettered("d41d8cd98f00b204e9800998ecf8427e")) == lettered("d41d8cd98f00b204e9800998ecf8427e")
@@ -1338,7 +1359,7 @@ def self_test() -> int:
             time.sleep(0.05)
         rec = json.loads(late.read_text())
         assert rec["stdout"] == "hello\n" and rec["streams"]["1"] == "file" and (t / "said").read_text() == "hello\n", rec
-        assert len(aligned({"<ROOT0>/m_1_20261221T1.json": {"text": "a 5"}, "<ROOT0>/m_2_20261221T2.json": {"text": "a 3"}})[1]["files.<ROOT0>/m_#_#T#.json"]) == 2
+        assert len(aligned({"<ROOT0>/m_1_20261221T1.json": {"text": "a 5"}, "<ROOT0>/m_2_20261221T2.json": {"text": "a 3"}})[1]["files.<ROOT0>/m_#.json"]) == 2
 
         out = t / "out"
         for name, (rows, verdict) in {"old": ("lost 10", "pass"), "new": ("rows 10", "pass"), "again": ("rows 10", "pass")}.items():
@@ -1382,6 +1403,13 @@ def self_test() -> int:
     assert form("  duration:       585ms") == form("  duration:       2.3s") == form("  duration:       2m 07.2s") == form("  duration:       1h 2m 3s") and form("10  585ms  20MB") == form("10  2.3s  21 MB")
     assert grade_leaf("stdout:3", "success  10  585ms  20MB", "success  10  2.3s  21MB", "success  10  2.3s  21MB", none) == "suspect"
     assert grade_group(["| duration: 875ms", "| duration: 922ms"], ["| duration: 2.1s", "| duration: 2.1s"], ["| duration: 2.1s", "| duration: 2.1s"])[0] == "suspect"
+    assert path_shape("<ROOT0>/.rivet_state.db.lease-chunk-run-msuid_9529r0--44addf0a") == path_shape("<ROOT0>/.rivet_state.db.lease-chunk-run-msuid_48312r-9e0d0663")
+    assert path_shape("<ROOT0>/a_1/b.json") != path_shape("<ROOT0>/a_1.json")
+    ckpt = lambda e: {**base, "files": {"<ROOT0>/cdc.ckpt": e}}
+    wrote, kept = {"text": '{"lsn":"1/B9C05C90"}'}, {"unchanged": True}
+    assert grade_record(ckpt(kept), ckpt(wrote), ckpt(wrote), [], none)["verdict"] == "suspect"
+    assert grade_record(ckpt(kept), ckpt(wrote), ckpt(kept), [], none)["verdict"] == "unstable"
+    assert grade_record(ckpt({"text": "a"}), ckpt({"text": "b"}), ckpt({"text": "b"}), [], none)["verdict"] == "differs"
     killed = {**base, "exit": "signal 9"}
     tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
     assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
