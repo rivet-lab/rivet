@@ -1,5 +1,6 @@
 //! A column declared `json` in `columns:` is delivered as the text it holds when that text is JSON, and refused by code (exit 5, nothing written) when it is not.
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use crate::live_int_to_float_override::readback_only;
 
@@ -464,9 +465,9 @@ fn a_native_json_column_is_delivered_whole_declared_or_not_mysql() {
 
 /// A MongoDB export holds no text column a `json` declaration could retype: `_id: json` is refused by its pair, and the `document` column, declared `json`, holds JSON on every row.
 #[test]
-#[ignore = "live: requires docker compose mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_json_override_on_a_mongo_export_refuses_a_pair_it_does_not_read_and_delivers_json_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("jot_m");
     let m = MongoTest::connect(27017, &db);
     m.seed_int_id("bench", 3);

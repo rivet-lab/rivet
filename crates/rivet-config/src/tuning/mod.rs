@@ -13,7 +13,7 @@
 //! keep working.
 
 mod adaptive;
-pub mod memory;
+pub(crate) mod memory;
 mod profile;
 
 /// The governor's sampling seam: production samples through `MonitorPressure` (src/pipeline/governor.rs), a test through a fake sampler.
