@@ -1025,18 +1025,30 @@ def moved_lines(lo: dict, ln: dict, la: dict) -> list[tuple[str, str]]:
     return pairs
 
 
+JOURNAL = re.compile(r"-(?:wal|shm|journal)$")
+
+
+def without_journals(files: dict) -> dict:
+    """The files minus SQLite's -wal, -shm and -journal beside a database, which the reader of that database already folds in and whose presence follows checkpoint timing."""
+    return {k: e for k, e in files.items() if not (JOURNAL.search(k) and JOURNAL.sub("", k) in files)}
+
+
 def settle_unchanged(recs: list[dict]) -> tuple[list[dict], list[str], list[str]]:
-    """Where a file one side wrote during its run is one another side left as it was, grade it as left as it was on every side; suspect when the two new runs agree on it, ungraded when they do not."""
+    """Where a file one side wrote during its run is one another side left as it was, or one no side wrote is absent on some, grade it as no difference; suspect when the two new runs agree on it, ungraded when they do not."""
+    recs = [{**r, "files": without_journals(r.get("files") or {})} for r in recs]
     kinds = [defaultdict(set) for _ in recs]
     for side, r in zip(kinds, recs):
-        for k, e in (r.get("files") or {}).items():
+        for k, e in r["files"].items():
             side[path_shape(k)].add("unchanged" in e)
-    mixed = {shape for shape in set().union(*kinds) if len(set().union(*(side.get(shape, set()) for side in kinds))) > 1}
-    if not mixed:
+    shapes = set().union(*kinds)
+    mixed = {sh for sh in shapes if len(set().union(*(side.get(sh, set()) for side in kinds))) > 1}
+    edge = {sh for sh in shapes - mixed if any(sh not in side for side in kinds) and all(side.get(sh, {True}) == {True} for side in kinds)}
+    if not mixed | edge:
         return recs, [], []
-    out = [{**r, "files": {k: {"unchanged": True} if path_shape(k) in mixed else e for k, e in (r.get("files") or {}).items()}} for r in recs]
-    loose = sorted(sh for sh in mixed if kinds[1].get(sh) != kinds[2].get(sh))
-    return out, [f"files.{sh}: written during the run on some sides only" for sh in sorted(mixed) if sh not in loose], [f"files.{sh}: the two new runs disagree on whether it was written during the run" for sh in loose]
+    out = [{**r, "files": {k: {"unchanged": True} if path_shape(k) in mixed else e for k, e in r["files"].items() if path_shape(k) not in edge}} for r in recs]
+    loose = {sh for sh in mixed if kinds[1].get(sh) != kinds[2].get(sh)} | {sh for sh in edge if (sh in kinds[1]) != (sh in kinds[2])}
+    why = lambda sh: "written during the run on some sides only" if sh in mixed else "left as it was on some sides, absent on others"
+    return out, [f"files.{sh}: {why(sh)}" for sh in sorted(mixed | edge) if sh not in loose], [f"files.{sh}: the two new runs disagree on whether it was written during the run or there at all" for sh in sorted(loose)]
 
 
 def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple]) -> dict:
@@ -1422,6 +1434,12 @@ def self_test() -> int:
     assert grade_record(ckpt(kept), ckpt(wrote), ckpt(wrote), [], none)["verdict"] == "suspect"
     assert grade_record(ckpt(kept), ckpt(wrote), ckpt(kept), [], none)["verdict"] == "unstable"
     assert grade_record(ckpt({"text": "a"}), ckpt({"text": "b"}), ckpt({"text": "b"}), [], none)["verdict"] == "differs"
+    assert grade_record(ckpt(kept), base, base, [], none)["verdict"] == "suspect" and grade_record(base, ckpt(kept), ckpt(kept), [], none)["verdict"] == "suspect"
+    assert grade_record(ckpt(kept), base, ckpt(kept), [], none)["verdict"] == "unstable"
+    assert grade_record(ckpt(wrote), base, base, [], none)["verdict"] == "differs" and grade_record(base, ckpt(wrote), ckpt(wrote), [], none)["verdict"] == "differs"
+    db = {"<ROOT0>/.rivet_state.db": {"text": "d"}}
+    assert grade_record({**base, "files": {**db, "<ROOT0>/.rivet_state.db-shm": {"bytes": 32768}, "<ROOT0>/.rivet_state.db-wal": {"text": ""}}}, {**base, "files": db}, {**base, "files": db}, [], none)["verdict"] == "same"
+    assert grade_record({**base, "files": {"<ROOT0>/x.db-wal": {"text": ""}}}, base, base, [], none)["verdict"] == "differs"
     killed = {**base, "exit": "signal 9"}
     tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
     assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
