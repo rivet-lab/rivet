@@ -65,7 +65,7 @@ SHOWN_DIFFS = 12
 LINE_LEAF = re.compile(r":\d+$")
 TOKEN = re.compile(r"[^\W_]+|\S")
 DIGITS = re.compile(r"\d+")
-VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])(?=[0-9a-f]*\d)[0-9a-f]{6,}(?![0-9A-Za-z])|\d+)")
+VOLATILE = re.compile(r"(?<!<ROOT)(?:(?<![0-9A-Za-z])-?(?=[0-9a-f-]*\d)(?=[0-9a-f-]{6})[0-9a-f]+(?:-[0-9a-f]+)*(?![0-9A-Za-z])|\d+)")
 RULE = re.compile(r"([^\w\s])\1+")
 CUT_WORD = re.compile(r"\S*…")
 SPACES = re.compile(r"\s+")
@@ -283,8 +283,8 @@ def entry(path: Path, readers: Readers) -> dict:
     return {"bytes": len(data), "sha256": lettered(hashlib.sha256(data).hexdigest())}
 
 
-def snapshot(dirs: list[Path], readers: Readers) -> dict:
-    """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`."""
+def snapshot(dirs: list[Path], readers: Readers, window: tuple[int, int] | None = None) -> dict:
+    """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`; with a `window` of ns times, a file last written before it is recorded as present only, and one written after it (by the test, once rivet had exited) is left out."""
     files = {}
     for k, d in enumerate(dirs):
         if not d.is_dir():
@@ -298,8 +298,13 @@ def snapshot(dirs: list[Path], readers: Readers) -> dict:
                     files[f"<ROOT{k}>/<more than {TREE_CAP} files>"] = {"truncated": True}
                     break
                 p = Path(dirpath) / f
-                if p.is_file() and not p.is_symlink():
-                    files[f"<ROOT{k}>/{p.relative_to(d).as_posix()}"] = entry(p, readers)
+                if not p.is_file() or p.is_symlink():
+                    continue
+                written = p.stat().st_mtime_ns
+                if window and written > window[1]:
+                    continue
+                key = f"<ROOT{k}>/{p.relative_to(d).as_posix()}"
+                files[key] = {"unchanged": True} if window and written < window[0] else entry(p, readers)
             if walked > TREE_CAP:
                 break
     return files
@@ -464,6 +469,7 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
         if status is not None or state == "gone":
             break
         exited(0.05)
+    ended = time.time_ns()
     for dst, (handle, start) in files.items():
         keep[dst].extend(os.pread(handle, STREAM_CAP, start) if handle is not None else b"<the file this stream wrote to could not be reopened>")
     cwd = Path(rec["cwd"])
@@ -478,7 +484,7 @@ def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tu
                roots=[str(d) for d in dirs], streams={str(k): "file" if k in files else "pipe" for k in (1, 2)})
     try:
         with Readers() as readers:
-            rec["files"] = snapshot(dirs, readers)
+            rec["files"] = snapshot(dirs, readers, (rec["started_ns"], ended))
     except Exception as e:
         rec["files"] = {"<snapshot failed>": {"unreadable": f"{type(e).__name__}: {e}"}}
     record.write_text(json.dumps(rec))
@@ -492,7 +498,7 @@ def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
     record = claim(side, test, args)
     cfg = config_of(args, cwd)
     config_text = cfg.read_text(errors="replace") if cfg and cfg.is_file() else None
-    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(),
+    rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None, "tmp": tempfile.gettempdir(), "started_ns": time.time_ns(),
            "roots": [str(d) for d in roots(args, cwd, config_text)]}
     record.write_text(json.dumps(rec))
     pipes, writers, files = {}, {}, {}
@@ -871,7 +877,7 @@ def resorted(entry: dict) -> dict:
 
 def flat(rec: dict, metas: list[dict]) -> tuple[dict[str, object], dict[str, list], dict[str, dict], int]:
     """One record after normalisation: its leaves, its multiset groups, its state tables, and how many of its files the reader could not open."""
-    n = normalise({k: v for k, v in rec.items() if k not in ("roots", "cwd", "test", "streams", "tmp", "shared_stream_file")}, substitutions(rec, metas))
+    n = normalise({k: v for k, v in rec.items() if k not in ("roots", "cwd", "test", "streams", "tmp", "shared_stream_file", "started_ns")}, substitutions(rec, metas))
     files = {k: resorted(v) for k, v in (n.get("files") or {}).items()}
     readable = {k: v for k, v in files.items() if "unreadable" not in v}
     singles, groups, tables = aligned(readable)
@@ -1033,7 +1039,7 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         if key == "exit" and any(str(d.get(key, "")).startswith("unobserved") for d in (lo, ln, la)):
             ungraded.append(f"exit: {lo.get(key)} / {ln.get(key)} / {la.get(key)}")
             continue
-        if (key in ln) != (key in la) or (racy and key.startswith("files.") and (key in lo) != (key in ln)):
+        if (key in ln) != (key in la) or ((killed or racy and key.startswith("files.")) and (key in lo) != (key in ln)):
             ungraded.append(f"{key}: present in {'/'.join(side for side, d in zip(SIDES, (lo, ln, la)) if key in d)} only")
             continue
         if key not in ln:
@@ -1208,7 +1214,7 @@ def self_test() -> int:
     assert grade_leaf("x", "── rivet_qa_tbl_4360r0 ─────", "── rivet_qa_tbl_10223r0 ────", "── rivet_qa_tbl_10223r0 ────", none) == "suspect"
     assert grade_leaf("x", "✓ t_6842r0  full  200 rows  7.4…", "✓ t_12567r0 full  200 rows  6.…", "✓ t_12567r0 full  200 rows  6.…", none) == "suspect"
     assert grade_leaf("x", "✓ t_6842r0  full  200 rows  7.4…", "✗ t_12567r0 full  200 rows  6.…", "✗ t_12567r0 full  200 rows  6.…", none) == "differs"
-    assert masked("a.parquet.123-e8679b0.4.tmp") == masked("a.parquet.123-b3a1ff2.4.tmp") == "a.parquet.#-#.#.tmp"
+    assert masked("a.parquet.123-e8679b0.4.tmp") == masked("a.parquet.123-b3a1ff2.4.tmp") == "a.parquet.#.#.tmp"
     assert masked("facade") == "facade" and masked("tbl_4360r0") == "tbl_#r#"
     cut = ("    - rivet_missing_5553r1: export reads no table. Correct it, or remove the export if the …", "    - rivet_missing_11397r1: export reads no table. Correct it, or remove the export if th…")
     assert grade_leaf("stderr:21", cut[0], cut[1], cut[1], none) == "suspect"
@@ -1303,7 +1309,13 @@ def self_test() -> int:
         rec = json.loads((side / "records" / UNATTRIBUTED / "run.0.json").read_text())
         assert rec["exit"] == 3 and rec["stdout"] == "hello\n" and rec["roots"] == [str(work.resolve())], rec
         assert rec["files"]["<ROOT0>/out.txt"]["text"].startswith("rows 3 at"), rec["files"]
-        assert "source" in rec["files"]["<ROOT0>/c.yaml"]["text"]
+        assert rec["files"]["<ROOT0>/c.yaml"] == {"unchanged": True}, rec["files"]
+        for name, ns in (("before", 1_000), ("during", 2_000), ("after", 3_000)):
+            (work / name).write_text(name)
+            os.utime(work / name, ns=(ns, ns))
+        with Readers() as readers:
+            snap = snapshot([work], readers, (1_500, 2_500))
+        assert snap["<ROOT0>/before"] == {"unchanged": True} and snap["<ROOT0>/during"] == {"text": "during"} and "<ROOT0>/after" not in snap, snap
         p = subprocess.run([str(shim), "term"], capture_output=True, timeout=60, check=False)
         assert p.returncode == -signal.SIGTERM, p.returncode
         assert json.loads((side / "records" / UNATTRIBUTED / "term.0.json").read_text())["exit"] == "signal 15"
@@ -1372,9 +1384,11 @@ def self_test() -> int:
     killed = {**base, "exit": "signal 9"}
     tmp_file = {**killed, "files": {"<ROOT0>/a.parquet.12-e8679b0.0.tmp": {"text": "x"}}}
     assert grade_record(tmp_file, killed, killed, [], none)["verdict"] == "unstable"
+    assert grade_record(killed, {**killed, "stderr": "rivet test-hook: pausing 8000ms\n"}, {**killed, "stderr": "rivet test-hook: pausing 8000ms\n"}, [], none)["verdict"] == "unstable"
+    assert masked(".rivet_state.db.lease-chunk-run-o-68-072f9a1b") == masked(".rivet_state.db.lease-chunk-run-o--2d37c0ffee")
     sig_state = lambda rows: {**killed, "files": {"<ROOT0>/s.db": {"sqlite": {"t": {"rows": len(rows), "columns": ["k"], "values": rows}}}}}
     assert grade_record(sig_state([]), sig_state([["a"]]), sig_state([["a"]]), [], none)["verdict"] == "unstable"
-    assert grade_record({**sig_state([]), "stdout": "x\n"}, sig_state([]), sig_state([]), [], none)["verdict"] == "differs"
+    assert grade_record({**sig_state([]), "stdout": "lost x\n"}, {**sig_state([]), "stdout": "kept y\n"}, {**sig_state([]), "stdout": "kept y\n"}, [], none)["verdict"] == "differs"
     assert grade_record({**base, "files": {"<ROOT0>/a.txt": {"text": "x"}}}, base, base, [], none)["verdict"] == "differs"
     assert grade_record(base, {**base, "stdout": "run-3f2db74c\n"}, {**base, "stdout": "run-8bd24e6e\n"}, [], none)["verdict"] == "differs"
     assert grade_record({**base, "stdout": "x" * STREAM_CAP}, {**base, "stdout": "x" * STREAM_CAP}, {**base, "stdout": "x" * STREAM_CAP}, [], none)["verdict"] == "unstable"
