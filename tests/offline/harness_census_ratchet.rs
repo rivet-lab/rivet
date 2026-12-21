@@ -35,7 +35,8 @@ const COPIED_CRASH_LINE_CEILING: u64 = 1597; // ratchet-pin: harness-copied-cras
 // 707 -> 687 (2026-12-17): docs/cycle-matrix.yaml is generated from the product's axes; its 20 time-window na cells are cells of the one body (ADR-0043 H11 PR 2).
 // 687 -> 683 (2026-12-21): docs/destination-matrix.yaml is generated from the scenario registry; its 4 prose na cells are deleted.
 // 683 -> 610 (2026-12-21): docs/fail-loud-matrix.yaml is generated from the scenario registry; its 73 prose na cells are deleted (ADR-0042 D8 amendment).
-const PROSE_NA_CEILING: u64 = 610; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
+// 610 -> 570 (2026-12-21): docs/pool-split-matrix.yaml is generated from the scenario registry; its 40 prose na cells are deleted.
+const PROSE_NA_CEILING: u64 = 570; // ratchet-pin: harness-prose-na-cells (review 2027-02-01)
 
 // 3 -> 0 (2026-12-14): the crash cells read their runner as a `Runner` row by value; a fn generic over an engine axis trait is RED.
 const AXIS_GENERIC_FN_CEILING: u64 = 0; // ratchet-pin: harness-axis-generic-fns (review 2027-02-01)

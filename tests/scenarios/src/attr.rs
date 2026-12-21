@@ -1,5 +1,6 @@
 //! The scenario registry: one declaration per matrix row, its body a Rust path (design rule 18, second source).
 
+use rivet::config::capability::{Capability, EngineCapabilities as _};
 use rivet::config::{DestinationType, SourceType};
 use rivet::error::{Code, ErrorKind, codes};
 
@@ -36,6 +37,10 @@ define_matrix! {
     FailLoud => {
         slug: "fail-loud",
         header: "# Fail-loud matrix: one row per condition that must stop loudly, never silently, with the registered code it raises.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# A row is a condition and its test bodies; `code:` names the registered codes the condition raises. Every refusal, integrity and internal code of `codes::ALL`\n# has at least one row (tests/offline/scenario_matrix_guard.rs). Columns = `SourceType::ALL`; a row whose body takes a `SourceType` has a cell per column.\n\n"
+    };
+    PoolSplit => {
+        slug: "pool-split",
+        header: "# Pool-split coverage matrix: `apply --pool --split` cuts the giant export's key span into range sub-exports (#167); each unit runs through the chunked or keyset runner.\n# GENERATED, do not edit: `RIVET_SCENARIO_MATRIX_WRITE=1 cargo test --test offline_suite scenario_matrix`\n# (dev/pytools/scenario_matrix.py over `Scenario::ALL` of tests/scenarios/src/attr.rs).\n#\n# Columns = `SourceType::ALL`. A live row `needs:` range_split and has a cell per engine the capability seam does not refuse, read back from the run-unique manifests;\n# a row that runs once reads manifests, config or state, never a source engine. Incremental and CDC exports are never split.\n# Scope: the range rows grow the source between crash and resume, so a re-sample in place of the persisted partition fails them; the keyset rows do not isolate that\n# reconstruct mutant (the single keyset runner has only panic hooks, so no completed unit survives to misalign), which rests on the `reconstruct_*` rows.\n\n"
     };
     Destination => {
         slug: "destination",
@@ -115,7 +120,7 @@ impl Axis {
 pub fn matrix_columns(matrix: Matrix) -> (&'static str, Vec<Column>) {
     match matrix {
         Matrix::Destination => ("DestinationType", Axis::Destination.columns()),
-        Matrix::FailLoud => ("SourceType", Axis::Source.columns()),
+        Matrix::FailLoud | Matrix::PoolSplit => ("SourceType", Axis::Source.columns()),
     }
 }
 
@@ -126,6 +131,20 @@ pub struct External {
     pub test: &'static str,
 }
 
+/// One body per engine in a crate that cannot depend on this one: their source file and the stem each engine's test name starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalPerSource {
+    pub file: &'static str,
+    pub stem: &'static str,
+}
+
+impl ExternalPerSource {
+    /// The name of the test fn of `column`: the stem, then the column's label.
+    fn test(self, column: Column) -> String {
+        format!("{}_{}", self.stem, column.label())
+    }
+}
+
 /// The body of a row; its variant is the row's axis, so a per-column body on a row that runs once is not writable.
 #[derive(Clone, Copy)]
 pub enum Body {
@@ -133,6 +152,7 @@ pub enum Body {
     Destination(fn(DestinationType)),
     Source(fn(SourceType)),
     External(External),
+    ExternalPerSource(ExternalPerSource),
 }
 
 /// The outcome of running one cell of a row.
@@ -148,7 +168,7 @@ impl Body {
         match self {
             Body::Once(_) | Body::External(_) => Axis::Once,
             Body::Destination(_) => Axis::Destination,
-            Body::Source(_) => Axis::Source,
+            Body::Source(_) | Body::ExternalPerSource(_) => Axis::Source,
         }
     }
 
@@ -167,9 +187,14 @@ impl Body {
                 body(s);
                 Ran::Ran
             }
-            (Body::Once(_) | Body::Destination(_) | Body::Source(_) | Body::External(_), _) => {
-                Ran::NoSuchCell
-            }
+            (
+                Body::Once(_)
+                | Body::Destination(_)
+                | Body::Source(_)
+                | Body::External(_)
+                | Body::ExternalPerSource(_),
+                _,
+            ) => Ran::NoSuchCell,
         }
     }
 }
@@ -182,13 +207,14 @@ pub struct Cell {
     pub wrapped: bool,
 }
 
-/// What a scenario row declares: its matrix, id, prose, the codes its condition raises and its body.
+/// What a scenario row declares: its matrix, id, prose, the codes its condition raises, the capabilities it needs and its body.
 #[derive(Clone, Copy)]
 pub struct Decl {
     pub matrix: Matrix,
     pub id: &'static str,
     pub what: &'static str,
     pub codes: &'static [Code],
+    pub needs: &'static [Capability],
     pub body: Body,
 }
 
@@ -218,7 +244,36 @@ pub fn codes_without_a_row(all: &[Code], rows: &[Decl]) -> Vec<&'static str> {
 }
 
 impl Decl {
-    /// The row's cells: one per external test, one for a row that runs once, else one per column of the axis; no product answer refuses a column yet.
+    /// Whether `needs:` sits on a row that has a `SourceType` column to drop.
+    pub const fn needs_have_a_source_axis(&self) -> bool {
+        match self.body.axis() {
+            Axis::Source => true,
+            Axis::Once | Axis::Destination => self.needs.is_empty(),
+        }
+    }
+
+    /// The columns of the row's axis whose engine refuses a capability the row needs.
+    pub fn refused(&self) -> Vec<Column> {
+        self.body
+            .axis()
+            .columns()
+            .into_iter()
+            .filter(|column| match column {
+                Column::Source(s) => self.needs.iter().any(|&need| s.refusal(need).is_some()),
+                Column::Destination(_) => false,
+            })
+            .collect()
+    }
+
+    /// The columns of the row's axis the capability seam does not refuse.
+    fn supported(&self) -> Vec<Column> {
+        let refused = self.refused();
+        let mut columns = self.body.axis().columns();
+        columns.retain(|c| !refused.contains(c));
+        columns
+    }
+
+    /// The row's cells: one for an external test or a row that runs once, else one per column of the axis the seam does not refuse.
     pub fn cells(&self) -> Vec<Cell> {
         match self.body {
             Body::External(e) => vec![Cell {
@@ -232,9 +287,7 @@ impl Decl {
                 wrapped: true,
             }],
             Body::Destination(_) | Body::Source(_) => self
-                .body
-                .axis()
-                .columns()
+                .supported()
                 .into_iter()
                 .map(|c| Cell {
                     column: Some(c),
@@ -242,14 +295,38 @@ impl Decl {
                     wrapped: true,
                 })
                 .collect(),
+            Body::ExternalPerSource(e) => self
+                .supported()
+                .into_iter()
+                .map(|c| Cell {
+                    column: Some(c),
+                    test: e.test(c),
+                    wrapped: false,
+                })
+                .collect(),
         }
     }
 
-    /// Every external test the row names, with its file.
-    pub fn externals(&self) -> Vec<External> {
+    /// Every test the row names outside this crate, as (file, test fn).
+    pub fn externals(&self) -> Vec<(&'static str, String)> {
         match self.body {
-            Body::External(e) => vec![e],
+            Body::External(e) => vec![(e.file, e.test.to_string())],
+            Body::ExternalPerSource(e) => self
+                .supported()
+                .into_iter()
+                .map(|c| (e.file, e.test(c)))
+                .collect(),
             Body::Once(_) | Body::Destination(_) | Body::Source(_) => Vec::new(),
+        }
+    }
+
+    /// The per-engine test names the row's refused columns would have; a fn of such a name contradicts the refusal.
+    pub fn refused_externals(&self) -> Vec<String> {
+        match self.body {
+            Body::ExternalPerSource(e) => self.refused().into_iter().map(|c| e.test(c)).collect(),
+            Body::External(_) | Body::Once(_) | Body::Destination(_) | Body::Source(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -259,12 +336,23 @@ impl Decl {
     }
 }
 
+/// The `needs:` of a row, none when the row declares none.
+macro_rules! needs_of {
+    () => {
+        &[]
+    };
+    ($needs:expr) => {
+        $needs
+    };
+}
+
 macro_rules! define_scenarios {
     ($($variant:ident => {
         matrix: $matrix:ident,
         id: $id:literal,
         what: $what:literal,
         codes: $codes:expr,
+        $(needs: $needs:expr,)?
         body: $body:expr $(,)?
     };)+) => {
         /// One scenario row: the registry of every scenario-sourced matrix.
@@ -272,6 +360,13 @@ macro_rules! define_scenarios {
         pub enum Scenario {
             $($variant),+
         }
+
+        const _: () = {
+            $(assert!(
+                Scenario::$variant.decl().needs_have_a_source_axis(),
+                concat!($id, ": `needs:` on a row with no SourceType column")
+            );)+
+        };
 
         impl Scenario {
             /// Every row of every matrix, in report order.
@@ -285,6 +380,7 @@ macro_rules! define_scenarios {
                         id: $id,
                         what: $what,
                         codes: $codes,
+                        needs: needs_of!($($needs)?),
                         body: $body,
                     }),+
                 }
@@ -2690,6 +2786,209 @@ define_scenarios! {
         body: Body::External(External {
             file: "tests/live/live_destination_credential.rs",
             test: "an_s3_profile_beside_env_keys_is_refused",
+        }),
+    };
+    RangeSplitResumeAfterSourceGrowth => {
+        matrix: PoolSplit,
+        id: "range_split_resume_after_source_growth",
+        what: "GOOD data (dense contiguous key). --pool --split, crash a unit mid-chunk (chunk_export error hook), GROW the source +50%, resume. Every ORIGINAL id must be declared by the manifest: reconstruct rebuilds the exact partition, never a re-sample. RED-proven vs the reconstruct mutant (growth shifts the re-sampled boundary, so the chunk-plan fingerprint aborts with reconstruct disabled). Every live pool-split body then adds a Failed manifest copy whose parts are gone and requires `validate --depth full` to exit 0.",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            file: "tests/live/chunking_stand.rs",
+            stem: "stand_pool_split_resume_grows",
+        }),
+    };
+    RangeSplitJunkGappyKey => {
+        matrix: PoolSplit,
+        id: "range_split_junk_gappy_key",
+        what: "JUNK data (a gappy key: two dense blocks separated by a hole the interior split boundaries fall into, below the sparse floor so the split is not refused). --pool --split, crash, grow, resume: the split survives a gappy key with no gap or dup. It also grows, so it too bites the reconstruct mutant.",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            file: "tests/live/chunking_stand.rs",
+            stem: "stand_pool_split_gappy_key",
+        }),
+    };
+    KeysetSplitCrashResumeCompletes => {
+        matrix: PoolSplit,
+        id: "keyset_split_crash_resume_completes",
+        what: "chunk_by_key (keyset) IS splittable; the split window is applied at the shared build_plan seam (wrap_key_range), so it composes with the keyset runner. --pool --split, crash a unit (after_keyset_page PANIC: the keyset runner has no chunk_export hook), grow, resume: every original id declared. Proves keyset pool-split works END-TO-END across a crash. Does NOT isolate the reconstruct mutant (only panic hooks, so no completed unit survives to misalign a re-sample); that guarantee is the reconstruct_* rows'.",
+        codes: &[],
+        needs: &[Capability::RangeSplit],
+        body: Body::ExternalPerSource(ExternalPerSource {
+            file: "tests/live/chunking_stand.rs",
+            stem: "stand_pool_split_keyset_recovers_a_crash",
+        }),
+    };
+    ReconstructSurvivesAdjacentCrashes => {
+        matrix: PoolSplit,
+        id: "reconstruct_survives_adjacent_crashes",
+        what: "TWO adjacent units hard-crash (no manifest): reconstruct must rebuild the FULL partition, never truncate. A leading gap must not answer None and re-sample (silent loss); an interior gap must not become an open-ended unit that re-covers a survivor (silent dup).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "reconstruct_covers_a_leading_adjacent_crash_instead_of_re_sampling",
+        }),
+    };
+    ReconstructSurvivesAdjacentCrashesReconstructFillsAnInteriorAdjacentCrashWithoutOverlappingASurvivor => {
+        matrix: PoolSplit,
+        id: "reconstruct_survives_adjacent_crashes__reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
+        what: "the condition of row `reconstruct_survives_adjacent_crashes`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor",
+        }),
+    };
+    FillSynthesizedUnitRunsFreshNotStaleCheckpoint => {
+        matrix: PoolSplit,
+        id: "fill_synthesized_unit_runs_fresh_not_stale_checkpoint",
+        what: "A unit whose window was SYNTHESIZED by the adjacent-crash fill must run FRESH, never resume its stale per-unit checkpoint against the changed window (keyset would silently dup or lose; chunked would loudly bail). This includes the OPEN TAIL after a trailing adjacent crash: it widens with no filled hole, and the parallel keyset runner would skip the done hi=None range, so the tail is marked fresh iff its ordinal left no manifest. An exactly recovered single crash still resumes. The interior-fill half is asserted by `reconstruct_fills_an_interior_adjacent_crash_without_overlapping_a_survivor`.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "reconstruct_runs_the_open_tail_fresh_after_a_trailing_adjacent_crash",
+        }),
+    };
+    FillSynthesizedUnitRunsFreshNotStaleCheckpointReconstructKeepsCheckpointForAnExactlyRecoveredSingleCrash => {
+        matrix: PoolSplit,
+        id: "fill_synthesized_unit_runs_fresh_not_stale_checkpoint__reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
+        what: "the condition of row `fill_synthesized_unit_runs_fresh_not_stale_checkpoint`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "reconstruct_keeps_checkpoint_for_an_exactly_recovered_single_crash",
+        }),
+    };
+    ValidatePresenceCoversEverySplitUnit => {
+        matrix: PoolSplit,
+        id: "validate_presence_covers_every_split_unit",
+        what: "rivet validate must presence- and size-check EVERY split unit's parts, not just the canonical (last-writer) manifest, else a missing part of a non-last unit is invisible (silent loss, the trust oracle passes).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/validate_manifest.rs",
+            test: "verify_over_a_split_prefix_catches_a_missing_non_last_unit_part",
+        }),
+    };
+    ValidateValueChecksumCoversEverySplitUnit => {
+        matrix: PoolSplit,
+        id: "validate_value_checksum_covers_every_split_unit",
+        what: "The Form-B value-checksum and per-part row-count re-read must cover EVERY split unit, not just the canonical, else a value corruption or row mis-count in a non-last unit silently passes. The fold takes same-family split-window siblings and excludes foreign and plain ones.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/value_readback.rs",
+            test: "split_unit_manifests_folds_every_same_family_split_sibling",
+        }),
+    };
+    ValidateIgnoresACollectedFailedUnit => {
+        matrix: PoolSplit,
+        id: "validate_ignores_a_collected_failed_unit",
+        what: "A Failed or Interrupted attempt of a unit whose parts gc collected must not fail `validate --depth full` on a prefix whose successes are whole: the re-read folds only Success units of the export's own family. The live rows above assert the same over a finished split prefix on every engine that splits.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/value_readback.rs",
+            test: "split_unit_manifests_skips_a_failed_sibling_attempt",
+        }),
+    };
+    AForeignFamilyUnitNeverTilesTheRange => {
+        matrix: PoolSplit,
+        id: "a_foreign_family_unit_never_tiles_the_range",
+        what: "The completed-unit tiling of a --pool --split prefix counts only Success units of the export's own family: a foreign export sharing the prefix neither fills a gap (a _SUCCESS over missing rows) nor breaks a whole tiling (a false refusal).",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "a_foreign_family_unit_does_not_fill_a_gap_in_the_tiling",
+        }),
+    };
+    AForeignFamilyUnitNeverTilesTheRangeAForeignFamilyUnitDoesNotBreakAWholeTiling => {
+        matrix: PoolSplit,
+        id: "a_foreign_family_unit_never_tiles_the_range__a_foreign_family_unit_does_not_break_a_whole_tiling",
+        what: "the condition of row `a_foreign_family_unit_never_tiles_the_range`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "a_foreign_family_unit_does_not_break_a_whole_tiling",
+        }),
+    };
+    LoadFullSelectsEverySplitUnit => {
+        matrix: PoolSplit,
+        id: "load_full_selects_every_split_unit",
+        what: "rivet load in Full (replace) mode must select ALL units of the split snapshot, the newest run of each, not the single latest manifest, else N-1 units are silently dropped.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_over_a_split_family_selects_every_unit_not_just_the_last",
+        }),
+    };
+    LoadFullSelectsEverySplitUnitLatestFullOverASplitFamilyTakesTheNewestRunPerUnit => {
+        matrix: PoolSplit,
+        id: "load_full_selects_every_split_unit__latest_full_over_a_split_family_takes_the_newest_run_per_unit",
+        what: "the condition of row `load_full_selects_every_split_unit`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "latest_full_over_a_split_family_takes_the_newest_run_per_unit",
+        }),
+    };
+    LoadFullRefusesAMixedGenerationPrefix => {
+        matrix: PoolSplit,
+        id: "load_full_refuses_a_mixed_generation_prefix",
+        what: "A Full load whose selection mixes TWO split generations (a reused prefix, a changed unit count, a split toggled on or off) would DUPLICATE rows and the count gate cannot catch it, so select_runs refuses. A count of one bottom and one top is not enough: an equal-count mix with an older interior unit leaves a GAP and an OVERLAP, so a tiling check refuses it too, and one coherent generation loads.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_refuses_a_mixed_generation_split_prefix",
+        }),
+    };
+    LoadFullRefusesAMixedGenerationPrefixSelectRunsFullRefusesAnEqualCountSplitGenerationWithAnInteriorHole => {
+        matrix: PoolSplit,
+        id: "load_full_refuses_a_mixed_generation_prefix__select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
+        what: "the condition of row `load_full_refuses_a_mixed_generation_prefix`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_refuses_an_equal_count_split_generation_with_an_interior_hole",
+        }),
+    };
+    LoadFullRefusesAMixedGenerationPrefixSelectRunsFullAcceptsOneCoherentSplitGeneration => {
+        matrix: PoolSplit,
+        id: "load_full_refuses_a_mixed_generation_prefix__select_runs_full_accepts_one_coherent_split_generation",
+        what: "the condition of row `load_full_refuses_a_mixed_generation_prefix`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "crates/rivet-load/src/load/reconcile.rs",
+            test: "select_runs_full_accepts_one_coherent_split_generation",
+        }),
+    };
+    SplitRefusesAnUnsplittableExportLoudly => {
+        matrix: PoolSplit,
+        id: "split_refuses_an_unsplittable_export_loudly",
+        what: "Split declines what it cannot cut correctly (incremental cursor_column, append-only keyset_incremental, CDC, an engine that refuses range_split) on the FRESH path and on resume, where reconstruct must not resurrect a now-unsplittable split.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "incremental_and_cdc_exports_are_not_splittable",
+        }),
+    };
+    SplitRefusesAnUnsplittableExportLoudlyReconstructRefusesToResurrectANowUnsplittableExportOnResume => {
+        matrix: PoolSplit,
+        id: "split_refuses_an_unsplittable_export_loudly__reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
+        what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "reconstruct_refuses_to_resurrect_a_now_unsplittable_export_on_resume",
+        }),
+    };
+    SplitRefusesAnUnsplittableExportLoudlyTheRangeSplitIsDeclinedExactlyWhereTheSeamRefuses => {
+        matrix: PoolSplit,
+        id: "split_refuses_an_unsplittable_export_loudly__the_range_split_is_declined_exactly_where_the_seam_refuses",
+        what: "the condition of row `split_refuses_an_unsplittable_export_loudly`, graded by this body.",
+        codes: &[],
+        body: Body::External(External {
+            file: "src/pipeline/split.rs",
+            test: "the_range_split_is_declined_exactly_where_the_seam_refuses",
         }),
     };
 }
