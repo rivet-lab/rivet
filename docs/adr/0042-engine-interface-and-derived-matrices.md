@@ -4,6 +4,7 @@
 - Amended 2026-12-10 (owner)
 - Amended 2026-12-13 (owner): section "What the crate graph does not hold" added.
 - Amended 2026-12-13 (owner): D8, the coverage matrices move to generated or semi-generated form.
+- Amended 2026-12-21 (owner): D8 plan replaced; every matrix is derived from a product type, a scenario attribute or a generated report. No matrix stays hand or semi-generated.
 - **Date:** 2026-12-08
 - **Context:** Facts at `origin/main` c1982074, each re-checked at that commit. Line numbers are that commit's.
   - **Engine identity is spelled per site.** Product code outside `src/source/{postgres,mysql,mssql,oracle,mongo}/` names a variant `SourceType::<Engine>` 242 times, in 87 functions. Scope: comments, string literals, `#[cfg(test)]` items and files declared through `#[cfg(test)] mod x;` (`config/tests/*`, `pipeline/sink/tests.rs`, `plan/test_support.rs`) are excluded. The count is verified by two independent counts. The syn-based step-0 ledger (PR #1438) is wider: it also resolves aliases, glob imports, `Self::` and the other engine enums, and holds 422 sites in 126 functions. `SourceType` is the enum at `src/config/source.rs:558`. Engine variants also arrive through `use SourceType::*` glob imports in product files (`src/config/source.rs:636`, `src/url_text.rs:206`, `src/pipeline/keyset.rs:223`) and through `&str` engine branches in `src/init/yaml_scaffold.rs`.
@@ -138,6 +139,8 @@ Generation catches a forgotten engine, a forgotten boundary or a forgotten type 
 
 #### Amendment 2026-12-13 (owner) - Generated matrices
 
+Superseded 2026-12-21: the *Target* column, *The row type*, *Order* and the list of matrices with no plan are replaced by the amendment *Every matrix derived from a product type* below. The facts and counts stay as measured.
+
 Decision: the coverage matrices move to generated or semi-generated form. Today every cell is typed by hand and none is generated.
 
 Facts at `origin/main` 2e48728. 35 files `docs/*-matrix.yaml` plus `docs/bench/matrix.yaml`. Counts are from parsing the YAML: a cell is the value under a declared column of a row, graded `test`, `gap`, `na` or other (`guarantee`, `sound`, `measured`, `gate`, `partial`). The 31 grid files hold 4926 cells: 2935 test, 137 gap, 1698 na, 156 other. Four files have no grid and are counted in rows.
@@ -242,6 +245,124 @@ Long form: the rivet-architect design of 2026-12-13, kept outside the repository
   11. `UnitPhase` and `BatchRunner` move into `rivet-core` beside `SourceType` (ADR-0044 row).
   12. No codegen-count tool: per-PR `crate_timing` quotes plus the axis-generic pin.
   13. The BIGINT migration of `run_status.stops_on_lost_lease` (`src/state/migrations.rs:929`) is deferred to the bug phase and needs owner review, as a persisted-format change. Until then the state catalog census carries one dated exemption.
+
+#### Amendment 2026-12-21 (owner) - Every matrix derived from a product type
+
+Decision: every `docs/*-matrix.yaml` and `docs/bench/matrix.yaml` is formed from code (design rule 18). No row stays hand and no row stays semi-generated. This replaces the plan of the 2026-12-13 amendment *Generated matrices*. The 13 owner decisions of 2026-12-13 stand; this section cites them by number and reopens none.
+
+Facts at `origin/main` 350576ff5. Every type cited as existing was found at that commit by `grep`; a type not found is listed under *Types to add*, never cited as existing. Done already: `cycle` (#1579, `dev/pytools/cycle_matrix.py`, `tests/offline/cycle_matrix_guard.rs`) and `config-validation` (#1619, `dev/pytools/rule_matrix.py`, `tests/offline/rule_matrix_guard.rs`).
+
+**Four sources of rows.**
+
+| Source | Meaning | Matrices |
+|---|---|---|
+| P, product type | rows are the values of a product enum or a product schema that exists today (decision 1) | 9 |
+| A, product type to add | rows are the values of a product enum not yet written; the type is listed below | 9 |
+| S, scenario attribute | no product enum lists the rows; each row is a test body that declares itself through a scenario attribute in `tests/scenarios` (rule 18, second source). The attribute is to add | 12 |
+| R, generated report | not a coverage grid; a generator writes it from its source of truth (decision 2) | 6 |
+
+**Absent cells.** A cell is absent only because a product answer refuses it: `SourceType::answer` (`crates/rivet-config/src/config/capability.rs:160`) over `Capability` (`capability.rs:27`), listed by `capability_cells()` (`crates/rivet-config/src/config/capability_cells.rs:91`); for a runner, `BatchRunner::runs_on` (`src/pipeline/unit_driver.rs:187`) and `needs()` (`unit_driver.rs:173`). No hand `na`, no `varies:` (rule 18). A row whose property has no engine axis says so in its scenario attribute and runs once (2026-12-13 candidate 2).
+
+**Per matrix.**
+
+| Matrix | Src | Rows derived from | Columns derived from | Absent cells from | ADR-0044 |
+|---|---|---|---|---|---|
+| attestation | R | published claims, each tagged on the test that grades it | none | none | none |
+| behaviour | P | deleted as a matrix: `mode_*` rows fold into cycle (`ExportMode`, `crates/rivet-config/src/config/export.rs:864`); `config_*` rows into cross-config; `incremental_settle` and `query_text_non_ascii` become scenario rows of cross-config | - | - | none |
+| cdc-axis | A | config fields from `schema_for!(CdcExportConfig)` (`crates/rivet-config/src/config/cdc.rs:42`, derives `JsonSchema`); crash points from `CdcPhase::ALL` (to add); shape axes as scenario rows | none; coverage from the scenario attribute of each body | none | none |
+| cdc-cli-surface | P | the `cdc` arguments of the clap tree (`Commands`, `src/cli/args.rs:62`) | `SourceType::ALL` (`crates/rivet-core/src/engine.rs:39`) | `Capability::Mode(Cdc)`; an engine-owned flag by `CdcOption::owner` (to add) | none |
+| cdc-evidence | R | seeded recall over `dev/seeded` | engines from `SourceType::answer(Capability::Mode(Cdc))`, not file presence | capability answer | none |
+| cdc | S | scenario attribute; op rows from `ChangeOp::ALL` (to add on `crates/rivet-source/src/source/cdc/mod.rs:123`) | `SourceType::ALL` | `Capability::Mode(Cdc)`, `CdcMultiTable`, `CdcPublication`, `ContinuousCdc` | none |
+| cdc-type-fidelity | A | `CommonKind::ALL` (to add) plus the native types of the per-engine tables (to add) | `SourceType::ALL` | `TargetOutcome::of` (`crates/rivet-core/src/types/outcome.rs:26`); no native type of that kind on the engine | none |
+| chunking | S | scenario attribute | `SourceType::ALL` | `Capability::RangeSplit` and `Mode(Chunked)` | none |
+| cli-flag | S | `--mode` rows from `ExportMode::ALL`; strategy cases from the scenario attribute | `SourceType::ALL` | `Capability::Mode(_)`, `RangeSplit` | none |
+| cli-surface | S | scenario attribute (2 properties) | `Leaf::ALL` (`src/cli/roles.rs:97`) filtered by `Role` (`roles.rs:7`), replacing the hand `state` subcommand columns | none | none |
+| config-validation | P | `ConfigRule::ALL` (`crates/rivet-config/src/config/rule.rs:9`), done | the two rule properties | none | none |
+| cross-config | P | leaf fields of `schema_for!(Config)` (`crates/rivet-config/src/config/mod.rs:52`, the `rivet schema config` source) | `SourceType::ALL` | capability answer of the field's capability | none |
+| csv-fidelity | A | `CommonKind::ALL` (to add) for value rows; escape rows (`data_cell_delimiters`, `header_column_name`, `formula_injection`) as scenario rows | harness enum of the two CSV properties (decision 1 allows a test enum for a harness axis) | none | none |
+| cycle | P | `ExportMode::ALL` x `ExportTarget::ALL` (`crates/rivet-core/src/types/target.rs:40`), done | `SourceType::ALL` | capability answer | none |
+| destination | S | scenario attribute | `DestinationType::ALL` (`crates/rivet-config/src/config/destination.rs:71`) | none | none |
+| durability-ordering | S | scenario attribute; crash-order rows from `UnitPhase::ALL` (`src/pipeline/unit_driver.rs:45`) and `CdcPhase::ALL` (to add) | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| fail-loud | P | `codes::ALL` (`crates/rivet-core/src/error.rs:762`) whose `ErrorKind` (`error.rs:459`) is Refusal, Integrity or Internal | `SourceType::ALL` | capability answer; a code no engine can reach is a finding, not a cell | none |
+| fuzz | A | `FuzzTarget::ALL` (to add), one variant per entry fn of `src/fuzz.rs` (six today, from `:16`); `fuzz_outbound_url_gate` has no entry fn and is deleted | `FuzzTarget::engine()` (to add): one engine or none | none | waits for step 6 (`fuzz.rs` moves to `rivet-pipeline`) |
+| guarantee | R | the owner's sentence list; each test names its guarantee id in its scenario attribute | none | none | none |
+| load-mode | S | scenario attribute | `LoadMode::ALL` (`crates/rivet-load/src/load_settings.rs:11`), replacing the hand `full`, `incremental`, `cdc` keys | `Capability::CdcLoad` | none |
+| load-spec | A | `PartitionKind::ALL` x `Granularity::ALL` (to add; `PartitionForm`, `crates/rivet-config/src/config/load.rs:641`, carries data; `Granularity`, `load.rs:579`, has no `ALL`) | `LoadTargetKind::ALL` (`load.rs:145`) | an exhaustive `LoadTargetKind` answer for a partition kind (to add beside `PartitionKind`) | none |
+| mode-transition | P | `ModeClass::ALL` pairs (`src/pipeline/prefix_verdict.rs:115`, `ALL` `:164`); crash rows by `VerdictKind::ALL` (`:100`, `ALL` `:149`); edit rows (cursor, query, repoint) as scenario rows | `SourceType::ALL` | `Capability::Mode(_)` for each side of the pair | none |
+| operator-contract | S | scenario attribute replaces the hand `body:` rows (#1550); exit rows from `Leaf::ALL` x `ExitClass` (`crates/rivet-core/src/error.rs:39`) | `SourceType::ALL` | capability answer | none |
+| perf | R | the gate perf run (`dev/release_oracle/perf_matrix.py`) | engines from `SourceType::ALL`, not the hand `ENGINES` | none | none |
+| pool-split | S | scenario attribute; a row with no engine axis declares it there | `SourceType::ALL` | `Capability::RangeSplit` | none |
+| release-gate | R | typed gate-check ids (ADR-0043 H10) | engines from `SourceType::ALL` | capability answer | none |
+| resilience | P | crash rows `UnitPhase::ALL` x `BatchRunner::ALL` (`unit_driver.rs:76`), as `tests/offline/guarantee_cells.rs:87` already reads; outage rows as scenario rows | `SourceType::ALL` | `runs_on`, `needs()` | none |
+| runner-coverage | S | scenario attribute | `Runner::ALL` (to add) | `runs_on`, `needs()` | waits for `Runner` (decision 11, step 6) |
+| sabotage | P | refusal rows `codes::ALL` with `ErrorKind::Refusal`; kill rows `UnitPhase::ALL` x `BatchRunner::ALL`; corrupt and edit rows by state table role (`TableRole`, `crates/rivet-state/src/state/migrations.rs:935`) and `Leftover::ALL`; beside rows by `Leaf` pairs; ddl and hostile rows as scenario rows | `SourceType::ALL` | capability answer | none |
+| scenario-artifact | S | scenario attribute | `Leftover::ALL` (`tests/scenarios/src/leftover.rs:11`), a harness axis (decision 1) | none | none |
+| source-conformance | A | `EngineStep::ALL` (to add): the D2 steps; `Source` (`crates/rivet-source/src/source/mod.rs:310`) and `Catalog` (`catalog.rs:6`) methods map onto them | `SourceType::ALL` | none: every step is required (D2) | none |
+| type-capability | A | per-engine native type tables (to add) | `SourceType::ALL` x `ExportTarget::ALL` | outcome from `Delivery` and `TargetOutcome::of`; the pin holds the non-Exact outcomes only (decision 7) | tables move with each engine crate at step 3; does not wait |
+| type-fidelity | A | `CommonKind::ALL` (to add) | `SourceType::ALL` | no native type of that kind on the engine | none |
+| url-safety | S | scenario attribute | `SourceType::ALL` | a connection-URL capability (to add, `Capability`); today's "driver owns the parse" `na` becomes its answer | none |
+| warehouse-load | A | `CommonKind::ALL` (to add) | `ExportTarget::ALL` | `TargetOutcome::of`, `Refused` | none |
+| bench | R | `dev/bench/smoke.py` results | none | none | none |
+
+**Types to add.**
+
+| Type | Crate (ADR-0044) | Replaces | Matrices |
+|---|---|---|---|
+| `CommonKind::ALL` through `enum_with_all!` on `CommonKind` (`crates/rivet-core/src/types/kind.rs:7`) | `rivet-core` | the test-local `const ALL: [CommonKind; 16]` (`crates/rivet-core/src/types/kind_doc.rs:10`) and the hand map `RIVET_TYPE_ROWS` | type-fidelity, cdc-type-fidelity, warehouse-load, csv-fidelity |
+| per-engine native type table: one const list per engine of its native types, read by that engine's type mapping | `rivet-source`, `source/<engine>/`; moves to the engine crate at step 3 | the hand native-type rows of type-capability | type-capability, cdc-type-fidelity |
+| `PartitionKind` (data-free view of `PartitionForm`) with `ALL`, and `Granularity::ALL` | `rivet-config` | the hand load-spec rows | load-spec |
+| `CdcPhase` with `ALL`, one variant per crash point | `rivet-core`, beside `test_hook` (`crates/rivet-core/src/test_hook.rs:77`) | the seven `maybe_panic_at("cdc_…")` strings (`src/pipeline/cdc/mod.rs:95`, `:100`; `src/pipeline/cdc/sink.rs:388`, `:412`, `:414`, `:416`, `:606`) | cdc-axis, durability-ordering |
+| `Runner` {batch runner, CDC} with `ALL` | `rivet-core`, with `UnitPhase` and `BatchRunner` (decision 11) | the hand `cdc` column beside `BatchRunner::ALL` | durability-ordering, runner-coverage |
+| `ChangeOp::ALL` through `enum_with_all!` | `rivet-source` | hand op rows | cdc |
+| `CdcOption` with `ALL` and `owner() -> Option<SourceType>` | `rivet-config`, beside `CdcExportConfig` | the hand engine column of engine-owned `cdc` flags (`--slot`, `--server-id`, `--capture-instance`) | cdc-cli-surface |
+| `EngineStep` with `ALL`: the D2 steps | `rivet-source`, beside `EngineInterface` | the hand method rows | source-conformance |
+| `FuzzTarget` with `ALL` and `engine()` | `rivet-pipeline` behind feature `fuzzing`, with `fuzz.rs` (step 6) | the hand fuzz rows | fuzz |
+| a connection-URL capability | `rivet-config`, `Capability` | hand "driver owns the parse" `na` | url-safety |
+| `StateBackend` with `ALL`, from `StateRef` (`crates/rivet-state/src/state/mod.rs:157`) | `rivet-state` (decision 6) | `tests/common/state_db.rs:26` | the state cells of every matrix with a backend axis |
+| scenario attribute: each body declares its matrix, row id and axis; the registry has `ALL` | `tests/scenarios` (harness, rule 18) | every hand row of the S matrices | the 12 S matrices and the scenario rows of behaviour, cdc-axis, csv-fidelity, mode-transition, resilience, sabotage |
+| typed gate-check id | `dev/release_oracle` (ADR-0043 H10) | the `sc_*` and `verify_*` name scan | release-gate |
+
+**Reports and their source of truth (decision 2).**
+
+| Report | Source of truth | Generator reads |
+|---|---|---|
+| attestation | the fields rivet writes: `RunManifest` (`crates/rivet-delivery/src/manifest.rs:236`) and the state tables by `TableRole` | each claim's tag on the test that corrupts and re-reads it |
+| guarantee | the owner's sentence list, the one hand input left; each row links its test | the guarantee id in each scenario attribute; the four phase rows from `UnitPhase::ALL` |
+| perf | the gate perf run | `dev/release_oracle/perf_matrix.py` output |
+| bench | `dev/bench/smoke.py` results | the smoke run output |
+| cdc-evidence | seeded recall: `dev/seeded` seeds caught or missed | the recall verdicts per seed and engine |
+| release-gate | the gate `Ledger` (`dev/release_oracle/core.py`) per typed gate id | the ledger of the gate run |
+
+A report has no hand cell and no hand count (decision 3). Its duplicates are deleted.
+
+**Guard per generated matrix.** One guard per matrix, in the shape of `tests/offline/rule_matrix_guard.rs`:
+
+1. The committed YAML and cells equal the generator's output; `RIVET_<MATRIX>_MATRIX_WRITE=1` rewrites them.
+2. Every value of the row type has a row, and every row names a value (owner 2026-12-17). For an S matrix: every scenario body has a row and every row a body.
+3. A cell is absent only where a product answer refuses it.
+4. RED proof in the PR: a variant added to the row type without regenerating turns the guard RED; the PR quotes the run. The non-vacuity floor never goes down (rule 18).
+
+A report's guard checks that the file equals its generator's output and that every linked test exists.
+
+**Order and PR slicing.** One PR per matrix. A type lands in its own PR before the matrices that read it.
+
+| Group | First lands | Matrices, one PR each | Waits for ADR-0044 |
+|---|---|---|---|
+| 0 | nothing; types exist | fail-loud, mode-transition (pair rows), resilience (crash rows), sabotage (refusal and kill rows), cross-config with behaviour, cdc-cli-surface after `CdcOption` | no |
+| 1 | scenario attribute in `tests/scenarios` | cdc (with `ChangeOp::ALL`), chunking, cli-flag, cli-surface, destination, load-mode, operator-contract, pool-split, scenario-artifact, url-safety (with its capability); then the scenario rows of the group 0 and 2 matrices | no |
+| 2 | `CommonKind::ALL` | type-fidelity, warehouse-load, cdc-type-fidelity, csv-fidelity | no |
+| 3 | per-engine native type tables | type-capability | no; tables move at step 3 |
+| 4 | `PartitionKind`, `Granularity::ALL` | load-spec | no |
+| 5 | `CdcPhase` | cdc-axis | no |
+| 6 | `EngineStep` | source-conformance | no |
+| 7 | `Runner` | durability-ordering, runner-coverage | yes: `UnitPhase` and `BatchRunner` in `rivet-core` (decision 11, step 6) |
+| 8 | `FuzzTarget` | fuzz | yes: step 6 |
+| 9 | typed gate-check id (ADR-0043 H10) | release-gate | no |
+| 10 | none | attestation, guarantee, perf, bench, cdc-evidence | no |
+
+Groups 0 to 6 may run in parallel within the WIP cap.
+
+**Rows with no product enum.** The 12 S matrices and the scenario rows of six P and A matrices have no product type that lists them. Their rows are test bodies, declared once by the scenario attribute. Owner decision 1 allows this only as a harness axis; rule 18 names it as the second source.
 
 ### D9 - Enforcement
 
