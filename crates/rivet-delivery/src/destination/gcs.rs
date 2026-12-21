@@ -33,8 +33,8 @@ fn push_within(buf: &mut Vec<u8>, chunk: &[u8], cap: u64) -> Option<u64> {
     (buf.len() as u64 > cap).then_some(buf.len() as u64)
 }
 
-/// A blocking GCS handle for the load layer's one-off object ops.
-pub(crate) struct GcsStore {
+/// A blocking GCS handle for the delivery layer's one-off object ops.
+pub struct GcsStore {
     _runtime: Arc<tokio::runtime::Runtime>,
     op: opendal::blocking::Operator,
     /// The same operator unwrapped, for reads issued concurrently.
@@ -61,14 +61,14 @@ fn load_budget() -> opendal::layers::ConcurrentLimitLayer {
 
 impl GcsStore {
     /// Build a blocking GCS store for `config`'s bucket.
-    pub(crate) fn new(config: &DestinationConfig) -> Result<Self> {
+    pub fn new(config: &DestinationConfig) -> Result<Self> {
         Self::wrap(operator_for(config)?.layer(load_budget()))
     }
 
     fn wrap(async_op: Operator) -> Result<Self> {
         let runtime = super::cloud::io_runtime()?;
         let _guard = runtime.enter();
-        let async_op = async_op.layer(super::cloud::retry_layer(
+        let async_op = async_op.layer(crate::destination::cloud::retry_layer(
             LOAD_STORE_RETRIES,
             &crate::error::retry::spent,
         ));
@@ -81,7 +81,7 @@ impl GcsStore {
     }
 
     /// Bucket-root-relative keys of every FILE recursively under `path`.
-    pub(crate) fn list_files(&self, path: &str) -> Result<Vec<String>> {
+    pub fn list_files(&self, path: &str) -> Result<Vec<String>> {
         let dir = dir_boundary(path);
         let listed = self.op.list_options(
             &dir,
@@ -98,17 +98,17 @@ impl GcsStore {
     }
 
     /// Byte size of the single object at the bucket-relative `path`.
-    pub(crate) fn stat_size(&self, path: &str) -> Result<u64> {
+    pub fn stat_size(&self, path: &str) -> Result<u64> {
         Ok(self.op.stat(path)?.content_length())
     }
 
     /// Raw bytes of the object at the bucket-relative `path`.
-    pub(crate) fn read(&self, path: &str) -> Result<Vec<u8>> {
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         Ok(self.op.read(path)?.to_vec())
     }
 
     /// `parse(path, body)` over each object in `paths`, in order, 16 in flight.
-    pub(crate) fn read_each_within<T>(
+    pub fn read_each_within<T>(
         &self,
         paths: &[String],
         cap: u64,
@@ -146,7 +146,7 @@ impl GcsStore {
     }
 
     /// `len` bytes of the object at the bucket-relative `path`, from offset `start`.
-    pub(crate) fn read_range(&self, path: &str, start: u64, len: u64) -> Result<Vec<u8>> {
+    pub fn read_range(&self, path: &str, start: u64, len: u64) -> Result<Vec<u8>> {
         let opts = opendal::options::ReadOptions {
             range: (start..start + len).into(),
             ..Default::default()
@@ -155,14 +155,14 @@ impl GcsStore {
     }
 
     /// Delete the single object at the bucket-relative `path`.
-    pub(crate) fn remove(&self, path: &str) -> Result<()> {
+    pub fn remove(&self, path: &str) -> Result<()> {
         self.op.delete(path)?;
         Ok(())
     }
 
     /// A store backed by a local filesystem root.
-    #[cfg(test)]
-    pub(crate) fn open_fs(root: &str) -> Result<Self> {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn open_fs(root: &str) -> Result<Self> {
         Self::wrap(Operator::new(opendal::services::Fs::default().root(root))?.finish())
     }
 
@@ -173,18 +173,18 @@ impl GcsStore {
     }
 
     /// Write `bytes` to the bucket-relative `path`.
-    #[cfg(test)]
-    pub(crate) fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
         self.op.write(path, bytes.to_vec())?;
         Ok(())
     }
 }
 
 /// GCS object-store destination.
-pub type GcsDestination = CloudDestination<GcsBackend>;
+pub(crate) type GcsDestination = CloudDestination<GcsBackend>;
 
 /// Zero-sized backend marker carrying GCS's operator construction.
-pub struct GcsBackend;
+pub(crate) struct GcsBackend;
 
 impl CloudBackend for GcsBackend {
     const SCHEME: &'static str = "gs";
@@ -209,7 +209,7 @@ impl CloudBackend for GcsBackend {
                 .allow_anonymous()
                 .disable_vm_metadata()
                 .disable_config_load();
-            log::info!("GCS: allow_anonymous (emulator mode; no OAuth / service account)");
+            log::info!(target: "rivet::destination::gcs", "GCS: allow_anonymous (emulator mode; no OAuth / service account)");
         } else if let DestinationCredential::GcsKeyFile(cred_file) = &credential {
             if seeded!("named-credential-falls-back", false, true) {
                 crate::config::credential_file::google_key(
@@ -223,9 +223,9 @@ impl CloudBackend for GcsBackend {
             } else {
                 builder = builder.credential_path(cred_file);
             }
-            log::info!("GCS: using credentials_file from config: {}", cred_file);
+            log::info!(target: "rivet::destination::gcs", "GCS: using credentials_file from config: {}", cred_file);
         } else if let Some(loader) = gcp_auth::try_authorized_user_loader()? {
-            log::info!(
+            log::info!(target: "rivet::destination::gcs",
                 "GCS: using ADC {} credentials as {} (access token auto-refreshes before expiry)",
                 loader.credential_kind(),
                 loader.principal()
@@ -234,7 +234,7 @@ impl CloudBackend for GcsBackend {
                 .disable_vm_metadata()
                 .customized_token_loader(Box::new(loader));
         } else {
-            log::info!(
+            log::info!(target: "rivet::destination::gcs",
                 "GCS: using Google default credential chain \
                  (service account JSON via GOOGLE_APPLICATION_CREDENTIALS, then VM metadata)"
             );
@@ -544,5 +544,121 @@ mod tests {
                 .expect("listing a missing prefix must succeed")
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod token_endpoint_tests {
+    use crate::gcp_auth::AdcCredentials;
+    use crate::test_stub::http::{
+        SECRET_ECHO, Stand, TOKEN_BODY, UNAVAILABLE, json, url_of, within,
+    };
+    use anyhow::Result;
+
+    /// Writes through opendal's GCS service and the production retry layer on a runtime whose clock is paused, so every backoff in the stack elapses at once.
+    fn gcs_write_through_production_layers(
+        creds: AdcCredentials,
+        stand: &Stand,
+        max_times: usize,
+    ) -> Result<()> {
+        let endpoint = stand.endpoint().to_string();
+        within(move || {
+            let loader = crate::gcp_auth::isolated_loader_for_test(creds);
+            let builder = opendal::services::Gcs::default()
+                .bucket("b")
+                .endpoint(&endpoint)
+                .disable_vm_metadata()
+                .customized_token_loader(Box::new(loader));
+            let op = opendal::Operator::new(builder).unwrap().finish().layer(
+                crate::destination::cloud::retry_layer(max_times, &crate::error::retry::spent),
+            );
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            rt.block_on(op.write("k", vec![1u8]))
+                .map(|_| ())
+                .map_err(anyhow::Error::from)
+        })
+    }
+
+    fn gcs_stand(token: impl Fn(usize) -> (u16, String) + Send + 'static) -> Stand {
+        Stand::start(move |seen, nth| {
+            if seen.path.ends_with("/token") {
+                token(nth)
+            } else {
+                json(
+                    200,
+                    r#"{"name":"k","bucket":"b","size":"1","updated":"2026-11-06T10:00:00Z","timeCreated":"2026-11-06T10:00:00Z","etag":"e","md5Hash":"","generation":"1"}"#,
+                )
+            }
+        })
+    }
+
+    fn a_refused_grant_through_opendal_stops_invalid_and_asks_once(max_times: usize) {
+        let stand = gcs_stand(|_| json(401, SECRET_ECHO));
+        let err = gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            max_times,
+        )
+        .expect_err("a refused grant");
+        crate::error::assert_coded(&err, "RIVET_DEST_CREDENTIALS_INVALID", 1);
+        assert!(!format!("{err:#}").contains("ECHOED-SECRET"), "{err:#}");
+        assert_eq!(stand.asked("/token"), 1, "RetryLayer max {max_times}");
+    }
+
+    fn an_endpoint_that_never_recovers_through_opendal_stops_unavailable(max_times: usize) {
+        let stand = gcs_stand(|_| json(500, SECRET_ECHO));
+        let url = url_of(&stand);
+        let err = gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url),
+            &stand,
+            max_times,
+        )
+        .expect_err("an endpoint that never recovers");
+        crate::error::assert_coded(&err, UNAVAILABLE, 2);
+        let text = format!("{err:#}");
+        assert!(text.contains(&url) && text.contains("500"), "{text}");
+        assert!(!text.contains("ECHOED-SECRET"), "{text}");
+        assert_eq!(stand.asked("/token"), 6, "RetryLayer max {max_times}");
+    }
+
+    #[test]
+    fn a_refused_grant_through_opendal_and_the_export_retry_layer_stops_invalid_and_asks_once() {
+        a_refused_grant_through_opendal_stops_invalid_and_asks_once(5);
+    }
+
+    #[test]
+    fn a_refused_grant_through_opendal_and_the_load_retry_layer_stops_invalid_and_asks_once() {
+        a_refused_grant_through_opendal_stops_invalid_and_asks_once(3);
+    }
+
+    #[test]
+    fn a_transient_token_reply_through_opendal_mints_and_the_write_lands() {
+        let stand = gcs_stand(|nth| match nth {
+            0 => json(500, SECRET_ECHO),
+            _ => json(200, TOKEN_BODY),
+        });
+        gcs_write_through_production_layers(
+            AdcCredentials::user_at_for_test(&url_of(&stand)),
+            &stand,
+            5,
+        )
+        .expect("the write lands after the token endpoint recovers");
+        assert_eq!(stand.asked("/token"), 2);
+    }
+
+    #[test]
+    fn an_endpoint_that_never_recovers_through_opendal_and_the_export_retry_layer_stops_unavailable()
+     {
+        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(5);
+    }
+
+    #[test]
+    fn an_endpoint_that_never_recovers_through_opendal_and_the_load_retry_layer_stops_unavailable()
+    {
+        an_endpoint_that_never_recovers_through_opendal_stops_unavailable(3);
     }
 }

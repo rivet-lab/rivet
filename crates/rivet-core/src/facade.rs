@@ -224,7 +224,9 @@ pub mod types {
         };
     }
     pub mod ident {
-        pub use crate::types::ident::{is_safe_load_ident, latin_fold};
+        pub use crate::types::ident::{
+            is_creation_stamp, is_safe_load_ident, latin_fold, stamp_key,
+        };
     }
     pub mod kind {
         pub use crate::types::kind::CommonKind;

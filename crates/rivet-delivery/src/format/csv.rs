@@ -15,7 +15,7 @@ use crate::types::decimal::{scaled_i128_to_decimal_str, scaled_i256_to_decimal_s
 
 pub struct CsvFormat;
 
-pub struct CsvFormatWriter {
+pub(crate) struct CsvFormatWriter {
     writer: Box<dyn Write + Send>,
     bytes_written: u64,
 }
@@ -100,7 +100,7 @@ pub(crate) fn refuse_column(name: &str, dt: &DataType) -> Result<()> {
 }
 
 /// Arrow types `write_csv_value` can serialize: a scalar, or a flat list of scalars written as JSON array text.
-pub(crate) fn csv_serializable(dt: &DataType) -> bool {
+pub fn csv_serializable(dt: &DataType) -> bool {
     if seeded!("csv-text-types-refused", true, false)
         && matches!(
             dt,
@@ -426,7 +426,7 @@ fn write_timestamp(
 }
 
 /// Counts RFC-4180 records by streaming the file.
-pub(crate) fn count_csv_records(path: &Path) -> Result<usize> {
+pub fn count_csv_records(path: &Path) -> Result<usize> {
     let file = std::fs::File::open(path)?;
     let mut reader = std::io::BufReader::new(file);
     let mut records = 0usize;

@@ -1103,11 +1103,6 @@ def sc_integrity_types(led: Ledger, engine: str, tag: str, url: str) -> None:
             # bash 3.2 has no globstar, so its `**/*.csv` was really one level
             # deep — mirrored here rather than an unbounded rglob.
             has_csv = bool(list(csv_dir.glob("*/*.csv")) or list(csv_dir.glob("*.csv")))
-            # rivet's INTENDED refusal exits non-zero with a specific message
-            # (src/format/csv.rs: "CSV cannot serialize column ..."). Only THAT is the
-            # golden refusal; any other non-zero exit is a real export FAILURE and must
-            # not read as the refusal sentinel (the old elif conflated the two, so a
-            # broken csv export on postgres — whose golden IS the refusal — passed green).
             refused = (not pc.ok) and re.search(r"cannot serialize|unrepresentable", pc.out, re.IGNORECASE)
             if pc.ok and has_csv:
                 # `has_csv` still asks the DISK, because it distinguishes the

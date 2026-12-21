@@ -11,8 +11,8 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-config/src/config/source.rs", 9),
     // 2026-11-11 raise 0 to 1: the plaintext gate reads a Secret URL host once (fix/plaintext-refusal-every-sink); shrinks if the gate takes the host from the Secret.
     ("crates/rivet-config/src/config/url.rs", 1),
-    ("src/destination/azure.rs", 2),
-    ("src/destination/s3.rs", 3),
+    ("crates/rivet-delivery/src/destination/azure.rs", 2),
+    ("crates/rivet-delivery/src/destination/s3.rs", 3),
     ("crates/rivet-core/src/gcp_auth.rs", 10),
     ("src/init/yaml_scaffold.rs", 1),
     ("src/load/bq_rest.rs", 1),

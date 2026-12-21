@@ -2,8 +2,6 @@
 
 pub mod azure;
 mod cloud;
-#[cfg(test)]
-pub(crate) use cloud::retry_layer;
 pub use cloud::{add_transient_retries, transient_retries_summary, transient_retries_total};
 pub mod gcs;
 pub mod local;
@@ -109,7 +107,7 @@ pub fn log_capabilities(
     max_retries: u32,
 ) {
     let caps = dest.capabilities();
-    log::debug!(
+    log::debug!(target: "rivet::destination",
         "export '{}': destination commit_protocol={:?} idempotent={} retry_safe={} partial_risk={}",
         export_name,
         caps.commit_protocol,
@@ -118,7 +116,7 @@ pub fn log_capabilities(
         caps.partial_write_risk,
     );
     if !caps.retry_safe && max_retries > 0 {
-        log::warn!(
+        log::warn!(target: "rivet::destination",
             "export '{}': {} destination is not retry-safe (max_retries={}); \
              partial artifacts may exist at destination on failure — manual cleanup may be needed",
             export_name,
@@ -161,7 +159,7 @@ pub fn create_destination_for_probe(config: &DestinationConfig) -> Result<Box<dy
 }
 
 /// A multi-table stream lands each table under its own sub-prefix of the export's destination (`<base>/<table>/`), so every table's prefix is self-describing (its own parts + `manifest.json` + `_SUCCESS`), exactly like N single-table exports.
-pub(crate) fn dest_for_table(
+pub fn dest_for_table(
     base: &crate::config::DestinationConfig,
     table: &str,
 ) -> crate::config::DestinationConfig {
@@ -235,6 +233,56 @@ mod tests {
     }
 
     use super::*;
+
+    /// A destination that is not retry-safe warns about partial artifacts only when retries are configured; a retry-safe one never does.
+    #[test]
+    fn the_partial_artifact_warning_fires_only_for_a_retried_destination_that_is_not_retry_safe() {
+        use crate::config::{DestinationConfig, DestinationType};
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stdout = create_destination(&DestinationConfig {
+            destination_type: DestinationType::Stdout,
+            ..Default::default()
+        })
+        .expect("stdout destination");
+        let local = create_destination(&DestinationConfig {
+            destination_type: DestinationType::Local,
+            path: Some(tmp.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        })
+        .expect("local destination");
+        log_capabilities(
+            "caps-probe-stdout-retried",
+            stdout.as_ref(),
+            DestinationType::Stdout,
+            1,
+        );
+        log_capabilities(
+            "caps-probe-stdout-once",
+            stdout.as_ref(),
+            DestinationType::Stdout,
+            0,
+        );
+        log_capabilities(
+            "caps-probe-local-retried",
+            local.as_ref(),
+            DestinationType::Local,
+            3,
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-stdout-retried").len(),
+            1
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-stdout-once"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            captured_warnings_mentioning("caps-probe-local-retried"),
+            Vec::<String>::new()
+        );
+    }
 
     /// The not-retry-safe WARN must not fire for a LOCAL destination.
     #[test]
