@@ -3918,8 +3918,10 @@ dependencies = [
  "rivet-load-snowflake",
  "rivet-scenarios",
  "rivet-source",
+ "rivet-source-mongo",
  "rivet-source-mssql",
  "rivet-source-oracle",
+ "rivet-source-pg",
  "rivet-state",
  "rusqlite",
  "rustix",
@@ -4129,14 +4131,12 @@ dependencies = [
  "futures-util",
  "libc",
  "log",
- "mongodb",
  "mysql",
  "mysql_common",
  "parquet",
  "postgres",
  "postgres-types",
  "proptest",
- "rand 0.10.3",
  "reqwest",
  "rivet-config",
  "rivet-core",
@@ -4148,6 +4148,23 @@ dependencies = [
  "tokio",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-source-mongo"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "futures-util",
+ "log",
+ "mongodb",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -4187,6 +4204,28 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+]
+
+[[package]]
+name = "rivet-source-pg"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bigdecimal",
+ "chrono",
+ "log",
+ "postgres",
+ "postgres-types",
+ "proptest",
+ "rand 0.10.3",
+ "rivet-config",
+ "rivet-core",
+ "rivet-source",
+ "serde_json",
+ "simdutf8",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

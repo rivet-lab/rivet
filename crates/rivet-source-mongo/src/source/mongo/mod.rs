@@ -19,11 +19,11 @@ use crate::source::cdc::ReadableColumns;
 use crate::source::{BatchSink, ExportRequest, Source};
 use crate::types::{ColumnOverrides, RivetType, SourceColumn, TypeMapping};
 
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::MongoEngine;
-pub mod id_types;
+pub(crate) mod id_types;
 
 /// The byte budget at which a document batch flushes.
 fn mongo_batch_byte_cap(max_batch_memory_mb: Option<usize>) -> usize {

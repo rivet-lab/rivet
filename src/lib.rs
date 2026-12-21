@@ -54,11 +54,11 @@ pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::source::*;
-    pub use rivet_source_mssql::facade::mssql;
     pub use rivet_source_mongo::facade::source::mongo;
-    pub use rivet_source_pg::facade::source::postgres;
+    pub use rivet_source_mssql::facade::mssql;
     #[cfg(feature = "oracle")]
     pub use rivet_source_oracle::facade::source::oracle;
+    pub use rivet_source_pg::facade::source::postgres;
 }
 pub use rivet_state::state;
 

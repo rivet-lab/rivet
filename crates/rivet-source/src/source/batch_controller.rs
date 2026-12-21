@@ -378,7 +378,8 @@ mod tests {
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with("rivet-source-"))
-            .map(|e| e.path().join(format!("src/{label}/mod.rs")))
+            .flat_map(|e| ["src", "src/source"].map(|top| e.path().join(top)))
+            .map(|top| top.join(label).join("mod.rs"))
             .find(|p| p.is_file())
             .unwrap_or(shared)
     }
@@ -394,11 +395,7 @@ mod tests {
                 .split_whitespace()
                 .collect();
             let call = format!("CapRule::for_engine(SqlEngine::{engine:?},");
-            assert!(
-                text.contains(&call),
-                "{} must contain {call}",
-                path.display()
-            );
+            assert!(text.contains(&call), "{path} must contain {call}");
         }
     }
 
