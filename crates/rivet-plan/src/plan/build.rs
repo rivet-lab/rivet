@@ -1520,6 +1520,30 @@ mod tests {
         assert!(!plans_on_the_column(&minimal_export(), &failed));
     }
 
+    /// A `query:` export's `chunk_column` warns that its type is unchecked only when it is range-sliced, not when `chunk_by_days` windows it.
+    #[test]
+    fn only_a_range_sliced_query_chunk_column_warns_that_its_type_is_unchecked() {
+        use crate::test_stub::warn_log::{captured_warnings_mentioning, install_warn_capture};
+        install_warn_capture();
+        let tuning = SourceTuning::from_config_with_default_profile(None, TuningProfile::Balanced);
+        let warned = |name: &str, days: Option<u32>| {
+            let mut export = minimal_export();
+            export.name = name.into();
+            export.mode = ExportMode::Chunked;
+            export.table = None;
+            export.query = Some("SELECT * FROM t".into());
+            export.chunk_column = Some("id".into());
+            export.chunk_by_days = days;
+            let plan = resolve_chunked_strategy(None, engines, &minimal_config(), &export, &tuning);
+            assert!(plan.is_ok(), "{name}: {plan:?}");
+            captured_warnings_mentioning(&format!(
+                "export '{name}': chunk_column 'id' is range-sliced"
+            ))
+        };
+        assert_eq!(warned("unchecked_sliced", None).len(), 1);
+        assert!(warned("unchecked_by_days", Some(7)).is_empty());
+    }
+
     /// An introspection error is SOURCE_TABLE_NOT_FOUND only when the source names it missing and the one-row read of the table fails the same way; a table the read reaches keeps the error.
     #[test]
     fn an_absent_relation_is_refused_as_not_found_and_another_error_is_kept() {
