@@ -5,14 +5,16 @@
 //! | L10 | multi-export `plan --format json` (no `--output`) emits ONE valid JSON document (an array) on stdout, not N concatenated objects | stdout parses with serde_json and lists every export name |
 //! | L9  | `plan --output FILE` in pretty mode is not a silent no-op | either the file is written, or the command fails with a message naming `--output`/`json` |
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── L10: multi-export JSON to stdout must be one valid JSON document ─────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_multi_export_json_stdout_is_valid_json_array() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table_a = seed_pg_numeric_table(10);
     let table_b = seed_pg_numeric_table(10);
@@ -27,7 +29,7 @@ fn plan_multi_export_json_stdout_is_valid_json_array() {
     // No `--export`, no `--output`: plan ALL exports, JSON to stdout.
     let plan_out = rig.cli_env(
         &["plan", "--format", "json"],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     assert!(
@@ -71,9 +73,10 @@ fn plan_multi_export_json_stdout_is_valid_json_array() {
 // ─── L9: `--output` in pretty mode must not silently no-op ───────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_pretty_with_output_is_not_a_silent_noop() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     let table = seed_pg_numeric_table(10);
     let rig = Rig::pg_batch(table.name())
@@ -91,7 +94,7 @@ fn plan_pretty_with_output_is_not_a_silent_noop() {
             "--output",
             plan_path.to_str().unwrap(),
         ],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
 
     let stderr = String::from_utf8_lossy(&plan_out.stderr);
@@ -143,9 +146,10 @@ fn plan_pretty_with_output_is_not_a_silent_noop() {
 /// Kills: `replace compute_plan_data -> Result<ComputedPlanData> with
 /// Ok(Default::default())`, and any arithmetic slip in the span it computes.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn plan_artifact_row_estimate_matches_the_real_table() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
 
     const ROWS: i64 = 5_000;
     let table = seed_pg_numeric_table(ROWS);
@@ -159,7 +163,7 @@ fn plan_artifact_row_estimate_matches_the_real_table() {
 
     let out = rig.cli_env(
         &["plan", "--export", table.name(), "--format", "json"],
-        &[("DATABASE_URL", POSTGRES_URL)],
+        &[("DATABASE_URL", pg_url.as_str())],
     );
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(

@@ -14,6 +14,7 @@
 //! These tests use a dedicated config dir per test so the state DB lives
 //! next to the YAML — no cross-contamination between tests.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Helper: materialize the rig's config into a dedicated dir (so the state DB
@@ -25,7 +26,7 @@ fn cfg_dir_with(rig: &Rig) -> (tempfile::TempDir, std::path::PathBuf) {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
     // A state-store write failure must fail the run LOUDLY — never a silent
     // success that skips persisting the cursor (that would break at-least-once:
@@ -33,7 +34,7 @@ fn incremental_export_with_unwritable_state_db_fails_loud_not_silent() {
     // rivet_state.db next to the config; a read-only config dir makes the store
     // unwritable. The state store is engine-agnostic (SQLite), so this is pinned
     // once on Postgres.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("state_wf");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -157,7 +158,7 @@ fn full_mode_repeated_run_accumulates_manifest_entries() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() {
     // Run-uniqueness for the batch incremental path (the src/pipeline/single.rs
     // part-name stamp). Several incremental runs land in the same wall-clock
@@ -168,7 +169,7 @@ fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() 
     // millisecond stamp to prevent exactly this. N rapid runs cannot each occupy
     // a distinct second, so a second-granularity stamp is guaranteed to lose at
     // least one delta. Assert the union of every run's rows survives.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     const N: i64 = 6;
     let table_name = unique_name("clobber_inc");
     let mut c = pg_connect();
@@ -224,7 +225,7 @@ fn roast_rapid_incremental_runs_into_same_prefix_must_not_clobber_prior_parts() 
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // the session-state process rule: the PG timestamptz incremental cursor boundary
     // is re-injected as an OFFSET-LESS naive-UTC literal into `WHERE col > '<lit>'`
@@ -236,7 +237,8 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // THIS export's own connection, so no `ALTER DATABASE` that would pollute the
     // shared fixture for parallel tests) and prove the two-run union loses nothing.
     // RED before the `SET LOCAL TimeZone='UTC'` pin in pg_run_export.
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let table_name = unique_name("inc_tz");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -256,7 +258,7 @@ fn pg_incremental_cursor_survives_a_non_utc_session_timezone() {
     // America/New_York is UTC-4 in July: a naive '12:00' literal parsed in that
     // session is 16:00Z — so an un-pinned run 2 compares `> 16:00Z` and skips the
     // (12:00, 16:00] window. `options=-c timezone=…` sets it for this connection only.
-    let ny_url = format!("{POSTGRES_URL}?options=-c%20timezone%3DAmerica/New_York");
+    let ny_url = format!("{pg_url}?options=-c%20timezone%3DAmerica/New_York");
     let rig = Rig::pg_batch(&export_name)
         .source_url(&ny_url)
         .query(&format!("SELECT id, updated_at FROM {table_name}"))
@@ -433,13 +435,13 @@ fn incremental_third_run_picks_up_newly_inserted_rows() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_resume_without_prior_run_fails_with_actionable_message() {
     // `--resume` on a chunked export requires an in-progress run in state.
     // Calling it on a fresh config must fail with a message that tells the
     // operator exactly what to do.  Contract check only — no need to
     // actually crash a run mid-flight for this assertion.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let export_name = unique_name("qa12_chunk");
     let out = tempfile::tempdir().unwrap();
@@ -475,13 +477,13 @@ fn chunked_resume_without_prior_run_fails_with_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_resume_with_completed_run_gives_actionable_message() {
     // After a chunked export completes normally, calling `--resume` should exit
     // non-zero with an actionable message.  A completed run is NOT the same as
     // an in-progress one — the operator must use `rivet run` (without --resume)
     // to start a fresh run.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let export_name = unique_name("qa12_resume_done");
     let out = tempfile::tempdir().unwrap();
@@ -530,9 +532,9 @@ fn chunked_resume_with_completed_run_gives_actionable_message() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_mode_resume_flag_is_rejected() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(10);
     let export_name = unique_name("qa12_full_norsm");
     let out = tempfile::tempdir().unwrap();
@@ -562,13 +564,13 @@ fn full_mode_resume_flag_is_rejected() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_resume_force_overrides_success_gate() {
     // ADR-0013 / ADR-0012 M8: `--resume` against a completed run (`_SUCCESS`
     // present) refuses; `--resume --force` overrides the gate and proceeds. The
     // refuse direction is `chunked_resume_with_completed_run_gives_actionable_message`;
     // this pins the override — the previously-untested direction of `--force`.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(20);
     let export_name = unique_name("qa12_resume_force");
     let out = tempfile::tempdir().unwrap();
@@ -656,9 +658,9 @@ fn chunked_resume_force_overrides_success_gate() {
 /// (a non-contiguous low would be a silently-skipped range). Ported from the
 /// pip_db_replicator meta-catalog idea.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn incremental_manifest_ships_contiguous_cursor_range() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("qa12_curmeta");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -710,9 +712,9 @@ fn incremental_manifest_ships_contiguous_cursor_range() {
 
 /// A nullable cursor column holding NULL rows is refused at plan with its code, twice, and delivers nothing.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_null_cursor_cell_is_refused_before_it_can_freeze_the_incremental_cursor() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = unique_name("null_cursor");
     let mut c = pg_connect();
@@ -775,9 +777,9 @@ fn a_null_cursor_cell_is_refused_before_it_can_freeze_the_incremental_cursor() {
 /// which the CDC snapshot-leg assertions cannot see because a leg always carries a
 /// label.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_batch_export_records_the_table_it_read_in_its_manifest() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("mfid").to_lowercase();
     let mut c = pg_connect();
     c.batch_execute(&format!(

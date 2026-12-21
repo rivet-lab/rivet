@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use arrow::array::AsArray;
 use arrow::array::types::Decimal128Type;
@@ -21,9 +22,9 @@ use arrow::datatypes::DataType;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn catalog_hints_decimals_resolve_without_column_overrides() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let tbl = seed_pg_numeric_table(50);
     let tmp = tempfile::tempdir().expect("tmpdir");
@@ -90,9 +91,9 @@ fn catalog_hints_decimals_resolve_without_column_overrides() {
 // ── `table:` shortcut runs end-to-end ──────────────────────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn table_shortcut_runs_end_to_end_with_catalog_hints() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let tbl = seed_pg_numeric_table(20);
     let tmp = tempfile::tempdir().expect("tmpdir");
@@ -139,9 +140,9 @@ fn table_shortcut_runs_end_to_end_with_catalog_hints() {
 // ── chunked mode auto-resolves chunk_column from PK on `table:` shortcut ──
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_auto_resolves_chunk_column_from_pk() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // seed_pg_numeric_table creates `(id BIGINT PRIMARY KEY, name TEXT, …)`.
     // Our auto-resolver should detect `id` as the integer PK.
@@ -182,9 +183,9 @@ fn chunked_auto_resolves_chunk_column_from_pk() {
 // ── small-table escape downgrades chunked → snapshot ─────────────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_small_table_downgrades_to_snapshot() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // 50 rows, chunk_size 100k ⇒ planner should downgrade to a single-file
     // snapshot run instead of going through the chunked machinery.
@@ -220,9 +221,9 @@ fn chunked_small_table_downgrades_to_snapshot() {
 // ── chunk_size_memory_mb computes chunk_size from row width ──────────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_memory_budget_derives_chunk_size() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Wide-row fixture: ~600 char payload ⇒ pg_class will report a row size
     // well above the 600-byte minimum so chunk_size lands well below 100k.
@@ -267,9 +268,9 @@ fn chunked_memory_budget_derives_chunk_size() {
 // ── `source.environment: local` switches default profile to `fast` ─────────
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn source_environment_local_runs_fast_profile_by_default() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let tbl = seed_pg_numeric_table(50);
     let tmp = tempfile::tempdir().expect("tmpdir");
@@ -307,9 +308,9 @@ fn source_environment_local_runs_fast_profile_by_default() {
 /// (`ExportRequest.catalog_hint_query`), so chunked now resolves without an
 /// override and consistently with `check`/full.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let tbl = seed_pg_numeric_table(60);
     let tmp = tempfile::tempdir().expect("tmpdir");
     let rig = Rig::pg_batch(tbl.name())
@@ -336,9 +337,9 @@ fn chunked_nonsimple_query_resolves_numeric_via_base_catalog_hint() {
 /// which — like chunked — hides the source table from the NUMERIC catalog-hint
 /// parser. The fix resolves hints from `plan.base_query` in the single runner.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn time_window_resolves_numeric_via_base_catalog_hint() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let tbl = seed_pg_numeric_table(40);
     let tmp = tempfile::tempdir().expect("tmpdir");
     let rig = Rig::pg_batch(tbl.name())
@@ -361,9 +362,10 @@ fn time_window_resolves_numeric_via_base_catalog_hint() {
 
 /// Live: a user type named like a built-in the batch catalog statements cast to, first on the search path, leaves every `table:` export mode as it is.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     for (tag, ddl) in [
         ("none", ""),
         ("text", "CREATE TYPE public.text AS ENUM ('a')"),
@@ -380,7 +382,7 @@ fn a_user_type_named_like_a_cast_target_leaves_a_batch_export_unchanged() {
         admin
             .batch_execute(&format!("CREATE DATABASE {db}"))
             .unwrap();
-        let url = format!("{}/{db}", POSTGRES_URL.rsplit_once('/').unwrap().0);
+        let url = format!("{}/{db}", pg_url.as_str().rsplit_once('/').unwrap().0);
         postgres::Client::connect(&url, postgres::NoTls)
             .unwrap()
             .batch_execute(&format!(

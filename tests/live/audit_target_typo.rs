@@ -11,6 +11,7 @@
 //! assert the CORRECT (loud) behavior and are expected to FAIL until the CLI
 //! flag stops swallowing unknown targets.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Minimal single-export Postgres rig (orders-style: int + text columns).
@@ -22,9 +23,9 @@ fn simple_rig(table: &str, out_dir: &std::path::Path) -> Rig {
 
 // AUDIT-RED target-typo: `check --target <typo>` is silently dropped to None (dispatch.rs:194) — exit 0, no warning. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_check_unknown_cli_target_exits_nonzero() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -54,9 +55,9 @@ fn audit_check_unknown_cli_target_exits_nonzero() {
 
 // AUDIT-RED target-typo: `check --target <typo>` prints no mention of the unknown target — silent no-op gives false compat assurance. Asserts CORRECT behavior; expected to FAIL until fixed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_check_unknown_cli_target_names_the_typo() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -88,9 +89,9 @@ fn audit_check_unknown_cli_target_names_the_typo() {
 
 // AUDIT-RED target-typo: contrast — config-level `target: <typo>` already errors loudly; the CLI flag must match. Asserts CORRECT behavior; this contrast assertion documents the existing loud path.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_check_unknown_config_target_errors_loudly_contrast() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();

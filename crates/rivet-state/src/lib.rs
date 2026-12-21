@@ -31,8 +31,8 @@ pub(crate) use rivet_core::rivet_bail;
 
 pub mod state;
 
-pub(crate) use rivet_config::config;
-pub(crate) use rivet_config::journal;
+pub(crate) use rivet_config::facade::config;
+pub(crate) use rivet_config::facade::journal;
 pub(crate) use rivet_core::facade::engine;
 pub(crate) use rivet_core::facade::error;
 pub(crate) use rivet_core::facade::redact;
