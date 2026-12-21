@@ -2147,7 +2147,16 @@ fn an_incremental_cursor_on_a_nanosecond_timestamp_is_refused_before_it_re_expor
         .mode("incremental")
         .export_line("cursor_column: TS")
         .export_line("columns: {TS: timestamp}");
-    let said = rig.run_expect_fail();
+    let out = rig.run();
+    assert_refused(
+        &out,
+        Refused::by_code("RIVET_SOURCE_CURSOR_FINER_THAN_MICROSECOND", 5),
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         said.contains("oracle: incremental cursor column TS is TIMESTAMP(9)"),
         "the refusal names the column and its precision:\n{said}"
