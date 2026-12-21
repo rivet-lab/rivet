@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arrow::array::*;
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use arrow::record_batch::RecordBatch;
-use rivet_config::config::CompressionType;
+use rivet_config::facade::config::CompressionType;
 use rivet_delivery::format::Format;
 use rivet_delivery::format::csv::CsvFormat;
 use rivet_delivery::format::parquet::ParquetFormat;

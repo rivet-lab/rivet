@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
-use rivet_config::config::{DestinationConfig, DestinationType};
+use rivet_config::facade::config::{DestinationConfig, DestinationType};
 use rivet_delivery::destination::create_destination;
 
 const AWS_ENV: &[&str] = &[
@@ -39,7 +39,7 @@ macro_rules! test_name {
     }};
 }
 
-const CHILD: &str = "RIVET_S3_NAMED_PROFILE_CHILD";
+const CHILD: &str = "rivet-s3-named-profile-child";
 
 struct Stand {
     _dir: tempfile::TempDir,
@@ -54,15 +54,13 @@ impl Stand {
         env: &[(&'static str, &str)],
     ) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
-        if std::env::var_os(CHILD).is_some() {
+        if std::env::args().any(|a| a == CHILD) {
             return Some(Self { _dir: dir });
         }
         std::fs::write(dir.path().join("credentials"), credentials).unwrap();
         std::fs::write(dir.path().join("config"), config).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .args(["--exact", name, "--test-threads=1"])
-            .env(CHILD, "1");
+        child.args(["--exact", name, CHILD, "--test-threads=1"]);
         for k in AWS_ENV {
             child.env_remove(k);
         }
@@ -94,13 +92,17 @@ struct Mock {
 impl Mock {
     /// A loopback S3 that answers every request 404 and records its head.
     fn start() -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = rivet_core::facade::test_stub::bind();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
+            loop {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => break,
+                    Err(_) => continue,
+                };
                 let mut head = [0u8; 8192];
                 let n = stream.read(&mut head).unwrap_or(0);
                 seen.lock()
