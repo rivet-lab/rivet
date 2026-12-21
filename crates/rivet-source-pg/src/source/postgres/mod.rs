@@ -1,18 +1,18 @@
 //! PostgreSQL `Source` implementation.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::PostgresEngine;
 mod from_parse;
-pub mod pgoutput;
+pub(crate) mod pgoutput;
 #[allow(dead_code)]
-pub mod publication;
-pub mod slot_retention;
-pub mod td_line;
+pub(crate) mod publication;
+pub(crate) mod slot_retention;
+pub(crate) mod td_line;
 #[allow(dead_code)]
-pub mod type_labels;
+pub(crate) mod type_labels;
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -2,9 +2,9 @@
 
 pub mod connect {
     pub mod postgres {
-        pub use crate::connect::postgres::{connect_client, read_pinned};
         #[cfg(any(test, feature = "testkit"))]
         pub use crate::connect::postgres::wire_recorder;
+        pub use crate::connect::postgres::{connect_client, read_pinned};
     }
 }
 
@@ -19,7 +19,9 @@ pub mod source {
             };
         }
         pub mod column_grants {
-            pub use crate::source::postgres::column_grants::{readable_columns, readable_columns_of};
+            pub use crate::source::postgres::column_grants::{
+                readable_columns, readable_columns_of,
+            };
         }
         pub mod slot_retention {
             pub use crate::source::postgres::slot_retention::{

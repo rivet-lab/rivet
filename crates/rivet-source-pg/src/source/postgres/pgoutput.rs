@@ -12,7 +12,7 @@ fn lsn_text(lsn: u64) -> String {
 
 /// One cell of a row image.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cell {
+pub(crate) enum Cell {
     Null,
     /// The column was not transmitted because its TOASTed value did not change.
     ToastUnchanged,
@@ -23,7 +23,7 @@ pub enum Cell {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Column {
+pub(crate) struct Column {
     pub name: String,
     pub(crate) type_oid: u32,
     pub(crate) type_modifier: i32,
@@ -481,7 +481,7 @@ struct RelationInfo {
 }
 
 /// A committed transaction: its in-memory head, then a tail on disk when it crossed the cap.
-pub struct Closed {
+pub(crate) struct Closed {
     pub head: Vec<crate::source::cdc::ChangeEvent>,
     pub(crate) tail: Option<SpooledTail>,
 }

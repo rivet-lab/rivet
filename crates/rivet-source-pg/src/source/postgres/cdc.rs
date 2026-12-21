@@ -409,7 +409,7 @@ pub(crate) fn classify_routing(rel: &RelationRouting<'_>) -> RoutingVerdict {
 }
 
 /// What the prerequisite probe prepares for each captured table.
-pub enum Probe<'a> {
+pub(crate) enum Probe<'a> {
     Whole,
     Readable(Option<&'a HashMap<String, ReadableColumns>>),
 }

@@ -166,7 +166,7 @@ pub(crate) fn resolve_grants_on(
 }
 
 /// The grants of a `columns_from: grants` run, read once on a connection of their own before the anchor.
-pub fn resolve_grants(
+pub(crate) fn resolve_grants(
     url: &str,
     tls: Option<&TlsConfig>,
     configured: &[String],

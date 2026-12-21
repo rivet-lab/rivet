@@ -31,7 +31,6 @@ pub use rivet_core::{config_bail, rivet_bail};
 
 // Public — accessed by integration tests in tests/*.rs
 pub use rivet_config::config;
-pub(crate) use rivet_core::facade::engine;
 pub use rivet_core::facade::error;
 /// The connect seam, with the pinned PostgreSQL reads of the PostgreSQL engine crate under their old path.
 pub(crate) mod connect {
