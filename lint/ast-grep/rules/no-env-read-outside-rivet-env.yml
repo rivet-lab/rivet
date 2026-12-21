@@ -1,0 +1,48 @@
+id: no-env-read-outside-rivet-env
+language: rust
+severity: error
+message: "std::env::{var, var_os, vars, vars_os} in product code outside crates/rivet-env, where clippy cannot see it (a derive or macro argument): read the variable through rivet_env::EnvVar or rivet_env::operator_var"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+ignores:
+  - "crates/rivet-env/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+  - "build.rs"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  read-name:
+    regex: '^(?:r#)?(?:var|var_os|vars|vars_os)$'
+rule:
+  any:
+    - kind: identifier
+      matches: read-name
+      follows:
+        regex: '^::$'
+        stopBy:
+          not:
+            matches: trivia
+        follows:
+          kind: identifier
+          regex: '^(?:r#)?env$'
+          stopBy:
+            not:
+              matches: trivia
+    - kind: identifier
+      matches: read-name
+      inside:
+        kind: scoped_identifier
+        regex: '(?:^|::)\s*(?:r#)?env\s*::\s*(?:r#)?(?:var|var_os|vars|vars_os)$'
+    - kind: identifier
+      matches: read-name
+      inside:
+        kind: use_list
+        inside:
+          kind: scoped_use_list
+          regex: '(?:^|::)\s*(?:r#)?env\s*::\s*\{'

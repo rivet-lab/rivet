@@ -1,6 +1,5 @@
 //! A named `aws_profile` is used or refused by code; an ambient identity never replaces it.
 #![forbid(unsafe_code)]
-#![cfg_attr(test, expect(clippy::disallowed_methods))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{Read, Write};
@@ -55,7 +54,12 @@ impl Stand {
         env: &[(&'static str, &str)],
     ) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
-        if std::env::var_os(CHILD).is_some() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the harness reads its own child marker"
+        )]
+        let is_child = std::env::var_os(CHILD).is_some();
+        if is_child {
             return Some(Self { _dir: dir });
         }
         std::fs::write(dir.path().join("credentials"), credentials).unwrap();

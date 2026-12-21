@@ -1,0 +1,20 @@
+id: no-env-read-outside-rivet-env
+valid:
+  - 'fn f() { let v = crate::host_env::EnvVar::RunId.var(); }'
+  - 'fn f(l: &dyn Fn(EnvVar) -> Option<String>) { l(&|var| var.var().ok()); }'
+  - 'fn f() { let var = 1; let vars = var; }'
+  - 'fn f() { let p = env!("CARGO_MANIFEST_DIR"); }'
+  - 'fn f() { let v = crate::host_env::operator_var(name); }'
+  - '// std::env::var("X")'
+  - 'fn f() { let s = "std::env::var"; }'
+invalid:
+  - 'fn f() { let v = std::env::var("X"); }'
+  - 'fn f() { let v = env::var_os("X"); }'
+  - 'fn f() { for (k, v) in std::env::vars() {} }'
+  - 'fn f() { let v = ::std::env::vars_os(); }'
+  - 'use std::env::var;'
+  - 'use std::env::{self, var_os};'
+  - '#[derive(clap::Args)] struct A { #[arg(long, default_value_t = std::env::var("RIVET_X").unwrap_or_default())] a: String }'
+  - '#[derive(clap::Args)] struct A { #[arg(long, default_value_t = env /* c */ :: var("RIVET_X").unwrap_or_default())] a: String }'
+  - 'fn f() { let s = format!("{}", std::env::var("X").unwrap()); }'
+  - 'macro_rules! m { () => { std::env::var("X") } }'

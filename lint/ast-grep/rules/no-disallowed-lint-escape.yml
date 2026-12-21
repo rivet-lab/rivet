@@ -13,7 +13,6 @@ ignores:
   - "tests/*.rs"
   - "examples/*.rs"
   - "benches/*.rs"
-  - "build.rs"
 utils:
   trivia:
     any:

@@ -1,6 +1,5 @@
 //! The Parquet bytes of ten writer shapes, pinned to the digests the v0.32.2 tag produced.
 #![forbid(unsafe_code)]
-#![cfg_attr(test, expect(clippy::disallowed_methods))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::{Arc, Mutex};
@@ -259,7 +258,12 @@ const WRITE_ENV: &str = "RIVET_PARQUET_GOLDEN_WRITE";
 fn parquet_bytes_dump() {
     // A `--run-ignored all` sweep (make test-live) runs every ignored test; without the variable it
     // would overwrite the golden with the current writer's bytes and the byte check would pass on them.
-    if std::env::var(WRITE_ENV).as_deref() != Ok("1") {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the harness reads its own write switch"
+    )]
+    let write = std::env::var(WRITE_ENV);
+    if write.as_deref() != Ok("1") {
         eprintln!("parquet_bytes_dump: {WRITE_ENV} is not 1, the golden is left as it is");
         return;
     }
