@@ -7,8 +7,9 @@
 `run` builds the test binaries once and runs the same nextest selection three times with
 `RIVET_BIN_OVERRIDE` naming a recording shim: over the old binary, over the new one, and over
 the new one again. Every `rivet` a test starts through `rivet_bin()` goes through the shim,
-which runs the real binary as its child (signals forwarded, the child killed when the shim is),
-tees its stdout and stderr, and after its exit records the argv, the config text, the exit
+which execs the real binary in its own pid (so signals, process trees and exit statuses are the
+binary's own) after forking a recorder outside the binary's process tree. The recorder tees the
+piped streams, reads the exit status while the test has not reaped it yet, and records the argv, the config text, the exit
 code or signal, both streams and every file under the directories the argv and the config name:
 a text file as its lines, a Parquet file as its schema, footer metadata and a digest of each
 column's sorted values, a SQLite state file as each table's columns and sorted values, read by
@@ -52,6 +53,7 @@ SQL_VALUES_CAP = 200
 SHOWN_DIFFS = 12
 TOKEN = re.compile(r"[^\W_]+|\S")
 DIGITS = re.compile(r"\d+")
+VOLATILE = re.compile(r"(?<!<ROOT)(?:[0-9a-f]{8,}|\d+)")
 HASH_SUFFIX = re.compile(r"-[0-9a-f]{16}$")
 UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 PARQUET = b"PAR1"
@@ -69,13 +71,13 @@ def safe(name: str) -> str:
     return UNSAFE.sub("~", name)[:180]
 
 
-def shim_script(side_dir: Path, binary: Path) -> Path:
+def shim_script(side_dir: Path, binary: Path, reader: str) -> Path:
     """Write the executable that `RIVET_BIN_OVERRIDE` names for one side, and return its path."""
     path = side_dir / "rivet"
     code = (
         f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
         "from dev.pytools.split_parity import shim_main; "
-        f"shim_main({str(side_dir)!r}, {str(binary)!r}, sys.argv[1:])"
+        f"shim_main({str(side_dir)!r}, {str(binary)!r}, {reader!r}, sys.argv[1:])"
     )
     path.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -c {shlex.quote(code)} \"$@\"\n")
     path.chmod(0o755)
@@ -278,28 +280,154 @@ def tee(src: int, dst: int, keep: bytearray) -> None:
     os.close(src)
 
 
-def watcher(shim: int, child: int) -> None:
-    """In a forked process: SIGKILL `child` when `shim` dies first, exit when `child` is gone."""
-    os.closerange(0, 1024)
-    while True:
-        if os.getppid() != shim:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(child, signal.SIGKILL)
-            os._exit(0)
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            os._exit(0)
-        time.sleep(0.02)
+def zombie_status_linux(pid: int) -> tuple[str, int | None]:
+    """`(state, wait status)` of `pid` from /proc: state Z carries the status of a process its parent has not reaped."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return "gone", None
+    fields = text.rsplit(")", 1)[1].split()
+    return fields[0], int(fields[49]) if fields[0] == "Z" and len(fields) > 49 else None
 
 
-def forwarded() -> list[signal.Signals]:
-    """The signals the shim passes on to its child: every catchable one but SIGCHLD and SIGPIPE."""
-    return [s for s in signal.Signals if s not in (signal.SIGKILL, signal.SIGSTOP, signal.SIGCHLD, signal.SIGPIPE)]
+def kinfo(pid: int) -> bytes | None:
+    """The raw `kinfo_proc` of `pid` from macOS's sysctl KERN_PROC_PID, None when there is no such process."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 4)(1, 14, 1, pid)
+    buf = ctypes.create_string_buffer(1024)
+    size = ctypes.c_size_t(len(buf))
+    if libc.sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value == 0:
+        return None
+    return buf.raw[: size.value]
 
 
-def shim_main(side_dir: str, binary: str, args: list[str]) -> None:
-    """Run `binary args` as a child, record the invocation under `side_dir`, and exit as the child did."""
+def ps_state(pid: int) -> str:
+    """The `ps` state letter of `pid`, or gone."""
+    p = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    s = p.stdout.strip()
+    return s[:1] if p.returncode == 0 and s else "gone"
+
+
+def calibrate() -> str:
+    """How this OS reads an unreaped child's wait status: `linux`, or `darwin:<offset>` of the status in kinfo_proc; refuses when neither works."""
+    if Path("/proc/self/stat").is_file():
+        return "linux" if probe_status("linux", 42) == (42 << 8) else refuse_reader()
+    hits = None
+    for code in (42, 23):
+        pid = os.fork()
+        if pid == 0:
+            os._exit(code)
+        deadline = time.monotonic() + 10
+        while ps_state(pid) != "Z" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raw = kinfo(pid) or b""
+        os.waitpid(pid, 0)
+        want = (code << 8).to_bytes(2, sys.byteorder)
+        found = {i for i in range(0, len(raw) - 1, 2) if raw[i:i + 2] == want}
+        hits = found if hits is None else hits & found
+    return f"darwin:{min(hits)}" if hits else refuse_reader()
+
+
+def refuse_reader() -> str:
+    """Stop: this OS gives no way to read a wait status without reaping."""
+    sys.exit("split_parity: this OS shows no wait status of an unreaped process; the exit code could not be recorded")
+
+
+def probe_status(reader: str, code: int) -> int | None:
+    """Fork a child that exits `code` and read its status through `reader` before reaping it."""
+    pid = os.fork()
+    if pid == 0:
+        os._exit(code)
+    status = None
+    deadline = time.monotonic() + 10
+    while status is None and time.monotonic() < deadline:
+        _, status = zombie(reader, pid)
+        time.sleep(0.01)
+    os.waitpid(pid, 0)
+    return status
+
+
+def zombie(reader: str, pid: int) -> tuple[str, int | None]:
+    """`(state, wait status)` of `pid` through the calibrated reader; the status only once it is a zombie."""
+    if reader == "linux":
+        return zombie_status_linux(pid)
+    state = ps_state(pid)
+    if state != "Z":
+        return state, None
+    raw = kinfo(pid)
+    offset = int(reader.split(":")[1])
+    return state, int.from_bytes(raw[offset:offset + 2], sys.byteorder) if raw else None
+
+
+def decoded(status: int | None) -> int | str | None:
+    """A wait status as the exit code, `signal N`, or None when it was not observed."""
+    if status is None:
+        return None
+    return (status >> 8) & 0xFF if status & 0x7F == 0 else f"signal {status & 0x7F}"
+
+
+def is_file(fd: int) -> bool:
+    """Whether `fd` is a regular file, which the test reads only after reaping."""
+    import stat
+
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        return False
+
+
+def read_handle(fd: int) -> int | None:
+    """A read-only descriptor on the regular file `fd` writes to, by its path; None when the path cannot be found."""
+    import fcntl
+
+    try:
+        if sys.platform == "darwin":
+            path = fcntl.fcntl(fd, 50, b"\0" * 1024).split(b"\0", 1)[0].decode()
+        else:
+            path = os.readlink(f"/proc/self/fd/{fd}")
+        return os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+
+
+def recorder(reader: str, rivet: int, pipes: dict[int, int], files: dict[int, tuple[int, int]], rec: dict, record: Path, keep: dict[int, bytearray]) -> None:
+    """In a process outside rivet's tree: tee the piped streams, read the exit status while rivet is unreaped, snapshot, record, then release the test's streams."""
+    os.setsid()
+    threads = [threading.Thread(target=tee, args=(src, dst, keep[dst])) for dst, src in pipes.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    status, state = None, ""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        state, status = zombie(reader, rivet)
+        if status is not None or state == "gone":
+            break
+        time.sleep(0.01 if pipes else 0.05)
+    for dst, (handle, start) in files.items():
+        keep[dst].extend(os.pread(handle, STREAM_CAP, start) if handle is not None else b"<the file this stream wrote to could not be reopened>")
+    cwd = Path(rec["cwd"])
+    cfg = config_of(rec["args"], cwd)
+    if rec["config"] is None and cfg and cfg.is_file():
+        rec["config"] = cfg.read_text(errors="replace")
+    dirs = roots(rec["args"], cwd, rec["config"])
+    rec.update(exit=decoded(status) if status is not None else f"unobserved ({'reaped by the test first' if state == 'gone' else state})",
+               stdout=keep[1].decode(errors="replace"), stderr=keep[2].decode(errors="replace"),
+               roots=[str(d) for d in dirs], streams={str(k): "file" if k in files else "pipe" for k in (1, 2)})
+    try:
+        with Readers() as readers:
+            rec["files"] = snapshot(dirs, readers)
+    except Exception as e:
+        rec["files"] = {"<snapshot failed>": {"unreadable": f"{type(e).__name__}: {e}"}}
+    record.write_text(json.dumps(rec))
+    os._exit(0)
+
+
+def shim_main(side_dir: str, binary: str, reader: str, args: list[str]) -> None:
+    """Become `binary args` in this process (same pid, parent and signals) and leave a recorder outside its tree to record the invocation."""
     side, cwd = Path(side_dir), Path.cwd()
     test = test_id(ancestors(os.getppid()))
     record = claim(side, test, args)
@@ -307,40 +435,34 @@ def shim_main(side_dir: str, binary: str, args: list[str]) -> None:
     config_text = cfg.read_text(errors="replace") if cfg and cfg.is_file() else None
     rec = {"test": test, "args": args, "cwd": str(cwd), "config": config_text, "exit": None}
     record.write_text(json.dumps(rec))
-    child = subprocess.Popen([binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    guard = os.fork()
-    if guard == 0:
-        watcher(os.getppid(), child.pid)
-    for s in forwarded():
-        with contextlib.suppress(OSError, ValueError, RuntimeError):
-            signal.signal(s, lambda n, _f: child.send_signal(n))
-    out, err = bytearray(), bytearray()
-    threads = [threading.Thread(target=tee, args=(child.stdout.fileno(), 1, out)),
-               threading.Thread(target=tee, args=(child.stderr.fileno(), 2, err))]
-    for t in threads:
-        t.start()
-    code = child.wait()
-    for t in threads:
-        t.join()
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(guard, signal.SIGKILL)
-    with contextlib.suppress(ChildProcessError):
-        os.waitpid(guard, 0)
-    if config_text is None and cfg and cfg.is_file():
-        rec["config"] = cfg.read_text(errors="replace")
-    dirs = roots(args, cwd, rec["config"])
-    rec.update(exit=code if code >= 0 else f"signal {-code}", stdout=out.decode(errors="replace"),
-               stderr=err.decode(errors="replace"), roots=[str(d) for d in dirs])
-    try:
-        with Readers() as readers:
-            rec["files"] = snapshot(dirs, readers)
-    except Exception as e:
-        rec["files"] = {"<snapshot failed>": {"unreadable": f"{type(e).__name__}: {e}"}}
-    record.write_text(json.dumps(rec))
-    if code < 0:
-        signal.signal(-code, signal.SIG_DFL)
-        os.kill(os.getpid(), -code)
-    os._exit(code)
+    pipes, writers, files = {}, {}, {}
+    for fd in (1, 2):
+        if is_file(fd):
+            handle = read_handle(fd)
+            files[fd] = (handle, os.lseek(fd, 0, os.SEEK_CUR))
+        else:
+            r, w = os.pipe()
+            pipes[fd], writers[fd] = r, w
+    rivet = os.getpid()
+    middle = os.fork()
+    if middle == 0:
+        if os.fork() == 0:
+            for w in writers.values():
+                os.close(w)
+            devnull = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(devnull, 0)
+            recorder(reader, rivet, pipes, files, rec, record, {1: bytearray(), 2: bytearray()})
+        os._exit(0)
+    os.waitpid(middle, 0)
+    for fd, w in writers.items():
+        os.dup2(w, fd)
+        os.close(w)
+    for r in pipes.values():
+        os.close(r)
+    for handle, _ in files.values():
+        if handle is not None:
+            os.close(handle)
+    os.execv(binary, [binary, *args])
 
 
 def version(binary: Path) -> str:
@@ -368,13 +490,13 @@ def verdicts(junit: Path) -> dict[str, str]:
     return out
 
 
-def run_side(side: str, binary: Path, out: Path, nextest: list[str]) -> dict:
+def run_side(side: str, binary: Path, out: Path, nextest: list[str], reader: str) -> dict:
     """One nextest run with the shim over `binary`; its junit verdicts and wall time."""
     side_dir = out / side
     if side_dir.exists():
         shutil.rmtree(side_dir)
     side_dir.mkdir(parents=True)
-    shim = shim_script(side_dir, binary)
+    shim = shim_script(side_dir, binary, reader)
     junit = junit_path()
     junit.unlink(missing_ok=True)
     argv = ["cargo", "nextest", "run", "--no-fail-fast", *nextest]
@@ -406,8 +528,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     build = subprocess.run(["cargo", "nextest", "run", "--no-run", *nextest], cwd=ROOT, check=False)
     if build.returncode != 0:
         sys.exit(f"split_parity: the test build exited {build.returncode}")
+    reader = calibrate()
+    print(f"split_parity: exit statuses are read through {reader}", flush=True)
     for side, binary in zip(SIDES, (old, new, new)):
-        run_side(side, binary, out, nextest)
+        run_side(side, binary, out, nextest, reader)
     return compare(out)
 
 
@@ -484,14 +608,30 @@ def grade_leaf(old, new, again) -> str:
     return "unstable"
 
 
+def aligned(files: dict) -> dict:
+    """Files keyed by their path with every digit run and long hex run masked, ties ordered by their masked then raw content; each keeps its path as a leaf."""
+    groups: dict[str, list[tuple[str, dict]]] = defaultdict(list)
+    for path, e in files.items():
+        groups[VOLATILE.sub("#", path)].append((path, e))
+    out = {}
+    for shape, members in groups.items():
+        members.sort(key=lambda m: (VOLATILE.sub("#", json.dumps(m[1], sort_keys=True)), json.dumps(m[1], sort_keys=True)))
+        for i, (path, e) in enumerate(members):
+            out[f"{shape}~{i}"] = {"path": path, **e}
+    return out
+
+
 def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict]) -> dict:
     """Grade one invocation: its leaf verdicts and the differing leaves."""
     if new is None or again is None:
         return {"verdict": "unstable", "why": "the two new runs did not both make this invocation"}
     if old is None:
         return {"verdict": "differs", "why": "only the new binary was run here", "diffs": []}
-    flat = [leaves(normalise({k: v for k, v in r.items() if k not in ("roots", "cwd", "test")}, substitutions(r, metas)))
-            for r in (old, new, again)]
+    flat = []
+    for r in (old, new, again):
+        n = normalise({k: v for k, v in r.items() if k not in ("roots", "cwd", "test", "streams")}, substitutions(r, metas))
+        n["files"] = aligned(n.get("files") or {})
+        flat.append(leaves(n))
     lo, ln, la = flat
     diffs, unstable = [], 0
     for key in sorted(set(lo) | set(ln) | set(la)):
@@ -644,12 +784,15 @@ def self_test() -> int:
                         "case \"$1\" in\n"
                         "  sleep) exec sleep 30 ;;\n"
                         "  term) kill -TERM $$ ;;\n"
+                        "  pid) echo $$; exit 0 ;;\n"
                         "esac\n"
                         f"echo \"rows 3 at $(date +%s%N)\" > {work}/out.txt\n"
                         "echo hello; echo warn >&2; exit 3\n")
         fake.chmod(0o755)
         (work / "c.yaml").write_text(f"source: {{type: postgres}}\nexports:\n  - destination: {{type: local, path: {work}}}\n")
-        shim = shim_script(side, fake)
+        reader = calibrate()
+        assert decoded(probe_status(reader, 7)) == 7
+        shim = shim_script(side, fake, reader)
         p = subprocess.run([str(shim), "run", "-c", str(work / "c.yaml")], capture_output=True, text=True, timeout=60, check=False)
         assert (p.returncode, p.stdout, p.stderr) == (3, "hello\n", "warn\n"), (p.returncode, p.stdout, p.stderr)
         rec = json.loads((side / "records" / UNATTRIBUTED / "run.0.json").read_text())
@@ -659,18 +802,27 @@ def self_test() -> int:
         p = subprocess.run([str(shim), "term"], capture_output=True, timeout=60, check=False)
         assert p.returncode == -signal.SIGTERM, p.returncode
         assert json.loads((side / "records" / UNATTRIBUTED / "term.0.json").read_text())["exit"] == "signal 15"
-        s = subprocess.Popen([str(shim), "sleep"])
+        p = subprocess.run([str(shim), "pid"], capture_output=True, text=True, timeout=60, check=False)
+        assert json.loads((side / "records" / UNATTRIBUTED / "pid.0.json").read_text())["stdout"] == p.stdout
+        s = subprocess.Popen([str(shim), "sleep"], stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not any("sleep 30" in a for _, a in ancestors_of_children(s.pid)):
+        while time.monotonic() < deadline and not ancestors(s.pid)[:1][0][1].startswith("sleep 30"):
             time.sleep(0.05)
-        kids = [pid for pid, a in ancestors_of_children(s.pid) if "sleep 30" in a]
-        assert kids, "the shim never started its child"
+        assert ancestors(s.pid)[0][1].startswith("sleep 30"), "the shim did not become the binary in its own pid"
+        assert ancestors_of_children(s.pid) == [], "the recorder sits in the binary's process tree"
         s.kill()
-        s.wait()
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and alive(kids[0]):
+        assert s.wait() == -signal.SIGKILL
+        with open(t / "said", "w") as said:
+            assert subprocess.run([str(shim), "run", "-c", str(work / "c.yaml")], stdout=said, stderr=subprocess.DEVNULL, timeout=60, check=False).returncode == 3
+        deadline = time.monotonic() + 20
+        late = side / "records" / UNATTRIBUTED / "run.1.json"
+        while time.monotonic() < deadline and '"stdout"' not in (late.read_text() if late.is_file() else ""):
             time.sleep(0.05)
-        assert not alive(kids[0]), "the child outlived a SIGKILLed shim"
+        rec = json.loads(late.read_text())
+        assert rec["stdout"] == "hello\n" and rec["streams"]["1"] == "file" and (t / "said").read_text() == "hello\n", rec
+        assert aligned({"<ROOT0>/m_1_20261221T1.json": {"text": "a 5"}, "<ROOT0>/m_2_20261221T2.json": {"text": "a 3"}}) == {
+            "<ROOT0>/m_#_#T#.json~0": {"path": "<ROOT0>/m_2_20261221T2.json", "text": "a 3"},
+            "<ROOT0>/m_#_#T#.json~1": {"path": "<ROOT0>/m_1_20261221T1.json", "text": "a 5"}}
 
         out = t / "out"
         for name, (rows, verdict) in {"old": ("rows 9", "pass"), "new": ("rows 10", "pass"), "again": ("rows 10", "pass")}.items():
