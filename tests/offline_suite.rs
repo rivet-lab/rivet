@@ -97,6 +97,8 @@ mod config_fuzz;
 mod config_parse_errors;
 #[path = "offline/cross_crate_pub_guard.rs"]
 mod cross_crate_pub_guard;
+#[path = "offline/cross_crate_source_scans.rs"]
+mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]
@@ -219,6 +221,8 @@ mod rig_oracle_ratchet;
 mod runner_frame_gate;
 #[path = "offline/scenario_artifact_matrix_guard.rs"]
 mod scenario_artifact_matrix_guard;
+#[path = "offline/scenario_matrix_guard.rs"]
+mod scenario_matrix_guard;
 #[path = "offline/seam_bypass_guard.rs"]
 mod seam_bypass_guard;
 #[path = "offline/seam_map_guard.rs"]
