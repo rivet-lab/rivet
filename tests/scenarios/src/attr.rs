@@ -1100,7 +1100,10 @@ define_scenarios! {
         matrix: FailLoud,
         id: "refusal_state_copy_target_not_empty",
         what: "RIVET_STATE_COPY_TARGET_NOT_EMPTY: `rivet state copy` into a PostgreSQL state that already holds state rows (the second copy of one SQLite state), refused before any row is written",
-        codes: &[codes::STATE_COPY_TARGET_NOT_EMPTY],
+        codes: &[
+            codes::STATE_COPY_TARGET_NOT_EMPTY,
+            codes::STATE_COPY_COUNT_MISMATCH,
+        ],
         body: Body::External(External {
             file: "tests/live/live_init_delta.rs",
             test: "a_state_copy_into_a_state_with_rows_is_refused_and_walked_out",
@@ -2544,6 +2547,56 @@ define_scenarios! {
         body: Body::External(External {
             file: "crates/rivet-state/src/state/cursor.rs",
             test: "a_chunk_run_that_recorded_no_source_is_not_resumed_past_a_run_that_finished_after_it",
+        }),
+    };
+    AFullLoadTableWithOtherColumnsIsRefusedUntouched => {
+        matrix: FailLoud,
+        id: "a_full_load_table_with_other_columns_is_refused_untouched",
+        what: "a full load into a table whose columns differ from the export is refused by code and leaves the table untouched",
+        codes: &[codes::LOAD_ADOPTION_COLUMN_MISMATCH],
+        body: Body::External(External {
+            file: "src/load_tests/driver.rs",
+            test: "a_full_load_table_with_other_columns_is_refused_untouched",
+        }),
+    };
+    AChunkRunWithNoRecordedOwnerIsRefusedByCode => {
+        matrix: FailLoud,
+        id: "a_chunk_run_with_no_recorded_owner_is_refused_by_code",
+        what: "a v33 state file whose chunk run recorded no source, with two sources under the name, is refused by code on resume",
+        codes: &[codes::STATE_CHUNK_RUN_OWNER_UNKNOWN],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/migrations.rs",
+            test: "a_v33_state_file_with_an_unowned_chunk_run_and_two_sources_is_refused_by_code_on_resume",
+        }),
+    };
+    AChunkRunWithNoRecordedOwnerIsRefusedWhileTheNameHasTwoSources => {
+        matrix: FailLoud,
+        id: "a_chunk_run_with_no_recorded_owner_is_refused_by_code__while_the_name_has_two_sources",
+        what: "the condition of row `a_chunk_run_with_no_recorded_owner_is_refused_by_code`, graded by this body.",
+        codes: &[codes::STATE_CHUNK_RUN_OWNER_UNKNOWN],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_chunk_run_that_recorded_no_source_is_refused_while_the_name_has_two_sources",
+        }),
+    };
+    AChunkRunWithNoRecordedOwnerIsUnfinishedForTheOnlySource => {
+        matrix: FailLoud,
+        id: "a_chunk_run_with_no_recorded_owner_is_refused_by_code__unfinished_for_the_only_source",
+        what: "the condition of row `a_chunk_run_with_no_recorded_owner_is_refused_by_code`, graded by this body.",
+        codes: &[codes::STATE_CHUNK_RUN_OWNER_UNKNOWN],
+        body: Body::External(External {
+            file: "crates/rivet-state/src/state/cursor.rs",
+            test: "a_chunk_run_that_recorded_no_source_is_unfinished_for_the_only_source",
+        }),
+    };
+    AnIncrementalCursorOnANanosecondTimestampIsRefused => {
+        matrix: FailLoud,
+        id: "an_incremental_cursor_on_a_nanosecond_timestamp_is_refused_before_it_re_exports",
+        what: "an incremental cursor on a nanosecond timestamp is refused by code before it re-exports",
+        codes: &[codes::SOURCE_CURSOR_FINER_THAN_MICROSECOND],
+        body: Body::External(External {
+            file: "tests/live/live_oracle.rs",
+            test: "an_incremental_cursor_on_a_nanosecond_timestamp_is_refused_before_it_re_exports",
         }),
     };
     AFailedValidationExitsByItsCode => {
