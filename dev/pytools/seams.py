@@ -469,7 +469,7 @@ def self_test() -> int:
     files = {
         "crates/rivet-source-pg/src/source/postgres/cdc.rs": "fn start() -> Result<()> { bail!(\"no slot\"); }\n",
         "crates/rivet-source/src/source/mysql/cdc.rs": "fn start() {}\n",
-        "crates/rivet-source-mongo/src/source/mongo/cdc.rs": "fn start() {}\n",
+        "crates/rivet-source/src/source/mongo/cdc.rs": "fn start() {}\n",
         "crates/rivet-source/src/source/mssql/cdc.rs": "fn start() {}\n",
         "src/load/clickhouse.rs": "fn load() {}\n",
         "src/load/snowflake.rs": "fn load() {}\n",
