@@ -1230,7 +1230,7 @@ mod tests {
         let state = StateStore::open_in_memory().unwrap();
         write_checkpoint(dir.path());
         super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
-        super::record_file_anchor(&config, &export, &state, &path, &Err(anyhow::anyhow!("x")));
+        super::record_file_anchor(&config, &export, &state, &path, &Err(test_anyhow!("x")));
         std::fs::remove_file(dir.path().join("cdc/o.ckpt")).unwrap();
         super::refuse_lost_file_anchor(&config, &export, &state, &path).unwrap();
     }

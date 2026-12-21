@@ -1,0 +1,59 @@
+id: disallowed-methods-expect-site
+language: rust
+severity: error
+message: "an expect of clippy::disallowed_methods outside the files that hold a coded site: build a coded error (rivet_bail!) or prevent the panic"
+files:
+  - "**/*.rs"
+  - "**/src/**"
+  - "tests/**"
+  - "benches/**"
+  - "examples/**"
+  - "fuzz/**"
+ignores:
+  - "tests/*.rs"
+  - "examples/*.rs"
+  - "benches/*.rs"
+  - "crates/rivet-core/src/lib.rs"
+  - "crates/rivet-core/src/error/source_verdict.rs"
+  - "crates/rivet-core/src/gcp_auth.rs"
+  - "crates/rivet-core/src/unreachable.rs"
+  - "crates/rivet-core/src/workers.rs"
+  - "crates/rivet-load-bigquery/src/lib.rs"
+  - "crates/rivet-load-clickhouse/src/lib.rs"
+  - "crates/rivet-load/src/lib.rs"
+  - "crates/rivet-load/src/load/compact.rs"
+  - "crates/rivet-load/src/load/plan.rs"
+  - "crates/rivet-source/src/lib.rs"
+  - "crates/rivet-source/src/connect/mod.rs"
+  - "crates/rivet-source/src/source/catalog/scripted.rs"
+  - "crates/rivet-source/src/source/cdc/checkpoint_identity.rs"
+  - "crates/rivet-source/src/source/cdc/spill.rs"
+  - "crates/rivet-source/src/source/mongo/mod.rs"
+  - "crates/rivet-source-oracle/src/source/oracle/cdc.rs"
+  - "crates/rivet-state/src/lib.rs"
+  - "crates/rivet-state/src/state/row.rs"
+  - "src/lib.rs"
+  - "src/load_tests/orchestrate.rs"
+  - "src/pipeline/chunked/mod.rs"
+  - "src/pipeline/fan_in.rs"
+  - "src/pipeline/governor.rs"
+  - "src/pipeline/run.rs"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+rule:
+  kind: identifier
+  regex: '^(?:r#)?disallowed_methods$'
+  inside:
+    any:
+      - kind: token_tree
+      - kind: token_tree_pattern
+    stopBy: neighbor
+    follows:
+      kind: identifier
+      regex: '^(?:r#)?expect$'
+      stopBy:
+        not:
+          matches: trivia

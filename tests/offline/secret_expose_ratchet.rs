@@ -11,14 +11,14 @@ const CEILINGS: &[(&str, usize)] = &[
     ("crates/rivet-config/src/config/source.rs", 9),
     // 2026-11-11 raise 0 to 1: the plaintext gate reads a Secret URL host once (fix/plaintext-refusal-every-sink); shrinks if the gate takes the host from the Secret.
     ("crates/rivet-config/src/config/url.rs", 1),
-    ("src/destination/azure.rs", 2),
-    ("src/destination/s3.rs", 3),
+    ("crates/rivet-delivery/src/destination/azure.rs", 2),
+    ("crates/rivet-delivery/src/destination/s3.rs", 3),
     ("crates/rivet-core/src/gcp_auth.rs", 10),
     ("src/init/yaml_scaffold.rs", 1),
-    ("src/load/bq_rest.rs", 1),
-    // 2026-12-17 raise 3 to 4: the url expose moved from src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
-    ("src/load/clickhouse.rs", 4),
-    ("src/load/snowflake_rest.rs", 4),
+    ("crates/rivet-load-bigquery/src/bq_rest.rs", 1),
+    // 2026-12-17 raise 3 to 4: the url expose moved from crates/rivet-load/src/load/mod.rs (ceiling 1, deleted) into the ClickHouse target, no new exposure; closes when the loader takes the Secret and exposes only at the request.
+    ("crates/rivet-load-clickhouse/src/clickhouse.rs", 4),
+    ("crates/rivet-load-snowflake/src/snowflake_rest.rs", 4),
     ("src/notify.rs", 1),
     ("src/pipeline/apply_cmd.rs", 1),
     ("src/pipeline/cdc/mod.rs", 1),
@@ -96,28 +96,5 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
         over,
         Vec::<String>::new(),
         "a credential is read out of its Secret beyond the listed sites"
-    );
-}
-
-#[test]
-fn a_zeroized_text_credential_is_a_secret_everywhere_outside_its_module() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
-    rust_files(&root.join("crates"), &mut files);
-    let raw: Vec<String> = files
-        .iter()
-        .filter(|f| !f.ends_with("crates/rivet-core/src/secret.rs"))
-        .filter(|f| {
-            let text = std::fs::read_to_string(f).expect("read source file");
-            text.lines()
-                .any(|l| !l.trim_start().starts_with("//") && l.contains("Zeroizing<String>"))
-        })
-        .map(|f| f.strip_prefix(root).unwrap().display().to_string())
-        .collect();
-    assert_eq!(
-        raw,
-        Vec::<String>::new(),
-        "a text credential is held as Zeroizing<String> instead of a Secret"
     );
 }

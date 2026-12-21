@@ -8,9 +8,9 @@ use arrow::record_batch::RecordBatch;
 
 use crate::common::*;
 use rivet::config::SourceType;
-use rivet::error::Result;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::SourceTuning;
+use rivet_core::facade::error::Result;
 
 const ROWS: i64 = 40;
 const MONGO_PORT: u16 = 27017;
@@ -32,6 +32,10 @@ struct Collected {
 }
 
 impl BatchSink for Collected {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, schema: SchemaRef) -> Result<()> {
         self.schemas
             .push(schema.fields().iter().map(|f| f.name().clone()).collect());
@@ -456,7 +460,7 @@ fn a_source_answers_every_method_mongo() {
         .readable_columns("t")
         .expect_err("a collection with no column-grant view is refused");
     assert_eq!(
-        rivet::error::error_code(&unreadable),
+        rivet_core::facade::error::error_code(&unreadable),
         Some("RIVET_SOURCE_COLUMNS_UNREADABLE"),
         "{unreadable:#}"
     );

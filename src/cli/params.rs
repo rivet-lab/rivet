@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn json_error_output_is_valid_json() {
-        let err = anyhow::anyhow!("connection refused");
+        let err = test_anyhow!("connection refused");
         let output = serde_json::json!({"error": format!("{err:#}")}).to_string();
         let parsed: serde_json::Value = serde_json::from_str(&output).expect("must be valid JSON");
         assert_eq!(parsed["error"], "connection refused");

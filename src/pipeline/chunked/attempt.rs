@@ -151,7 +151,7 @@ mod tests {
             |src: &mut u32| {
                 calls.set(calls.get() + 1);
                 if calls.get() <= fails {
-                    return Err(anyhow::anyhow!("{err}"));
+                    return Err(test_anyhow!("{err}"));
                 }
                 Ok(*src)
             },
@@ -209,7 +209,7 @@ mod tests {
             &tally,
             |_| {
                 opens.set(opens.get() + 1);
-                Err(anyhow::anyhow!("connection refused"))
+                Err(test_anyhow!("connection refused"))
             },
             |s: &mut u32| Ok(*s),
             |_| {},
@@ -228,7 +228,7 @@ mod tests {
             &tally,
             |_| {
                 opens.set(opens.get() + 1);
-                Err(anyhow::anyhow!("syntax error at or near SELECT"))
+                Err(test_anyhow!("syntax error at or near SELECT"))
             },
             |s: &mut u32| Ok(*s),
             |_| {},

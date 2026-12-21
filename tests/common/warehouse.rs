@@ -22,10 +22,10 @@ pub enum WarehouseKind {
     Snowflake,
 }
 
-impl From<rivet::types::target::ExportTarget> for WarehouseKind {
+impl From<rivet_core::facade::types::target::ExportTarget> for WarehouseKind {
     /// The warehouse handle of an export target, one arm per variant.
-    fn from(target: rivet::types::target::ExportTarget) -> Self {
-        use rivet::types::target::ExportTarget;
+    fn from(target: rivet_core::facade::types::target::ExportTarget) -> Self {
+        use rivet_core::facade::types::target::ExportTarget;
         match target {
             ExportTarget::DuckDb => WarehouseKind::DuckDb,
             ExportTarget::ClickHouse => WarehouseKind::ClickHouse,

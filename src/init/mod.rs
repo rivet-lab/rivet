@@ -19,6 +19,7 @@ pub(crate) use artifact::{
 };
 
 use crate::error::Result;
+use crate::types::ident::{is_creation_stamp, stamp_key};
 
 /// Column metadata fetched from information_schema.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -332,29 +333,6 @@ pub(crate) fn is_coarse_stamp_type(t: &str) -> bool {
 fn is_timestamp_type(t: &str) -> bool {
     let t = t.to_lowercase();
     t.contains("timestamp") || t.contains("datetime") || t == "date"
-}
-
-/// A column name folded for the stamp predicates.
-fn stamp_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// Whether the column name means "when the row came to BE".
-pub(crate) fn is_creation_stamp(name: &str) -> bool {
-    matches!(
-        stamp_key(name).as_str(),
-        "createdat"
-            | "madeat"
-            | "occurredat"
-            | "createdon"
-            | "createddate"
-            | "creationdate"
-            | "datecreated"
-            | "createdtime"
-    )
 }
 
 /// Whether the column name means "this stamp moves when the row CHANGES".
@@ -1708,7 +1686,7 @@ mod tests {
             crate::config::SourceType::Mysql,
             &wh,
             Some("incremental"),
-            |_| Err(anyhow::anyhow!("unreachable")),
+            |_| Err(test_anyhow!("unreachable")),
         );
         assert_eq!(infos[0].columns[0].key_position, None);
     }
@@ -1764,7 +1742,7 @@ mod tests {
             match i.table.as_str() {
                 "ok" => Ok(Some(vec!["c".into(), "a".into()])),
                 "none" => Ok(None),
-                _ => Err(anyhow::anyhow!("denied")),
+                _ => Err(test_anyhow!("denied")),
             }
         });
         assert_eq!(unread, vec!["bad".to_string(), "denied".to_string()]);
@@ -2211,7 +2189,7 @@ mod tests {
     /// A vanished table is skipped, any other error aborts the scan, a table passes through.
     #[test]
     fn scan_step_skips_only_the_vanished_table_shape() {
-        let vanished = Err(anyhow::anyhow!(
+        let vanished = Err(test_anyhow!(
             "Table 'qa_broken_v' not found or has no columns. Check the table name \
              and that the user has SELECT privilege."
         ));
@@ -2221,7 +2199,7 @@ mod tests {
              SKIPPED — aborting on it is how one stale view failed every schema-wide init"
         );
 
-        let real = Err(anyhow::anyhow!("connection refused (os error 61)"));
+        let real = Err(test_anyhow!("connection refused (os error 61)"));
         assert!(
             scan_step(real, &mut Vec::new()).is_err(),
             "any other error must ABORT the scan — swallowing a connection drop emits a \
@@ -2744,7 +2722,7 @@ mod tests {
         let cause = probe_keyset_refusals(
             crate::config::SourceType::Postgres,
             &mut columns,
-            Err(anyhow::anyhow!("permission denied")),
+            Err(test_anyhow!("permission denied")),
             || unreachable!("the catalog is not asked when the probe failed"),
         )
         .unwrap();
@@ -2778,7 +2756,7 @@ mod tests {
             let cause = probe_keyset_refusals(
                 crate::config::SourceType::Postgres,
                 &mut t.columns,
-                Err(anyhow::anyhow!("permission denied")),
+                Err(test_anyhow!("permission denied")),
                 || Ok(Vec::new()),
             )
             .unwrap();

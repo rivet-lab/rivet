@@ -78,7 +78,7 @@ Amendment 2026-12-12 (step 7, first slice): the seam is `src/config/capability.r
 
 Left for the next slices, each a per-engine decision still taken outside the seam (file:line at this commit):
 
-- Source-trait methods an engine refuses by default body: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable` (`tests/offline/ledgers/source-trait-defaults.txt`).
+- Source-trait methods an engine refuses: `replication_slot_exists`, `introspect_for_chunking`, `refuse_unstreamable`; the trait carries no default body, so each engine impl answers them and a missing one is E0046. `lint/ast-grep/rules/no-trait-default-body.yml` (`make lint-ast`) refuses a default body in any trait under `src/` and `crates/`, and a method an impl on a trait object or a bounded type parameter adds; `no-trait-object-alias.yml` refuses a type alias or associated type of a non-`Fn*` trait object, which would hide such an impl.
 - Mongo-only config rules, each a refusal with `CONFIG_SOURCE_MODE_UNSUPPORTED` taken behind `is_sql()`: `partition_by` (`src/config/mod.rs:678`), `resume` with `parallel` (`src/config/mod.rs:688`), `resume` without `page_size` (`src/config/mod.rs:708`), the `page_size` knob (`src/config/mod.rs:704`).
 - `is_sql()` as a stand-in for a capability: `src/config/mod.rs:675` and `:700`, `src/config/cdc.rs:813` (backfill pairing of a collection name) and `:830`.
 - Engine tests outside `validate_source_modes`: `src/config/cdc.rs:673` (overlapping `tables:` names, a Mongo name is literal), `src/pipeline/validate_source.rs:23` (no SQL to count with), `src/source/mod.rs:634` (the override probe has no SQL on Mongo).
@@ -303,7 +303,7 @@ The crate split of ADR-0044 makes crate-level imports a compile error. It does n
 
 - **A branch on the engine in shared code compiles in any crate.** `source_type == SourceType::Mongo` in shared code builds in `rivet-core`, `rivet-source` or any other crate, because `SourceType` lives in `rivet-core` (ADR-0044 Decision). This rule stays with the capability seam (`src/config/capability.rs`, D4) and the engine-branches ledger (`tests/offline/ledgers/engine-branches.txt`). Neither is removed by ADR-0044; only the ledger rows for imports the crate graph forbids are removed.
 - **Layering inside one crate is not held.** `pipeline` and `load` stay single crates in ADR-0044, so a `pipeline` module importing a `load` module compiles. It stays with `tests/offline/module_layer_guard.rs`.
-- **Cross-crate `pub` items are not reported dead.** An item that crosses a crate boundary becomes `pub`, and rustc does not report an unused `pub` item. Each crate enables the `unreachable_pub` lint, and a separate check for unused cross-crate `pub` items is added in the ADR-0044 step that introduces it; the tool is chosen in that step.
+- **Cross-crate `pub` items are not reported dead.** An item that crosses a crate boundary becomes `pub`, and rustc does not report an unused `pub` item. Each crate gets a facade and `unreachable_pub = "deny"` (ADR-0044, *Crate facades*, 2026-12-19), so an item the facade does not name is a compile error. A facade line that nothing outside uses is not caught.
 
 ## Relation to other ADRs
 

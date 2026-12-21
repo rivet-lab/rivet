@@ -18,7 +18,7 @@ pub fn on(name: &str) -> bool {
 #[macro_export]
 macro_rules! seeded {
     ($name:literal, $bad:expr, $good:expr) => {
-        if $crate::seeded::on($name) {
+        if $crate::facade::seeded::on($name) {
             $bad
         } else {
             $good
@@ -37,7 +37,7 @@ macro_rules! seeded {
 /// The seeded defect: the unscaled value as an f64 would carry it, refused past 2^53 as the driver's f64 money was.
 #[cfg(feature = "seeded")]
 pub fn money_through_f64(value: i128, scale: u8) -> anyhow::Result<i128> {
-    if (value as f64).abs() >= 9_007_199_254_740_992.0 {
+    if value.unsigned_abs() >= 9_007_199_254_740_992 {
         crate::rivet_bail!(
             crate::error::codes::SOURCE_VALUE_UNREPRESENTABLE,
             "seeded: a money value past 2^53 scaled units was rounded by an f64 (scale {scale})"

@@ -2268,7 +2268,7 @@ mod tests {
         /// The statement's answer from the fake index.
         fn answer(&self, sql: &str) -> Result<Option<String>> {
             if self.refuse.is_some_and(|r| sql.contains(r)) {
-                anyhow::bail!("invalid input value for the key's type");
+                test_bail!("invalid input value for the key's type");
             }
             if let Some(inner) = sql.strip_prefix("SELECT COUNT(*) FROM (") {
                 let inner = inner.rsplit_once(") ").unwrap().0;

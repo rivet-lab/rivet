@@ -118,9 +118,12 @@ SEAMS = (
     ("crates/rivet-source/src/source/", "a source or a type converter"),
     ("crates/rivet-source-oracle/src/source/", "a source or a type converter"),
     ("crates/rivet-core/src/types/", "a type converter"),
-    ("src/destination/", "a destination or an output sink"),
-    ("src/format/", "an output sink"),
-    ("src/load/", "a write leg"),
+    ("crates/rivet-delivery/src/destination/", "a destination or an output sink"),
+    ("crates/rivet-delivery/src/format/", "an output sink"),
+    ("crates/rivet-load/src/", "a write leg"),
+    ("crates/rivet-load-bigquery/src/", "a write leg"),
+    ("crates/rivet-load-clickhouse/src/", "a write leg"),
+    ("crates/rivet-load-snowflake/src/", "a write leg"),
 )
 
 
@@ -203,8 +206,6 @@ C_ESCAPES = {"n": 10, "t": 9, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "r": 1
 # (path test, (path, line) matcher, marker that allows the line, rule) for the lines a commit adds.
 ADDED_LINE_RULES = (
     (lambda p: not BINARY.search(p), _in(CYRILLIC), "allow-cyrillic", "Cyrillic"),
-    (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(re.compile(r"\bcatch_unwind\b")), "allow-catch-unwind",
-     "catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)"),
     (lambda p: p.startswith(("src/", "crates/")) and p.endswith(".rs"), _in(BYTE_SLICE), "allow-byte-slice",
      "a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)"),
 )
@@ -491,7 +492,7 @@ def staged_violations(cwd: Path | str | None = None) -> list[str]:
     """The refusals for the staged change: its added lines and manifests, and during a merge only those that hold against every parent."""
     parents = merge_parents(cwd)
     bad = added_line_violations(
-        git(*DIFF, "--cached", cwd=cwd), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
+        graded_diff("--cached", lambda *a: git(*a, cwd=cwd)), denied_lints("HEAD", cwd), lambda p: git("show", f":{p}", check=False, cwd=cwd),
         tuple(git(*DIFF, "--cached", sha, cwd=cwd) for sha in parents),
     )
     staged = cargo_manifests(None, cwd)
@@ -1165,6 +1166,7 @@ def run_local(args: argparse.Namespace) -> int:
         ("offline suite", lambda: offline_suite(out)),
         ("clippy default", lambda: clippy(out, "default", [])),
         ("clippy jemalloc", lambda: clippy(out, "jemalloc", ["--no-default-features", "--features", "jemalloc"])),
+        ("clippy seeded", lambda: clippy(out, "seeded", ["--workspace", "--features", "seeded"])),
         ("ast-grep rules", lint_ast),
     ):
         print(f"pr-ready: {name} ...", file=sys.stderr, flush=True)
@@ -1217,8 +1219,8 @@ def run_text(args: argparse.Namespace) -> int:
         print(f"REFUSING: {b}", file=sys.stderr)
     if bad:
         print("Commits and PR text are English, and say `see #N`, never `fixes #N`."
-              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate catch_unwind or byte slice"
-              " carries `allow-catch-unwind` / `allow-byte-slice` on its line.", file=sys.stderr)
+              " Cyrillic TEST DATA stays with `allow-cyrillic` on its line; a deliberate byte slice"
+              " carries `allow-byte-slice` on its line.", file=sys.stderr)
     return 1 if bad else 0
 
 
@@ -1264,11 +1266,11 @@ def self_test() -> int:
     assert added_line_violations(d) == [f"docs/b.md: Cyrillic in an added line: {cyr}"], added_line_violations(d)
     rules = mk(
         ("src/a.rs", [
-            "let x = std::panic::catch_unwind(f);", "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
-            "let ok = catch_unwind(f); // allow-catch-unwind", "let b = &buf[at..at + 4]; // allow-byte-slice",
+            "if s[..p.len()] == *p {}", "v.push_str(&s[i..i + n]);",
+            "let b = &buf[at..at + 4]; // allow-byte-slice",
             "let y = s.get(..p.len());", "let z = &s[a..b];",
         ]),
-        ("tests/t.rs", ["catch_unwind(|| s[..p.len()]);"]),
+        ("tests/t.rs", ["f(|| s[..p.len()]);"]),
         ("dev/new.sh", ["echo hi"]),
         ("dev/new.bash", ["echo hi"]),
         ("dev/old.sh", ["echo hi"]),
@@ -1350,7 +1352,6 @@ def self_test() -> int:
         f"dev/new.fish: {shell}",
         f"dev/new.csh: {shell}",
         f"dev/new.tcsh: {shell}",
-        "src/a.rs: catch_unwind in src/ (the release is panic=abort: prevent the panic before the call)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
         "src/a.rs: a slice at a computed offset (a &str is cut only at an offset a str search returned, or via get/split_at_checked)",
     ], got
@@ -1392,6 +1393,21 @@ def self_test() -> int:
     }
     for name, text in refused_src.items():
         assert graded("src/a.rs", text) and not graded("src/a.rs", text, on=False), f"src/ must refuse: {name}"
+    for name, text in {
+        "macros on a fn": "#[expect(clippy::disallowed_macros)]\nfn f() { anyhow::bail!(\"x\") }\n",
+        "types inner": "#![expect(clippy::disallowed_types)]\n",
+        "methods at the crate root under test": "#![cfg_attr(test, expect(clippy::disallowed_methods))]\n",
+        "types on a mod": "#[expect(clippy::disallowed_types)]\nmod m {}\n",
+        "methods on an impl": "#[expect(clippy::disallowed_methods)]\nimpl S {}\n",
+        "types on a fn": "#[expect(clippy::disallowed_types, reason = \"r\")]\nfn f() {}\n",
+        "types on a type alias": "#[expect(clippy::disallowed_types)]\npub type R6 = zeroize::Zeroizing<String>;\n",
+    }.items():
+        assert graded("src/a.rs", text), f"src/ must refuse a disallowed-* expect beyond one item: {name}"
+    for name, text in {
+        "methods on a fn in an impl": "impl S {\n    #[expect(clippy::disallowed_methods)]\n    fn f() {}\n}\n",
+        "methods on a let": "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let x = 1;\n}\n",
+    }.items():
+        assert not graded("src/a.rs", text), f"src/ lets one item expect a disallowed method: {name}"
     for name, text in {
         "plain": "#[allow(dead_code)]\nfn f() {}\n",
         "comment": "// #[allow(clippy::x)]\n/* #[expect(clippy::y)] */\nfn f() {}\n",
@@ -1603,6 +1619,32 @@ def self_test() -> int:
     Path(repo, "src/more.rs").write_text(attr)
     git("add", "-A", cwd=repo)
     assert merge_parents(repo) == [] and [v.split(": ")[0] for v in staged_violations(repo)] == ["src/more.rs:1"], "a normal commit grades every added line"
+    shutil.rmtree(repo)
+
+    def staged_move(extra: str) -> str:
+        """A temp repo with `src/core.rs` moved to `crates/c/src/core.rs` in the index, `extra` appended to it, nothing committed."""
+        repo = merging(lambda repo, git_in: None)
+        git("merge", "--abort", cwd=repo)
+        Path(repo, "crates/c/src").mkdir(parents=True)
+        git("mv", "src/core.rs", "crates/c/src/core.rs", cwd=repo)
+        if extra:
+            q = Path(repo, "crates/c/src/core.rs")
+            q.write_text(q.read_text() + extra)
+        git("add", "-A", cwd=repo)
+        return repo
+
+    repo = staged_move("")
+    assert added_line_violations(git(*DIFF, "--cached", cwd=repo), denied, lambda p: git("show", f":{p}", check=False, cwd=repo)), \
+        "against the plain staged diff a pure move shows its attribute as added"
+    assert not staged_violations(repo), f"a pure move of a file holding an attribute is no violation: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move(attr)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/core.rs:23"], f"a move that adds an attribute is refused at that line: {staged_violations(repo)}"
+    shutil.rmtree(repo)
+    repo = staged_move("")
+    Path(repo, "crates/c/src/new.rs").write_text(attr)
+    git("add", "-A", cwd=repo)
+    assert [v.split(": ")[0] for v in staged_violations(repo)] == ["crates/c/src/new.rs:1"], f"a new file with an attribute is refused: {staged_violations(repo)}"
     shutil.rmtree(repo)
 
     def linked(repo: str, git_in) -> None:

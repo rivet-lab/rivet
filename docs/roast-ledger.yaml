@@ -5,7 +5,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: value_checksum reads split unit manifests without ManifestCensus and without a Success filter
-    copies: [crates/rivet-source/src/source/value_checksum.rs:783, src/manifest/census.rs:231]
+    copies: [crates/rivet-source/src/source/value_checksum.rs:783, crates/rivet-delivery/src/manifest/census.rs:232]
     status: done
     verdict: "confirmed: split_unit_manifests counts a failed unit manifest"
     closes: "the ManifestCensus fix PR; the split_unit_manifests exception in docs/seams.yaml is deleted"
@@ -13,7 +13,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: completed_units_tile tiles a range from manifests of any family
-    copies: [src/pipeline/split.rs:358, src/pipeline/split.rs:264, src/manifest/census.rs:231]
+    copies: [src/pipeline/split.rs:358, src/pipeline/split.rs:264, crates/rivet-delivery/src/manifest/census.rs:232]
     status: done
     verdict: "confirmed: no family filter over read_unit_manifests, a foreign family tiles the range"
     closes: "the ManifestCensus fix PR; the completed_units_tile and try_read_unit_manifests exceptions are deleted"
@@ -21,7 +21,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: commands pick their exports without RunSet::select
-    copies: [src/pipeline/run_set.rs:29, src/pipeline/validate_cmd.rs:113, src/pipeline/plan_cmd.rs:74, src/preflight/mod.rs:384, src/preflight/mod.rs:736, src/load/plan.rs:196, src/cli/dispatch.rs:603, src/pipeline/reconcile_cmd.rs:48, src/pipeline/repair_cmd.rs:90, src/pipeline/cli.rs:290]
+    copies: [src/pipeline/run_set.rs:29, src/pipeline/validate_cmd.rs:113, src/pipeline/plan_cmd.rs:74, src/preflight/mod.rs:384, src/preflight/mod.rs:736, crates/rivet-load/src/load/plan.rs:196, src/cli/dispatch.rs:603, src/pipeline/reconcile_cmd.rs:48, src/pipeline/repair_cmd.rs:90, src/pipeline/cli.rs:290]
     status: done
     verdict: "confirmed on the binary: validate with partition_by reads the literal {partition} prefix and exits 0 legacy_run with a partition deleted"
     closes: "the RunSet fix PR routes each command through RunSet::select; the run-set exceptions are deleted"
@@ -29,7 +29,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: two object-store adapters with two RetryLayers, and a head-then-read race in read_capped
-    copies: [src/destination/cloud.rs:330, src/destination/gcs.rs:87, src/pipeline/validate_manifest.rs:135]
+    copies: [crates/rivet-delivery/src/destination/cloud.rs:330, crates/rivet-delivery/src/destination/gcs.rs:87, src/pipeline/validate_manifest.rs:135]
     status: deferred-past-gate
     verdict: "duplication confirmed; the race needs an object replaced between head and read"
     closes: "gcs.rs::wrap goes through new_with_retries and read_capped reads once with a size cap; the object-store-retry exception is deleted"
@@ -53,7 +53,7 @@ entries:
     date: 2026-10-31
     lens: duplication of functionality and bypassed seams
     title: dead code and small duplicates found by the ponytail audit
-    copies: [crates/rivet-config/src/journal.rs:1, src/manifest.rs:1, src/pipeline/mod.rs:1]
+    copies: [crates/rivet-config/src/journal.rs:1, crates/rivet-delivery/src/manifest.rs:1, src/pipeline/mod.rs:1]
     status: done
     verdict: "each item re-checked with git grep before deleting"
     closes: "merged as #742"
@@ -69,10 +69,10 @@ entries:
     date: 2026-11-03
     lens: seam packaging 2026-11-03
     title: a CDC run may write without a ledger row, and a load consumes any run the ledger does not list
-    copies: [src/pipeline/cdc_job.rs:116, src/pipeline/job.rs:871, src/load/reconcile.rs:493, src/load/orchestrate.rs:814, src/load/orchestrate.rs:1103, src/load/orchestrate.rs:1172, src/load/staging.rs:80, src/load/staging.rs:166, src/load/staging.rs:423]
+    copies: [src/pipeline/cdc_job.rs:116, src/pipeline/job.rs:871, crates/rivet-load/src/load/reconcile.rs:493, crates/rivet-load/src/load/orchestrate.rs:814, crates/rivet-load/src/load/orchestrate.rs:1103, crates/rivet-load/src/load/orchestrate.rs:1172, crates/rivet-load/src/load/staging.rs:80, crates/rivet-load/src/load/staging.rs:166, crates/rivet-load/src/load/staging.rs:423]
     status: done
     verdict: "confirmed by the load_ledger_tests probe: with no running row the second load of a grown CDC run selects [] and records it consumed"
-    closes: "merged as #801 (780ef5e7): CDC begins through ledger_begin_run (src/pipeline/job.rs:873, called at src/pipeline/cdc_job.rs:114) and bucket_writers (src/load/staging.rs:56, unlisted_cdc_runs) owns the CDC no-row rule; run-closing and run-still-writing hold no exceptions in docs/seams.yaml; the gc_orphans first-part gap stays open as CDC-RUN-START"
+    closes: "merged as #801 (780ef5e7): CDC begins through ledger_begin_run (src/pipeline/job.rs:873, called at src/pipeline/cdc_job.rs:114) and bucket_writers (crates/rivet-load/src/load/staging.rs:56, unlisted_cdc_runs) owns the CDC no-row rule; run-closing and run-still-writing hold no exceptions in docs/seams.yaml; the gc_orphans first-part gap stays open as CDC-RUN-START"
   - id: TF-2
     date: 2026-11-03
     lens: seam packaging 2026-11-03
@@ -93,7 +93,7 @@ entries:
     date: 2026-11-03
     lens: seam packaging 2026-11-03
     title: a CDC run writes no running marker and no manifest before its first roll, so a foreign-state gc_orphans load removes the first part and the cleanup_source gate cannot see the run
-    copies: [src/pipeline/cdc/sink.rs:380, src/pipeline/manifest_writer.rs:455, src/load/staging.rs:80, src/load/staging.rs:337]
+    copies: [src/pipeline/cdc/sink.rs:380, src/pipeline/manifest_writer.rs:455, crates/rivet-load/src/load/staging.rs:80, crates/rivet-load/src/load/staging.rs:337]
     status: accepted-as-bugfix
     verdict: "confirmed live: a gc_orphans load between the first roll's upload and its manifest removed 1 orphan part (HDW-1 rework run, MySQL CDC); cells on MySQL and PostgreSQL"
     closes: "the CDC sink writes a running manifest under the run's own key before a table's first part, the first Success rewrite supersedes it, a run that fails before its first manifest overwrites it as Failed; bucket_writers then sees the run from its first byte"
@@ -133,7 +133,7 @@ entries:
     date: 2026-11-03
     lens: seam packaging 2026-11-03
     title: a destination's named credential signs the object-store leg only, so the BigQuery load and its pin sign as the ambient identity; an S3 aws_profile beside env keys is accepted and the keys are ignored
-    copies: [src/load/bq_rest.rs:169, src/destination/s3.rs:92, crates/rivet-config/src/config/mod.rs:1291]
+    copies: [crates/rivet-load-bigquery/src/bq_rest.rs:169, crates/rivet-delivery/src/destination/s3.rs:92, crates/rivet-config/src/config/mod.rs:1291]
     status: done
     verdict: "confirmed: with credentials_file naming a service-account key every BigQuery request carried the ambient token; S3 aws_profile with access_key_env and secret_key_env signed with the profile alone and check exited 0; opened as live cells on PostgreSQL and in-crate against bq_rest::stand"
     closes: "merged as #829 (e155de82): DestinationCredential::choose (crates/rivet-config/src/config/destination_credential.rs:28) is the one reader of the destination's credential fields and a combination that names two identities is refused by RIVET_CONFIG_DESTINATION_AUTH_INVALID; HFF-1 and HFF-2 closed with it"

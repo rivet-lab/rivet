@@ -1,9 +1,0 @@
-crates/rivet-source/src/source/mod.rs::BatchSink::note_nulled: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::BatchSink::set_source_cursor: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::introspect_for_chunking: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::pin_incarnation: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::query_scalar_within: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::refuse_unstreamable: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::replication_slot_exists: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::Source::sample_governor_pressure: default	2026-12-08 default body in the engine trait; leaves when the method is required or becomes a capability answer
-crates/rivet-source/src/source/mod.rs::dyn Source as PressureSource::sample: extension	2026-12-08 forwards the governor pressure sample of a boxed Source to the trait default; leaves when that method is required or becomes a capability answer

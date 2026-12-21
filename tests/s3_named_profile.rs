@@ -163,7 +163,7 @@ fn signed_with(mock: &Mock, cfg: &DestinationConfig) -> anyhow::Result<Option<St
 
 fn refusal(err: &anyhow::Error) -> String {
     assert_eq!(
-        rivet::error::error_code(err),
+        rivet_core::facade::error::error_code(err),
         Some("RIVET_DEST_CREDENTIALS_INVALID"),
         "{err:#}"
     );
@@ -441,7 +441,7 @@ fn allow_anonymous_beside_any_credential_field_is_refused_by_code() {
             Ok(_) => panic!("{cfg:?} was built"),
         };
         assert_eq!(
-            rivet::error::error_code(&err),
+            rivet_core::facade::error::error_code(&err),
             Some("RIVET_CONFIG_DESTINATION_AUTH_INVALID"),
             "{err:#}"
         );
@@ -463,7 +463,7 @@ fn a_session_token_without_its_keys_is_refused_by_code() {
         Ok(_) => panic!("built"),
     };
     assert_eq!(
-        rivet::error::error_code(&err),
+        rivet_core::facade::error::error_code(&err),
         Some("RIVET_CONFIG_DESTINATION_AUTH_INVALID"),
         "{err:#}"
     );

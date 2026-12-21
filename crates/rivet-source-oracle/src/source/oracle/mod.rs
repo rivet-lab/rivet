@@ -1,8 +1,8 @@
 //! Oracle Database source (19c+) over Oracle's pure-Rust thin driver `oracledb`.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::OracleEngine;
 mod kind;
@@ -201,7 +201,7 @@ fn connect_string(parts: &OracleUrl, tls: Option<&TlsConfig>) -> Result<String> 
 }
 
 /// Open and pin a connection.
-pub fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
+pub(crate) fn connect(url: &str, tls: Option<&TlsConfig>) -> Result<Connection> {
     let parts = parse_oracle_url(url)?;
     crate::source::require_tls_or_loopback(url, tls)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -939,6 +939,15 @@ impl OracleSource {
 }
 
 impl Source for OracleSource {
+    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn replication_slot_exists(&mut self, _slot: &str) -> Result<bool> {
+        crate::rivet_bail!(
+            crate::error::codes::CONFIG_SOURCE_MODE_UNSUPPORTED,
+            "replication slots are not supported for this source"
+        )
+    }
+
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Oracle)
     }

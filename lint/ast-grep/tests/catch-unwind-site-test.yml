@@ -1,0 +1,25 @@
+id: catch-unwind-site
+valid:
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(\n        body,\n    ));\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(body);\n}"
+  - "fn f() {\n    #[expect(\n        clippy::disallowed_methods,\n        reason = \"r\"\n    )]\n    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    #[cfg(test)]\n    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&init));\n}"
+  - '/// `catch_unwind` used to wrap `work` only'
+  - 'fn f() { let s = "catch_unwind"; }'
+invalid:
+  - 'fn f() -> bool { std::panic::catch_unwind(|| 1).is_ok() }'
+  - 'use std::panic::catch_unwind;'
+  - 'use std::panic::{AssertUnwindSafe, catch_unwind};'
+  - 'fn f() { let g = std::panic::catch_unwind::<fn() -> i32, i32>; }'
+  - 'async fn f() { async { 1 }.catch_unwind().await; }'
+  - 'async fn f() { futures_util::FutureExt::catch_unwind(async { 1 }).await; }'
+  - "fn f() {\n    let caught = std::panic::catch_unwind(body);\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(|| 1);\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work()));\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(body).is_ok();\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let Ok(x) = std::panic::catch_unwind(body) else { return };\n}"
+  - "#[expect(clippy::disallowed_methods, reason = \"r\")]\nfn f() {\n    let caught = std::panic::catch_unwind(body);\n}"
+  - "fn f() {\n    #[allow(clippy::disallowed_methods)]\n    let caught = std::panic::catch_unwind(body);\n}"
+  - 'macro_rules! m { () => { std::panic::catch_unwind(|| 1) } }'
+  - '#[cfg(target_os = "macos")] fn f() { std::panic::catch_unwind(|| 1); }'
+  - 'fn catch_unwind() {}'

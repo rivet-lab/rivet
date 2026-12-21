@@ -641,6 +641,12 @@ impl Catalog for PostgresSource {
 }
 
 impl super::Source for PostgresSource {
+    fn pin_incarnation(&mut self, _collection: &str, _incarnation: &str) {}
+
+    fn refuse_unstreamable(&mut self, _table: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn source_type(&self) -> Option<crate::config::SourceType> {
         Some(crate::config::SourceType::Postgres)
     }

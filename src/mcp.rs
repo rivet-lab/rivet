@@ -752,7 +752,7 @@ mod tests {
         // including `user:password@host`. The MCP client is an LLM (prompt-
         // injectable), so the tool-output `text()` path must redact before the
         // password reaches it.
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "could not connect to postgresql://rivet:s3cret@db.prod:5432/orders: timeout"
         );
         let value = text(Err(err)).expect("text() always returns Ok envelope");
