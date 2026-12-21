@@ -48,4 +48,4 @@ pub(crate) use rivet_delivery::destination;
 pub(crate) use rivet_delivery::format;
 pub(crate) use rivet_delivery::manifest;
 pub(crate) use rivet_source::source;
-pub(crate) use rivet_state::state;
+pub(crate) use rivet_state::facade::state;
