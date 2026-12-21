@@ -101,6 +101,8 @@ mod config_parse_errors;
 mod config_secrets;
 #[path = "offline/cross_crate_pub_guard.rs"]
 mod cross_crate_pub_guard;
+#[path = "offline/cross_crate_source_scans.rs"]
+mod cross_crate_source_scans;
 #[path = "offline/destructive_delete_gate.rs"]
 mod destructive_delete_gate;
 #[path = "offline/error_sites_guard.rs"]
