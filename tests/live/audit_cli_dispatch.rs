@@ -13,6 +13,7 @@
 //!
 //! These assert the CORRECT (fixed) behavior.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// Single-export Postgres rig whose destination is **stdout** and whose mode
@@ -40,9 +41,9 @@ fn simple_local_rig(table: &str, out_dir: &std::path::Path) -> Rig {
 // with `run`/`plan` (which reject [stdout-no-chunked]) instead of silently
 // passing at exit 0 with "Strategy: chunked".
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_on_stdout_chunked_exits_nonzero() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let rig = stdout_chunked_rig(table.name());
@@ -68,9 +69,9 @@ fn check_on_stdout_chunked_exits_nonzero() {
 // L22 — the check output must name the rejecting rule so the operator learns
 // *why* the combination is invalid, not just that something failed.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_on_stdout_chunked_names_the_rule() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let rig = stdout_chunked_rig(table.name());
@@ -99,9 +100,9 @@ fn check_on_stdout_chunked_names_the_rule() {
 // L12 — `rivet check --export <typo>` must enumerate the available export names
 // (sorted), like the field-typo lint does, instead of the bare "not found".
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_unknown_export_lists_available_names() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -146,9 +147,9 @@ fn check_unknown_export_lists_available_names() {
 // L12 — parity check: `rivet run --export <typo>` gets the same enumerated-names
 // error (the helper is shared across the --export-taking dispatch arms).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn run_unknown_export_lists_available_names() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(5);
     let out = tempfile::tempdir().unwrap();
@@ -176,9 +177,9 @@ fn run_unknown_export_lists_available_names() {
 
 /// `apply --pool` on a stdout export writes the export alone on stdout.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn apply_pool_writes_only_the_export_on_stdout() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let rig = Rig::pg_batch(table.name())
         .query(&format!("SELECT id, name FROM {}", table.name()))
@@ -216,9 +217,9 @@ fn apply_pool_writes_only_the_export_on_stdout() {
 /// both leases were one file, `.lease-chunk-run-lossy-x-…`, and it was refused
 /// RIVET_STATE_RUN_IN_PROGRESS beside no live run of its own).
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_run_beside_a_live_export_whose_name_reads_alike_delivers() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let query = format!("SELECT id, name FROM {}", table.name());
     let rig = Rig::pg_batch(table.name())
@@ -261,7 +262,7 @@ fn a_run_beside_a_live_export_whose_name_reads_alike_delivers() {
 #[test]
 #[ignore = "live: postgres + RIVET_PREV_RELEASE_BIN"]
 fn a_run_beside_a_live_previous_release_run_of_the_export_is_refused() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let rig = Rig::pg_batch(table.name()).query(&format!("SELECT id, name FROM {}", table.name()));
     let Some(old) = rig.as_previous_release() else {

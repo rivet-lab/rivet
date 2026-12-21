@@ -1173,7 +1173,9 @@ mod sqlite_state_url_tests {
         drop(s);
         let sub = dir.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
-        let respelled = sub.join("..").join(".rivet_state.db");
+        let respelled = sub
+            .join(std::path::Component::ParentDir)
+            .join(".rivet_state.db");
         refuse_a_state_left_behind(&beside, &respelled).unwrap();
         let empty_dir = tempfile::tempdir().unwrap();
         refuse_a_state_left_behind(

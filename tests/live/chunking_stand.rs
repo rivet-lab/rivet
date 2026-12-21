@@ -16,6 +16,7 @@
 //!
 //! Run: `docker compose up -d postgres mysql mssql && cargo test --test live_suite -- --ignored chunking_stand`.
 
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 use mysql::prelude::Queryable;
@@ -1649,9 +1650,10 @@ fn stand_non_integer_chunk_column_bail_mssql() {
 /// search_path) is where the probe's hard-coded-schema assumption bites; the URL
 /// carries the search_path so nothing mutates the shared role.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
-    require_alive(LiveService::Postgres);
+    let pg = needs::<Postgres>();
+    let pg_url = pg.url();
     let schema = unique_name("nd_schema");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -1662,7 +1664,7 @@ fn stand_chunked_nondefault_schema_probe_degrades_and_exports_all_postgres() {
     .unwrap();
     // Session search_path resolves the UNQUALIFIED `table: t` to {schema}.t, but
     // the introspection probe hard-codes `public` and throws — the degrade path.
-    let url = format!("{POSTGRES_URL}?options=-c%20search_path%3D{schema},public");
+    let url = format!("{pg_url}?options=-c%20search_path%3D{schema},public");
     let rig = Rig::pg_batch("t") // unqualified — NOT public.t
         .source_url(&url)
         .mode("chunked")
@@ -2332,9 +2334,9 @@ fn mongo_seed(n: i64) -> String {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_format_csv_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     let rig = Rig::mongo_batch("c")
         .source_url(&MongoTest::url(MONGO_PORT, &db))
@@ -2359,9 +2361,9 @@ fn stand_format_csv_mongo() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stand_compression_codecs_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = mongo_seed(200);
     for codec in ["zstd", "snappy", "gzip", "none"] {
         let rig = Rig::mongo_batch("c")

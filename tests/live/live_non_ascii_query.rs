@@ -4,6 +4,7 @@
 //! the row count, the keys, the names and the literal itself.
 
 use super::live_planner_zero_rows::{delivered_values, insert_rows, source_values, spelled};
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 use std::collections::BTreeSet;
 
@@ -223,9 +224,9 @@ fn a_query_opening_with_non_ascii_text_delivers_its_rows_oracle() {
 
 /// MongoDB reads a collection, never a query: a `query:` is refused by name in either spelling, and nothing is written.
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn a_query_opening_with_non_ascii_text_is_refused_like_its_ascii_spelling_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("non_ascii_q");
     for spelling in [&ASCII, &NON_ASCII] {
         let query = format!("{} SELECT * FROM orders", spelling.comment);

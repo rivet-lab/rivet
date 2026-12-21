@@ -1,5 +1,6 @@
 //! The load spec a successful `rivet run` records for `rivet load` (ADR-0034 D1).
 
+use crate::common::need::{Mongo, needs};
 use crate::common::*;
 
 const LOAD: &str = "load: { target: bigquery, project: p, dataset: d }";
@@ -52,9 +53,9 @@ fn run_records_the_load_spec_key_in_key_order_mssql() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn run_records_the_load_spec_of_a_mongo_collection() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("load_spec_mg");
     MongoTest::connect(MONGO_PORT, &db).seed_int_id("c", 3);
     let rig = Rig::mongo_batch("c")
