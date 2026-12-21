@@ -11,6 +11,7 @@
 //!   - No row loss.
 //!   - Null handling matches source expectations.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use arrow::array::{Array, AsArray, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -46,9 +47,9 @@ fn export_to_parquet(query: &str, out_dir: &std::path::Path) -> std::path::PathB
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_export_round_trips_row_count_and_column_order() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(50);
     let out_dir = tempfile::tempdir().unwrap();
 
@@ -77,9 +78,9 @@ fn full_export_round_trips_row_count_and_column_order() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_export_preserves_string_and_null_distinction() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     // Build a purpose-specific table so we can seed NULLs and empty strings.
     let name = unique_name("qa22_nulls");
@@ -140,7 +141,7 @@ fn full_export_preserves_string_and_null_distinction() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_export_zero_row_table_succeeds_and_writes_no_file() {
     // Documented contract (pipeline/single.rs:177): when the source yields
     // zero rows, rivet exits 0 and does NOT create an output file — the sink
@@ -149,7 +150,7 @@ fn full_export_zero_row_table_succeeds_and_writes_no_file() {
     // not control file materialisation.
     //
     // Test both branches.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     for skip_empty in [false, true] {
         let table = seed_pg_numeric_table(0);
@@ -176,9 +177,9 @@ fn full_export_zero_row_table_succeeds_and_writes_no_file() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn full_export_with_validate_flag_matches_exported_row_count() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(13);
     let out_dir = tempfile::tempdir().unwrap();
     let export_name = unique_name("qa22_val");
@@ -225,9 +226,9 @@ fn full_export_with_validate_flag_matches_exported_row_count() {
 /// Complements the gap #2 / #3 unit gates: those pin the in-memory
 /// shape of the `RunSummary`; this one pins the on-disk artifact.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn successful_run_writes_summary_artifacts_under_dot_rivet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_pg_numeric_table(10);
     let out_dir = tempfile::tempdir().unwrap();
@@ -312,9 +313,9 @@ fn run_pg_override(table: &PgTable, override_line: &str) -> (Option<i32>, String
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_override_table(
         "a int2 NOT NULL, b int4 NOT NULL, c int2 NOT NULL, d int4 NOT NULL",
         "(1, -32768, -2147483648, 7, 70000), (2, 32767, 2147483647, -7, -70000), (3, -1, 0, 32767, 5)",
@@ -345,9 +346,9 @@ fn an_int2_and_int4_column_widened_by_an_int8_override_round_trip_exactly() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn an_int2_override_on_an_int8_value_that_does_not_fit_is_refused_by_name() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_override_table("v int8", "(1, 7), (2, 40000)");
     let (code, said) = run_pg_override(&table, "  v: int2");
     assert_ne!(code, Some(101), "rivet panicked:\n{said}");
@@ -359,9 +360,9 @@ fn an_int2_override_on_an_int8_value_that_does_not_fit_is_refused_by_name() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_bool_override_on_an_integer_column_is_refused_by_name() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_override_table("v int4", "(1, 1)");
     let (code, said) = run_pg_override(&table, "  v: bool");
     assert_ne!(code, Some(101), "rivet panicked:\n{said}");
@@ -376,9 +377,9 @@ const SQLASCII_URL: &str = "postgresql://rivet:rivet@127.0.0.1:5432/rivet_sqlasc
 
 /// Invalid UTF-8 from a SQL_ASCII database (query-side client_encoding switch) is refused by name, not a panic.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     // A concurrent creator loses with duplicate_database; the connect below is the real check.
     let _ = pg_connect().batch_execute(
         "CREATE DATABASE rivet_sqlascii ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' \
@@ -419,9 +420,9 @@ fn a_text_value_that_is_not_utf8_is_refused_by_name_not_a_panic() {
 
 /// A uuid column read as text through a `string` override lands as PostgreSQL's own `u::text`.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn a_uuid_column_overridden_to_string_lands_as_postgres_own_text() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_override_table(
         "u uuid NOT NULL",
         "(1, '123e4567-e89b-12d3-a456-426614174000'), (2, 'ffffffff-0000-0000-0000-000000000001')",

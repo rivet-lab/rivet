@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 const ROWS: i64 = 12;
@@ -875,9 +876,9 @@ impl Drop for ScratchRole {
 /// docs/reference/compatibility.md: rivet's connection prints UTC, ISO dates, postgres intervals and hex bytea,
 /// whatever the role defaults are. A role whose own session prints none of the four exports the text its query casts.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn the_text_a_query_casts_is_utc_iso_and_hex_whatever_the_role_defaults_postgres() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = unique_name("guar_fmt");
     let role = unique_name("rivet_fmt");
     let mut c = pg_connect();
