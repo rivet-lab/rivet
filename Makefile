@@ -58,6 +58,12 @@ crate-timing:  ## Incremental cargo check and cargo test --no-run after a code e
 split-parity: sweep-test-db sweep-test-cloud  ## Old-versus-new behaviour over the whole suite (ADR-0044 final check): SPLIT_OLD=<release asset or main release build> SPLIT_NEW=<release build under test> SPLIT_OUT=<dir>; ARGS="-- <nextest args>" narrows it.
 	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.pytools.split_parity run --old $(SPLIT_OLD) --new $(SPLIT_NEW) --out $(or $(SPLIT_OUT),target/split-parity) $(ARGS)
 
+SPLIT_PR_FILTER = test(/^live_three_cycles::.*_into_clickhouse_three_cycles_/) | test(/^live_clickhouse_load::/)
+
+.PHONY: split-parity-pr
+split-parity-pr: sweep-test-db sweep-test-cloud  ## The owner's old-versus-new set for one crate-split PR: every engine, batch and CDC, run, load and compact into ClickHouse. SPLIT_OLD=<main release build> SPLIT_NEW=<PR release build> SPLIT_OUT=<dir>.
+	$(LIVE) $(PY) -m dev.pytools.warehouse_env -- $(PY) -m dev.pytools.split_parity run --old $(SPLIT_OLD) --new $(SPLIT_NEW) --out $(or $(SPLIT_OUT),target/split-parity-pr) -- --test live_suite --run-ignored all -E '$(SPLIT_PR_FILTER)'
+
 .PHONY: affected-crates
 affected-crates:  ## The workspace packages the diff from the merge base with BASE (default origin/main) affects, as CI selects them (ADR-0044 step 8). ARGS="--format nextest --explain".
 	python3 -m dev.pytools.affected_crates --base $(or $(BASE),origin/main) $(ARGS)
