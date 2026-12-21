@@ -11,7 +11,18 @@ valid:
   - 'm! { allow(clippy::disallowed_methods) }'
   - '#[doc = "allow(clippy::disallowed_methods)"] fn f() {}'
   - "/// #[allow(clippy::disallowed_methods)]\nfn f() {}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(body);\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body));\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods, reason = \"r\")]\n    let uncoded = anyhow::Error::msg(text);\n}"
+  - "fn f() {\n    #[cfg(test)]\n    #[expect(clippy::disallowed_methods)]\n    let uncoded = anyhow::Error::msg(text);\n}"
 invalid:
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let v = std::env::var(\"X\");\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let e = anyhow::Error::msg(std::env::var(\"X\").unwrap_or_default());\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let r = std::panic::catch_unwind(|| std::env::var(\"X\"));\n}"
+  - "fn f() {\n    #[allow(clippy::disallowed_methods)]\n    let uncoded = anyhow::Error::msg(text);\n}"
+  - "fn f() {\n    #[cfg_attr(test, expect(clippy::disallowed_methods))]\n    let uncoded = anyhow::Error::msg(text);\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    let uncoded = anyhow::Error::msg(text);\n    let v = std::env::var(\"X\");\n    #[expect(clippy::disallowed_methods)]\n    let w = std::env::var(\"Y\");\n}"
+  - "fn f() {\n    #[expect(clippy::disallowed_methods)]\n    fn g() { let v = std::env::var(\"X\"); }\n    let uncoded = anyhow::Error::msg(text);\n}"
   - '#[allow(clippy::disallowed_methods)] fn f() {}'
   - '#[expect(clippy::disallowed_methods, reason = "x")] fn f() {}'
   - '#[warn(clippy::disallowed_methods)] fn f() {}'

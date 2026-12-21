@@ -57,12 +57,15 @@ impl ScriptedCatalog {
     }
 
     /// Refuse every `type_mappings` with `message`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the scripted test catalog fails with text"
-    )]
     pub fn mapping_fails(self, message: &'static str) -> Self {
-        self.mapping_with(move |_, _| Err(anyhow::Error::msg(message)))
+        self.mapping_with(move |_, _| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the scripted test catalog fails with text"
+            )]
+            let uncoded = anyhow::Error::msg(message);
+            Err(uncoded)
+        })
     }
 
     /// Answer every `primary_key` with `f`.
@@ -119,14 +122,16 @@ impl ScriptedCatalog {
 }
 
 /// `Ok` when no failure is scripted, else the scripted message as an error.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the scripted test catalog fails with text"
-)]
 fn failure(message: &Option<String>) -> Result<()> {
-    message
-        .as_deref()
-        .map_or(Ok(()), |m| Err(anyhow::Error::msg(m.to_string())))
+    message.as_deref().map_or(Ok(()), |m| {
+        let text = m.to_string();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the scripted test catalog fails with text"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        Err(uncoded)
+    })
 }
 
 impl Catalog for ScriptedCatalog {
@@ -196,15 +201,19 @@ pub struct ScriptedSource {
 }
 
 impl Default for ScriptedSource {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the scripted test catalog fails with text"
-    )]
     fn default() -> Self {
         Self {
             catalog: ScriptedCatalog::default(),
             engine: None,
-            export: Box::new(|_, _| Err(anyhow::Error::msg("the scripted source has no export"))),
+            export: Box::new(|_, _| {
+                let text = "the scripted source has no export";
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the scripted test catalog fails with text"
+                )]
+                let uncoded = anyhow::Error::msg(text);
+                Err(uncoded)
+            }),
             scalar: Box::new(|_| Ok(None)),
             introspect: None,
             slot: None,

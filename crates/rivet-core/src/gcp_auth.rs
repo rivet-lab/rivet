@@ -624,10 +624,6 @@ fn send_failed(e: reqwest::Error) -> GrantFailure {
 }
 
 /// `Ok` for a success status; a transient status or a refused grant otherwise. The body is never surfaced: Google's OAuth errors can echo the submitted `client_secret`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a transient token-endpoint status has no Code"
-)]
 fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
     if status.is_success() {
         return Ok(());
@@ -637,9 +633,13 @@ fn judge_status(status: reqwest::StatusCode) -> Result<(), GrantFailure> {
         false,
         token_status_is_transient(status.as_u16())
     ) {
-        return Err(GrantFailure::Transient(anyhow::Error::msg(format!(
-            "HTTP {status}"
-        ))));
+        let text = format!("HTTP {status}");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a transient token-endpoint status has no Code"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        return Err(GrantFailure::Transient(uncoded));
     }
     Err(GrantFailure::Final(crate::error::coded(
         crate::error::codes::DEST_CREDENTIALS_INVALID,

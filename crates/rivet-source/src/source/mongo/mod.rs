@@ -254,10 +254,6 @@ impl MongoSource {
     }
 
     /// Refuse `collection` when it is gone or listed under another UUID than this source first saw.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the seeded uncoded collection refusal"
-    )]
     pub fn confirm_collection(&mut self, collection: &str) -> Result<()> {
         let listed = list_collection_uuids(&self.session, collection)?;
         let refusal = refuse_a_missing_collection(
@@ -271,7 +267,15 @@ impl MongoSource {
             ),
         );
         let refusal = if seeded!("collection-refusal-uncoded-on-run", true, false) {
-            refusal.map_err(|e| anyhow::Error::msg(e.to_string()))
+            refusal.map_err(|e| {
+                let text = e.to_string();
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the seeded uncoded collection refusal"
+                )]
+                let uncoded = anyhow::Error::msg(text);
+                uncoded
+            })
         } else {
             refusal
         };

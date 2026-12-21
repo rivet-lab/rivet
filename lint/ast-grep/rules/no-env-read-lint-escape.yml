@@ -1,7 +1,7 @@
 id: no-env-read-lint-escape
 language: rust
 severity: error
-message: "allow, expect or warn of clippy::disallowed_methods (or of a group that holds it) in product code: read the variable through rivet_env::EnvVar"
+message: "allow, expect or warn of clippy::disallowed_methods (or of a group that holds it) in product code: read the variable through rivet_env::EnvVar; the one expect that may stand is outer, on a `let x = std::panic::catch_unwind(name);` or `let x = anyhow::Error::msg(name);`"
 files:
   - "**/*.rs"
   - "**/src/**"
@@ -10,6 +10,7 @@ ignores:
   - "benches/**"
   - "examples/**"
   - "fuzz/**"
+  - "build.rs"
 utils:
   trivia:
     any:
@@ -46,6 +47,25 @@ utils:
       - inside:
           matches: attribute-tree
           stopBy: end
+  coded-let:
+    kind: let_declaration
+    regex: '^let\s+(?:mut\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:std::panic::catch_unwind\(\s*(?:&?[A-Za-z_][A-Za-z0-9_]*|std::panic::AssertUnwindSafe\(\s*&?[A-Za-z_][A-Za-z0-9_]*\s*,?\s*\))|anyhow::Error::msg\(\s*[A-Za-z_][A-Za-z0-9_]*)\s*,?\s*\);$'
+  coded-site:
+    follows:
+      regex: '^expect$'
+      stopBy:
+        not:
+          matches: trivia
+    inside:
+      kind: attribute
+      inside:
+        kind: attribute_item
+        regex: '^#\['
+        precedes:
+          matches: coded-let
+          stopBy:
+            not:
+              kind: attribute_item
   clippy-word:
     kind: identifier
     regex: '^(?:r#)?clippy$'
@@ -81,6 +101,8 @@ rule:
       not:
         matches: trivia
   matches: in-attribute
+  not:
+    matches: coded-site
   has:
     matches: lowered-lint
     stopBy: end

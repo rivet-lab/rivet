@@ -172,24 +172,30 @@ mod tests {
     }
 
     /// An unresolved-host marker is connectivity whatever its words, and connect words stay connectivity without a marker.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test builds an uncoded error around a typed payload"
-    )]
     #[test]
     fn an_unresolved_host_marker_and_each_connect_word_are_each_connectivity_alone() {
         use crate::error::{UnreachableKind, UnreachableTarget, codes};
-        let marked = anyhow::Error::msg(UnreachableTarget::new(
+        let marker = UnreachableTarget::new(
             "name did not resolve".to_string(),
             UnreachableKind::Unresolvable,
             codes::SOURCE_CONNECT_FAILED,
-        ));
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test builds an uncoded error around a typed payload"
+        )]
+        let marked = anyhow::Error::msg(marker);
         assert_eq!(categorize_source_error(&marked), "connectivity error");
-        let no_answer = anyhow::Error::msg(UnreachableTarget::new(
+        let marker = UnreachableTarget::new(
             "name did not resolve".to_string(),
             UnreachableKind::NoAnswer,
             codes::SOURCE_CONNECT_FAILED,
-        ));
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test builds an uncoded error around a typed payload"
+        )]
+        let no_answer = anyhow::Error::msg(marker);
         assert_eq!(categorize_source_error(&no_answer), "error");
         for words in ["could not connect", "refused by peer", "read timed out"] {
             assert_eq!(

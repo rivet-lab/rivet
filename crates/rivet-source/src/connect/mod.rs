@@ -338,10 +338,6 @@ mod connect_error_tests {
         );
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test builds an uncoded error around a typed payload"
-    )]
     #[test]
     fn the_connect_code_keeps_the_retry_class_and_the_typed_marker() {
         let refused = describe_connect_error(
@@ -353,9 +349,13 @@ mod connect_error_tests {
             Some("RIVET_SOURCE_CONNECT_FAILED")
         );
         assert!(refused.downcast_ref::<super::UnreachableTarget>().is_some());
-        let before = crate::error::retry::classify_error(&anyhow::Error::msg(
-            "error connecting to server: Connection refused (os error 61)",
-        ));
+        let text = "error connecting to server: Connection refused (os error 61)";
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test builds an uncoded error around a typed payload"
+        )]
+        let uncoded = anyhow::Error::msg(text);
+        let before = crate::error::retry::classify_error(&uncoded);
         assert_eq!(crate::error::retry::classify_error(&refused), before);
         assert_eq!(
             crate::error::classify_exit(&refused),

@@ -24,6 +24,7 @@
 //! ```bash
 //! claude mcp add rivet -- rivet-mcp --stdio
 //! ```
+
 #![deny(
     clippy::disallowed_macros,
     clippy::disallowed_methods,

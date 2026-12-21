@@ -1,5 +1,7 @@
 //! Rivet's delivery layer (ADR-0044): the file formats, the storage destinations and the run manifest.
 
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
