@@ -1557,7 +1557,7 @@ mod tests {
     /// The skeleton is only de-triplicated while every engine ROUTES through it.
     #[test]
     fn every_sql_engine_diagnostic_routes_through_the_assembler() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/preflight");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/preflight");
         for engine in ["postgres.rs", "mysql.rs", "mssql.rs"] {
             let src = std::fs::read_to_string(dir.join(engine)).expect("read engine diagnostic");
             let code = src
