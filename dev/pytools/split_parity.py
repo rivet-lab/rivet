@@ -1489,13 +1489,15 @@ def self_test() -> int:
         if pq is not None:
             import sqlite3
 
-            with contextlib.closing(sqlite3.connect(f"file:{STATE_FIXTURE}?mode=ro", uri=True)) as c:
+            state = Path(tmp) / "state_run.sqlite"
+            shutil.copyfile(STATE_FIXTURE, state)
+            with contextlib.closing(sqlite3.connect(state)) as c:
                 want = [[str(v) for v in r] for r in c.execute("SELECT * FROM schema_version")]
             with contextlib.closing(duckdb.connect()) as c:
                 c.execute(f"COPY (SELECT 1 AS a, 'x' AS b) TO {literal(str(pq))} (FORMAT parquet)")
             e = entry(pq, readers)
             assert "parquet" in e and e["parquet"]["rows"] == 1 and e["parquet"]["created_by"], e
-            e = entry(STATE_FIXTURE, readers)
+            e = entry(state, readers)
             if "Failed to download extension" in e.get("unreadable", ""):
                 print("split_parity self-test: the SQLite reader is not checked here, DuckDB cannot fetch its sqlite extension")
             else:
