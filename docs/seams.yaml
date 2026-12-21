@@ -37,7 +37,7 @@ seams:
   - id: run-set
     owner: crates/rivet-config/src/config/cdc.rs::declared_exports
     reads: "the exports one invocation runs: one named export, or the whole config minus the CDC backfill recipes"
-    scope: [src/pipeline/, src/cli/, src/preflight/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/, src/plan/]
+    scope: [src/pipeline/, src/cli/, src/preflight/, crates/rivet-load/src/, crates/rivet-load-bigquery/src/, crates/rivet-load-clickhouse/src/, crates/rivet-load-snowflake/src/, src/load/, crates/rivet-plan/src/plan/]
     also_in: [src/pipeline/run_set.rs]
     bypass:
       - "backfill_recipe_names ("

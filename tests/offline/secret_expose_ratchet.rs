@@ -27,7 +27,7 @@ const CEILINGS: &[(&str, usize)] = &[
     ("src/pipeline/cdc_release.rs", 2),
     ("src/pipeline/incarnation.rs", 1),
     ("src/pipeline/mongo_parallel.rs", 2),
-    ("src/plan/build.rs", 2),
+    ("crates/rivet-plan/src/plan/build.rs", 2),
     ("src/preflight/cdc_health.rs", 1),
     // 2026-12-21 0 to 3: three sites were hidden after a cfg(test) module; no new exposure.
     ("src/preflight/doctor.rs", 3),
