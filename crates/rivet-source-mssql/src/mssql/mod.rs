@@ -1,8 +1,8 @@
 //! **Layer: Execution** — MSSQL / SQL Server source engine.
 
 mod arrow_convert;
-pub mod cdc;
-pub mod column_grants;
+pub(crate) mod cdc;
+pub(crate) mod column_grants;
 mod interface;
 pub use interface::MssqlEngine;
 mod proxy;
@@ -169,7 +169,7 @@ pub(crate) fn tiberius_config(
 }
 
 /// Open TCP to `config`'s address and log in; a refused or unresolvable address names `at`.
-pub async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
+pub(crate) async fn dial(config: Config, at: &str) -> Result<MssqlClient> {
     let tcp = TcpStream::connect(config.get_addr()).await.map_err(|e| {
         crate::source::describe_connect_error(
             at,

@@ -5,7 +5,9 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-pub mod mssql;
+pub mod facade;
+
+mod mssql;
 
 pub(crate) use rivet_config::config;
 #[cfg(test)]

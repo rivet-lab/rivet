@@ -88,7 +88,7 @@ pub use rivet_core::facade::types;
 /// The source layer under its old path, each extracted engine crate in it.
 pub mod source {
     pub use rivet_source::source::*;
-    pub use rivet_source_mssql::mssql;
+    pub use rivet_source_mssql::facade::mssql;
 }
 pub use rivet_state::state;
 
