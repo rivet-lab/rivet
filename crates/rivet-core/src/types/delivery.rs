@@ -21,7 +21,7 @@ impl Delivery {
     }
 }
 
-crate::engine::enum_with_all! {
+crate::enum_with_all! {
     /// The closed set of canonical text renderings (ADR-0038 CP5).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
@@ -32,8 +32,6 @@ crate::engine::enum_with_all! {
         Iso8601Duration,
         /// Rendered by [`iso_timestamp_nanos`].
         IsoTimestampNanos,
-        /// Rendered by [`time_of_day_offset`].
-        TimeOfDayOffset,
         /// Rendered by [`time_beyond_day`].
         TimeBeyondDay,
         /// Rendered by [`uuid36`].
@@ -44,8 +42,6 @@ crate::engine::enum_with_all! {
         HexWkb,
         /// Rendered by [`hex_bytes`].
         HexBytes,
-        /// Rendered by [`bit_string`].
-        BitString,
         /// Engine-produced: the server's canonical address text (`/n` for a network).
         InetText,
         /// Engine-produced: the server's range literal, e.g. `[lo,hi)`.
@@ -64,13 +60,11 @@ impl TextForm {
             TextForm::DecimalPlain => "decimal_plain",
             TextForm::Iso8601Duration => "iso8601_duration",
             TextForm::IsoTimestampNanos => "iso_timestamp_nanos",
-            TextForm::TimeOfDayOffset => "time_of_day_offset",
             TextForm::TimeBeyondDay => "time_beyond_day",
             TextForm::Uuid36 => "uuid36",
             TextForm::Json => "json",
             TextForm::HexWkb => "hex_wkb",
             TextForm::HexBytes => "hex_bytes",
-            TextForm::BitString => "bit_string",
             TextForm::InetText => "inet_text",
             TextForm::RangeText => "range_text",
             TextForm::XmlText => "xml_text",
@@ -205,26 +199,6 @@ pub fn time_beyond_day(micros: i64) -> String {
     )
 }
 
-/// `HH:MM:SS.ffffff±HH:MM`, offset east of UTC, `:SS` appended only for a seconds offset.
-pub fn time_of_day_offset(micros_of_day: u64, offset_secs: i32) -> String {
-    let sign = if offset_secs < 0 { '-' } else { '+' };
-    let off = offset_secs.unsigned_abs();
-    let secs = if off.is_multiple_of(60) {
-        String::new()
-    } else {
-        format!(":{:02}", off % 60)
-    };
-    format!(
-        "{:02}:{:02}:{:02}.{:06}{sign}{:02}:{:02}{secs}",
-        micros_of_day / 3_600_000_000,
-        micros_of_day / 60_000_000 % 60,
-        micros_of_day / 1_000_000 % 60,
-        micros_of_day % 1_000_000,
-        off / 3600,
-        off / 60 % 60
-    )
-}
-
 /// Lowercase 8-4-4-4-12 UUID text.
 pub fn uuid36(bytes: &[u8; 16]) -> String {
     let h = hex_bytes(bytes);
@@ -241,11 +215,6 @@ pub fn uuid36(bytes: &[u8; 16]) -> String {
 /// Lowercase hex, no prefix.
 pub fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// One `0`/`1` character per bit, most significant first.
-pub fn bit_string(bits: &[bool]) -> String {
-    bits.iter().map(|&b| if b { '1' } else { '0' }).collect()
 }
 
 #[cfg(test)]
@@ -266,13 +235,11 @@ mod tests {
             (TextForm::DecimalPlain, "decimal_plain"),
             (TextForm::Iso8601Duration, "iso8601_duration"),
             (TextForm::IsoTimestampNanos, "iso_timestamp_nanos"),
-            (TextForm::TimeOfDayOffset, "time_of_day_offset"),
             (TextForm::TimeBeyondDay, "time_beyond_day"),
             (TextForm::Uuid36, "uuid36"),
             (TextForm::Json, "json"),
             (TextForm::HexWkb, "hex_wkb"),
             (TextForm::HexBytes, "hex_bytes"),
-            (TextForm::BitString, "bit_string"),
             (TextForm::InetText, "inet_text"),
             (TextForm::RangeText, "range_text"),
             (TextForm::XmlText, "xml_text"),
@@ -426,22 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn time_of_day_offset_renders_offset_sign_and_seconds() {
-        assert_eq!(
-            time_of_day_offset(45_296_789_012, 19_800),
-            "12:34:56.789012+05:30"
-        );
-        assert_eq!(time_of_day_offset(0, 0), "00:00:00.000000+00:00");
-        assert_eq!(
-            time_of_day_offset(86_400_000_000, -28_800),
-            "24:00:00.000000-08:00"
-        );
-        assert_eq!(time_of_day_offset(1, 9_017), "00:00:00.000001+02:30:17");
-        assert_eq!(time_of_day_offset(1, -9_017), "00:00:00.000001-02:30:17");
-    }
-
-    #[test]
-    fn uuid36_hex_bytes_and_bit_string_are_lowercase_and_unprefixed() {
+    fn uuid36_and_hex_bytes_are_lowercase_and_unprefixed() {
         let u = [
             0x12, 0x3E, 0x45, 0x67, 0xE8, 0x9B, 0x12, 0xD3, 0xA4, 0x56, 0x42, 0x66, 0x14, 0x17,
             0x40, 0x00,
@@ -450,8 +402,6 @@ mod tests {
         assert_eq!(uuid36(&[0; 16]), "00000000-0000-0000-0000-000000000000");
         assert_eq!(hex_bytes(&[0x00, 0x0A, 0xFF]), "000aff");
         assert_eq!(hex_bytes(&[]), "");
-        assert_eq!(bit_string(&[true, false, true, true]), "1011");
-        assert_eq!(bit_string(&[]), "");
     }
 
     #[test]

@@ -42,18 +42,22 @@ use arrow::record_batch::RecordBatch;
 use postgres::{Client as PgClient, NoTls};
 
 use crate::common::*;
-use rivet::error::Result;
 use rivet::source::mssql::{MssqlProxyKind, MssqlSource};
 use rivet::source::mysql::{MysqlProxyKind, MysqlSource};
 use rivet::source::postgres::PostgresSource;
 use rivet::source::{BatchSink, ExportRequest, Source};
 use rivet::tuning::{SourceTuning, TuningConfig};
-use rivet::types::ColumnOverrides;
+use rivet_core::facade::error::Result;
+use rivet_core::facade::types::ColumnOverrides;
 
 // ─── Sinks ─────────────────────────────────────────────────────────────────
 
 struct NullSink;
 impl BatchSink for NullSink {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -66,6 +70,10 @@ impl BatchSink for NullSink {
 /// verify the connection is left in a clean state after ROLLBACK.
 struct FailOnFirstBatch;
 impl BatchSink for FailOnFirstBatch {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }
@@ -80,6 +88,10 @@ impl BatchSink for FailOnFirstBatch {
 /// guard's `Drop` can release the cursor + ROLLBACK the txn here.
 struct PanicOnFirstBatch;
 impl BatchSink for PanicOnFirstBatch {
+    fn set_source_cursor(&mut self, _token: String) {}
+
+    fn note_nulled(&mut self, _column: &str, _n: u64) {}
+
     fn on_schema(&mut self, _: SchemaRef) -> Result<()> {
         Ok(())
     }

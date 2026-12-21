@@ -111,6 +111,11 @@ impl OracleTable {
         Self(name, url.to_string())
     }
 
+    /// Wrap a table already made on the stand database under `name` in the drop guard.
+    pub fn adopt(name: String) -> Self {
+        Self(name, ORACLE_URL.to_string())
+    }
+
     /// Create a table whose catalog name is exactly `name` (quoted, so a mixed case survives); `name()` returns it quoted.
     pub fn create_exact(name: &str, columns: &str) -> Self {
         let quoted = format!("\"{name}\"");

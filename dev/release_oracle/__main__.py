@@ -77,6 +77,7 @@ from . import (
     perf,
     properties,
     property_no_secret_in_output,
+    readiness,
     regression,
     release_path,
     scenarios,
@@ -1225,13 +1226,13 @@ def _stand_down_self_test() -> None:
             return "" if len(calls) > 1 else "refused"
         return probe
 
-    with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(stand_health, "http_probe", flaky), mock.patch.object(stand_health.time, "sleep", lambda s: None):
+    with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(readiness, "http_probe", flaky), mock.patch.object(readiness.time, "sleep", lambda s: None):
         assert scenarios.store_up("s3", 5.0) and len(calls) == 2, "one refused request is retried inside the deadline"
         assert not scenarios.store_up("nope"), "an unknown store is not up"
 
     book = stand_health.Book()
     with mock.patch.object(stand_health, "BOOK", book), mock.patch.object(scenarios, "store_up", lambda store: False):
-        book.note(stand_health.store_target("s3"), stand_health.ALIVE)
+        book.note(readiness.store_target("s3"), stand_health.ALIVE)
         led = led_of()
         with contextlib.redirect_stdout(io.StringIO()):
             scenarios.sc_load(led, "mongo", "5", "mongodb://x", "s3")
@@ -1331,10 +1332,10 @@ def _all_self_tests() -> int:
     """`_self_test` here while the slow sections, which share no state with it, run in forked children at once; 1 when any fails."""
     from dev.seeded import recall as seeded
 
-    from . import split_timers, stand_profiles
+    from . import split_timers
     live_modules.live_test_table()
     started = _forked_sections((seeded.self_test, _stages_self_test, scenarios.store_probe_self_test, regression._self_test,
-                                live_modules.self_test, stand_profiles.self_test, seed_charset.self_test, split_timers._self_test,
+                                live_modules.self_test, readiness.self_test, seed_charset.self_test, split_timers._self_test,
                                 _lanes_self_test, guarantees.self_test, _stand_down_self_test))
     try:
         rc = _self_test()
@@ -1382,7 +1383,7 @@ def _self_test() -> int:
     from .partner_shape import init_slot
     assert init_slot("    cdc:\n      slot: rivet_rivet_public_cdc  # logical slot\n") == "rivet_rivet_public_cdc"
     assert init_slot("mode: cdc\n") is None, "a config naming no slot names none"
-    from . import stand_disk, stand_memory, stand_profiles, stand_stacks
+    from . import stand_disk, stand_memory, stand_stacks
     failure.self_test()
     stand_disk.self_test()
     stand_health.self_test()
@@ -1396,9 +1397,9 @@ def _self_test() -> int:
         "only slice 0 of the hosted half may log no rig oracle verdict"
     assert "led.close_known_red(known_red.ISLAND if ns.island else known_red.GATE, island_keys(table))" in inspect.getsource(main), \
         "a full run closes the known reds its own lane owes, the island its own tier included"
-    assert "stand_profiles.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
+    assert "readiness.preflight(replica=replica, halves=run_halves(ns))" in inspect.getsource(main), \
         "the gate must run the stand preflight (profiles of the run's halves, replica topologies, stores) before any cell"
-    started = {mode: set(stand_profiles.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
+    started = {mode: set(readiness.profiles_for(run_halves(parse_args(argv)))) for mode, argv in
                {"hosted": ["--half", HOSTED], "devbox": ["--half", DEVBOX], "whole": [], "island": ["--island"]}.items()}
     assert "pg18-batch" not in started["hosted"] and "pg18-batch" not in started["island"] and all("pg18-batch" in started[m] for m in ("devbox", "whole")), \
         f"a profile the registry places in the devbox half is started only where that half runs: {started}"
@@ -1414,13 +1415,13 @@ def _self_test() -> int:
     assert rc == 1 and sunk.verdict() == "STAND-INVALID" and "STAND-INVALID" in said.getvalue() \
         and "NOT RELEASABLE" not in said.getvalue(), "a run whose disk filled reports the stand, not product reds"
     import inspect
-    assert "stand_health.watchdog(state_url)" in inspect.getsource(main), "the gate runs the stand watchdog with the run's state URL"
+    assert "readiness.watchdog(state_url)" in inspect.getsource(main), "the gate runs the stand watchdog with the run's state URL"
     for answer, expect in (("57P03 recovery", "STAND-INVALID"), ("", "NOT RELEASABLE")):
         led = Ledger(colour=False)
         led._buf = []
         led.failed("postgres", "16", "bq-load", "-", "state(pg): connect failed: the database system is in recovery mode")
-        down = stand_health.Watchdog([stand_health.Probe(stand_health.WATCH + "state DB", lambda: stand_health.reason_verdict(
-            stand_health.state_reason("postgresql://u@127.0.0.1:1/s", lambda *a: answer, lambda s: None)), 1.0)], book=stand_health.Book())
+        down = readiness.Watchdog([readiness.Probe(stand_health.WATCH + "state DB", lambda: readiness.reason_verdict(
+            readiness.state_reason("postgresql://u@127.0.0.1:1/s", lambda *a: answer, lambda s: None)), 1.0)], book=stand_health.Book())
         with contextlib.redirect_stdout(io.StringIO()):
             led.stand_invalid = down.stop()
             led.report()
@@ -1473,8 +1474,8 @@ def _self_test() -> int:
         # live-modules cell never runs them again (a stand that is down, probed as closed).
         if have("cargo"):
             from .core import RAN_LIVE_TESTS
-            real_probe, real_ran = scenarios._tcp_open, set(RAN_LIVE_TESTS)
-            scenarios._tcp_open = lambda *a, **k: False
+            real_probe, real_ran = readiness.reach_tcp, set(RAN_LIVE_TESTS)
+            readiness.reach_tcp = lambda *a, **k: False
             try:
                 probe_led = Ledger(colour=False)
                 scenarios.verify_replica_read(probe_led)
@@ -1484,7 +1485,7 @@ def _self_test() -> int:
                 assert expected <= RAN_LIVE_TESTS, f"replica tests not registered as run: {expected - RAN_LIVE_TESTS}"
                 assert all(c.status is Status.SKIP for c in probe_led.cells), probe_led.cells
             finally:
-                scenarios._tcp_open = real_probe
+                readiness.reach_tcp = real_probe
                 RAN_LIVE_TESTS.clear()
                 RAN_LIVE_TESTS.update(real_ran)
     finally:
@@ -1557,7 +1558,7 @@ def _self_test() -> int:
         for skipped, want in (("other::t — X unset", Status.FAIL),
                               ("state::row::tests::pg_accessor_reads_every_integer_width_and_refuses_other_types"
                                " — RIVET_TEST_STATE_URL unset", Status.PASS),
-                              ("load::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again"
+                              ("load_tests::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again"
                                " — RIVET_TEST_STATE_URL unset", Status.PASS)):
             def _skipping_run(argv, env=None, _line=skipped, **_k):
                 if "llvm-cov" in argv:
@@ -1597,8 +1598,8 @@ def _self_test() -> int:
         "`make release-oracle-full` must depend on sweep-test-db: the gate starts on a swept stand"
     print("self-test ok: the full gate sweeps the stand's leftovers before it starts")
     from . import state_lib as _sl
-    assert set(_sl.filters()) >= {"state::row::", "load::orchestrate::"}, _sl.filters()
-    assert _sl.selected("load::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again")
+    assert set(_sl.filters()) >= {"state::row::", "load_tests::orchestrate::"}, _sl.filters()
+    assert _sl.selected("load_tests::orchestrate::load_ledger_tests::pg_a_mixed_split_generation_is_journaled_refused_and_refuses_again")
     assert _sl.selected("pipeline::cli::tests::a_reset_on_a_postgres_state"), "a module reading the URL through postgres_for_test is selected"
     assert not _sl.selected("pipeline::chunked::tests::x"), "the selection is the modules that read the state URL, not the lib"
     assert _sl.vacuous("running 0 tests\ntest result: ok. 0 passed; 0 failed", {}), "a zero-match filter graded nothing"
@@ -2493,17 +2494,6 @@ ORACLE_READY_PROBE = ("healthcheck.sh && echo \"select 'rivet-ready' from dual;\
                       "rivet/rivet@localhost/FREEPDB1 | grep -q rivet-ready")
 
 
-def _host_port_open(port: int) -> bool:
-    """True when the published port accepts a TCP connect from the host, the path the seed and rivet use."""
-    import socket
-
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-        return True
-    except OSError:
-        return False
-
-
 def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     """Start one engine×version and wait for it to answer. Returns its URL, or
     raises `stand_health.BringUpError` with the last probe's reason (the caller records the one FAIL row).
@@ -2646,7 +2636,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # `connection to server on socket "…/.s.PGSQL.5432" failed: No such file or
     # directory`. Observed exactly that on postgres:14 in a full gate run.
     def answers() -> str:
-        if not _host_port_open(port):
+        if not readiness.port_up(port):
             return f"127.0.0.1:{port} refuses a TCP connect"
         for probe in probes:
             if not docker_exec(name, *probe, timeout=20).ok:
@@ -2661,7 +2651,7 @@ def bring_up(led: Ledger, engine: str, tag: str, image: str, port: int) -> str:
     # than the bring-up — the same "ignored boolean" shape this gate exists to
     # catch elsewhere.
     tries = ORACLE_READY_TRIES if engine == "oracle" else 45
-    why = stand_health.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
+    why = readiness.ready(f"{engine}:{tag}", answers, tries * 2.0, every=2.0)
     if why:
         raise stand_health.BringUpError(f"never became ready: {why}")
 
@@ -2928,12 +2918,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     from .core import set_cell_parallel
     set_cell_parallel(ns.cell_parallel)
-    from . import stand_profiles, stand_sweep
+    from . import stand_sweep
     for line in stand_sweep.sweep():
         print(f"  {line}")
     replica = not ns.without_replica_topologies and any(
         st.name == REPLICA_STAGE for st in selected_stages(ns, gate_stages(ns)))
-    refused = stand_profiles.preflight(replica=replica, halves=run_halves(ns))
+    refused = readiness.preflight(replica=replica, halves=run_halves(ns))
     if refused:
         print(refused, file=sys.stderr)
         return 3
@@ -3040,7 +3030,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in banner:
             print(line)
 
-        dog = stand_health.watchdog(state_url).start()
+        dog = readiness.watchdog(state_url).start()
         built: dict = {}
         run_stages(led, build_stages(ns, built))
         if not ns.no_clean and not built.get("ok"):

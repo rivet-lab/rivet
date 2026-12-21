@@ -36,10 +36,11 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from . import property_no_secret_in_output_known
+    from . import property_no_secret_in_output_known, readiness
     from .core import Ledger, SkipCause, Status, rivet_bin
 except ImportError:  # pragma: no cover
     import property_no_secret_in_output_known  # type: ignore
+    import readiness  # type: ignore
     from core import Ledger, SkipCause, Status, rivet_bin  # type: ignore
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from dev.pytools.engine_keys import source_keys  # noqa: E402
@@ -1341,11 +1342,7 @@ def stand_target(engine: str) -> dict | None:
     port = int(m.group(1)) if m else None
     if port is None:
         return None
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    except OSError:
-        return None
-    return {"port": port}
+    return {"port": port} if readiness.port_up(port) else None
 
 
 def target_for(s: Spec, live: dict[str, dict]) -> dict | None:

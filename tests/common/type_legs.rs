@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use rivet::types::target::ExportTarget;
-use rivet::types::{
+use rivet_core::facade::types::target::ExportTarget;
+use rivet_core::facade::types::{
     RivetType, SourceColumn, TargetOutcome, TextForm, TimeUnit, TypeMapping, rivet_type_to_arrow,
 };
 use serde_yaml_ng::Value;

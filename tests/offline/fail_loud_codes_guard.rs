@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rivet::error::{Code, ExitClass, classify_exit, coded, codes};
+use rivet_core::facade::error::{Code, ExitClass, classify_exit, coded, codes};
 use serde::Deserialize;
 
 use super::chunking_matrix_guard::sabotage_refusal_row_codes;
@@ -207,7 +207,7 @@ fn every_fail_loud_code_is_registered_and_every_refusal_code_has_a_row() {
 fn the_guard_names_an_uncarried_refusal_code_and_a_misspelled_row_or_refusal_code() {
     let fresh = Code {
         id: "RIVET_GUARD_PROBE_REFUSAL",
-        kind: rivet::error::ErrorKind::Refusal,
+        kind: rivet_core::facade::error::ErrorKind::Refusal,
         action: "a probe",
     };
     let mut all = codes::ALL.to_vec();

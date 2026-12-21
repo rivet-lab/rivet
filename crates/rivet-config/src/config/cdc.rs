@@ -134,6 +134,14 @@ fn backfill_written_means_a_value<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+/// An export's `cdc:` block, noting [`crate::config::ConfigRule::CdcBlockMalformed`] when it does not read.
+pub(crate) fn read_cdc_block<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<CdcExportConfig>, D::Error> {
+    Option::<CdcExportConfig>::deserialize(d)
+        .inspect_err(|_| crate::config::ConfigRule::CdcBlockMalformed.note())
+}
+
 /// The literal `auto`, as its own type so the untagged enum cannot swallow a mistyped word.
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -814,8 +822,8 @@ impl Config {
             if !self.source.source_type.is_sql() {
                 for (captured, recipe) in &pairs {
                     if recipe.table.as_deref() != Some(captured.as_str()) {
-                        crate::config_bail!(
-                            crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
+                        crate::config::rule::rule_bail!(
+                            crate::config::ConfigRule::CdcBackfillMongoRecipeLiteralName,
                             "export '{}': `cdc.backfill` paired collection '{captured}' with export \
                              '{}', which reads '{}' — a MongoDB collection name is literal (a dot \
                              is part of the name, not a schema), so the recipe must read exactly \
@@ -837,8 +845,8 @@ impl Config {
                 refuse_backfill_type_conflict(export, table, recipe)?;
             }
             if let Some((a, b)) = same_leaf_typed_pair(&pairs) {
-                crate::config_bail!(
-                    crate::error::codes::CONFIG_CDC_SHAPE_INVALID,
+                crate::config::rule::rule_bail!(
+                    crate::config::ConfigRule::CdcBackfillSameLeafTypedRecipes,
                     "export '{}': captured tables '{a}' and '{b}' share the leaf name and a \
                      recipe declares `columns:` — per-table column types are keyed \
                      `table.column` by the bare name, so one declaration would type both. \

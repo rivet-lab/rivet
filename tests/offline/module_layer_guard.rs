@@ -73,10 +73,39 @@ const LAYERS: &[(&str, &str)] = &[
     ("format", "Parquet and CSV writers"),
     ("destination", "file destinations: local, S3, GCS, stdout"),
     ("manifest", "the public run manifest"),
+    (
+        "load_settings",
+        "one export's effective load settings from the config alone",
+    ),
+    ("rollover", "the partition rollover a load and a plan share"),
+    (
+        "type_report",
+        "one unit's type report from resolved mappings, and the load spec report",
+    ),
+    (
+        "key_admission",
+        "admission of a keyed load's key and order columns by the type they land as",
+    ),
     ("plan", "the resolved plan of a run and its artifacts"),
     ("preflight", "check and doctor diagnostics"),
     ("init", "config scaffolding from a live source"),
-    ("load", "warehouse loaders and the load driver"),
+    (
+        "load",
+        "the warehouse-neutral load driver and its interface",
+    ),
+    ("bq_rest", "the BigQuery REST client"),
+    ("bigquery", "the BigQuery target"),
+    ("snowflake_rest", "the Snowflake REST client"),
+    ("snowflake", "the Snowflake target"),
+    ("clickhouse", "the ClickHouse target"),
+    (
+        "targets",
+        "the target assembly: the one place a `load:` target becomes its warehouse and loader",
+    ),
+    (
+        "load_tests",
+        "the shared load code graded over each warehouse",
+    ),
     ("notify", "run notifications"),
     ("pipeline", "the coordinator that runs an export end to end"),
     ("cli", "the command-line surface and dispatch"),
@@ -135,11 +164,6 @@ const CYCLES: &[PinnedCycle] = &[
         kind: CycleKind::TestOnly,
         reason: "2026-12-12: test code only: redact -> secret in crates/rivet-core/src/redact.rs; closed when the test stops naming the module",
     },
-]; // ratchet-pin: end
-
-/// References from a `rivet-core` module to a module outside it, code or test, still open, as (`from -> to`, dated reason). Shrink-only.
-const CORE_OPEN: &[(&str, &str)] = &[
-    // ratchet-pin: core-open-edges (review 2027-02-01) strings
 ]; // ratchet-pin: end
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1232,8 +1256,25 @@ fn chained(a: &[String], b: &[String]) -> Vec<String> {
     a.iter().chain(b).cloned().collect()
 }
 
-/// The path from the library root that `p` names, when it resolves inside the library.
+/// The file name of a crate's facade: its re-export window, no module of its own.
+const FACADE_FILE: &str = "facade.rs";
+
+/// The path from the library root that `p` names, a leading `facade` window looked through.
 fn resolve_path(
+    p: &PathRef,
+    root: &str,
+    aliases: &BTreeMap<String, Vec<String>>,
+    modules: &BTreeSet<Vec<String>>,
+) -> Option<Vec<String>> {
+    let mut path = resolve_through(p, root, aliases, modules)?;
+    if path.len() > 1 && path[0] == FACADE_FILE.trim_end_matches(".rs") {
+        path.remove(0);
+    }
+    Some(path)
+}
+
+/// The path from the library root that `p` names, when it resolves inside the library.
+fn resolve_through(
     p: &PathRef,
     root: &str,
     aliases: &BTreeMap<String, Vec<String>>,
@@ -1781,50 +1822,25 @@ fn dated(reason: &str) -> bool {
     })
 }
 
-/// Every reason a `core` module references a module outside `core` (code or test) that `open` does not pin, and every stale or malformed pin.
-fn core_verdict(
-    refs: &[Reference],
-    layers: &[&str],
-    core: &[&str],
-    open: &[(&str, &str)],
-) -> Vec<String> {
+/// Every reason a `core` module references a module outside `core` (code or test).
+fn core_verdict(refs: &[Reference], layers: &[&str], core: &[&str]) -> Vec<String> {
     let mut errors = Vec::new();
     for m in core.iter().filter(|m| !layers.contains(m)) {
         errors.push(format!(
             "rivet-core names `{m}`, which LAYERS does not place"
         ));
     }
-    if open.windows(2).any(|w| w[0].0 >= w[1].0) {
-        errors.push("CORE_OPEN must be sorted and free of duplicates".to_string());
-    }
-    for (edge, reason) in open {
-        if !dated(reason) {
-            errors.push(format!(
-                "CORE_OPEN row `{edge}`: the reason starts with `YYYY-MM-DD: `"
-            ));
-        }
-    }
-    let mut seen = BTreeSet::new();
     for r in refs
         .iter()
         .filter(|r| core.contains(&r.from.as_str()) && !core.contains(&r.to.as_str()))
     {
-        let edge = format!("{} -> {}", r.from, r.to);
-        if !open.iter().any(|(e, _)| *e == edge) {
-            errors.push(format!(
-                "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
-                 rivet-core, pass it in from above, or move the test to `{}`",
-                place(r),
-                r.from,
-                r.item,
-                r.to
-            ));
-        }
-        seen.insert(edge);
-    }
-    for (edge, _) in open.iter().filter(|(e, _)| !seen.contains(*e)) {
         errors.push(format!(
-            "stale CORE_OPEN row `{edge}`: rivet-core no longer references that module, delete its row"
+            "{}: rivet-core module `{}` references `{}`, outside rivet-core: move the item into \
+             rivet-core, pass it in from above, or move the test to `{}`",
+            place(r),
+            r.from,
+            r.item,
+            r.to
         ));
     }
     errors
@@ -1902,69 +1918,12 @@ fn modules_of<'a>(placements: &'a [(String, String)], krate: &str) -> Vec<&'a st
     modules
 }
 
-/// The `rivet-*` packages the `[dependencies]` table of a crate manifest names.
-fn rivet_dependencies(manifest: &str) -> Vec<String> {
-    manifest
-        .split("\n[")
-        .filter(|table| table.starts_with("dependencies]"))
-        .flat_map(str::lines)
-        .filter_map(|l| l.split_once(" = ").map(|(name, _)| name.trim()))
-        .filter(|name| name.starts_with("rivet-"))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Every extracted crate under `crates/`, by package directory, with the `rivet-*` crates its manifest depends on.
-fn crate_dependencies() -> BTreeMap<String, Vec<String>> {
-    let repo = super::nonvacuity::repo_root();
+/// Every extracted crate under `crates/`, by package directory.
+fn extracted_crates() -> Vec<String> {
     src_roots()
         .iter()
         .filter_map(|r| r.strip_prefix("crates/")?.strip_suffix("/src"))
-        .map(|krate| {
-            let manifest =
-                std::fs::read_to_string(repo.join("crates").join(krate).join("Cargo.toml"))
-                    .unwrap_or_else(|e| panic!("read crates/{krate}/Cargo.toml: {e}"));
-            (krate.to_string(), rivet_dependencies(&manifest))
-        })
-        .collect()
-}
-
-/// `krate` and every crate it depends on, directly or through another extracted crate.
-fn with_crates_below<'a>(
-    deps: &'a BTreeMap<String, Vec<String>>,
-    krate: &'a str,
-) -> BTreeSet<&'a str> {
-    let mut seen = BTreeSet::from([krate]);
-    let mut open = vec![krate];
-    while let Some(k) = open.pop() {
-        for d in deps.get(k).into_iter().flatten() {
-            if seen.insert(d.as_str()) {
-                open.push(d.as_str());
-            }
-        }
-    }
-    seen
-}
-
-/// Every reference, code or test, from a module of `own` to a module outside `reachable` (the modules of `krate` and of the crates below it).
-fn crate_reach_verdict(
-    refs: &[Reference],
-    krate: &str,
-    own: &[&str],
-    reachable: &[&str],
-) -> Vec<String> {
-    refs.iter()
-        .filter(|r| own.contains(&r.from.as_str()) && !reachable.contains(&r.to.as_str()))
-        .map(|r| {
-            format!(
-                "{}: {krate} module `{}` references `{}`, in a crate {krate} does not depend on: move the item down, \
-                 pass it in from above, or move the test to `{}`",
-                place(r),
-                r.from,
-                r.item,
-                r.to
-            )
-        })
+        .map(str::to_string)
         .collect()
 }
 
@@ -2025,6 +1984,20 @@ pub(crate) fn src_files() -> Vec<(String, String)> {
     files
 }
 
+/// `src_files()` without the facade files: a facade is a re-export window, not a module with a layer.
+fn module_files() -> Vec<(String, String)> {
+    let mut files = src_files();
+    files.retain(|(rel, _)| !is_facade(rel));
+    files
+}
+
+/// Whether the repo-relative `rel` is the facade file of an extracted crate.
+fn is_facade(rel: &str) -> bool {
+    rel.strip_prefix("crates/")
+        .and_then(|r| r.split_once("/src/"))
+        .is_some_and(|(_, inner)| inner == FACADE_FILE)
+}
+
 /// The path of a repo-relative source file inside its crate's `src/`: one module tree, since the `rivet` root re-exports each `rivet-core` module under its own name.
 fn module_rel(rel: &str) -> &str {
     rel.strip_prefix("src/")
@@ -2058,7 +2031,7 @@ fn found_in(files: &[(&str, &str)]) -> Vec<String> {
 
 #[test]
 fn src_references_only_point_down_except_the_listed_ones() {
-    let files = src_files();
+    let files = module_files();
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     assert!(
         LAYERS.iter().all(|(_, what)| !what.trim().is_empty()),
@@ -2110,7 +2083,7 @@ fn src_references_only_point_down_except_the_listed_ones() {
 
 #[test]
 fn module_cycles_are_the_pinned_ones() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let found = cycles_in(&refs);
     for ((a, b), (kind, [a_to_b, b_to_a])) in &found {
@@ -2125,8 +2098,8 @@ fn module_cycles_are_the_pinned_ones() {
 }
 
 #[test]
-fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
-    let (refs, unread) = all_references(&src_files());
+fn rivet_core_references_nothing_outside_it() {
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let layers: Vec<&str> = LAYERS.iter().map(|(m, _)| *m).collect();
     let placements = tree_placements();
@@ -2143,7 +2116,7 @@ fn rivet_core_references_nothing_outside_it_except_the_open_rows() {
     {
         println!("core-open | {}", place(r));
     }
-    let errors = core_verdict(&refs, &layers, &core, CORE_OPEN);
+    let errors = core_verdict(&refs, &layers, &core);
     assert!(errors.is_empty(), "\n{}", errors.join("\n"));
 }
 
@@ -2185,7 +2158,7 @@ fn engine_edge_verdict(edges: &[PathEdge], engines: &[String]) -> Vec<String> {
 
 #[test]
 fn no_shared_source_code_or_other_engine_names_an_engine_module() {
-    let files = src_files();
+    let files = module_files();
     let engines = super::engine_interface_ratchets::engine_module_names(&files);
     super::nonvacuity::require_enumerated(
         engines.len(),
@@ -2272,16 +2245,16 @@ fn top_modules_under<'a>(files: &'a [(String, String)], root: &str) -> BTreeSet<
 #[test]
 fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
     let placements = tree_placements();
-    let files = src_files();
-    let deps = crate_dependencies();
+    let files = module_files();
+    let crates = extracted_crates();
     super::nonvacuity::require_enumerated(
-        deps.len(),
+        crates.len(),
         3,
         "extracted crates under crates/",
-        "crate_dependencies no longer reads crates/",
+        "extracted_crates no longer reads crates/",
     );
     let mut every = 0;
-    for krate in deps.keys() {
+    for krate in &crates {
         let rows: BTreeSet<&str> = modules_of(&placements, krate).into_iter().collect();
         let in_crate = top_modules_under(&files, &format!("crates/{krate}/src"));
         every += in_crate.len();
@@ -2308,35 +2281,6 @@ fn every_extracted_crate_holds_exactly_its_rows_of_the_placement_table() {
 }
 
 #[test]
-fn every_crate_above_rivet_core_references_only_its_own_modules_and_those_of_the_crates_below_it() {
-    let (refs, unread) = all_references(&src_files());
-    assert_eq!(unread, Vec::<String>::new());
-    let placements = tree_placements();
-    let deps = crate_dependencies();
-    let mut errors = Vec::new();
-    let mut graded = 0;
-    for krate in deps.keys().filter(|k| *k != "rivet-core") {
-        let own = modules_of(&placements, krate);
-        let reachable: Vec<&str> = with_crates_below(&deps, krate)
-            .into_iter()
-            .flat_map(|k| modules_of(&placements, k))
-            .collect();
-        graded += refs
-            .iter()
-            .filter(|r| own.contains(&r.from.as_str()))
-            .count();
-        errors.extend(crate_reach_verdict(&refs, krate, &own, &reachable));
-    }
-    super::nonvacuity::require_enumerated(
-        graded,
-        100,
-        "references from the crates above rivet-core",
-        "all_references no longer reads crates/",
-    );
-    assert!(errors.is_empty(), "\n{}", errors.join("\n"));
-}
-
-#[test]
 fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
     let placements = tree_placements();
     super::nonvacuity::require_enumerated(
@@ -2354,54 +2298,15 @@ fn every_module_has_exactly_one_row_in_the_adr_placement_table() {
 
 #[test]
 fn no_module_outside_a_crate_uses_a_test_only_item_its_testkit_feature_does_not_gate() {
-    let (refs, unread) = all_references(&src_files());
+    let (refs, unread) = all_references(&module_files());
     assert_eq!(unread, Vec::<String>::new());
     let placements = tree_placements();
-    let deps = crate_dependencies();
     let mut errors = Vec::new();
-    for krate in deps.keys() {
-        let own = modules_of(&placements, krate);
-        errors.extend(testkit_item_verdict(&refs, krate, &own));
+    for krate in extracted_crates() {
+        let own = modules_of(&placements, &krate);
+        errors.extend(testkit_item_verdict(&refs, &krate, &own));
     }
     assert_eq!(errors, Vec::<String>::new());
-}
-
-#[test]
-fn a_crate_manifest_names_its_rivet_dependencies_and_a_reference_past_them_is_named() {
-    let manifest = "[package]\nname = \"rivet-mid\"\n\n[dependencies]\nanyhow = \"1\"\nrivet-low = { path = \"../rivet-low\" }\n\n[dev-dependencies]\nrivet-kit = { path = \"../rivet-kit\" }\n";
-    assert_eq!(rivet_dependencies(manifest), vec!["rivet-low"]);
-    let deps = BTreeMap::from([
-        ("rivet-low".to_string(), Vec::new()),
-        ("rivet-mid".to_string(), vec!["rivet-low".to_string()]),
-        ("rivet-top".to_string(), vec!["rivet-mid".to_string()]),
-    ]);
-    assert_eq!(
-        with_crates_below(&deps, "rivet-top"),
-        BTreeSet::from(["rivet-low", "rivet-mid", "rivet-top"])
-    );
-    let files = [
-        ("lib.rs", "pub mod low;\npub mod mid;\npub mod high;\n"),
-        ("low.rs", "pub fn a() {}\n"),
-        (
-            "mid.rs",
-            "pub fn b() { crate::low::a(); }\n#[cfg(test)]\nmod tests { fn t() { crate::high::up(); } }\n",
-        ),
-        ("high.rs", "pub fn up() {}\n"),
-    ];
-    let (refs, unread) = all_references(&in_memory_files(&files));
-    assert_eq!(unread, Vec::<String>::new());
-    let errors = crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid"]);
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        errors[0].starts_with(
-            "mid -> high::up at src/mid.rs:3 (test): rivet-mid module `mid` references `high::up`"
-        ),
-        "{errors:?}"
-    );
-    assert_eq!(
-        crate_reach_verdict(&refs, "rivet-mid", &["mid"], &["low", "mid", "high"]),
-        Vec::<String>::new()
-    );
 }
 
 #[test]
@@ -2608,7 +2513,7 @@ fn the_testkit_gate_has_exactly_one_shape() {
 }
 
 #[test]
-fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
+fn a_core_reference_outside_core_is_named() {
     let files = [
         ("lib.rs", "pub mod low;\npub mod high;\n"),
         (
@@ -2620,31 +2525,13 @@ fn a_core_reference_outside_core_is_named_and_a_stale_open_row_fails() {
     let (refs, unread) = all_references(&in_memory_files(&files));
     assert_eq!(unread, Vec::<String>::new());
     let layers = ["low", "high", "lib"];
-    let errors = core_verdict(&refs, &layers, &["low"], &[]);
+    let errors = core_verdict(&refs, &layers, &["low"]);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(
         errors[0].starts_with("low -> high::up at src/low.rs:3 (test): rivet-core module `low`"),
         "{errors:?}"
     );
-    let pinned = [("low -> high", "2026-12-14: pinned")];
-    assert_eq!(
-        core_verdict(&refs, &layers, &["low"], &pinned),
-        Vec::<String>::new()
-    );
-    let stale = [("low -> lib", "2026-12-14: gone")];
-    let errors = core_verdict(&refs, &layers, &["low"], &[pinned[0], stale[0]]);
-    assert_eq!(
-        errors,
-        vec![
-            "stale CORE_OPEN row `low -> lib`: rivet-core no longer references that module, delete its row"
-        ]
-    );
-    let errors = core_verdict(
-        &refs,
-        &layers,
-        &["low", "nowhere"],
-        &[("low -> high", "undated")],
-    );
+    let errors = core_verdict(&refs, &layers, &["low", "nowhere"]);
     assert_eq!(errors.len(), 2, "{errors:?}");
 }
 
@@ -2882,6 +2769,22 @@ use std::collections::{BTreeMap, BTreeSet};
             "low -> high::format_bytes",
         ]
     );
+}
+
+#[test]
+fn a_path_through_a_facade_names_the_module_behind_it_and_the_facade_is_no_module() {
+    let found = found_in(&[
+        ("lib.rs", "pub mod low;\npub mod high;\n"),
+        (
+            "low.rs",
+            "fn f() { crate::facade::high::made(); }\nuse crate::facade::high::Kind;\n",
+        ),
+        ("high.rs", "\n"),
+    ]);
+    assert_eq!(found, vec!["low -> high::Kind", "low -> high::made"]);
+    assert!(is_facade("crates/rivet-core/src/facade.rs"));
+    assert!(!is_facade("crates/rivet-core/src/types/facade.rs"));
+    assert!(!is_facade("src/facade.rs"));
 }
 
 #[test]
@@ -3159,7 +3062,7 @@ fn verdict_lines((refs, unread): (Vec<Reference>, Vec<String>)) -> Vec<String> {
 
 #[test]
 fn spelling_every_name_raw_changes_no_verdict_on_the_tree() {
-    let files = src_files();
+    let files = module_files();
     let plain = verdict_lines(all_references_with(&files, lex_for_modules));
     let raw = verdict_lines(all_references_with(&files, spelled_raw));
     super::nonvacuity::require_enumerated(

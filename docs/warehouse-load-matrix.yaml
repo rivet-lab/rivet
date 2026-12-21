@@ -7,7 +7,7 @@
 # type resolver's claims (offline, crates/rivet-core/src/types/target.rs tests) and each warehouse's OWN
 # autoload (the cited live tests drive `bq load`, the `snow` CLI, ClickHouse `file()`
 # and DuckDB `read_parquet` directly). It does NOT grade `rivet load`, which declares
-# the schema from `target_type` instead of autoloading (src/load/bigquery/ddl.rs).
+# the schema from `target_type` instead of autoloading (crates/rivet-load-bigquery/src/bigquery/ddl.rs).
 #
 # The bug class this guards (the process rules "Remediation hints must recover from the
 # degraded state" + its native/autoload-truth extension): the resolver must never

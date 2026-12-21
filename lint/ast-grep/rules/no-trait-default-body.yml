@@ -1,0 +1,182 @@
+id: no-trait-default-body
+language: rust
+severity: error
+message: "a default body in a product trait, or a method an extension impl of a trait object or a type parameter adds, lets an implementor skip a decision: make the method required or answer it as a capability"
+files:
+  - "src/**"
+  - "crates/**"
+utils:
+  pointer-name:
+    regex: '(?:^|[:&\s(])(?:Box|Arc|Rc|Pin)$'
+  pointer:
+    any:
+      - kind: generic_type
+      - kind: generic_type_with_turbofish
+    has:
+      field: type
+      matches: pointer-name
+  header-error:
+    kind: ERROR
+    any:
+      - inside:
+          kind: impl_item
+          stopBy: neighbor
+      - inside:
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            stopBy: neighbor
+            all:
+              - matches: pointer
+              - matches: self-slot
+  self-slot:
+    any:
+      - inside:
+          kind: impl_item
+          field: type
+          stopBy: neighbor
+      - inside:
+          kind: tuple_type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: reference_type
+          field: type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: bounded_type
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: scoped_type_identifier
+          field: name
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: generic_type
+          field: type
+          not:
+            matches: pointer
+          matches: self-slot
+          stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            matches: pointer
+            stopBy: neighbor
+            any:
+              - matches: self-slot
+              - inside:
+                  matches: header-error
+                  stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            matches: header-error
+            stopBy: neighbor
+            follows:
+              matches: pointer-name
+              stopBy: neighbor
+  subject:
+    any:
+      - kind: type_identifier
+        pattern: $P
+      - kind: scoped_type_identifier
+        has:
+          field: name
+          matches: subject
+      - kind: generic_type
+        has:
+          field: type
+          matches: subject
+      - kind: reference_type
+        has:
+          field: type
+          matches: subject
+      - kind: higher_ranked_trait_bound
+        has:
+          field: type
+          matches: subject
+  extended:
+    any:
+      - kind: dynamic_type
+        matches: self-slot
+      - kind: type_identifier
+        pattern: $P
+        matches: self-slot
+        inside:
+          kind: impl_item
+          stopBy: end
+          any:
+            - has:
+                field: type_parameters
+                has:
+                  kind: type_parameter
+                  has:
+                    field: name
+                    pattern: $P
+            - has:
+                kind: where_clause
+                has:
+                  kind: where_predicate
+                  has:
+                    field: left
+                    matches: subject
+  extension-impl:
+    kind: impl_item
+    has:
+      stopBy:
+        kind: declaration_list
+      matches: extended
+  member:
+    any:
+      - kind: function_item
+      - kind: macro_invocation
+  brace-tree:
+    kind: token_tree
+    regex: '^\{'
+  token-trait-body:
+    matches: brace-tree
+    follows:
+      regex: '^trait$'
+      stopBy:
+        any:
+          - regex: '^;$'
+          - matches: brace-tree
+rule:
+  any:
+    - matches: member
+      inside:
+        kind: declaration_list
+        stopBy: neighbor
+        inside:
+          kind: trait_item
+          stopBy: neighbor
+    - matches: member
+      inside:
+        kind: declaration_list
+        stopBy: neighbor
+        inside:
+          matches: extension-impl
+          stopBy: neighbor
+    - matches: brace-tree
+      inside:
+        matches: token-trait-body
+        stopBy: neighbor
+      follows:
+        regex: '^fn$'
+        stopBy:
+          any:
+            - regex: '^;$'
+            - matches: brace-tree
+    - kind: ERROR
+      regex: '\b(?:impl|trait)\b'
+      has:
+        stopBy: end
+        matches: member

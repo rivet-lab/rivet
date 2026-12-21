@@ -11,7 +11,7 @@
 //! even when `start`/`end` bounds are typed integers.  Use [`quote_ident`] for
 //! every identifier that is not a literal written by the developer.
 
-pub mod dialect;
+pub(crate) mod dialect;
 
 use dialect::SqlEngine;
 pub use dialect::{alias, bind_marker, derived, first_rows, page_limit, quote_ident, row_at};

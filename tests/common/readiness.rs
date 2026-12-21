@@ -291,6 +291,19 @@ impl Entry {
     }
 }
 
+/// Whether `addr` (`host:port`) accepts a connection within the connect deadline.
+pub fn tcp_open(addr: &str) -> bool {
+    accepting(addr).is_some()
+}
+
+/// Stops the cell, naming `what`, unless loopback `port` accepts a connection.
+pub fn require_open(port: u16, what: &str) {
+    assert!(
+        tcp_open(&format!("127.0.0.1:{port}")),
+        "fixture: {what} is not up on :{port}"
+    );
+}
+
 /// Ready when a compose service outside the registry accepts at `host:port`; it carries no identity to compare.
 pub fn outside_registry(service: &str, host: &str, port: u16) -> Readiness {
     let addr = format!("{host}:{port}");

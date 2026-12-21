@@ -13,7 +13,7 @@
 //!                     manifest, `_SUCCESS` — via `maybe_cleanup` → `delete_under`
 //!                     → `store.remove_all`. It asks nothing.
 //!
-//! `src/load/plan.rs` states the relationship in its own words: gc_orphans is
+//! `crates/rivet-load/src/load/plan.rs` states the relationship in its own words: gc_orphans is
 //! "strictly gentler than `cleanup_source`, which wipes the whole prefix". So the
 //! gentler delete honours a classification the total one skips.
 //!
@@ -39,14 +39,14 @@ use std::path::PathBuf;
 fn dispatch_src() -> String {
     // The load orchestrator (this gate's whole subject: cleanup_target,
     // maybe_gc_orphans, the CDC cleanup_source consumers) was evicted from
-    // dispatch.rs into src/load/orchestrate.rs (arch-roast 2026-08-21), and the
-    // staged-prefix lifecycle from there into src/load/staging.rs; the gate
+    // dispatch.rs into crates/rivet-load/src/load/orchestrate.rs (arch-roast 2026-08-21), and the
+    // staged-prefix lifecycle from there into crates/rivet-load/src/load/staging.rs; the gate
     // follows its subject. The router is still read so a consumer left in (or
     // returned to) it is still graded.
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let p = root.join("src/load/orchestrate.rs");
+    let p = root.join("crates/rivet-load/src/load/orchestrate.rs");
     let p2 = root.join("src/cli/dispatch.rs");
-    let p3 = root.join("src/load/staging.rs");
+    let p3 = root.join("crates/rivet-load/src/load/staging.rs");
     let mut out = String::new();
     for path in [&p, &p2, &p3] {
         let all = std::fs::read_to_string(path)
@@ -194,7 +194,7 @@ fn cleanup_source_must_consult_the_active_run_ledger() {
          prefix without asking whether a run is writing there: {}\n\n\
          Its sibling on the same prefix — `gc_orphans`, which only removes parts no Success \
          manifest references — does ask (`has_active_run_on_prefix`, failing conservative on a \
-         query error). src/load/plan.rs calls gc_orphans \"strictly gentler than cleanup_source, \
+         query error). crates/rivet-load/src/load/plan.rs calls gc_orphans \"strictly gentler than cleanup_source, \
          which wipes the whole prefix\", so the destructive path skips the classification the \
          gentle one must honour.\n\
          `state: Option<&StateStore>` is already in scope at each of these sites — the ledger is \

@@ -159,7 +159,7 @@ fn an_unmeasured_offline_reach_grades_every_mutant() {
     std::fs::write(
         &list,
         "src/pipeline/run.rs:99:1: replace run_pool -> Result<()> with Ok(())\n\
-         src/manifest.rs:10:5: replace * with + in compute_part_checksums\n\
+         crates/rivet-delivery/src/manifest.rs:10:5: replace * with + in compute_part_checksums\n\
          src/plan/waves.rs:109:38: replace && with || in pack\n",
     )
     .expect("write fixture list");

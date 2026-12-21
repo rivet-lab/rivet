@@ -81,6 +81,10 @@ A native type that no common kind reads may still be delivered as a type a commo
 - The migration is per engine, each behind its own live check-equals-run test: Oracle, PostgreSQL, MySQL, SQL Server, MongoDB.
 - Source-side limits that no mapping can fix are reported by `rivet doctor` / `check` as named findings, not discovered in the data: Oracle LogMiner ignoring tables with identity columns, BFILE or nested tables; SQL Server CDC writing NULL for unchanged `max` types in update-before and for computed columns; MySQL `binlog_row_image` other than `FULL`, `PARTIAL_JSON`, and `binlog_row_metadata=MINIMAL`; PostgreSQL unchanged TOAST values without `REPLICA IDENTITY FULL`.
 
+### As implemented: `TimeOfDayOffset` and `BitString` (2026-12-19)
+
+CP5 lists `TimeOfDayOffset` and `BitString` in the initial set and the renderer table above lists them with no renderer in any engine. As implemented they are not variants of `TextForm`: the facade work of ADR-0044 found their two renderers (`time_of_day_offset`, `bit_string` in `types/delivery.rs`) unused by any product code, and removed the renderers, the two variants and their `forms.*` rows in `docs/type-capability-matrix.yaml`. No type was delivered through either form, so no output changed. A type that needs one of them adds the variant, its matrix row and its renderer together, as CP5 requires.
+
 ## Sources
 
 - PostgreSQL data types and output functions: https://www.postgresql.org/docs/current/datatype.html

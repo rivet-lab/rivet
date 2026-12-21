@@ -35,7 +35,7 @@ CELLS = generated_regions.CYCLE_FILE
 STREAM_MODE = "cdc"
 MODE_TABLE = ("crates/rivet-config/src/config/export.rs", "fn as_str")
 TARGET_TABLE = ("crates/rivet-core/src/types/target.rs", "pub fn label")
-SELF_ARM = re.compile(r'Self::(\w+) => "(\w+)"')
+SELF_ARM = re.compile(r'Self::(\w+) => \{?\s*"(\w+)"')
 BEGIN = generated_regions.CYCLE
 FN_CALL_WIDTH = 60
 TEST_FN = re.compile(r"^#\[test\]\n(?:#\[[^\n]*\]\n)*fn (\w+)\(", re.M)
@@ -211,7 +211,7 @@ def wanted(root: Path, axes: dict) -> dict[str, str]:
 def stale(root: Path, axes: dict) -> list[str]:
     """The first difference of each file whose committed text is not the generator's output, and every region of the tree no generator owns (the contract cells' own check judges theirs)."""
     differ = [first_difference(rel, (root / rel).read_text(), text) for rel, text in wanted(root, axes).items() if (root / rel).read_text() != text]
-    return differ + generated_regions.foreign(root, {BEGIN: {root / CELLS}, generated_regions.CONTRACT: set(generated_regions.rust_files(root))})
+    return differ + generated_regions.foreign(root, {BEGIN: {root / CELLS}, generated_regions.RULE: {root / generated_regions.RULE_FILE}, generated_regions.CONTRACT: set(generated_regions.rust_files(root))})
 
 
 def write(root: Path, axes: dict) -> None:

@@ -764,9 +764,6 @@ fn bench_utf8_text_append(c: &mut Criterion) {
 }
 
 // ── CSV binary hex: per-byte write!("{:02x}") vs table + chunked write_all ───
-// Mirrors the Binary arm of write_csv_value in src/format/csv.rs. The old form
-// drove core::fmt through the dyn-Write vtable once per byte; the new form is a
-// table lookup batched through a 1 KiB stack buffer. Byte-identical output.
 fn hex_before(writer: &mut dyn IoWrite, bytes: &[u8]) {
     for byte in bytes {
         write!(writer, "{:02x}", byte).unwrap();

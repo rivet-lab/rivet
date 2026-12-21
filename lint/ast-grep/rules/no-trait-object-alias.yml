@@ -1,0 +1,97 @@
+id: no-trait-object-alias
+language: rust
+severity: error
+message: "a type alias or an associated type that names a trait object other than Fn, FnMut or FnOnce hides it from no-trait-default-body, so an impl on the alias adds methods to every such object: write the trait object at the use site or make it a Fn alias"
+files:
+  - "src/**"
+  - "crates/*/src/**"
+utils:
+  trivia:
+    any:
+      - kind: line_comment
+      - kind: block_comment
+  pointer-name:
+    regex: '(?:^|[:&\s(])(?:Box|Arc|Rc|Pin)$'
+  pointer:
+    any:
+      - kind: generic_type
+      - kind: generic_type_with_turbofish
+    has:
+      field: type
+      matches: pointer-name
+  value-slot:
+    any:
+      - inside:
+          kind: type_item
+          field: type
+          stopBy: neighbor
+      - inside:
+          kind: bounded_type
+          matches: value-slot
+          stopBy: neighbor
+      - inside:
+          kind: tuple_type
+          matches: value-slot
+          stopBy: neighbor
+      - inside:
+          kind: reference_type
+          field: type
+          matches: value-slot
+          stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            stopBy: neighbor
+            all:
+              - matches: pointer
+              - matches: value-slot
+      - inside:
+          kind: ERROR
+          stopBy: neighbor
+          inside:
+            kind: type_item
+            stopBy: neighbor
+          follows:
+            matches: pointer-name
+            stopBy: neighbor
+      - inside:
+          kind: type_arguments
+          stopBy: neighbor
+          inside:
+            kind: ERROR
+            stopBy: neighbor
+            inside:
+              kind: type_item
+              stopBy: neighbor
+            follows:
+              matches: pointer-name
+              stopBy: neighbor
+  fn-trait:
+    kind: function_type
+    has:
+      field: trait
+      regex: '^Fn(?:Mut|Once)?$'
+rule:
+  kind: dynamic_type
+  matches: value-slot
+  not:
+    any:
+      - has:
+          field: trait
+          matches: fn-trait
+      - inside:
+          kind: bounded_type
+          stopBy: neighbor
+          has:
+            matches: fn-trait
+      - inside:
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: '^#\[cfg\(test\)\]$'
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - matches: trivia
