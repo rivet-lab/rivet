@@ -96,6 +96,195 @@ fn matrix_naive_wall_micros(naive: &str) -> i64 {
         .timestamp_micros()
 }
 
+/// The `columns:` block both payment fixtures declare.
+const PAYMENT_COLUMNS: &str = "
+    columns:
+      amount: decimal(18,2)
+      fee: decimal(18,6)";
+
+/// Export `query` from the `source` at `url` as one export with the `extra` lines and read back its one parquet part.
+fn golden_export(
+    source: &str,
+    url: &str,
+    prefix: &str,
+    query: &str,
+    extra: &str,
+) -> (SchemaRef, Vec<RecordBatch>) {
+    let export_name = unique_name(prefix);
+    let out_dir = tempfile::tempdir().unwrap();
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let yaml = format!(
+        r#"
+source:
+  type: {source}
+  url: "{url}"
+exports:
+  - name: {export_name}
+    query: "{query}"
+    mode: full
+    format: parquet
+    compression: zstd{extra}
+    destination:
+      type: local
+      path: {out_dir}
+"#,
+        out_dir = out_dir.path().display()
+    );
+    let cfg_path = write_config(&cfg_dir, &yaml);
+
+    let out = run_rivet_export(&cfg_path, &export_name);
+    assert!(
+        out.status.success(),
+        "{source} golden export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let files = files_with_extension(out_dir.path(), "parquet");
+    assert_eq!(
+        files.len(),
+        1,
+        "{source} golden export must emit one parquet"
+    );
+    read_parquet_batches(&files[0])
+}
+
+/// The four payment rows arrive and their exact scaled sums are the source's.
+fn assert_payment_sums(batches: &[RecordBatch]) {
+    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+    assert_eq!(total_rows, 4);
+    assert_eq!(
+        sum_decimal128_scaled(batches, "amount"),
+        99_999_999_990_024_i128,
+        "SUM(amount)×10² must equal source golden (decoding must stay exact)"
+    );
+    assert_eq!(
+        sum_decimal128_scaled(batches, "fee"),
+        10_000_003_i128,
+        "SUM(fee)×10⁶ must equal source golden"
+    );
+}
+
+/// The `(id, amount, fee)` payment export keeps Decimal128, its sums and its first and last rows.
+fn assert_payment_decimals(schema: &SchemaRef, batches: &[RecordBatch]) {
+    let fields: Vec<_> = schema.fields().iter().collect();
+    assert_eq!(fields.len(), 3);
+    let other = fields[1].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!(
+            "amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
+            other
+        );
+    };
+    assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
+    let other = fields[2].data_type();
+    let DataType::Decimal128(p, s) = other else {
+        panic!("fee column golden type mismatch: {other:?}");
+    };
+    assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)");
+
+    assert_payment_sums(batches);
+
+    // Row-level anchors (scaled integers)
+    let b0 = &batches[0];
+    let amounts = b0
+        .column_by_name("amount")
+        .unwrap()
+        .as_primitive::<Decimal128Type>();
+    let fees = b0
+        .column_by_name("fee")
+        .unwrap()
+        .as_primitive::<Decimal128Type>();
+    assert_eq!(amounts.value(0), 10_i128); // 0.10 × 100
+    assert_eq!(fees.value(0), 1_i128); // 0.000001 × 10⁶
+    assert_eq!(amounts.value(3), -10_005);
+    assert_eq!(fees.value(3), -123_456);
+}
+
+/// `created_at` is a zoneless and `created_at_tz` a UTC microsecond timestamp, and row `i` of both holds `micros[i]`.
+fn assert_wall_clock_columns(schema: &SchemaRef, batches: &[RecordBatch], micros: &[i64]) {
+    let dt = schema.field_with_name("created_at").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
+        panic!("created_at must become a tz=None Arrow timestamp, got {dt:?}");
+    };
+    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
+    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
+        panic!("created_at_tz must normalize to Timestamp(..., UTC), got {dt:?}");
+    };
+    assert_eq!(tz.as_ref(), "UTC");
+
+    let b = batches.first().unwrap();
+    let column = |name: &str| {
+        b.column_by_name(name)
+            .unwrap()
+            .as_primitive::<TimestampMicrosecondType>()
+    };
+    let (naive, zoned) = (column("created_at"), column("created_at_tz"));
+    for (row, want) in micros.iter().enumerate() {
+        assert_eq!(naive.value(row), *want, "created_at row {row}");
+        assert_eq!(zoned.value(row), *want, "created_at_tz row {row}");
+    }
+}
+
+/// The shared columns of the four-row type matrix: decimals, their sums, both timestamps and the JSON documents.
+fn assert_matrix_columns(schema: &SchemaRef, batches: &[RecordBatch]) {
+    let dt = schema.field_with_name("amount").unwrap().data_type();
+    let DataType::Decimal128(18, 2) = dt else {
+        panic!("amount Decimal128 mismatch: {dt:?}");
+    };
+    let dt = schema.field_with_name("fee").unwrap().data_type();
+    let DataType::Decimal128(18, 6) = dt else {
+        panic!("fee Decimal128 mismatch: {dt:?}");
+    };
+    assert_payment_sums(batches);
+    let micros = [
+        "2035-08-07 09:08:07.987654",
+        "2019-02-03 03:07:06.554433",
+        "2020-01-15 00:00:00.000001",
+        "2021-06-30 12:59:59.999999",
+    ]
+    .map(matrix_naive_wall_micros);
+    assert_wall_clock_columns(schema, batches, &micros);
+
+    let attrs = batches
+        .first()
+        .unwrap()
+        .column_by_name("attrs")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    for (row, expected) in [
+        json!({"n": 1, "tier": "gold"}),
+        json!(["a", "b"]),
+        json!({"big": true}),
+        json!({}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(attrs.value(row)).unwrap(),
+            expected,
+            "attrs row {row}",
+        );
+    }
+}
+
+/// Row `i` of binary column `column` holds exactly `rows[i]`.
+fn assert_binary_rows(batches: &[RecordBatch], column: &str, rows: [&[u8]; 4]) {
+    let values = batches
+        .first()
+        .unwrap()
+        .column_by_name(column)
+        .unwrap()
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .unwrap();
+    for (row, want) in rows.into_iter().enumerate() {
+        assert_eq!(values.value(row), want, "{column} row {row}");
+    }
+}
+
 #[test]
 #[ignore = "live: requires docker compose stand"]
 fn golden_decimal_payments_exact_sums_and_decimal128_types() {
@@ -120,88 +309,14 @@ fn golden_decimal_payments_exact_sums_and_decimal128_types() {
     .unwrap();
     let _guard = PgCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_dec");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: postgres
-  url: "{pg_url}"
-exports:
-  - name: {export_name}
-    query: "SELECT id, amount, fee FROM {table_name} ORDER BY id"
-    mode: full
-    format: parquet
-    compression: zstd
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "postgres",
+        &pg_url,
+        "golden_dec",
+        &format!("SELECT id, amount, fee FROM {table_name} ORDER BY id"),
+        PAYMENT_COLUMNS,
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
-
-    let out = run_rivet_export(&cfg_path, &export_name);
-    assert!(
-        out.status.success(),
-        "golden decimal export failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1, "golden export must emit one parquet");
-
-    let (schema, batches) = read_parquet_batches(&files[0]);
-    let fields: Vec<_> = schema.fields().iter().collect();
-    assert_eq!(fields.len(), 3);
-    let other = fields[1].data_type();
-    let DataType::Decimal128(p, s) = other else {
-        panic!(
-            "amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
-            other
-        );
-    };
-    assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
-    let other = fields[2].data_type();
-    let DataType::Decimal128(p, s) = other else {
-        panic!("fee column golden type mismatch: {other:?}");
-    };
-    assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)");
-
-    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
-    assert_eq!(total_rows, 4);
-
-    // Roadmap sums: SUM(amount) = 999999999900.24 ; SUM(fee) = 10.000003
-    let sum_amount_scaled = sum_decimal128_scaled(&batches, "amount");
-    let sum_fee_scaled = sum_decimal128_scaled(&batches, "fee");
-
-    assert_eq!(
-        sum_amount_scaled, 99_999_999_990_024_i128,
-        "SUM(amount)×10² must equal source golden (decoding must stay exact)"
-    );
-    assert_eq!(
-        sum_fee_scaled, 10_000_003_i128,
-        "SUM(fee)×10⁶ must equal source golden"
-    );
-
-    // Row-level anchors (scaled integers)
-    let b0 = &batches[0];
-    let amounts = b0
-        .column_by_name("amount")
-        .unwrap()
-        .as_primitive::<Decimal128Type>();
-    let fees = b0
-        .column_by_name("fee")
-        .unwrap()
-        .as_primitive::<Decimal128Type>();
-    assert_eq!(amounts.value(0), 10_i128); // 0.10 × 100
-    assert_eq!(fees.value(0), 1_i128); // 0.000001 × 10⁶
-    assert_eq!(amounts.value(3), -10_005);
-    assert_eq!(fees.value(3), -123_456);
+    assert_payment_decimals(&schema, &batches);
 }
 
 #[test]
@@ -209,18 +324,6 @@ exports:
 fn golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics() {
     let pg = needs::<Postgres>();
     let pg_url = pg.url();
-
-    let naive1 =
-        NaiveDateTime::parse_from_str("2035-08-07 09:08:07.987654", "%Y-%m-%d %H:%M:%S%.f")
-            .unwrap();
-    let expected_row1_micros = naive1.and_utc().timestamp_micros();
-
-    let naive2_wall_clock_as_utc =
-        NaiveDateTime::parse_from_str("2019-02-03 03:07:06.554433", "%Y-%m-%d %H:%M:%S%.f")
-            .unwrap();
-    let expected_row2_naive_micros = naive2_wall_clock_as_utc.and_utc().timestamp_micros();
-    // Same absolute instant encoded as TIMESTAMPTZ with +05 offset (same as row2 naive when interpreted UTC).
-    let expected_row2_tstz_micros = expected_row2_naive_micros;
 
     let table_name = unique_name("golden_evt");
     let mut c = pg_connect();
@@ -240,63 +343,16 @@ fn golden_timestamps_naive_vs_timestamptz_parquet_microsecond_semantics() {
     .unwrap();
     let _guard = PgCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_ts");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: postgres
-  url: "{pg_url}"
-exports:
-  - name: {export_name}
-    query: "SELECT id, created_at, created_at_tz FROM {table_name} ORDER BY id"
-    mode: full
-    format: parquet
-    compression: zstd
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "postgres",
+        &pg_url,
+        "golden_ts",
+        &format!("SELECT id, created_at, created_at_tz FROM {table_name} ORDER BY id"),
+        "",
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
-
-    let out = run_rivet_export(&cfg_path, &export_name);
-    assert!(
-        out.status.success(),
-        "golden timestamp export: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1);
-    let (schema, batches) = read_parquet_batches(&files[0]);
-    let dt = schema.field_with_name("created_at").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
-        panic!("TIMESTAMP WITHOUT TIME ZONE must become tz=None Arrow timestamp, got {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
-        panic!("TIMESTAMPTZ must normalize to Timestamp(..., UTC), got {dt:?}");
-    };
-    assert_eq!(tz.as_ref(), "UTC");
-
-    let b = batches.first().unwrap();
-    let naive_phys = b
-        .column_by_name("created_at")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    let tstz_phys = b
-        .column_by_name("created_at_tz")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-
-    assert_eq!(naive_phys.value(0), expected_row1_micros);
-    assert_eq!(tstz_phys.value(0), expected_row1_micros);
-
-    assert_eq!(naive_phys.value(1), expected_row2_naive_micros);
-    assert_eq!(tstz_phys.value(1), expected_row2_tstz_micros);
+    let micros =
+        ["2035-08-07 09:08:07.987654", "2019-02-03 03:07:06.554433"].map(matrix_naive_wall_micros);
+    assert_wall_clock_columns(&schema, &batches, &micros);
 }
 
 #[test]
@@ -450,9 +506,9 @@ exports:
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_decimal_payments_exact_sums_and_decimal128_types() {
-    require_alive(LiveService::Mysql);
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("golden_pay_my");
     let mut c = mysql_connect();
@@ -472,96 +528,26 @@ fn mysql_golden_decimal_payments_exact_sums_and_decimal128_types() {
     .unwrap();
     let _guard = MysqlCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_my_dec");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: mysql
-  url: "{MYSQL_URL}"
-exports:
-  - name: {export_name}
-    query: "SELECT id, amount, fee FROM {table_name} ORDER BY id"
-    mode: full
-    format: parquet
-    compression: zstd
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "mysql",
+        &mysql.url(),
+        "golden_my_dec",
+        &format!("SELECT id, amount, fee FROM {table_name} ORDER BY id"),
+        PAYMENT_COLUMNS,
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
-
-    let out = run_rivet_export(&cfg_path, &export_name);
+    let amount = schema.field(1).data_type();
     assert!(
-        out.status.success(),
-        "mysql golden decimal export failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        matches!(amount, DataType::Decimal128(..)),
+        "mysql amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
+        amount
     );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1, "mysql golden export must emit one parquet");
-
-    let (schema, batches) = read_parquet_batches(&files[0]);
-    let fields: Vec<_> = schema.fields().iter().collect();
-    assert_eq!(fields.len(), 3);
-    let other = fields[1].data_type();
-    let DataType::Decimal128(p, s) = other else {
-        panic!(
-            "mysql amount column must not downgrade to {:?} (golden no-float/no-utf8 contract)",
-            other
-        );
-    };
-    assert_eq!((*p, *s), (18u8, 2i8), "amount must stay Decimal128(18,2)");
-    let other = fields[2].data_type();
-    let DataType::Decimal128(p, s) = other else {
-        panic!("mysql fee column golden type mismatch: {other:?}");
-    };
-    assert_eq!((*p, *s), (18u8, 6i8), "fee must stay Decimal128(18,6)");
-
-    assert_eq!(batches.iter().map(|b| b.num_rows()).sum::<usize>(), 4);
-
-    let sum_amount_scaled = sum_decimal128_scaled(&batches, "amount");
-    let sum_fee_scaled = sum_decimal128_scaled(&batches, "fee");
-
-    assert_eq!(sum_amount_scaled, 99_999_999_990_024_i128);
-    assert_eq!(sum_fee_scaled, 10_000_003_i128);
-
-    let b0 = &batches[0];
-    let amounts = b0
-        .column_by_name("amount")
-        .unwrap()
-        .as_primitive::<Decimal128Type>();
-    let fees = b0
-        .column_by_name("fee")
-        .unwrap()
-        .as_primitive::<Decimal128Type>();
-    assert_eq!(amounts.value(0), 10_i128);
-    assert_eq!(fees.value(0), 1_i128);
-    assert_eq!(amounts.value(3), -10_005);
-    assert_eq!(fees.value(3), -123_456);
+    assert_payment_decimals(&schema, &batches);
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_datetime_vs_timestamp_parquet_microsecond_semantics() {
-    require_alive(LiveService::Mysql);
-
-    let naive1 =
-        NaiveDateTime::parse_from_str("2035-08-07 09:08:07.987654", "%Y-%m-%d %H:%M:%S%.f")
-            .unwrap();
-    let expected_row1_micros = naive1.and_utc().timestamp_micros();
-
-    let naive2_wall_clock_as_utc =
-        NaiveDateTime::parse_from_str("2019-02-03 03:07:06.554433", "%Y-%m-%d %H:%M:%S%.f")
-            .unwrap();
-    let expected_row2_naive_micros = naive2_wall_clock_as_utc.and_utc().timestamp_micros();
-    let expected_row2_ts_micros = expected_row2_naive_micros;
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("golden_evt_my");
     let mut c = mysql_connect();
@@ -581,63 +567,18 @@ fn mysql_golden_datetime_vs_timestamp_parquet_microsecond_semantics() {
     .unwrap();
     let _guard = MysqlCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_my_ts");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: mysql
-  url: "{MYSQL_URL}"
-exports:
-  - name: {export_name}
-    query: "SELECT id, created_at_dt AS created_at, created_at_ts AS created_at_tz FROM {table_name} ORDER BY id"
-    mode: full
-    format: parquet
-    compression: zstd
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "mysql",
+        &mysql.url(),
+        "golden_my_ts",
+        &format!(
+            "SELECT id, created_at_dt AS created_at, created_at_ts AS created_at_tz FROM {table_name} ORDER BY id"
+        ),
+        "",
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
-
-    let out = run_rivet_export(&cfg_path, &export_name);
-    assert!(
-        out.status.success(),
-        "mysql golden timestamp export: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1);
-    let (schema, batches) = read_parquet_batches(&files[0]);
-    let dt = schema.field_with_name("created_at").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
-        panic!("MySQL DATETIME must become tz=None Arrow timestamp, got {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
-        panic!("MySQL TIMESTAMP must normalize to Timestamp(..., UTC), got {dt:?}");
-    };
-    assert_eq!(tz.as_ref(), "UTC");
-
-    let b = batches.first().unwrap();
-    let naive_phys = b
-        .column_by_name("created_at")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    let ts_phys = b
-        .column_by_name("created_at_tz")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-
-    assert_eq!(naive_phys.value(0), expected_row1_micros);
-    assert_eq!(ts_phys.value(0), expected_row1_micros);
-
-    assert_eq!(naive_phys.value(1), expected_row2_naive_micros);
-    assert_eq!(ts_phys.value(1), expected_row2_ts_micros);
+    let micros =
+        ["2035-08-07 09:08:07.987654", "2019-02-03 03:07:06.554433"].map(matrix_naive_wall_micros);
+    assert_wall_clock_columns(&schema, &batches, &micros);
 }
 
 #[test]
@@ -847,11 +788,6 @@ fn golden_type_matrix_full_export_parquet_roundtrip() {
     let pg_held = needs::<Postgres>();
     let pg_url = pg_held.url();
 
-    let r1_naive_micros = matrix_naive_wall_micros("2035-08-07 09:08:07.987654");
-    let r2_naive_wall = matrix_naive_wall_micros("2019-02-03 03:07:06.554433");
-    let r3_micros = matrix_naive_wall_micros("2020-01-15 00:00:00.000001");
-    let r4_micros = matrix_naive_wall_micros("2021-06-30 12:59:59.999999");
-
     let table_name = unique_name("golden_tmtx_pg");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -898,63 +834,17 @@ fn golden_type_matrix_full_export_parquet_roundtrip() {
     .unwrap();
     let _guard = PgCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_tmtx_pg_run");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: postgres
-  url: "{pg_url}"
-exports:
-  - name: {export_name}
-    query: >-
-      SELECT id, label, amount, fee, created_at, created_at_tz,
-             raw_bytes, uid, attrs
-      FROM {table_name} ORDER BY id
-    mode: full
-    format: parquet
-    compression: zstd
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        table_name = table_name,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "postgres",
+        &pg_url,
+        "golden_tmtx_pg_run",
+        &format!(
+            "SELECT id, label, amount, fee, created_at, created_at_tz, raw_bytes, uid, attrs FROM {table_name} ORDER BY id"
+        ),
+        PAYMENT_COLUMNS,
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
+    assert_matrix_columns(&schema, &batches);
 
-    let out = run_rivet_export(&cfg_path, &export_name);
-    assert!(
-        out.status.success(),
-        "golden type-matrix pg export: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1, "single parquet part");
-    let (schema, batches) = read_parquet_batches(&files[0]);
-
-    let dt = schema.field_with_name("amount").unwrap().data_type();
-    let DataType::Decimal128(18, 2) = dt else {
-        panic!("amount Decimal128 mismatch: {dt:?}");
-    };
-    let dt = schema.field_with_name("fee").unwrap().data_type();
-    let DataType::Decimal128(18, 6) = dt else {
-        panic!("fee Decimal128 mismatch: {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
-        panic!("created_at TIMESTAMP Arrow type: {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
-        panic!("created_at_tz: {dt:?}");
-    };
-    assert_eq!(tz.as_ref(), "UTC");
     let dt = schema.field_with_name("raw_bytes").unwrap().data_type();
     let DataType::Binary = dt else {
         panic!("raw_bytes BYTEA maps to Arrow Binary; got {dt:?}");
@@ -963,51 +853,24 @@ exports:
     let DataType::Utf8 = dt else {
         panic!("attrs: {dt:?}");
     };
-
-    assert_eq!(
-        sum_decimal128_scaled(&batches, "amount"),
-        99_999_999_990_024_i128,
+    assert_binary_rows(
+        &batches,
+        "raw_bytes",
+        [
+            &[0x00, 0xff, 0x01, 0x23, 0x45],
+            &[0xde, 0xad, 0xbe, 0xef],
+            &[0xca, 0xfe],
+            &[0x00],
+        ],
     );
-    assert_eq!(sum_decimal128_scaled(&batches, "fee"), 10_000_003_i128,);
-
-    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
-    assert_eq!(total_rows, 4);
-
-    let b = batches.first().unwrap();
-
-    let created_at_naive = b
-        .column_by_name("created_at")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    let tstz_phys = b
-        .column_by_name("created_at_tz")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    assert_eq!(created_at_naive.value(0), r1_naive_micros);
-    assert_eq!(tstz_phys.value(0), r1_naive_micros);
-    assert_eq!(created_at_naive.value(1), r2_naive_wall);
-    assert_eq!(tstz_phys.value(1), r2_naive_wall);
-    assert_eq!(created_at_naive.value(2), r3_micros);
-    assert_eq!(tstz_phys.value(2), r3_micros);
-    assert_eq!(created_at_naive.value(3), r4_micros);
-    assert_eq!(tstz_phys.value(3), r4_micros);
-
-    let rb = b
-        .column_by_name("raw_bytes")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .unwrap();
-    assert_eq!(rb.value(0), &[0x00, 0xff, 0x01, 0x23, 0x45]);
-    assert_eq!(rb.value(1), &[0xde, 0xad, 0xbe, 0xef]);
-    assert_eq!(rb.value(2), &[0xca, 0xfe]);
-    assert_eq!(rb.value(3), &[0x00]);
 
     // UUID is now `FixedSizeBinary(16)` (was Utf8) — see
     // `golden_uuid_fixed_size_binary_roundtrip_canonical_bytes` for the
     // single-column variant + rationale. Read raw bytes, hex-render for
     // the comparison so the test still pins the canonical UUID value.
-    let uid_arr = b
+    let uid_arr = batches
+        .first()
+        .unwrap()
         .column_by_name("uid")
         .unwrap()
         .as_any()
@@ -1020,37 +883,12 @@ exports:
     };
     assert_eq!(to_str(0), "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380011");
     assert_eq!(to_str(3), "d0eebc99-9c0b-4ef8-bb6d-6bb9bd380044");
-
-    let attrs = b
-        .column_by_name("attrs")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
-    for (row, expected) in [
-        (0, json!({"n": 1, "tier": "gold"})),
-        (1, json!(["a", "b"])),
-        (2, json!({"big": true})),
-        (3, json!({})),
-    ] {
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(attrs.value(row)).unwrap(),
-            expected,
-            "attrs row {}",
-            row,
-        );
-    }
 }
 
 #[test]
-#[ignore = "live: requires docker compose mysql"]
+#[ignore = "live: requires docker compose stand"]
 fn mysql_golden_type_matrix_full_export_parquet_roundtrip() {
-    require_alive(LiveService::Mysql);
-
-    let r1_naive_micros = matrix_naive_wall_micros("2035-08-07 09:08:07.987654");
-    let r2_naive_wall = matrix_naive_wall_micros("2019-02-03 03:07:06.554433");
-    let r3_micros = matrix_naive_wall_micros("2020-01-15 00:00:00.000001");
-    let r4_micros = matrix_naive_wall_micros("2021-06-30 12:59:59.999999");
+    let mysql = needs::<Mysql>();
 
     let table_name = unique_name("golden_tmtx_my");
     let mut c = mysql_connect();
@@ -1098,122 +936,26 @@ fn mysql_golden_type_matrix_full_export_parquet_roundtrip() {
     .unwrap();
     let _guard = MysqlCleanup(table_name.clone());
 
-    let export_name = unique_name("golden_tmtx_my_run");
-    let out_dir = tempfile::tempdir().unwrap();
-    let cfg_dir = tempfile::tempdir().unwrap();
-    let yaml = format!(
-        r#"
-source:
-  type: mysql
-  url: "{MYSQL_URL}"
-exports:
-  - name: {export_name}
-    query: >-
-      SELECT id, label, amount, fee,
-             created_at_dt AS created_at,
-             created_at_ts AS created_at_tz,
-             raw_bytes, uid,
-             extras AS attrs
-      FROM {table_name} ORDER BY id
-    mode: full
-    format: parquet
-    compression: zstd
-    columns:
-      amount: decimal(18,2)
-      fee: decimal(18,6)
-    destination:
-      type: local
-      path: {out_dir}
-"#,
-        table_name = table_name,
-        out_dir = out_dir.path().display()
+    let (schema, batches) = golden_export(
+        "mysql",
+        &mysql.url(),
+        "golden_tmtx_my_run",
+        &format!(
+            "SELECT id, label, amount, fee, created_at_dt AS created_at, created_at_ts AS created_at_tz, raw_bytes, uid, extras AS attrs FROM {table_name} ORDER BY id"
+        ),
+        PAYMENT_COLUMNS,
     );
-    let cfg_path = write_config(&cfg_dir, &yaml);
-
-    let out = run_rivet_export(&cfg_path, &export_name);
-    assert!(
-        out.status.success(),
-        "golden type-matrix mysql export: {}",
-        String::from_utf8_lossy(&out.stderr)
+    assert_matrix_columns(&schema, &batches);
+    assert_binary_rows(
+        &batches,
+        "raw_bytes",
+        [
+            &[0x00, 0xff, 0x01, 0x23],
+            &[0xde, 0xad, 0xbe, 0xef],
+            &[0xca, 0xfe, 0x00, 0x00],
+            &[0x00, 0x00, 0x00, 0x00],
+        ],
     );
-
-    let files = files_with_extension(out_dir.path(), "parquet");
-    assert_eq!(files.len(), 1);
-    let (schema, batches) = read_parquet_batches(&files[0]);
-
-    let dt = schema.field_with_name("amount").unwrap().data_type();
-    let DataType::Decimal128(18, 2) = dt else {
-        panic!("amount Decimal128 mismatch: {dt:?}");
-    };
-    let dt = schema.field_with_name("fee").unwrap().data_type();
-    let DataType::Decimal128(18, 6) = dt else {
-        panic!("fee Decimal128 mismatch: {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, None) = dt else {
-        panic!("created_at: {dt:?}");
-    };
-    let dt = schema.field_with_name("created_at_tz").unwrap().data_type();
-    let DataType::Timestamp(TimeUnit::Microsecond, Some(tz)) = dt else {
-        panic!("created_at_tz: {dt:?}");
-    };
-    assert_eq!(tz.as_ref(), "UTC");
-
-    assert_eq!(
-        sum_decimal128_scaled(&batches, "amount"),
-        99_999_999_990_024_i128,
-    );
-    assert_eq!(sum_decimal128_scaled(&batches, "fee"), 10_000_003_i128,);
-
-    let total_rows: usize = batches.iter().map(|b| b.num_rows()).sum();
-    assert_eq!(total_rows, 4);
-
-    let b = batches.first().unwrap();
-
-    let created_at_naive = b
-        .column_by_name("created_at")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    let ts_phys = b
-        .column_by_name("created_at_tz")
-        .unwrap()
-        .as_primitive::<TimestampMicrosecondType>();
-    assert_eq!(created_at_naive.value(0), r1_naive_micros);
-    assert_eq!(ts_phys.value(0), r1_naive_micros);
-    assert_eq!(created_at_naive.value(1), r2_naive_wall);
-    assert_eq!(ts_phys.value(1), r2_naive_wall);
-    assert_eq!(created_at_naive.value(2), r3_micros);
-    assert_eq!(ts_phys.value(2), r3_micros);
-    assert_eq!(created_at_naive.value(3), r4_micros);
-    assert_eq!(ts_phys.value(3), r4_micros);
-
-    let rb = b
-        .column_by_name("raw_bytes")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .unwrap();
-    assert_eq!(rb.value(0), &[0x00, 0xff, 0x01, 0x23]);
-    assert_eq!(rb.value(1), &[0xde, 0xad, 0xbe, 0xef]);
-    assert_eq!(rb.value(2), &[0xca, 0xfe, 0x00, 0x00]);
-    assert_eq!(rb.value(3), &[0x00, 0x00, 0x00, 0x00]);
-
-    let attrs = b
-        .column_by_name("attrs")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
-    let expected_objs = vec![
-        json!({"tier": "gold", "n": 1}),
-        json!(["a", "b"]),
-        json!({"big": true}),
-        json!({}),
-    ];
-    for (row, exp) in expected_objs.into_iter().enumerate() {
-        let got = serde_json::from_str::<serde_json::Value>(attrs.value(row)).unwrap();
-        assert_eq!(got, exp, "attrs row {}", row);
-    }
 }
 
 // ── Full type-matrix: broad schema-coverage goldens ──────────────────────────
