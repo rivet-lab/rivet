@@ -1289,8 +1289,30 @@ pub fn reject_duplicate_target_tables(plans: &[(&str, LoadMode)]) -> Result<()> 
 
 /// Resolve the config's source engine into the CDC [`SourceEngine`] the dedup view's `__pos` parse is keyed on.
 pub(crate) fn source_engine(config_path: &str) -> Result<crate::load::cdc::SourceEngine> {
-    let yaml = std::fs::read_to_string(config_path)
-        .with_context(|| format!("reading config {config_path}"))?;
-    let cfg = crate::config::Config::from_yaml(&yaml).context("parsing rivet config")?;
+    let cfg = crate::config::Config::load(config_path).context("parsing rivet config")?;
     cfg.source.source_type.try_into()
+}
+
+#[cfg(test)]
+mod source_engine_tests {
+    /// `source_engine` reads the config with its `${VAR}` placeholders resolved, like every other load read.
+    #[test]
+    fn source_engine_resolves_config_variables() {
+        rivet_core::facade::host_env::set(
+            "RIVET_TEST_SRC_ENGINE_ENDPOINT",
+            "http://127.0.0.1:9000",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rivet.yaml");
+        std::fs::write(
+            &path,
+            "source:\n  type: postgres\n  url: \"postgresql://u:p@127.0.0.1:1/app\"\n\
+             exports:\n  - name: orders\n    table: orders\n    mode: cdc\n    format: parquet\n    \
+             cdc:\n      checkpoint: ./o.ckpt\n    destination:\n      type: s3\n      bucket: b\n      \
+             prefix: \"p/\"\n      endpoint: \"${RIVET_TEST_SRC_ENGINE_ENDPOINT}\"\n",
+        )
+        .unwrap();
+        let engine = super::source_engine(&path.display().to_string()).unwrap();
+        assert!(matches!(engine, crate::load::cdc::SourceEngine::Postgres));
+    }
 }
