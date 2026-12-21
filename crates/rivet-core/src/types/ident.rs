@@ -57,6 +57,29 @@ pub fn latin_fold(name: &str) -> Option<String> {
     is_safe_load_ident(&folded).then_some(folded)
 }
 
+/// A column name folded for the stamp predicates.
+pub fn stamp_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether the column name means "when the row came to BE".
+pub fn is_creation_stamp(name: &str) -> bool {
+    matches!(
+        stamp_key(name).as_str(),
+        "createdat"
+            | "madeat"
+            | "occurredat"
+            | "createdon"
+            | "createddate"
+            | "creationdate"
+            | "datecreated"
+            | "createdtime"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

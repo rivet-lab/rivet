@@ -5,27 +5,29 @@ extern crate rivet_core;
 
 pub(crate) use rivet_core::rivet_bail;
 
-/// The source side of the dial: the shared connect seam and the pinned PostgreSQL reads.
-pub mod connect {
-    pub mod postgres;
+pub mod facade;
+
+/// The source side of the dial: the pinned PostgreSQL reads.
+mod connect {
+    pub(crate) mod postgres;
 }
 
 /// The PostgreSQL source engine beside the shared source code it builds on.
-pub mod source {
-    pub mod postgres;
+mod source {
+    pub(crate) mod postgres;
 
     pub(crate) use rivet_source::source::*;
 }
 
 pub(crate) use rivet_config::config;
 pub(crate) use rivet_config::tuning;
-pub(crate) use rivet_core::error;
+pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
-pub(crate) use rivet_core::object_name;
+pub(crate) use rivet_core::facade::object_name;
 #[cfg(test)]
-pub(crate) use rivet_core::skip_log;
-pub(crate) use rivet_core::sql;
-pub(crate) use rivet_core::test_hook;
+pub(crate) use rivet_core::facade::skip_log;
+pub(crate) use rivet_core::facade::sql;
+pub(crate) use rivet_core::facade::test_hook;
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) use rivet_core::test_stub;
-pub(crate) use rivet_core::types;
+pub(crate) use rivet_core::facade::test_stub;
+pub(crate) use rivet_core::facade::types;

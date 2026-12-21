@@ -1658,7 +1658,7 @@ fn summary_schema_fingerprint_flows_into_manifest_via_builder() {
 /// This used to declare its own copy of the literal and then assert things about
 /// that copy — so it held both sides of the comparison and only editing the test
 /// could turn it red. It now reads the production constant, so changing the
-/// sentinel in `src/manifest.rs` fails here.
+/// sentinel in `crates/rivet-delivery/src/manifest.rs` fails here.
 ///
 /// The bigger half of the fix is not a test at all. The literal had THREE
 /// independent production copies: two producers (`commit::record_part`'s

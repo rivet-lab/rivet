@@ -70,7 +70,7 @@ mod tests {
     }
 
     fn plain_failure() -> anyhow::Error {
-        anyhow::anyhow!("connection reset")
+        test_anyhow!("connection reset")
     }
 
     #[test]

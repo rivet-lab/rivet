@@ -9,8 +9,8 @@
 //! See docs/adr/0026-first-party-extension-seam.md for the full seam table.
 
 use rivet::google_auth::{AdcUserTokenLoader, try_authorized_user_loader};
-use rivet::types::TypeMapping;
-use rivet::types::target::{ExportTarget, TargetColumnSpec, TargetInput};
+use rivet_core::facade::types::TypeMapping;
+use rivet_core::facade::types::target::{ExportTarget, TargetColumnSpec, TargetInput};
 
 // ExportTarget::resolve_table(self, &[TypeMapping]) -> Vec<TargetColumnSpec>
 fn seam_resolve_table(t: ExportTarget, mappings: &[TypeMapping]) -> Vec<TargetColumnSpec> {

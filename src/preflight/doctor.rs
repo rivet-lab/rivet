@@ -69,17 +69,14 @@ fn keep_first_transient(slot: &mut Option<Transient>, e: &anyhow::Error) {
 mod transient_tests {
     #[test]
     fn the_first_transient_failure_is_kept_and_a_permanent_one_is_not() {
-        let transient = anyhow::anyhow!("connection refused (os error 111)");
-        let permanent = anyhow::anyhow!("permission denied for table orders");
+        let transient = test_anyhow!("connection refused (os error 111)");
+        let permanent = test_anyhow!("permission denied for table orders");
         let mut slot = None;
         super::keep_first_transient(&mut slot, &permanent);
         assert_eq!(slot, None);
         super::keep_first_transient(&mut slot, &transient);
         assert!(slot.as_ref().is_some_and(|(s, _)| s.contains("refused")));
-        super::keep_first_transient(
-            &mut slot,
-            &anyhow::anyhow!("timed out, then connection reset"),
-        );
+        super::keep_first_transient(&mut slot, &test_anyhow!("timed out, then connection reset"));
         assert!(
             slot.as_ref().is_some_and(|(s, _)| s.contains("refused")),
             "the first is kept"
@@ -734,8 +731,8 @@ mod tests {
         let mixed = |_: &Config, _: &std::path::Path| -> Result<Vec<(String, Result<()>)>> {
             Ok(vec![
                 ("a".to_string(), Ok(())),
-                ("b".to_string(), Err(anyhow::anyhow!("first refusal"))),
-                ("c".to_string(), Err(anyhow::anyhow!("second refusal"))),
+                ("b".to_string(), Err(test_anyhow!("first refusal"))),
+                ("c".to_string(), Err(test_anyhow!("second refusal"))),
             ])
         };
         let mut checks = Vec::new();
@@ -771,7 +768,7 @@ mod tests {
         assert!(checks[0].ok);
 
         let broken = |_: &Config, _: &std::path::Path| -> Result<Vec<(String, Result<()>)>> {
-            Err(anyhow::anyhow!("probe failed"))
+            Err(test_anyhow!("probe failed"))
         };
         let mut checks = Vec::new();
         let refusal = run_plan_checks(&config, dir, &broken, true, &mut checks)
@@ -784,7 +781,7 @@ mod tests {
 
     #[test]
     fn every_tls_mode_a_tls_hint_names_is_one_the_loader_accepts() {
-        let err = anyhow::anyhow!("TLS handshake failed: certificate verify failed");
+        let err = test_anyhow!("TLS handshake failed: certificate verify failed");
         for engine in [
             SourceType::Postgres,
             SourceType::Mysql,
@@ -926,7 +923,7 @@ exports:
     #[test]
     fn audit_s3_permission_denied_403_is_auth_with_hint() {
         let dest = dest_of(DestinationType::S3);
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "PermissionDenied at write => InvalidAccessKeyId, status: 403, https://bucket.s3.amazonaws.com/probe"
         );
         let cat = categorize_dest_error(&err, &dest);
@@ -946,9 +943,8 @@ exports:
     #[test]
     fn audit_azure_send_request_error_is_connectivity_with_hint() {
         let dest = dest_of(DestinationType::Azure);
-        let err = anyhow::anyhow!(
-            "error sending request for url (https://x.blob.core.windows.net/probe)"
-        );
+        let err =
+            test_anyhow!("error sending request for url (https://x.blob.core.windows.net/probe)");
         let cat = categorize_dest_error(&err, &dest);
         assert_eq!(
             cat, "connectivity error",
@@ -966,7 +962,7 @@ exports:
     #[test]
     fn audit_dest_connection_refused_is_connectivity_with_hint() {
         let dest = dest_of(DestinationType::S3);
-        let err = anyhow::anyhow!("connection refused");
+        let err = test_anyhow!("connection refused");
         let cat = categorize_dest_error(&err, &dest);
         assert_eq!(
             cat, "connectivity error",
@@ -985,7 +981,7 @@ exports:
     fn source_host_that_cannot_resolve_stays_connectivity_by_the_seams_marker() {
         let err = crate::connect::describe_connect_error(
             "postgresql://u:p@rivet-no-such-host.invalid:5432/db",
-            anyhow::anyhow!(
+            test_anyhow!(
                 "error connecting to server: failed to lookup address information: Name or service not known"
             ),
         );
@@ -999,7 +995,7 @@ exports:
     #[test]
     fn dest_no_space_permissiondenied_is_auth() {
         let dest = dest_of(DestinationType::Gcs);
-        let err = anyhow::anyhow!("PermissionDenied (persistent) at write");
+        let err = test_anyhow!("PermissionDenied (persistent) at write");
         assert_eq!(categorize_dest_error(&err, &dest), "auth error");
         assert!(destination_error_hint("auth error", &dest).is_some());
     }
@@ -1007,14 +1003,14 @@ exports:
     #[test]
     fn dest_send_http_request_is_connectivity() {
         let dest = dest_of(DestinationType::S3);
-        let err = anyhow::anyhow!("failed to send http request to the store");
+        let err = test_anyhow!("failed to send http request to the store");
         assert_eq!(categorize_dest_error(&err, &dest), "connectivity error");
     }
 
     #[test]
     fn dest_404_stays_bucket_not_found_after_403_needle_added() {
         let dest = dest_of(DestinationType::S3);
-        let err = anyhow::anyhow!("NoSuchBucket, status: 404");
+        let err = test_anyhow!("NoSuchBucket, status: 404");
         assert_eq!(categorize_dest_error(&err, &dest), "bucket not found");
     }
 
@@ -1116,6 +1112,46 @@ exports:
                 partial_write_risk: false,
             }
         }
+
+        fn list_prefix(&self, prefix: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
+            let _ = prefix;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "list_prefix is not supported by this destination backend"
+            )
+        }
+
+        fn read(&self, key: &str) -> Result<Vec<u8>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "read is not supported by this destination backend"
+            )
+        }
+
+        fn head(&self, key: &str) -> Result<Option<crate::destination::ObjectMeta>> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "head is not supported by this destination backend"
+            )
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
+        }
     }
 
     #[test]
@@ -1164,7 +1200,7 @@ exports:
     #[test]
     fn local_permission_denied_is_permission_error_not_auth() {
         let dest = dest_of(DestinationType::Local);
-        let err = anyhow::anyhow!("Permission denied (os error 13)");
+        let err = test_anyhow!("Permission denied (os error 13)");
         let cat = categorize_dest_error(&err, &dest);
         assert_eq!(
             cat, "permission error",
@@ -1184,7 +1220,7 @@ exports:
             DestinationType::Azure,
         ] {
             let dest = dest_of(t);
-            let err = anyhow::anyhow!("PermissionDenied at write");
+            let err = test_anyhow!("PermissionDenied at write");
             assert_eq!(
                 categorize_dest_error(&err, &dest),
                 "auth error",
@@ -1196,7 +1232,7 @@ exports:
     #[test]
     fn trim_probe_error_strips_http_response_parts_and_headers() {
         let raw = "PermissionDenied (persistent) at write, context: { uri: https://b.s3.amazonaws.com/probe, response: Parts { status: 403, version: HTTP/1.1, headers: {\"x-amz-request-id\": \"ABC123\", \"content-type\": \"application/xml\"} }, service: s3 } => InvalidAccessKeyId";
-        let err = anyhow::anyhow!(raw);
+        let err = test_anyhow!("{raw}");
         let out = trim_probe_error(&err);
         assert!(
             !out.contains("Parts {") && !out.to_lowercase().contains("headers: {"),
@@ -1214,7 +1250,7 @@ exports:
 
     #[test]
     fn trim_probe_error_leaves_clean_message_intact() {
-        let err = anyhow::anyhow!("error connecting to server: Connection refused (os error 61)");
+        let err = test_anyhow!("error connecting to server: Connection refused (os error 61)");
         assert_eq!(
             trim_probe_error(&err),
             "error connecting to server: Connection refused (os error 61)"
@@ -1223,7 +1259,7 @@ exports:
 
     #[test]
     fn trim_probe_error_caps_unbounded_line() {
-        let err = anyhow::anyhow!("x".repeat(5000));
+        let err = test_anyhow!("{}", "x".repeat(5000));
         let out = trim_probe_error(&err);
         assert!(
             out.chars().count() <= 1201,
@@ -1238,7 +1274,7 @@ exports:
 
     #[test]
     fn trim_probe_error_preserves_multiline_hint_verbatim() {
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "chunked mode needs one of:\n  - chunk_column: <int col>\n  - chunk_by_key: <col>\n  - chunk_count: <n>"
         );
         let out = trim_probe_error(&err);

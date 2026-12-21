@@ -79,10 +79,10 @@ impl Listener {
 }
 
 /// An in-process PostgreSQL server that records what one client sends.
-pub mod pg_wire;
+pub(crate) mod pg_wire;
 
 /// A scripted HTTP endpoint on a loopback port: every request is recorded and answered by the script.
-pub mod http {
+pub(crate) mod http {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::sync::{Arc, Mutex};
 
@@ -305,7 +305,7 @@ mod tests {
 }
 
 /// The process logger for tests: it keeps every WARN and ERROR record, so a test can read what was warned.
-pub mod warn_log {
+pub(crate) mod warn_log {
     use std::sync::Mutex;
 
     /// Keeps WARN and ERROR records in `LINES`.

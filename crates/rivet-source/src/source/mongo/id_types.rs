@@ -342,7 +342,7 @@ mod tests {
         let empty = guard_keyed(IdTypes::default(), &keyed, |_| Ok(None)).unwrap();
         assert!(empty.brackets("c").is_empty());
         let unreadable =
-            guard_keyed(IdTypes::default(), &keyed, |_| Err(anyhow::anyhow!("down"))).unwrap();
+            guard_keyed(IdTypes::default(), &keyed, |_| Err(test_anyhow!("down"))).unwrap();
         assert!(unreadable.brackets("c").is_empty());
     }
 

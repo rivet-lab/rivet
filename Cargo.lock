@@ -3892,14 +3892,12 @@ dependencies = [
  "env_logger",
  "futures-util",
  "indicatif",
- "jsonwebtoken",
  "libc",
  "log",
  "md-5 0.11.0",
  "mongodb",
  "mysql",
  "mysql_common",
- "opendal",
  "openssl",
  "oracledb",
  "parquet",
@@ -3913,18 +3911,21 @@ dependencies = [
  "reqwest",
  "rivet-config",
  "rivet-core",
+ "rivet-delivery",
+ "rivet-load",
+ "rivet-load-bigquery",
+ "rivet-load-clickhouse",
+ "rivet-load-snowflake",
  "rivet-scenarios",
  "rivet-source",
  "rivet-source-pg",
  "rivet-state",
- "rsa",
  "rusqlite",
  "rustix",
  "rustls",
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "sha2 0.10.9",
  "simdutf8",
  "syn 3.0.9",
  "tempfile",
@@ -3962,7 +3963,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "xxhash-rust",
- "zeroize",
 ]
 
 [[package]]
@@ -4000,6 +4000,111 @@ dependencies = [
  "tokio",
  "xxhash-rust",
  "zeroize",
+]
+
+[[package]]
+name = "rivet-delivery"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bytes",
+ "chrono",
+ "csv",
+ "futures-util",
+ "libc",
+ "log",
+ "opendal",
+ "parquet",
+ "reqsign",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-load"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "bytes",
+ "chrono",
+ "log",
+ "parquet",
+ "rivet-config",
+ "rivet-core",
+ "rivet-delivery",
+ "rivet-source",
+ "rivet-state",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+]
+
+[[package]]
+name = "rivet-load-bigquery"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "log",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-load",
+ "rivet-source",
+ "serde_json",
+ "serde_yaml_ng",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "rivet-load-clickhouse"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "arrow",
+ "base64 0.22.1",
+ "bytes",
+ "log",
+ "parquet",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-load",
+ "rivet-source",
+ "serde_yaml_ng",
+ "tempfile",
+]
+
+[[package]]
+name = "rivet-load-snowflake"
+version = "0.34.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "rand 0.10.3",
+ "reqwest",
+ "rivet-config",
+ "rivet-core",
+ "rivet-load",
+ "rivet-source",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -5823,6 +5928,20 @@ name = "zeroize"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerotrie"

@@ -932,7 +932,7 @@ mod tests {
 
         lease.lose_for_test();
         let earlier = settle_run_lease(
-            Err(anyhow::anyhow!("source read failed")),
+            Err(test_anyhow!("source read failed")),
             &lease,
             &state,
             &plan,

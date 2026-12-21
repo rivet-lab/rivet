@@ -1428,6 +1428,14 @@ impl ChangeStream for PgChangeStream {
         self.owed_through = owed_after_ack(self.owed_through, parse_lsn(&lsn));
         Ok(())
     }
+
+    fn resolved_identity(&self, _configured: &str) -> Option<(String, String)> {
+        None
+    }
+
+    fn drained_frontier(&self) -> Option<Position> {
+        None
+    }
 }
 
 /// The relations a `test_decoding` TRUNCATE line names; empty if the line is not a TRUNCATE.
@@ -4378,6 +4386,17 @@ mod tests {
         assert_eq!(stream.retention_warnings(), [own]);
     }
 
+    /// A Postgres stream names no resolved identity and no drained frontier.
+    #[test]
+    fn a_pg_stream_answers_no_resolved_identity_or_drained_frontier() {
+        use crate::connect::postgres::wire_recorder::recording_server;
+        use crate::source::cdc::ChangeStream;
+        let (url, _queries) = recording_server();
+        let stream = stream_on(crate::connect::postgres::connect_client(&url, None).unwrap());
+        assert_eq!(stream.resolved_identity("t"), None);
+        assert_eq!(stream.drained_frontier(), None);
+    }
+
     #[test]
     fn a_peek_sets_the_five_formats_for_its_own_transaction() {
         use crate::connect::postgres::wire_recorder::{BEGIN_PINNED_TEXT, recording_server, sent};
@@ -4699,7 +4718,7 @@ mod tests {
         fn text_rows(&mut self, sql: &str, arg: &str) -> Result<Vec<Vec<Option<String>>>> {
             self.seen.push((sql.to_string(), arg.to_string()));
             if self.fail {
-                anyhow::bail!("catalog down");
+                test_bail!("catalog down");
             }
             Ok(self.rows.clone())
         }

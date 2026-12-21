@@ -1631,7 +1631,23 @@ mod tests {
             self.0.read(k)
         }
         fn list_prefix(&self, _: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
-            anyhow::bail!("listing unavailable")
+            test_bail!("listing unavailable")
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -1673,12 +1689,28 @@ mod tests {
         }
         fn read(&self, k: &str) -> Result<Vec<u8>> {
             if k.ends_with(MANIFEST_FILENAME) {
-                anyhow::bail!("permission denied (simulated)")
+                test_bail!("permission denied (simulated)")
             }
             self.0.read(k)
         }
         fn list_prefix(&self, p: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
             self.0.list_prefix(p)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -1715,7 +1747,7 @@ mod tests {
         }
         fn head(&self, k: &str) -> Result<Option<crate::destination::ObjectMeta>> {
             if k.ends_with(MANIFEST_FILENAME) {
-                anyhow::bail!("io timeout (simulated)")
+                test_bail!("io timeout (simulated)")
             }
             self.0.head(k)
         }
@@ -1724,6 +1756,22 @@ mod tests {
         }
         fn list_prefix(&self, p: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
             self.0.list_prefix(p)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -1762,7 +1810,7 @@ mod tests {
                 _ => true,
             };
             if hit && self.1 == op {
-                anyhow::bail!(
+                test_bail!(
                     "Unexpected (persistent) at {op}, context: {{ uri: http://h/c/{k}?{SAS_IN_STORE_ERROR}, status: 500 }}"
                 )
             }
@@ -1789,6 +1837,22 @@ mod tests {
         fn list_prefix(&self, p: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
             self.fails("list", p)?;
             self.0.list_prefix(p)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
@@ -1866,6 +1930,22 @@ mod tests {
         }
         fn list_prefix(&self, p: &str) -> Result<Vec<crate::destination::ObjectMeta>> {
             self.0.list_prefix(p)
+        }
+
+        fn remove(&self, key: &str) -> Result<()> {
+            let _ = key;
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "remove is not supported by this destination backend"
+            )
+        }
+
+        fn r#move(&self, from: &str, to: &str) -> Result<()> {
+            let _ = (from, to);
+            crate::rivet_bail!(
+                crate::error::codes::INTERNAL_DEST_INVARIANT,
+                "move is not supported by this destination backend"
+            )
         }
     }
 
