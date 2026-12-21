@@ -907,9 +907,9 @@ def learn(new: dict[str, dict[str, dict]], again: dict[str, dict[str, dict]], me
             other = keyed(again.get(test, {}), metas).get(key)
             if other is None:
                 continue
-            fn, gn, tn, _ = flat(rec, metas)
-            fa, ga, ta, _ = flat(other, metas)
-            ln, la = strip_counts(fn), realign(fn, fa)
+            f_new, gn, tn, _ = flat(rec, metas)
+            f_again, ga, ta, _ = flat(other, metas)
+            ln, la = strip_counts(f_new), realign(f_new, f_again)
             for g in gn.keys() & ga.keys():
                 if "@" in g and len(gn[g]) == len(ga[g]):
                     volatile.update(("line", g.rsplit("@", 1)[1], i) for i in loose_places(gn[g], ga[g]))
@@ -1012,8 +1012,8 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
         return {"verdict": "unstable", "why": "the two new runs did not both make this invocation", "diffs": [], "suspect": [], "ungraded": []}
     if old is None:
         return {"verdict": "differs", "why": "only the new binary made this invocation", "diffs": [], "suspect": [], "ungraded": []}
-    (fo, go, to, uo), (fn, gn, tn, un), (fa, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
-    lo, la, ln = realign(fn, fo), realign(fn, fa), strip_counts(fn)
+    (f_old, go, to, uo), (f_new, gn, tn, un), (f_again, ga, ta, ua) = (flat(r, metas) for r in (old, new, again))
+    lo, la, ln = realign(f_new, f_old), realign(f_new, f_again), strip_counts(f_new)
     killed = any(str(r.get("exit", "")).startswith(("signal", "unobserved")) for r in (old, new, again))
     racy = killed or "file" in (new.get("streams") or {}).values()
     diffs, suspect = [], []
@@ -1258,10 +1258,10 @@ def self_test() -> int:
     assert grade_group(parts(1, "BOB"), parts(2, "bob"), parts(3, "bob"))[0] == "differs"
     assert grade_group(parts(1, "bob"), parts(2, "bob"), parts(3, "bob"))[0] == "same"
     assert lettered("0a9f") == "gapf" and masked(lettered("d41d8cd98f00b204e9800998ecf8427e")) == lettered("d41d8cd98f00b204e9800998ecf8427e")
-    fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a 5"), (2, "a 3")), ((3, "a 5"), (4, "a 4")), ((5, "a 4"), (6, "a 5"))))
-    assert grade_group(fo, fn, fa)[0] == "suspect"
-    fo, fn, fa = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a x"), (2, "a y")), ((3, "a x"), (4, "a z")), ((5, "a z"), (6, "a x"))))
-    assert grade_group(fo, fn, fa)[0] == "differs"
+    f_old, f_new, f_again = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a 5"), (2, "a 3")), ((3, "a 5"), (4, "a 4")), ((5, "a 4"), (6, "a 5"))))
+    assert grade_group(f_old, f_new, f_again)[0] == "suspect"
+    f_old, f_new, f_again = (files(*ps)[1]["files.<ROOT0>/m_#.json"] for ps in (((1, "a x"), (2, "a y")), ((3, "a x"), (4, "a z")), ((5, "a z"), (6, "a x"))))
+    assert grade_group(f_old, f_new, f_again)[0] == "differs"
     tab = lambda *rows: {"columns": ["id", "k", "at"], "values": [dict(zip(["id", "k", "at"], r)) for r in rows]}
     to, tn, ta = tab(["1", "a", "t1"], ["2", "a", "t2"]), tab(["1", "a", "t3"], ["2", "b", "t4"]), tab(["2", "b", "t5"], ["1", "a", "t6"])
     assert grade_table(tab(["1", "a", "t1"]), tab(["2", "b", "t2"]), tab(["2", "b", "t3"]))[0] == "differs"
