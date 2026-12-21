@@ -286,7 +286,7 @@ def entry(path: Path, readers: Readers) -> dict:
 
 
 def snapshot(dirs: list[Path], readers: Readers, window: tuple[int, int] | None = None) -> dict:
-    """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`; with a `window` of ns times, a file last written before it is recorded as present only, and one written after it (by the test, once rivet had exited) is left out."""
+    """Every file under those of `dirs` that still exist, keyed `<ROOTk>/relative path` by each one's place in `dirs`; with a `window` of ns times, a file made after it (by the test, once rivet had exited) is left out and one last written outside it is recorded as present only (where the file system keeps no birth time, made means last written)."""
     files = {}
     for k, d in enumerate(dirs):
         if not d.is_dir():
@@ -302,11 +302,16 @@ def snapshot(dirs: list[Path], readers: Readers, window: tuple[int, int] | None 
                 p = Path(dirpath) / f
                 if not p.is_file() or p.is_symlink():
                     continue
-                written = p.stat().st_mtime_ns
-                if window and written > window[1]:
+                st = p.stat()
+                written = st.st_mtime_ns
+                born = int(getattr(st, "st_birthtime", written / 1e9) * 1e9)
+                if window and born > window[1]:
                     continue
                 key = f"<ROOT{k}>/{p.relative_to(d).as_posix()}"
-                files[key] = {"unchanged": True} if window and written < window[0] else entry(p, readers)
+                if window and not window[0] <= written <= window[1]:
+                    files[key] = {"unchanged": True}
+                else:
+                    files[key] = entry(p, readers)
             if walked > TREE_CAP:
                 break
     return files
@@ -1332,12 +1337,19 @@ def self_test() -> int:
         assert rec["exit"] == 3 and rec["stdout"] == "hello\n" and rec["roots"] == [str(work.resolve())], rec
         assert rec["files"]["<ROOT0>/out.txt"]["text"].startswith("rows 3 at"), rec["files"]
         assert rec["files"]["<ROOT0>/c.yaml"] == {"unchanged": True}, rec["files"]
-        for name, ns in (("before", 1_000), ("during", 2_000), ("after", 3_000)):
-            (work / name).write_text(name)
-            os.utime(work / name, ns=(ns, ns))
+        (work / "before").write_text("before")
+        (work / "touched").write_text("touched")
+        time.sleep(0.02)
+        t0 = time.time_ns()
+        (work / "during").write_text("during")
+        t1 = time.time_ns()
+        time.sleep(0.02)
+        (work / "after").write_text("after")
+        (work / "touched").write_text("touched again")
         with Readers() as readers:
-            snap = snapshot([work], readers, (1_500, 2_500))
+            snap = snapshot([work], readers, (t0, t1))
         assert snap["<ROOT0>/before"] == {"unchanged": True} and snap["<ROOT0>/during"] == {"text": "during"} and "<ROOT0>/after" not in snap, snap
+        assert snap.get("<ROOT0>/touched") == {"unchanged": True} or not hasattr(os.stat(work / "touched"), "st_birthtime"), snap
         p = subprocess.run([str(shim), "term"], capture_output=True, timeout=60, check=False)
         assert p.returncode == -signal.SIGTERM, p.returncode
         assert json.loads((side / "records" / UNATTRIBUTED / "term.0.json").read_text())["exit"] == "signal 15"
