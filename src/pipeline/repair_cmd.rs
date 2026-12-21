@@ -33,6 +33,7 @@ pub enum RepairReportSource {
 }
 
 pub fn run_repair_command(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
     params: Option<&HashMap<String, String>>,
@@ -61,7 +62,8 @@ pub fn run_repair_command(
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     reconcile_cmd::latest_chunk_run_under_this_plan(&plan, &state, "repair", config_path)?;
-    let reconcile_report = load_or_build_reconcile(&plan, &state, report_source, config_path)?;
+    let reconcile_report =
+        load_or_build_reconcile(engines, &plan, &state, report_source, config_path)?;
     let repair_plan = RepairPlan::from_reconcile(&reconcile_report);
 
     if !execute {
@@ -81,7 +83,7 @@ pub fn run_repair_command(
         return Ok(());
     }
 
-    let report = execute_repair(&mut plan, &state, repair_plan, config_path)?;
+    let report = execute_repair(engines, &mut plan, &state, repair_plan, config_path)?;
     emit_report(&report, &format)?;
     Ok(())
 }
@@ -118,6 +120,7 @@ fn require_destination_manifest(dest: &dyn crate::destination::Destination) -> R
 }
 
 fn load_or_build_reconcile(
+    engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     source: RepairReportSource,
@@ -148,12 +151,13 @@ fn load_or_build_reconcile(
             Ok(r)
         }
         RepairReportSource::Auto => {
-            reconcile_cmd::reconcile_chunked_fresh(plan, state, config_path)
+            reconcile_cmd::reconcile_chunked_fresh(engines, plan, state, config_path)
         }
     }
 }
 
 fn execute_repair(
+    engines: crate::source::engine_interface::Engines,
     plan: &mut ResolvedRunPlan,
     state: &StateStore,
     repair_plan: RepairPlan,
@@ -177,7 +181,7 @@ fn execute_repair(
     let dest = crate::destination::create_destination(&plan.destination)?;
     require_finished_export(plan, state, config_path, &*dest)?;
 
-    let mut src = crate::engines::create_source(&plan.source)?;
+    let mut src = engines.create_source(&plan.source)?;
     let mut summary = RunSummary::new(plan);
 
     let mut repaired: Vec<(i64, Vec<ManifestPart>)> = Vec::new();
@@ -649,6 +653,7 @@ mod tests {
         )
         .unwrap();
         let err = run_repair_command(
+            crate::engines::ENGINES,
             path.to_str().unwrap(),
             "absent",
             None,
@@ -685,7 +690,7 @@ mod tests {
         let held = super::super::chunked::try_run_lease(&run, &export, &plan.source.state_key())
             .unwrap()
             .expect("the live run's lease");
-        let err = execute_repair(&mut plan, &repair, actions(), "")
+        let err = execute_repair(crate::engines::ENGINES, &mut plan, &repair, actions(), "")
             .expect_err("refused beside the live run");
         assert_eq!(
             crate::error::error_code(&err),
@@ -696,7 +701,7 @@ mod tests {
             "{err:#}"
         );
         drop(held);
-        let after = execute_repair(&mut plan, &repair, actions(), "");
+        let after = execute_repair(crate::engines::ENGINES, &mut plan, &repair, actions(), "");
         assert_ne!(
             after.err().as_ref().and_then(crate::error::error_code),
             Some("RIVET_STATE_RUN_IN_PROGRESS"),
@@ -1190,6 +1195,7 @@ mod tests {
         let plan = crate::plan::test_support::test_plan();
         let missing = dir.path().join("absent.json").to_str().unwrap().to_string();
         let err = load_or_build_reconcile(
+            crate::engines::ENGINES,
             &plan,
             &state,
             RepairReportSource::File(missing),
@@ -1200,6 +1206,7 @@ mod tests {
         let garbage = dir.path().join("garbage.json");
         std::fs::write(&garbage, b"not json").unwrap();
         let err = load_or_build_reconcile(
+            crate::engines::ENGINES,
             &plan,
             &state,
             RepairReportSource::File(garbage.to_str().unwrap().to_string()),
@@ -1252,7 +1259,8 @@ mod tests {
             actions: Vec::new(),
             skipped: Vec::new(),
         };
-        let err = execute_repair(&mut plan, &state, actions, "").unwrap_err();
+        let err =
+            execute_repair(crate::engines::ENGINES, &mut plan, &state, actions, "").unwrap_err();
         crate::error::assert_coded(&err, "RIVET_DEST_MANIFEST_MISSING", 1);
         assert!(listing(&prefix).is_empty());
     }
@@ -1312,7 +1320,14 @@ mod tests {
             }
             let before = listing(&prefix);
             let actions = one_action(&plan, "1");
-            let err = execute_repair(&mut plan, &state, actions, "c.yaml").unwrap_err();
+            let err = execute_repair(
+                crate::engines::ENGINES,
+                &mut plan,
+                &state,
+                actions,
+                "c.yaml",
+            )
+            .unwrap_err();
             crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_RUN_UNFINISHED", 5);
             let said = err.to_string();
             assert!(
@@ -1350,7 +1365,8 @@ mod tests {
         plan.source.url = Some(crate::source::mysql::fake_server::answering_counts("1").into());
         let manifest = std::fs::read(prefix.join(MANIFEST_FILENAME)).unwrap();
         let actions = one_action(&plan, "x");
-        let report = execute_repair(&mut plan, &state, actions, "").unwrap();
+        let report =
+            execute_repair(crate::engines::ENGINES, &mut plan, &state, actions, "").unwrap();
         assert!(matches!(report.results[0].1, RepairOutcome::Skipped { .. }));
         assert_eq!(
             std::fs::read(prefix.join(MANIFEST_FILENAME)).unwrap(),
@@ -1396,6 +1412,7 @@ mod tests {
         };
         let dry = |report: String| {
             run_repair_command(
+                crate::engines::ENGINES,
                 cfg.to_str().unwrap(),
                 "orders",
                 None,

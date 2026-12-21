@@ -59,7 +59,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
     // ratchet-pin: long-function-line-sum (review 2027-02-01) sum
     // ratchet-pin: long-function-count (review 2027-02-01) strings
     // 2026-12-14: sum 6527 and count 32 first measured on main 2e48728, ADR-0042 amendment item 5.
-    ("src/cli/dispatch.rs::dispatch#1", 194),
+    ("src/cli/dispatch.rs::dispatch#1", 193),
     (
         "crates/rivet-core/src/error/retry.rs::classify_error#1",
         187,
@@ -77,7 +77,7 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         "crates/rivet-load/src/load/plan.rs::build_plans_keyed#1",
         162,
     ),
-    ("src/pipeline/apply_cmd.rs::run_apply_command#1", 252),
+    ("src/pipeline/apply_cmd.rs::run_apply_command#1", 239),
     ("src/pipeline/cdc/sink.rs::run_to_files#1", 210),
     (
         "src/pipeline/chunked/detect.rs::detect_and_generate_chunks#1",
@@ -106,8 +106,8 @@ const LONG_FUNCTIONS: &[(&str, usize)] = &[
         310,
     ),
     ("src/pipeline/report.rs::render_markdown#1", 172),
-    ("src/pipeline/run.rs::run#1", 224),
-    ("src/pipeline/run.rs::run_waves#1", 171),
+    ("src/pipeline/run.rs::run#1", 219),
+    ("src/pipeline/run.rs::run_waves#1", 164),
     (
         "src/pipeline/validate_manifest.rs::verify_unredacted#1",
         222,

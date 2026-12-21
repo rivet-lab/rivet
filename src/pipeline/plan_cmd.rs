@@ -67,6 +67,7 @@ fn plannable_exports(config: &Config, export_name: Option<&str>) -> Result<Vec<E
 }
 
 pub fn run_plan_command(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
@@ -87,7 +88,7 @@ pub fn run_plan_command(
 
     let exports = plannable_exports(&config, export_name)?;
 
-    refuse_what_run_refuses(&config, config_dir, export_name, params)?;
+    refuse_what_run_refuses(engines, &config, config_dir, export_name, params)?;
 
     let state_path = config_dir.join(".rivet_state.db");
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
@@ -96,6 +97,7 @@ pub fn run_plan_command(
 
     for export in &exports {
         built.push(build_plan_artifact(
+            engines,
             &config,
             export,
             config_path,
@@ -275,12 +277,14 @@ fn source_unreadable(export: &str, cause: anyhow::Error) -> anyhow::Error {
 
 /// Stop with the first refusal `rivet run` would raise for the selected exports.
 fn refuse_what_run_refuses(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
     export_name: Option<&str>,
     params: Option<&HashMap<String, String>>,
 ) -> Result<()> {
     for (_, verdict) in super::planning::plan_run(
+        engines,
         config,
         config_dir,
         export_name,
@@ -295,6 +299,7 @@ fn refuse_what_run_refuses(
 
 #[allow(clippy::too_many_arguments)]
 fn build_plan_artifact(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export: &crate::config::ExportConfig,
     config_path: &str,
@@ -365,7 +370,8 @@ fn build_plan_artifact(
                 .row_source
                 .as_deref()
                 .is_some_and(|s| s.starts_with("measured"));
-            let computed = compute_plan_data(&plan, diag.row_estimate, row_is_measured, state)?;
+            let computed =
+                compute_plan_data(engines, &plan, diag.row_estimate, row_is_measured, state)?;
             let hints = PrioritizationHints {
                 incremental_uses_index: diag.uses_index,
                 cursor_range_observed: diag.cursor_min.is_some() && diag.cursor_max.is_some(),
@@ -381,7 +387,7 @@ fn build_plan_artifact(
                 export.name,
                 e
             );
-            let computed = compute_plan_data(&plan, None, false, state)?;
+            let computed = compute_plan_data(engines, &plan, None, false, state)?;
             let mut warnings = vec!["preflight diagnostics unavailable".into()];
             warnings.extend(validate_warnings);
             let plan_diagnostics = PlanDiagnostics {
@@ -482,6 +488,7 @@ fn chunked_key_span(first_lo: i64, last_hi: i64) -> i64 {
 
 /// Compute the `ComputedPlanData` portion of the artifact.
 fn compute_plan_data(
+    engines: crate::source::engine_interface::Engines,
     plan: &crate::plan::ResolvedRunPlan,
     row_estimate: Option<i64>,
     row_is_measured: bool,
@@ -489,7 +496,7 @@ fn compute_plan_data(
 ) -> Result<ComputedPlanData> {
     match &plan.strategy {
         ExtractionStrategy::Chunked(cp) => {
-            let mut src = crate::engines::create_source(&plan.source)?;
+            let mut src = engines.create_source(&plan.source)?;
             let chunk_ranges = detect_and_generate_chunks(
                 &mut *src,
                 &plan.base_query,
@@ -1003,6 +1010,7 @@ mod tests {
         let state = crate::state::StateStore::open_in_memory().expect("state");
         let build = |i: usize, sealing: bool| {
             super::build_plan_artifact(
+                crate::engines::ENGINES,
                 &cfg,
                 &cfg.exports[i],
                 "rivet.yaml",
@@ -1328,6 +1336,7 @@ mod tests {
     #[test]
     fn annotate_waves_refuses_to_be_scoped_to_one_export() {
         let err = super::run_plan_command(
+            crate::engines::ENGINES,
             "/nonexistent/rivet.yaml",
             Some("just_me"),
             None,
@@ -1887,7 +1896,7 @@ mod tests {
             .expect("the fixture config loads")
         };
         let refuse = |cfg: &crate::config::Config| {
-            super::refuse_what_run_refuses(cfg, Path::new("."), None, None)
+            super::refuse_what_run_refuses(crate::engines::ENGINES, cfg, Path::new("."), None, None)
         };
         assert!(refuse(&config("{ type: local, path: ./out }")).is_ok());
         let err = refuse(&config("{ type: stdout }\n    max_file_size: 1MB"))

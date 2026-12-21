@@ -58,12 +58,13 @@ pub(crate) enum CaptureMeta<'a> {
 
 /// The resolver of the `open` stream's schema on the connection `meta` names; every engine judges a denied read.
 fn schema_resolver<'s>(
+    engines: crate::source::engine_interface::Engines,
     meta: CaptureMeta<'s>,
     open: &'static dyn crate::source::engine_interface::EngineInterface,
     url: &str,
     tls: Option<&crate::config::TlsConfig>,
 ) -> Result<CdcSchemaResolver<'s>> {
-    let all = crate::engines::all();
+    let all = (engines.all)();
     match meta {
         CaptureMeta::Lent(src) => Ok(CdcSchemaResolver::lent(open, all, src)),
         CaptureMeta::Open(interface) => CdcSchemaResolver::connect_as(interface, all, url, tls),
@@ -79,6 +80,7 @@ type Probe = (
 
 /// Open the change stream (with the engine's permission/TLS gate), resolve each table's typed schema, and drive the commit-seam file sink.
 pub(crate) fn run_capture(
+    engines: crate::source::engine_interface::Engines,
     cap: CdcCapture<'_>,
     read_bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (Vec<crate::manifest::RunManifest>, Result<()>) {
@@ -86,7 +88,7 @@ pub(crate) fn run_capture(
     let tls = cap.cdc_cfg.tls.clone();
     let checkpoint = cap.cdc_cfg.checkpoint.clone();
     let engine = cap.cdc_cfg.engine.engine();
-    let open = crate::engines::of(engine);
+    let open = (engines.of)(engine);
     let mut stream = match create_change_stream(open, &cap.cdc_cfg, PeekBound::Sized(cap.rollover))
     {
         Ok(s) => s,
@@ -117,7 +119,7 @@ pub(crate) fn run_capture(
     for why in retention {
         log::warn!("{} cdc: {why}.", engine.label());
     }
-    let mut resolver = match schema_resolver(cap.meta, open, url.expose(), tls.as_ref()) {
+    let mut resolver = match schema_resolver(engines, cap.meta, open, url.expose(), tls.as_ref()) {
         Ok(r) => r,
         Err(e) => return (Vec::new(), Err(e)),
     };
@@ -270,7 +272,7 @@ mod column_denial_breadth_tests {
                     let coded = crate::source::column_grants::code_a_revoked_column(
                         denied(),
                         "s",
-                        crate::engines::grants_of(&cfg),
+                        crate::engines::ENGINES.grants_of(&cfg),
                         cdc_leg,
                     );
                     assert_eq!(
@@ -289,16 +291,21 @@ mod column_denial_breadth_tests {
                     columns: vec!["id".to_string()],
                     select: "SELECT id FROM d.t".to_string(),
                 };
-                let moved =
-                    schema_resolver(CaptureMeta::Lent(&mut src), crate::engines::of(t), "", None)
-                        .and_then(|mut r| {
-                            r.resolve(
-                                "d.t",
-                                &crate::types::ColumnOverrides::new(),
-                                Some(&readable),
-                            )
-                        })
-                        .expect_err("the schema read is denied");
+                let moved = schema_resolver(
+                    crate::engines::ENGINES,
+                    CaptureMeta::Lent(&mut src),
+                    (crate::engines::ENGINES.of)(t),
+                    "",
+                    None,
+                )
+                .and_then(|mut r| {
+                    r.resolve(
+                        "d.t",
+                        &crate::types::ColumnOverrides::new(),
+                        Some(&readable),
+                    )
+                })
+                .expect_err("the schema read is denied");
                 assert_eq!(
                     code_of(&moved),
                     Some(codes::SOURCE_CDC_GRANTS_CHANGED),

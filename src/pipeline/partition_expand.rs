@@ -10,6 +10,7 @@ use crate::plan::partition::{self, HIVE_NULL_PARTITION};
 
 /// Replace every `partition_by` export in `selected` with its per-bucket child exports.
 pub fn expand_partitioned_exports(
+    engines: crate::source::engine_interface::Engines,
     selected: &[&ExportConfig],
     source: &SourceConfig,
     config_dir: &Path,
@@ -19,7 +20,7 @@ pub fn expand_partitioned_exports(
     for export in selected {
         match export.partition_by.as_deref() {
             None => out.push((*export).clone()),
-            Some(col) => expand_one(export, col, source, config_dir, params, &mut out)?,
+            Some(col) => expand_one(engines, export, col, source, config_dir, params, &mut out)?,
         }
     }
     Ok(out)
@@ -31,6 +32,7 @@ pub fn any_partitioned(selected: &[&ExportConfig]) -> bool {
 }
 
 fn expand_one(
+    engines: crate::source::engine_interface::Engines,
     export: &ExportConfig,
     col: &str,
     source: &SourceConfig,
@@ -38,7 +40,8 @@ fn expand_one(
     params: Option<&HashMap<String, String>>,
     out: &mut Vec<ExportConfig>,
 ) -> Result<()> {
-    let mut src = crate::engines::create_source(source)
+    let mut src = engines
+        .create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
     let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
     let base_query = projected
@@ -197,7 +200,13 @@ mod tests {
         let parent = part_export(true);
         let source = crate::plan::test_support::test_plan().source;
         let dir = tempfile::tempdir().unwrap();
-        let r = expand_partitioned_exports(&[&parent], &source, dir.path(), None);
+        let r = expand_partitioned_exports(
+            crate::engines::ENGINES,
+            &[&parent],
+            &source,
+            dir.path(),
+            None,
+        );
         assert!(r.is_err(), "nothing listens on 127.0.0.1:9999: {r:?}");
     }
 

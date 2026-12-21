@@ -185,11 +185,18 @@ pub(super) fn precomputed_ranges_need_the_drift_gate(ranges: &[(i64, i64)]) -> b
     !ranges.is_empty()
 }
 
-/// Idle source connections shared by one parallel chunked run.
-#[derive(Default)]
-pub(super) struct IdleSources(std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>);
+/// Idle source connections shared by one parallel chunked run, and the engine assembly that opens a fresh one.
+pub(super) struct IdleSources(
+    std::sync::Mutex<Vec<Box<dyn crate::source::Source>>>,
+    pub(super) crate::source::engine_interface::Engines,
+);
 
 impl IdleSources {
+    /// No idle connection yet; fresh ones open through `engines`.
+    pub(super) fn new(engines: crate::source::engine_interface::Engines) -> Self {
+        Self(std::sync::Mutex::default(), engines)
+    }
+
     /// An idle connection, or a fresh one when none is idle.
     pub(super) fn take(
         &self,
@@ -198,7 +205,7 @@ impl IdleSources {
         let idle = self.0.lock().unwrap_or_else(|p| p.into_inner()).pop();
         match idle {
             Some(src) => Ok(src),
-            None => crate::engines::create_source(cfg),
+            None => self.1.create_source(cfg),
         }
     }
 
@@ -1446,7 +1453,7 @@ mod tests {
     fn a_connection_given_back_is_taken_again_without_a_new_dial() {
         let mut cfg = make_plan("orders").source;
         cfg.url = Some("postgresql://nobody@127.0.0.1:1/x".into());
-        let idle = IdleSources::default();
+        let idle = IdleSources::new(crate::engines::ENGINES);
         assert!(idle.take(&cfg).is_err(), "nothing idle: the take must dial");
         idle.give(Box::new(keys_to_230()));
         let mut reused = idle.take(&cfg).expect("the idle connection, not a dial");

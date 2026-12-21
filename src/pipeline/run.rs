@@ -24,6 +24,28 @@ pub struct RunOptions<'a> {
     pub parallel_snapshots: bool,
     /// `--strict`: a lossy or unsupported column refuses the run instead of warning.
     pub strict: bool,
+    /// The engine assembly the bin hands to the run.
+    pub engines: crate::source::engine_interface::Engines,
+}
+
+impl RunOptions<'_> {
+    /// The options of an `apply` of a whole config: no validate, reconcile, params, parallel snapshots or strict.
+    pub(crate) fn apply(
+        engines: crate::source::engine_interface::Engines,
+        force: bool,
+        resume: bool,
+    ) -> Self {
+        Self {
+            validate: false,
+            reconcile: false,
+            resume,
+            force,
+            params: None,
+            parallel_snapshots: false,
+            strict: false,
+            engines,
+        }
+    }
 }
 
 /// True when the current process is running more than one export in this `rivet run` invocation (sequential or `--parallel-exports`).
@@ -327,8 +349,20 @@ fn reports_run_aggregate(agg: &crate::state::RunAggregate) -> bool {
     agg.total_exports > 1
 }
 
+/// Warn that `--force` without `--resume` overrides nothing but the rerun-accumulation warning.
+fn warn_force_without_resume(force: bool, resume: bool) {
+    if force && !resume {
+        log::warn!(
+            "--force without --resume only silences the rerun-accumulation warning (a prefix that \
+             already holds a prior run); it overrides nothing else — with --resume it overrides the \
+             gate against a prefix whose _SUCCESS is already present"
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: Option<&str>,
     validate: bool,
@@ -342,13 +376,7 @@ pub fn run(
     json_output: bool,
     strict: bool,
 ) -> Result<()> {
-    if force && !resume {
-        log::warn!(
-            "--force without --resume only silences the rerun-accumulation warning (a prefix that \
-             already holds a prior run); it overrides nothing else — with --resume it overrides the \
-             gate against a prefix whose _SUCCESS is already present"
-        );
-    }
+    warn_force_without_resume(force, resume);
     let config = Config::load_with_params(config_path, params)?;
 
     let config_dir = Path::new(config_path)
@@ -357,7 +385,7 @@ pub fn run(
         .to_path_buf();
 
     let run_set = RunSet::select(&config, export_name)?;
-    let expanded = run_set.in_process(&config.source, &config_dir, params)?;
+    let expanded = run_set.in_process(engines, &config.source, &config_dir, params)?;
     let exports: Vec<&ExportConfig> = expanded.iter().collect();
 
     let (run_parallel, parallel_snapshots) = run_concurrency(
@@ -375,6 +403,7 @@ pub fn run(
         params,
         parallel_snapshots,
         strict,
+        engines,
     };
 
     let name_floor = exports
@@ -396,7 +425,7 @@ pub fn run(
             return Err(e.context("state: failed to initialize state DB before spawning children"));
         }
 
-        let (run_harm, window_start) = RunHarmBracket::open(&config.source);
+        let (run_harm, window_start) = RunHarmBracket::open(engines, &config.source);
         started_at = window_start;
         let (result, child_failures, stderr_dump, child_reports) =
             parallel_children::run_exports_as_child_processes(
@@ -473,7 +502,7 @@ pub fn run(
         let n_cards = exports.len();
         let card_ui = CardUi::start(name_floor, n_cards);
 
-        let (run_harm, window_start) = RunHarmBracket::open(&config.source);
+        let (run_harm, window_start) = RunHarmBracket::open(engines, &config.source);
         started_at = window_start;
         let (collected, workers) = run_export_pool(config_path, &exports, |export, state| {
             job::run_export_job(config_path, &config, export, state, &config_dir, &opts)
@@ -569,9 +598,8 @@ pub fn run(
 /// `rivet apply -c config.yaml` (plan→apply cycle).
 pub(crate) fn run_waves(
     config_path: &str,
-    force: bool,
+    opts: RunOptions<'_>,
     parallel_cli: bool,
-    resume: bool,
     summary_output: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
@@ -580,15 +608,7 @@ pub(crate) fn run_waves(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
-    let opts = RunOptions {
-        validate: false,
-        reconcile: false,
-        resume,
-        force,
-        params: None,
-        parallel_snapshots: false,
-        strict: false,
-    };
+    let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
 
     let run_set = RunSet::select(&config, None)?;
     let children = run_set.child_processes(parallel_cli).unwrap_or_else(|why| {
@@ -600,7 +620,7 @@ pub(crate) fn run_waves(
         None => seeded!(
             "apply-skips-partition-expansion",
             config.exports.clone(),
-            run_set.in_process(&config.source, &config_dir, None)?
+            run_set.in_process(engines, &config.source, &config_dir, None)?
         ),
     };
     let children_ok = children.map(|(ok, _)| ok);
@@ -615,10 +635,11 @@ pub(crate) fn run_waves(
     let _render_flags = RenderFlags::set(compact_cards(false, total, parallel), None);
 
     let state = StateStore::open(config_path)?;
-    let (run_harm, started_at) = match parallel.then(|| RunHarmBracket::open(&config.source)) {
-        Some((bracket, window_start)) => (Some(bracket), window_start),
-        None => (None, chrono::Utc::now()),
-    };
+    let (run_harm, started_at) =
+        match parallel.then(|| RunHarmBracket::open(engines, &config.source)) {
+            Some((bracket, window_start)) => (Some(bracket), window_start),
+            None => (None, chrono::Utc::now()),
+        };
     let mut summaries: Vec<RunSummary> = Vec::with_capacity(total);
     let mut failures: Vec<anyhow::Error> = Vec::new();
     let mut all_exports: Vec<&ExportConfig> = Vec::with_capacity(total);
@@ -1052,6 +1073,7 @@ fn run_harm_verdict(deltas: &[(String, i64)], window: HarmWindow) -> Option<Stri
 
 /// The run-level source-harm bracket: one `before` snapshot, one `after` snapshot, one WARN verdict.
 pub(crate) struct RunHarmBracket<'a> {
+    engines: crate::source::engine_interface::Engines,
     source: &'a crate::config::SourceConfig,
     before: Option<Vec<(String, i64)>>,
 }
@@ -1065,15 +1087,24 @@ fn snapshot_then_stamp<T>(probe: impl FnOnce() -> T) -> (T, chrono::DateTime<chr
 impl<'a> RunHarmBracket<'a> {
     /// Take the `before` snapshot and return it with the window-START stamp, taken after the probe (see [`snapshot_then_stamp`]).
     pub(crate) fn open(
+        engines: crate::source::engine_interface::Engines,
         source: &'a crate::config::SourceConfig,
     ) -> (Self, chrono::DateTime<chrono::Utc>) {
-        let (before, window_start) = snapshot_then_stamp(|| job::harm_snapshot(source));
-        (Self { source, before }, window_start)
+        let (before, window_start) = snapshot_then_stamp(|| job::harm_snapshot(engines, source));
+        (
+            Self {
+                engines,
+                source,
+                before,
+            },
+            window_start,
+        )
     }
 
     /// Take the `after` snapshot and WARN the verdict if the window crossed the shared threshold.
     pub(crate) fn close_and_warn(self, window: HarmWindow) {
-        if let (Some(before), Some(after)) = (&self.before, job::harm_snapshot(self.source))
+        if let (Some(before), Some(after)) =
+            (&self.before, job::harm_snapshot(self.engines, self.source))
             && let Some(line) = run_harm_verdict(&job::harm_deltas(before, &after), window)
         {
             log::warn!("{line}");
@@ -1097,6 +1128,7 @@ struct PoolSplitCtx<'a> {
 
 /// Advise on, or under `--split` realize, the split of the export that dominates the pool floor.
 fn advise_or_realize_split(
+    engines: crate::source::engine_interface::Engines,
     items: &[super::pool::PoolItem],
     predicted_pre: &[(super::pool::PoolItem, super::pool::PredictedFrom)],
     effective: &mut Vec<ExportConfig>,
@@ -1116,6 +1148,7 @@ fn advise_or_realize_split(
         match &advise {
             Some((giant, n, broken)) => {
                 realized = super::split::realize(
+                    engines,
                     giant,
                     *n,
                     *broken,
@@ -1329,6 +1362,7 @@ fn predict_and_announce_pool(
 
 /// The exports a pool run executes: every selected export under `--split`, otherwise only those not already complete; `None` when nothing is left.
 fn select_pool_exports(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
     split: bool,
@@ -1338,7 +1372,7 @@ fn select_pool_exports(
     let effective: Vec<ExportConfig> = seeded!(
         "apply-skips-partition-expansion",
         config.exports.clone(),
-        RunSet::select(config, None)?.in_process(&config.source, config_dir, None)?
+        RunSet::select(config, None)?.in_process(engines, &config.source, config_dir, None)?
     )
     .into_iter()
     .filter(|e| {
@@ -1373,31 +1407,23 @@ fn pool_queue<'a>(
 /// `rivet apply <config.yaml> --pool N` (#166).
 pub(crate) fn run_pool(
     config_path: &str,
-    force: bool,
-    resume: bool,
+    opts: RunOptions<'_>,
     m: usize,
     split: bool,
     summary_output: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
     let m = m.max(1);
+    let (engines, resume) = (opts.engines, opts.resume);
     let config = Config::load_with_params(config_path, None)?;
     let config_dir = Path::new(config_path)
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
-    let opts = RunOptions {
-        validate: false,
-        reconcile: false,
-        resume,
-        force,
-        params: None,
-        parallel_snapshots: false,
-        strict: false,
-    };
     let state = StateStore::open(config_path)?;
 
-    let Some(mut effective) = select_pool_exports(&config, &config_dir, split, resume, &state)?
+    let Some(mut effective) =
+        select_pool_exports(engines, &config, &config_dir, split, resume, &state)?
     else {
         return Ok(());
     };
@@ -1413,6 +1439,7 @@ pub(crate) fn run_pool(
     let items: Vec<super::pool::PoolItem> = predicted_pre.iter().map(|(i, _)| i.clone()).collect();
 
     let realized = advise_or_realize_split(
+        engines,
         &items,
         &predicted_pre,
         &mut effective,
@@ -1460,7 +1487,7 @@ pub(crate) fn run_pool(
     let _render_flags = RenderFlags::set(false, Some(really_concurrent));
     let card_ui = CardUi::start(name_floor, pending.len());
 
-    let (run_harm, started_at) = RunHarmBracket::open(&config.source);
+    let (run_harm, started_at) = RunHarmBracket::open(engines, &config.source);
     let collected: std::sync::Mutex<Vec<PoolOutcome>> =
         std::sync::Mutex::new(Vec::with_capacity(pending.len()));
     let worker = PoolWorker {
@@ -1826,7 +1853,7 @@ mod pool_harm_tests {
         let src = &whole[..whole
             .find("\n#[cfg(test)]")
             .expect("run.rs has test modules")];
-        let open = concat!("RunHarmBracket::", "open(&config.source)");
+        let open = concat!("RunHarmBracket::", "open(engines, &config.source)");
         let close = concat!(".close_and", "_warn(");
         let anchors = [
             ("run", "\npub fn run("),

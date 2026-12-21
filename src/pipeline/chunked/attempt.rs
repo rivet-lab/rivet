@@ -41,7 +41,7 @@ pub(super) fn open_for_attempt(
     if reuses_idle_connection(attempt) {
         idle.take(cfg)
     } else {
-        crate::engines::create_source(cfg)
+        idle.1.create_source(cfg)
     }
 }
 

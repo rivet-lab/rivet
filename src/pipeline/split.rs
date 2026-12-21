@@ -93,6 +93,7 @@ fn probes_null_keys(giant: &ExportConfig) -> bool {
 
 /// Probe the giant's key span and realize the split into `n` range sub-exports.
 pub(crate) fn probe_and_synthesize(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     giant: &ExportConfig,
     config_dir: &Path,
@@ -114,7 +115,7 @@ pub(crate) fn probe_and_synthesize(
         return Ok(None);
     };
     let plan = super::planning::build_plan_coded(config, giant, config_dir, None)?;
-    let mut src = crate::engines::create_source(&plan.source)?;
+    let mut src = engines.create_source(&plan.source)?;
     if probes_null_keys(giant) {
         let probe = crate::sql::null_key_probe_sql(plan.sql_engine()?, &key, &plan.base_query);
         if src.as_mut().query_scalar(&probe)?.is_some() {
@@ -413,6 +414,7 @@ fn reserved_unit_name(clash: &str, giant: &str) -> anyhow::Error {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn realize(
+    engines: crate::source::engine_interface::Engines,
     giant: &str,
     n: usize,
     broken: f64,
@@ -449,7 +451,7 @@ pub(crate) fn realize(
             Some(u)
         }
         None => {
-            let fresh = probe_and_synthesize(config, &base, config_dir, n)?;
+            let fresh = probe_and_synthesize(engines, config, &base, config_dir, n)?;
             if let Some(units) = &fresh {
                 forget_stale_unit_checkpoints(state, &config.source.state_key(), units, true)?;
             }
@@ -644,7 +646,14 @@ mod tests {
              \x20   format: parquet\n    destination: {{ type: local, path: ./out }}\n"
         ))
         .unwrap();
-        let err = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 2).unwrap_err();
+        let err = probe_and_synthesize(
+            crate::engines::ENGINES,
+            &cfg,
+            &cfg.exports[0],
+            dir.path(),
+            2,
+        )
+        .unwrap_err();
         assert_eq!(
             crate::error::code_of(&err).map(|c| c.id),
             Some("RIVET_SOURCE_TABLE_NOT_FOUND"),
@@ -1441,6 +1450,7 @@ mod tests {
         let mut effective = vec![users, giant];
 
         let r = realize(
+            crate::engines::ENGINES,
             "daily",
             4,
             100.0,
@@ -1628,7 +1638,13 @@ mod tests {
             )
             .unwrap();
             cfg.source.source_type = engine;
-            let got = probe_and_synthesize(&cfg, &cfg.exports[0], dir.path(), 8);
+            let got = probe_and_synthesize(
+                crate::engines::ENGINES,
+                &cfg,
+                &cfg.exports[0],
+                dir.path(),
+                8,
+            );
             let declined = engine.refusal(Capability::RangeSplit).is_some();
             assert_eq!(split_declined(engine, 8), declined, "{engine:?}");
             assert!(

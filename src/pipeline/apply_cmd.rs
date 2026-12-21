@@ -11,28 +11,19 @@ use super::chunked::ChunkSource;
 use super::summary::ApplyContext;
 
 /// Entry point for `rivet apply <plan-file> [--parallel-export-processes] [--resume] [--force] [--summary-output PATH] [--json]`.
-#[allow(clippy::too_many_arguments)]
 pub fn run_apply_command(
     plan_file: &str,
-    force: bool,
+    opts: super::run::RunOptions<'_>,
     parallel: bool,
-    resume: bool,
     pool: Option<usize>,
     split: bool,
     summary_output: Option<&Path>,
     json_output: bool,
 ) -> Result<()> {
+    let (engines, force, resume) = (opts.engines, opts.force, opts.resume);
     if plan_file.ends_with(".yaml") || plan_file.ends_with(".yml") {
         if let Some(m) = pool {
-            return super::run::run_pool(
-                plan_file,
-                force,
-                resume,
-                m,
-                split,
-                summary_output,
-                json_output,
-            );
+            return super::run::run_pool(plan_file, opts, m, split, summary_output, json_output);
         }
         if split {
             log::warn!(
@@ -40,14 +31,7 @@ pub fn run_apply_command(
                  floor); ignored without --pool."
             );
         }
-        return super::run::run_waves(
-            plan_file,
-            force,
-            parallel,
-            resume,
-            summary_output,
-            json_output,
-        );
+        return super::run::run_waves(plan_file, opts, parallel, summary_output, json_output);
     }
     if pool.is_some() {
         crate::rivet_bail!(
@@ -231,9 +215,10 @@ pub fn run_apply_command(
     plan.resolve_destination(
         &crate::destination::placeholder::PlaceholderContext::for_today(&plan.export_name),
     );
-    let config = admitted_config(&artifact, &state, plan_dir, &plan)?;
+    let config = admitted_config(engines, &artifact, &state, plan_dir, &plan)?;
     let record_load_spec = config.as_ref().is_some_and(|c| c.load.is_some());
     let (result, summary) = super::run_export_job_with_chunk_source(
+        engines,
         &plan,
         &state,
         chunk_source,
@@ -276,6 +261,7 @@ pub fn run_apply_command(
 
 /// The plan's config, once the units recorded for its export still match what the source delivers.
 fn admitted_config(
+    engines: crate::source::engine_interface::Engines,
     artifact: &PlanArtifact,
     state: &StateStore,
     plan_dir: &Path,
@@ -306,7 +292,7 @@ fn admitted_config(
                 overrides,
                 path,
                 || {
-                    let mut src = crate::engines::create_source(&plan.source)?;
+                    let mut src = engines.create_source(&plan.source)?;
                     crate::preflight::type_report::probe_mappings(
                         src.as_mut(),
                         false,
@@ -468,9 +454,15 @@ mod tests {
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let state = StateStore::open_in_memory().unwrap();
         assert!(
-            admitted_config(&artifact, &state, dir.path(), &plan)
-                .unwrap()
-                .is_none()
+            admitted_config(
+                crate::engines::ENGINES,
+                &artifact,
+                &state,
+                dir.path(),
+                &plan
+            )
+            .unwrap()
+            .is_none()
         );
         let columns = [crate::state::LoadSpecColumn {
             name: "at".into(),
@@ -487,13 +479,25 @@ mod tests {
         state
             .record_load_spec(&artifact.export_name, None, &key, &columns, None, "run-1")
             .unwrap();
-        admitted_config(&artifact, &state, dir.path(), &plan)
-            .expect_err("a kept table: the source is read");
+        admitted_config(
+            crate::engines::ENGINES,
+            &artifact,
+            &state,
+            dir.path(),
+            &plan,
+        )
+        .expect_err("a kept table: the source is read");
         std::fs::write(&path, yaml).unwrap();
         assert!(
-            admitted_config(&artifact, &state, dir.path(), &plan)
-                .unwrap()
-                .is_none()
+            admitted_config(
+                crate::engines::ENGINES,
+                &artifact,
+                &state,
+                dir.path(),
+                &plan
+            )
+            .unwrap()
+            .is_none()
         );
     }
 
@@ -507,7 +511,14 @@ mod tests {
         let mut artifact = fresh_artifact();
         artifact.config_path = Some(path.to_string_lossy().into_owned());
         let plan = unreachable_plan();
-        admitted_config(&artifact, &state, dir.path(), &plan).expect_err("the source is read");
+        admitted_config(
+            crate::engines::ENGINES,
+            &artifact,
+            &state,
+            dir.path(),
+            &plan,
+        )
+        .expect_err("the source is read");
     }
 
     fn unreachable_plan() -> ResolvedRunPlan {
@@ -642,8 +653,16 @@ mod tests {
             artifact.created_at = Utc::now() - Duration::hours(hours);
             let dir = tempfile::TempDir::new().unwrap();
             let path = write_artifact(&dir, &artifact);
-            let err = run_apply_command(&path, false, false, false, None, false, None, false)
-                .unwrap_err();
+            let err = run_apply_command(
+                &path,
+                crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+                false,
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
             crate::error::assert_coded(&err, "RIVET_PLAN_ARTIFACT_STALE", 5);
             let want = format!(
                 "plan 'orders' is {phrase} (limit: 24 h). Regenerate with `rivet plan` or pass --force to override."
@@ -660,8 +679,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_artifact(&dir, &artifact);
 
-        let err =
-            run_apply_command(&path, false, false, false, None, false, None, false).unwrap_err();
+        let err = run_apply_command(
+            &path,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+            false,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("drifted") || msg.contains("cursor"),
@@ -740,8 +767,7 @@ mod tests {
                 let summary = dir.path().join(format!("replay-{cycle}.json"));
                 run_apply_command(
                     &path,
-                    false,
-                    false,
+                    crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
                     false,
                     None,
                     false,
@@ -878,8 +904,16 @@ mod tests {
             let path = write_artifact(&dir, &artifact);
             applied_state(&dir, &artifact, "success", true);
             for cycle in 1..=2 {
-                let err = run_apply_command(&path, false, false, false, None, false, None, false)
-                    .unwrap_err();
+                let err = run_apply_command(
+                    &path,
+                    crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+                    false,
+                    None,
+                    false,
+                    None,
+                    false,
+                )
+                .unwrap_err();
                 assert!(
                     format!("{err:#}").contains("max_file_size cannot be used with stdout"),
                     "{strategy:?}, snapshot {snapshot:?}, replay {cycle}: the replay must run the \
@@ -909,8 +943,16 @@ mod tests {
                     .unwrap();
                 state.update_legacy("orders", "1020").unwrap();
             }
-            let err = run_apply_command(&path, false, false, false, None, false, None, false)
-                .unwrap_err();
+            let err = run_apply_command(
+                &path,
+                crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+                false,
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
             crate::error::assert_coded(&err, "RIVET_PLAN_ARTIFACT_STALE", 5);
             assert!(
                 format!("{err:#}").contains("cursor has drifted"),
@@ -963,15 +1005,31 @@ mod tests {
             let dir = tempfile::TempDir::new().unwrap();
             let path = write_artifact(&dir, &artifact);
             applied_state(&dir, &artifact, status, exit0);
-            let err = run_apply_command(&path, force, false, false, None, false, None, false)
-                .unwrap_err();
+            let err = run_apply_command(
+                &path,
+                crate::pipeline::RunOptions::apply(crate::engines::ENGINES, force, false),
+                false,
+                None,
+                false,
+                None,
+                false,
+            )
+            .unwrap_err();
             ran(err, &format!("{status}, exit0 {exit0}, force {force}"));
         }
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_artifact(&dir, &artifact);
         applied_state(&dir, &validation_refused_artifact(), "success", true);
-        let err =
-            run_apply_command(&path, false, false, false, None, false, None, false).unwrap_err();
+        let err = run_apply_command(
+            &path,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+            false,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
         ran(err, "another plan's run");
     }
 
@@ -1037,8 +1095,7 @@ mod tests {
     fn missing_plan_file_returns_error() {
         let err = run_apply_command(
             "/tmp/rivet_nonexistent_xyzxyz.json",
-            false,
-            false,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
             false,
             None,
             false,
@@ -1060,8 +1117,7 @@ mod tests {
         std::fs::write(&path, b"not valid json at all").unwrap();
         let err = run_apply_command(
             path.to_str().unwrap(),
-            false,
-            false,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
             false,
             None,
             false,
@@ -1091,16 +1147,32 @@ mod tests {
         let tampered = json.replace("SELECT 1", "SELECT * FROM secrets");
         std::fs::write(&path, &tampered).unwrap();
 
-        let err =
-            run_apply_command(&path, false, false, false, None, false, None, false).unwrap_err();
+        let err = run_apply_command(
+            &path,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+            false,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("integrity check failed") && msg.contains("modified after planning"),
             "tampered plan must be rejected at the integrity gate, got: {msg}"
         );
 
-        let err_forced =
-            run_apply_command(&path, true, false, false, None, false, None, false).unwrap_err();
+        let err_forced = run_apply_command(
+            &path,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, true, false),
+            false,
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
         let msg_forced = format!("{err_forced:#}");
         assert!(
             msg_forced.contains("integrity check failed"),
@@ -1123,8 +1195,16 @@ mod tests {
 
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_artifact(&dir, &fresh_artifact());
-        let err =
-            run_apply_command(&path, false, false, false, Some(2), false, None, false).unwrap_err();
+        let err = run_apply_command(
+            &path,
+            crate::pipeline::RunOptions::apply(crate::engines::ENGINES, false, false),
+            false,
+            Some(2),
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_CLI_OPTION_UNSUPPORTED", 1);
     }
 

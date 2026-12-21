@@ -210,6 +210,7 @@ fn recorded_nulls(manifests: &[RunManifest]) -> BTreeMap<String, u64> {
 
 /// The verdict of one export's source read-back, or the stop that kept it from running.
 pub(crate) fn grade_export(
+    engines: crate::source::engine_interface::Engines,
     export: &ExportConfig,
     source: &SourceConfig,
     config_dir: &Path,
@@ -233,7 +234,8 @@ pub(crate) fn grade_export(
         Err(detail) => return Ok(vec![Failure::SourceReadbackMismatch { detail }]),
     };
 
-    let mut src = crate::engines::create_source(source)
+    let mut src = engines
+        .create_source(source)
         .map_err(|e| crate::pipeline::single::attach_connect_hint(e, source))?;
     let projected = crate::plan::build::project_table_read(Some(src.as_mut()), source, export)?;
     let base_query = projected

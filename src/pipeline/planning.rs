@@ -272,12 +272,13 @@ pub(crate) fn admit_columns(
 
 /// The exports `config` runs for `export_name` with every `partition_by` expanded, as `run` selects them.
 pub(crate) fn select_exports(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     export_name: Option<&str>,
     config_dir: &Path,
     params: Option<&HashMap<String, String>>,
 ) -> Result<Vec<ExportConfig>> {
-    RunSet::select(config, export_name)?.in_process(&config.source, config_dir, params)
+    RunSet::select(config, export_name)?.in_process(engines, &config.source, config_dir, params)
 }
 
 /// One batch export, or one baseline leg of a CDC export, planned and then admitted against the shared source connection.
@@ -351,6 +352,7 @@ fn refuse_recorded_unit(
 
 /// Every selected batch export, and with `cdc_baseline` every selected CDC export's capture prerequisites and pending baseline legs, planned and admitted as `run` would, in run order, stopping before the first write.
 pub(crate) fn plan_run(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
     export_name: Option<&str>,
@@ -358,7 +360,7 @@ pub(crate) fn plan_run(
     flags: PlanFlags,
     cdc_baseline: bool,
 ) -> Result<Vec<(String, Result<PlannedExport>)>> {
-    let exports = select_exports(config, export_name, config_dir, params)?;
+    let exports = select_exports(engines, config, export_name, config_dir, params)?;
     let state = seeded!(
         "setup-green-over-dead-state-postgres",
         StateStore::open_beside_if_present(config_dir)
@@ -366,7 +368,7 @@ pub(crate) fn plan_run(
             .flatten(),
         StateStore::open_beside_if_present(config_dir)?
     );
-    let mut src = match crate::engines::create_source(&config.source) {
+    let mut src = match engines.create_source(&config.source) {
         Ok(src) => Ok(src),
         Err(e) if config.source.columns_from_grants() => {
             return Err(super::attach_connect_hint(e, &config.source));
@@ -392,7 +394,7 @@ pub(crate) fn plan_run(
             continue;
         }
         if !seeded!("doctor-green-where-the-run-refuses", true, false)
-            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(config, export)
+            && let Err(e) = super::cdc_job::refuse_unmet_prerequisites(engines, config, export)
         {
             planned.push((export.name.clone(), Err(e)));
             continue;
@@ -401,7 +403,7 @@ pub(crate) fn plan_run(
             planned.push((export.name.clone(), Err(e)));
             continue;
         }
-        match super::cdc_job::pending_snapshot_legs(config, export) {
+        match super::cdc_job::pending_snapshot_legs(engines, config, export) {
             Ok(legs) => {
                 for leg in legs {
                     let one = plan_and_admit(
@@ -637,18 +639,44 @@ mod tests {
     fn an_unreachable_source_refuses_an_unadmitted_override_and_not_a_plain_plan() {
         let dir = Path::new(".");
         let grants = one_export_config("mysql", ", columns_from: grants");
-        let err = plan_run(&grants, dir, None, None, PlanFlags::default(), false)
-            .err()
-            .expect("a grants plan needs its catalog");
+        let err = plan_run(
+            crate::engines::ENGINES,
+            &grants,
+            dir,
+            None,
+            None,
+            PlanFlags::default(),
+            false,
+        )
+        .err()
+        .expect("a grants plan needs its catalog");
         assert!(format!("{err:#}").contains("127.0.0.1"), "{err:#}");
         let plain = one_export_config("mysql", "");
-        let planned = plan_run(&plain, dir, None, None, PlanFlags::default(), false).unwrap();
+        let planned = plan_run(
+            crate::engines::ENGINES,
+            &plain,
+            dir,
+            None,
+            None,
+            PlanFlags::default(),
+            false,
+        )
+        .unwrap();
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].0, "e");
         assert!(planned[0].1.is_ok());
         let mut over = plain.clone();
         over.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
-        let mut planned = plan_run(&over, dir, None, None, PlanFlags::default(), false).unwrap();
+        let mut planned = plan_run(
+            crate::engines::ENGINES,
+            &over,
+            dir,
+            None,
+            None,
+            PlanFlags::default(),
+            false,
+        )
+        .unwrap();
         let err = planned
             .remove(0)
             .1
@@ -875,7 +903,9 @@ mod tests {
     {
         crate::test_stub::warn_log::install_warn_capture();
         let (config, leg) = declared_text_leg("agree_unreachable");
-        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::ENGINES
+            .create_source(&config.source)
+            .map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
@@ -904,7 +934,9 @@ mod tests {
         let mut config = one_export_config("postgres", "");
         config.exports[0].columns = [("id".to_string(), "int64".to_string())].into();
         let leg = named_leg(&config, "agree_int_only");
-        let mut src = crate::engines::create_source(&config.source).map_err(|e| format!("{e:#}"));
+        let mut src = crate::engines::ENGINES
+            .create_source(&config.source)
+            .map_err(|e| format!("{e:#}"));
         assert!(src.is_err(), "the fixture source must be unreachable");
         let err = plan_and_admit(
             &mut src,
@@ -1170,12 +1202,15 @@ mod tests {
         let marker = out.join("a/snapshot/_SUCCESS");
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(&marker, b"").unwrap();
-        let pending: Vec<String> =
-            super::super::cdc_job::pending_snapshot_legs(&config, &config.exports[0])
-                .unwrap()
-                .into_iter()
-                .map(|l| l.snapshot_label.unwrap())
-                .collect();
+        let pending: Vec<String> = super::super::cdc_job::pending_snapshot_legs(
+            crate::engines::ENGINES,
+            &config,
+            &config.exports[0],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|l| l.snapshot_label.unwrap())
+        .collect();
         assert_eq!(pending, ["b"], "a's baseline is done, b's is pending");
         let seen = std::cell::RefCell::new(Vec::new());
         let verdicts = stream_verdicts(&config, |export, overrides| {
@@ -1343,6 +1378,7 @@ mod tests {
         };
         let plan = |config: &Config, baseline: bool| {
             plan_run(
+                crate::engines::ENGINES,
                 config,
                 Path::new("."),
                 None,
@@ -1393,7 +1429,17 @@ mod tests {
 
     /// The verdict of `orders` as `plan_run` plans it over the state beside the config in `dir`.
     fn verdict_of_orders(config: &Config, dir: &Path) -> Result<PlannedExport> {
-        let mut planned = plan_run(config, dir, None, None, PlanFlags::default(), false).unwrap();
+        let engines = crate::engines::ENGINES;
+        let mut planned = plan_run(
+            engines,
+            config,
+            dir,
+            None,
+            None,
+            PlanFlags::default(),
+            false,
+        )
+        .unwrap();
         assert_eq!(planned.len(), 1);
         planned.remove(0).1
     }

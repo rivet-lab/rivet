@@ -14,6 +14,30 @@ use crate::source::cdc::{
 /// The readable columns of each table a `columns_from: grants` read returns.
 pub type ColumnGrants = Arc<HashMap<String, ReadableColumns>>;
 
+/// The engine assembly the bin hands to shared code as a value (ADR-0044 rule 7).
+#[derive(Debug, Clone, Copy)]
+pub struct Engines {
+    /// The engine that answers for a `SourceType`.
+    pub of: fn(SourceType) -> &'static dyn EngineInterface,
+    /// Every engine, in `SourceType::ALL` order.
+    pub all: fn() -> &'static [&'static dyn EngineInterface],
+}
+
+impl Engines {
+    /// A reader of the source `config` names, its URL resolved.
+    pub fn create_source(&self, config: &crate::config::SourceConfig) -> Result<Box<dyn Source>> {
+        crate::source::create_source((self.of)(config.source_type), config)
+    }
+
+    /// The engines that judge a column denial for `config`, when its `columns_from: grants` policy is on.
+    pub fn grants_of(
+        &self,
+        config: &crate::config::SourceConfig,
+    ) -> Option<&'static [&'static dyn EngineInterface]> {
+        config.columns_from_grants().then(self.all)
+    }
+}
+
 /// What one engine answers for the shared source code; the engine assembly hands it out by `SourceType`.
 pub trait EngineInterface: Sync {
     /// The engine this interface answers for.

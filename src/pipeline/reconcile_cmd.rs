@@ -22,6 +22,7 @@ pub enum ReconcileOutputFormat {
 }
 
 pub fn run_reconcile_command(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: &str,
     params: Option<&HashMap<String, String>>,
@@ -41,7 +42,9 @@ pub fn run_reconcile_command(
     let state = StateStore::open(state_path.to_str().unwrap_or(".rivet_state.db"))?;
 
     let report = match &plan.strategy {
-        ExtractionStrategy::Chunked(_) => reconcile_chunked(&plan, &state, export, config_path)?,
+        ExtractionStrategy::Chunked(_) => {
+            reconcile_chunked(engines, &plan, &state, export, config_path)?
+        }
         ExtractionStrategy::TimeWindow { .. } => {
             crate::rivet_bail!(
                 crate::error::codes::CLI_OPTION_UNSUPPORTED,
@@ -86,20 +89,22 @@ fn enforce_reconcile_exit(summary: &ReconcileSummary) -> Result<()> {
 
 /// Run a reconcile pass against the latest chunk run and return the report.
 pub(crate) fn reconcile_chunked_fresh(
+    engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     config_path: &str,
 ) -> Result<ReconcileReport> {
-    reconcile_chunked_inner(plan, state, config_path)
+    reconcile_chunked_inner(engines, plan, state, config_path)
 }
 
 fn reconcile_chunked(
+    engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     _export: &ExportConfig,
     config_path: &str,
 ) -> Result<ReconcileReport> {
-    reconcile_chunked_inner(plan, state, config_path)
+    reconcile_chunked_inner(engines, plan, state, config_path)
 }
 
 /// The latest chunk run of `plan`, `None` when none is recorded.
@@ -133,6 +138,7 @@ pub(crate) fn latest_chunk_run_under_this_plan(
 }
 
 fn reconcile_chunked_inner(
+    engines: crate::source::engine_interface::Engines,
     plan: &ResolvedRunPlan,
     state: &StateStore,
     config_path: &str,
@@ -159,7 +165,7 @@ fn reconcile_chunked_inner(
         );
     }
 
-    let mut src = crate::engines::create_source(&plan.source)?;
+    let mut src = engines.create_source(&plan.source)?;
     let partitions = reconcile_chunked_tasks(plan, &tasks, |chunk_query| {
         let count_sql = format!(
             "SELECT COUNT(*) FROM ({chunk_query}) {}",
@@ -353,6 +359,7 @@ mod tests {
         )
         .unwrap();
         let err = run_reconcile_command(
+            crate::engines::ENGINES,
             path.to_str().unwrap(),
             "absent",
             None,
@@ -574,7 +581,13 @@ mod tests {
     #[test]
     fn reconcile_without_a_recorded_chunk_run_is_refused_by_code() {
         let state = StateStore::open_in_memory().unwrap();
-        let err = reconcile_chunked_inner(&chunked_plan(), &state, "rivet.yaml").unwrap_err();
+        let err = reconcile_chunked_inner(
+            crate::engines::ENGINES,
+            &chunked_plan(),
+            &state,
+            "rivet.yaml",
+        )
+        .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_RUN_MISSING", 1);
     }
 
@@ -592,7 +605,8 @@ mod tests {
         state
             .create_chunk_run("run_1", "orders", &stored, 3)
             .unwrap();
-        let err = reconcile_chunked_inner(&plan, &state, "rivet.yaml").unwrap_err();
+        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
+            .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_CHUNK_PLAN_CHANGED", 5);
         let said = format!("{err:#}");
         for want in [
@@ -605,7 +619,8 @@ mod tests {
         let same = super::super::chunked::chunk_plan_hash(&plan, cp);
         let state = StateStore::open_in_memory().unwrap();
         state.create_chunk_run("run_2", "orders", &same, 3).unwrap();
-        let err = reconcile_chunked_inner(&plan, &state, "rivet.yaml").unwrap_err();
+        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
+            .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_CHUNK_PLAN_CHANGED"),
@@ -628,7 +643,8 @@ mod tests {
         state
             .open_chunk_run(&was.progress_key(), "run_1", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err = reconcile_chunked_inner(&plan, &state, "rivet.yaml").unwrap_err();
+        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
+            .unwrap_err();
         crate::error::assert_coded(&err, "RIVET_STATE_RUN_SHAPE_CHANGED", 5);
         let said = format!("{err:#}");
         assert!(said.contains("`compression`"), "{said}");
@@ -640,7 +656,8 @@ mod tests {
         state
             .open_chunk_run(&plan.progress_key(), "run_2", &hash, 3, &[(1, 10)])
             .unwrap();
-        let err = reconcile_chunked_inner(&plan, &state, "rivet.yaml").unwrap_err();
+        let err = reconcile_chunked_inner(crate::engines::ENGINES, &plan, &state, "rivet.yaml")
+            .unwrap_err();
         assert_ne!(
             crate::error::error_code(&err),
             Some("RIVET_STATE_RUN_SHAPE_CHANGED"),

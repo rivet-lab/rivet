@@ -13,6 +13,7 @@ use crate::source::{self, Source};
 use crate::state::StateStore;
 
 pub(crate) fn run_with_reconnect(
+    engines: crate::source::engine_interface::Engines,
     state: &StateStore,
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
@@ -67,7 +68,7 @@ pub(crate) fn run_with_reconnect(
             std::thread::sleep(Duration::from_millis(backoff));
         }
 
-        let mut src = match crate::engines::create_source(&plan.source) {
+        let mut src = match engines.create_source(&plan.source) {
             Ok(mut s) => {
                 if let (Some(collection), Some(incarnation)) = (
                     crate::sql::strip_select_star_from(&plan.base_query),
@@ -101,7 +102,10 @@ pub(crate) fn run_with_reconnect(
         };
 
         match run_export(
-            &mut *src,
+            Reader {
+                engines,
+                src: &mut *src,
+            },
             state,
             progress,
             plan,
@@ -184,8 +188,14 @@ fn decide_export_retry(
     ExportRetry::Retry
 }
 
+/// The run's held reader and the engine assembly that opens a fresh one.
+pub(crate) struct Reader<'a> {
+    pub(crate) engines: crate::source::engine_interface::Engines,
+    pub(crate) src: &'a mut dyn Source,
+}
+
 pub(crate) fn run_export(
-    src: &mut dyn Source,
+    Reader { engines, src }: Reader<'_>,
     state: &StateStore,
     progress: &crate::state::ProgressClaim<'_>,
     plan: &ResolvedRunPlan,
@@ -198,7 +208,7 @@ pub(crate) fn run_export(
     match BatchRunner::of(plan) {
         BatchRunner::ChunkedSequentialCheckpoint | BatchRunner::ChunkedParallelCheckpoint => {
             return run_chunked_sequential_checkpoint(
-                src,
+                Reader { engines, src },
                 state,
                 plan,
                 summary,
@@ -214,7 +224,14 @@ pub(crate) fn run_export(
             return super::mongo_parallel::run_mongo_parallel(plan, summary, state);
         }
         BatchRunner::KeysetParallel => {
-            return super::keyset::run_keyset_parallel(src, plan, summary, Some(state), progress);
+            return super::keyset::run_keyset_parallel(
+                engines,
+                src,
+                plan,
+                summary,
+                Some(state),
+                progress,
+            );
         }
         BatchRunner::KeysetSequential => {
             return super::keyset::run_keyset(src, plan, summary, Some(state), progress);

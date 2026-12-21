@@ -7,16 +7,16 @@ use super::super::{RunSummary, progress::ChunkProgress};
 use super::{ChunkSource, chunked_plan, config_hint, ensure_chunk_checkpoint_plan};
 use crate::error::Result;
 use crate::journal::RunEvent;
+use crate::pipeline::single::Reader;
 use crate::plan::ResolvedRunPlan;
 use crate::resource;
-use crate::source::Source;
 use crate::state::StateStore;
 
 /// The label of this runner's failures.
 const RUNNER: &str = "chunk checkpoint";
 
 pub(crate) fn run_chunked_sequential_checkpoint(
-    src: &mut dyn Source,
+    Reader { engines, src }: Reader<'_>,
     state: &StateStore,
     plan: &ResolvedRunPlan,
     summary: &mut RunSummary,
@@ -62,7 +62,7 @@ pub(crate) fn run_chunked_sequential_checkpoint(
         std::thread::sleep(Duration::from_secs(5));
     }
 
-    let idle = super::IdleSources::default();
+    let idle = super::IdleSources::new(engines);
     let tally = super::attempt::RetryTally::default();
     let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
     while let Some((chunk_index, sk, ek)) = state.claim_next_chunk_task(&run_id)? {

@@ -47,6 +47,7 @@ impl ValidateTarget {
 
 /// Driver for `rivet validate <export>` (or every export when `export_name` is `None`).
 pub fn run_validate_command(
+    engines: crate::source::engine_interface::Engines,
     config_path: &str,
     export_name: Option<&str>,
     format: ValidateOutputFormat,
@@ -63,7 +64,7 @@ pub fn run_validate_command(
         run_set.declared().to_vec()
     } else {
         run_set
-            .in_process(&config.source, config_dir, None)
+            .in_process(engines, &config.source, config_dir, None)
             .map_err(|e| {
                 crate::error::recoded(
                     &e,
@@ -148,6 +149,7 @@ pub fn run_validate_command(
     if target.depth.reads_source() {
         report_unexpanded_partitions(run_set.declared(), &exports, &mut hard_failures);
         grade_against_source(
+            engines,
             &config,
             config_dir,
             &exports,
@@ -258,6 +260,7 @@ fn expanded_destination(
 
 /// `--depth source`: read each passed export's delivery back against the source's own counts, or say why it cannot be.
 fn grade_against_source(
+    engines: crate::source::engine_interface::Engines,
     config: &Config,
     config_dir: &Path,
     exports: &[ExportConfig],
@@ -302,7 +305,7 @@ fn grade_against_source(
             continue;
         };
         let graded = crate::destination::create_destination(&expanded_destination(export, target))
-            .and_then(|dest| grade_export(export, &config.source, config_dir, &*dest));
+            .and_then(|dest| grade_export(engines, export, &config.source, config_dir, &*dest));
         match graded {
             Ok(found) if found.is_empty() => {}
             Ok(found) => {
@@ -937,6 +940,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -976,6 +980,7 @@ mod tests {
         .unwrap();
         let run = |depth| {
             run_validate_command(
+                crate::engines::ENGINES,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Pretty,
@@ -1003,6 +1008,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1032,6 +1038,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1061,6 +1068,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1105,6 +1113,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             None,
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1162,6 +1171,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1183,6 +1193,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1206,6 +1217,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let err = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1244,6 +1256,7 @@ mod tests {
         std::fs::write(&cfg, yaml).unwrap();
 
         let err = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1264,6 +1277,7 @@ mod tests {
         let partition = root.join("created_at=2026-03-01");
         stage_dataset(&partition, &success_manifest(Vec::new()));
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("events"),
             ValidateOutputFormat::Json(None),
@@ -1284,6 +1298,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1323,6 +1338,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1349,6 +1365,7 @@ mod tests {
         let cfg = write_cfg(dir.path(), &prefix);
 
         let err = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(None),
@@ -1382,6 +1399,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         let _ = run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1412,6 +1430,7 @@ mod tests {
 
         let report = dir.path().join("report.json");
         run_validate_command(
+            crate::engines::ENGINES,
             cfg.to_str().unwrap(),
             Some("orders"),
             ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1442,6 +1461,7 @@ mod tests {
         let mut results = vec![inc, bare_verdict("gone", "u", false)];
         let mut hard = Vec::new();
         grade_against_source(
+            crate::engines::ENGINES,
             &cfg,
             Path::new("."),
             &cfg.exports,
@@ -1513,6 +1533,7 @@ mod tests {
             .unwrap();
             let report = dir.path().join("report.json");
             let err = run_validate_command(
+                crate::engines::ENGINES,
                 cfg.to_str().unwrap(),
                 Some("orders"),
                 ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1607,6 +1628,7 @@ mod tests {
             let report = dir.path().join("report.json");
             let validate = |depth| {
                 run_validate_command(
+                    crate::engines::ENGINES,
                     cfg.to_str().unwrap(),
                     Some("orders"),
                     ValidateOutputFormat::Json(Some(report.to_string_lossy().into_owned())),
@@ -1681,6 +1703,7 @@ mod tests {
 
     /// Grade the staged delivery of `orders` against a source answering `answer`, with the passed verdicts named in `names`.
     fn read_back(answer: &'static str, names: &[&str]) -> (Vec<ExportVerdict>, Vec<String>) {
+        let engines = crate::engines::ENGINES;
         let dir = tempfile::tempdir().unwrap();
         let prefix = dir.path().join("out");
         stage_readable_delivery(&prefix);
@@ -1701,6 +1724,7 @@ mod tests {
             .collect();
         let mut hard = Vec::new();
         grade_against_source(
+            engines,
             &cfg,
             dir.path(),
             &cfg.exports,
