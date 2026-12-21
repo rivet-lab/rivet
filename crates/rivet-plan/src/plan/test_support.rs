@@ -86,10 +86,10 @@ pub(crate) fn describing(
     ScriptedSource::over(catalog).exports_nothing()
 }
 
-/// The engines of a unit test that holds no probe: PostgreSQL for every source type, as the configs that dial name PostgreSQL.
+/// The engines of a unit test that holds no probe: an engine that answers its identity and refuses every read.
 #[cfg(test)]
 pub(crate) fn engines(
-    _: crate::config::SourceType,
+    source_type: crate::config::SourceType,
 ) -> &'static dyn crate::source::engine_interface::EngineInterface {
-    &crate::source::postgres::PostgresEngine
+    Box::leak(Box::new(crate::source::engine_interface::ReadsNothing(source_type)))
 }
