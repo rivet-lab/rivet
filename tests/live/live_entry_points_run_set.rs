@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::common::need::{Postgres, needs};
+use crate::common::need::{Mongo, Postgres, needs};
 use crate::common::*;
 
 /// Rows in the partition fixture.
@@ -531,9 +531,9 @@ fn stdout_survives_child_processes_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose up -d mongo"]
+#[ignore = "live: requires docker compose stand"]
 fn stdout_survives_child_processes_mongo() {
-    require_alive(LiveService::Mongo);
+    let _mongo = needs::<Mongo>();
     let db = unique_name("run_set_stdout");
     let _guard = MongoDbGuard {
         port: MONGO_PORT,
