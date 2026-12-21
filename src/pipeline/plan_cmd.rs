@@ -1669,7 +1669,7 @@ mod tests {
     fn a_plan_over_an_unreadable_source_fails_by_code_with_the_causes_exit_class() {
         let missing = super::source_unreadable(
             "orders",
-            anyhow::anyhow!("preflight: relation \"orders\" does not exist (SQLSTATE 42P01)"),
+            test_anyhow!("preflight: relation \"orders\" does not exist (SQLSTATE 42P01)"),
         );
         assert_eq!(
             format!("{missing:#}"),
@@ -1681,8 +1681,7 @@ mod tests {
             Some("RIVET_PLAN_SOURCE_UNREADABLE")
         );
         assert_eq!(crate::error::classify_exit(&missing), 1);
-        let dropped =
-            super::source_unreadable("orders", anyhow::anyhow!("connection reset by peer"));
+        let dropped = super::source_unreadable("orders", test_anyhow!("connection reset by peer"));
         assert_eq!(crate::error::classify_exit(&dropped), 2);
     }
 

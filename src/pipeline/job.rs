@@ -2159,7 +2159,7 @@ mod snapshot_leg_tests {
             ..Default::default()
         };
         let result = if status == "failed" {
-            Err(anyhow::anyhow!("{name} broke"))
+            Err(test_anyhow!("{name} broke"))
         } else {
             Ok(())
         };
@@ -2958,7 +2958,7 @@ mod tests {
             let result: crate::error::Result<()> = if ok {
                 Ok(())
             } else {
-                Err(anyhow::anyhow!("refused"))
+                Err(test_anyhow!("refused"))
             };
             commit_baselines_of_a_clean_run(&st, &mut summary, &result);
             st.get_stored_schema("orders").unwrap()
@@ -3202,7 +3202,7 @@ mod tests {
         assert_eq!(crate::error::classify_exit(&out.unwrap_err()), 3);
 
         let qfail: crate::error::Result<()> = Err(DataIntegrityError::new("quality").into());
-        let gate: crate::error::Result<()> = Err(anyhow::anyhow!("a gate"));
+        let gate: crate::error::Result<()> = Err(test_anyhow!("a gate"));
         let out = resolve_final_result(
             true,
             qfail,
@@ -3225,7 +3225,7 @@ mod tests {
     fn every_gate_fails_the_run_and_the_first_one_names_it() {
         let gate = |n: usize| -> [crate::error::Result<()>; 3] {
             let mut gates = green();
-            gates[n] = Err(anyhow::anyhow!("gate {n}"));
+            gates[n] = Err(test_anyhow!("gate {n}"));
             gates
         };
         for n in 0..3 {
@@ -3234,9 +3234,9 @@ mod tests {
             assert_eq!(err.to_string(), format!("gate {n}"));
         }
         let all = [
-            Err(anyhow::anyhow!("validate")),
-            Err(anyhow::anyhow!("reconcile")),
-            Err(anyhow::anyhow!("cursor")),
+            Err(test_anyhow!("validate")),
+            Err(test_anyhow!("reconcile")),
+            Err(test_anyhow!("cursor")),
         ];
         let err = resolve_final_result(false, Ok(()), &Delivery::nothing_owed(), all).unwrap_err();
         assert_eq!(err.to_string(), "validate");
@@ -3325,7 +3325,7 @@ mod tests {
 
     #[test]
     fn a_cursor_that_was_not_stored_is_a_coded_failure_naming_its_cause() {
-        let cause = anyhow::anyhow!("attempt to write a readonly database");
+        let cause = test_anyhow!("attempt to write a readonly database");
         let err = cursor_not_stored("export", "orders", &cause);
         assert_eq!(
             crate::error::error_code(&err),
@@ -3670,7 +3670,7 @@ mod tests {
 
     #[test]
     fn synthetic_failed_summary_fields() {
-        let err = anyhow::anyhow!("connection refused");
+        let err = test_anyhow!("connection refused");
         let summary = synthetic_failed_summary("my_export", &err);
         assert_eq!(summary.export_name, "my_export");
         assert_eq!(summary.status, "failed");
@@ -3688,7 +3688,7 @@ mod tests {
 
     #[test]
     fn synthetic_failed_summary_run_id_contains_export_name() {
-        let err = anyhow::anyhow!("boom");
+        let err = test_anyhow!("boom");
         let summary = synthetic_failed_summary("orders", &err);
         assert!(
             summary.run_id.starts_with("orders_"),
@@ -3699,14 +3699,14 @@ mod tests {
 
     #[test]
     fn synthetic_failed_summary_journal_is_empty() {
-        let err = anyhow::anyhow!("boom");
+        let err = test_anyhow!("boom");
         let summary = synthetic_failed_summary("orders", &err);
         assert!(summary.journal.entries.is_empty());
     }
 
     #[test]
     fn synthetic_failed_summary_no_quality_or_reconcile_state() {
-        let err = anyhow::anyhow!("boom");
+        let err = test_anyhow!("boom");
         let summary = synthetic_failed_summary("orders", &err);
         assert!(summary.quality_passed.is_none());
         assert!(summary.reconciled.is_none());
@@ -4241,7 +4241,7 @@ mod tests {
                 .key_with(|table| Ok(Some(vec![format!("pk_of_{table}")]))),
         )
         .exports_nothing()
-        .scalar_with(move |_| count.clone().map_err(|e| anyhow::anyhow!(e)))
+        .scalar_with(move |_| count.clone().map_err(|e| test_anyhow!("{e}")))
         .context(r#"{"engine":"scripted"}"#)
     }
 

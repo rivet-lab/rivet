@@ -275,7 +275,7 @@ mod tests {
     impl SlotProbe for FakeSlots {
         fn exists(&self, slot: &str) -> Result<bool> {
             match self.broken {
-                true => Err(anyhow::anyhow!("server unreachable")),
+                true => Err(test_anyhow!("server unreachable")),
                 false => Ok(self.held.borrow().iter().any(|s| s == slot)),
             }
         }
@@ -284,7 +284,7 @@ mod tests {
     impl SlotServer for FakeSlots {
         fn drop_slot(&self, slot: &str) -> Result<()> {
             match self.broken {
-                true => Err(anyhow::anyhow!("slot is active")),
+                true => Err(test_anyhow!("slot is active")),
                 false => {
                     self.held.borrow_mut().retain(|s| s != slot);
                     self.drops.borrow_mut().push(slot.to_string());
@@ -337,7 +337,7 @@ mod tests {
     }
 
     fn stopped() -> Result<()> {
-        Err(anyhow::anyhow!("refused"))
+        Err(test_anyhow!("refused"))
     }
 
     /// An export nothing has touched is proven a first run, with its slot and checkpoint path.
@@ -484,7 +484,7 @@ mod tests {
             not_released_message(
                 "o",
                 "replication slot 's_o'",
-                &anyhow::anyhow!("slot is active"),
+                &test_anyhow!("slot is active"),
                 "run `SELECT pg_drop_replication_slot('s_o')` on the source"
             ),
             "[RIVET_SOURCE_CDC_ANCHOR_NOT_RELEASED] cdc: export 'o' stopped on its first run and its replication slot 's_o' could not be released: slot is active; run `SELECT pg_drop_replication_slot('s_o')` on the source, or leave it: the next run of the export reuses it"
@@ -532,7 +532,7 @@ mod tests {
             crate::source::catalog::scripted::ScriptedSource::default().slot_with(move |slot| {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 match broken {
-                    true => Err(anyhow::anyhow!("connection lost")),
+                    true => Err(test_anyhow!("connection lost")),
                     false => Ok(slots.iter().any(|s| s == slot)),
                 }
             });

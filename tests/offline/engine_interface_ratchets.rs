@@ -13,9 +13,9 @@ use syn::{
     TraitItem, Type, TypeParamBound, UnOp, UseTree, WherePredicate,
 };
 
-use crate::error_code_ratchet::product_texts;
 use crate::invariant_ratchets::rel;
 use crate::site_ledger::{hold, number};
+use crate::source_tree::product_texts;
 
 // ratchet-pin: engine-branch-sites (review 2027-02-01) count tests/offline/ledgers/engine-branches.txt ^[^#[:space:]]+\.rs::
 // ratchet-pin: source-trait-default-sites (review 2027-02-01) count tests/offline/ledgers/source-trait-defaults.txt ^[^#[:space:]]+\.rs::

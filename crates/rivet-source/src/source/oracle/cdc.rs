@@ -319,6 +319,7 @@ pub(crate) struct LogFile {
 }
 
 /// The files that cover `[start, end]` — archived copies preferred, one per (thread, sequence).
+#[expect(clippy::disallowed_methods, reason = "the seeded uncoded log gap")]
 pub(crate) fn plan_logs(
     archived: &[LogFile],
     online: &[LogFile],
@@ -2029,13 +2030,13 @@ mod tests {
         assert!(format!("{:#}", log_set_changed_error(reused)).starts_with(
             "oracle cdc: the online redo log /redo01.log was reused while LogMiner read sequence 7"
         ));
-        assert!(re_plannable(&anyhow::anyhow!(
+        assert!(re_plannable(&test_anyhow!(
             "oracle: ORA-01368: Redo log file header mismatch"
         )));
-        assert!(!re_plannable(&anyhow::anyhow!(
+        assert!(!re_plannable(&test_anyhow!(
             "oracle: ORA-01031: insufficient privileges"
         )));
-        assert!(!re_plannable(&anyhow::anyhow!(
+        assert!(!re_plannable(&test_anyhow!(
             "oracle cdc: redo sequence 7 of thread 1 is missing — LOST"
         )));
     }
@@ -2063,7 +2064,7 @@ mod tests {
     /// One stream spends exactly five re-plans on a log that keeps changing, then fails naming it.
     #[test]
     fn a_stream_spends_its_re_plan_budget_once_then_says_what_happened() {
-        let changed = || anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let changed = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
         let mut spent = 0;
         let waits: Vec<u128> = std::iter::from_fn(|| spend_remine(&mut spent, changed()).ok())
             .take(10)
@@ -2073,7 +2074,7 @@ mod tests {
         let last = spend_remine(&mut spent, changed()).unwrap_err();
         assert!(format!("{last:#}").starts_with("oracle cdc: the redo log changed"));
         let mut fresh = 0;
-        let grants = spend_remine(&mut fresh, anyhow::anyhow!("oracle: ORA-01031: x"));
+        let grants = spend_remine(&mut fresh, test_anyhow!("oracle: ORA-01031: x"));
         assert_eq!(
             (format!("{:#}", grants.unwrap_err()), fresh),
             ("oracle: ORA-01031: x".into(), 0)
@@ -2083,9 +2084,9 @@ mod tests {
     /// Five re-plans with doubling waits from 200 ms, then the error; never for a non-log error.
     #[test]
     fn re_mining_is_bounded_with_a_doubling_backoff() {
-        let grants = anyhow::anyhow!("oracle: ORA-01031: insufficient privileges");
+        let grants = test_anyhow!("oracle: ORA-01031: insufficient privileges");
         assert_eq!(remine_backoff(&grants, 0), None);
-        let changed = anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let changed = test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
         let ms = |a| remine_backoff(&changed, a).map(|d| d.as_millis());
         assert_eq!(
             (0..=REMINE_ATTEMPTS + 1).map(ms).collect::<Vec<_>>(),
@@ -2106,7 +2107,7 @@ mod tests {
     fn a_log_set_that_kept_changing_says_so() {
         let shown = format!(
             "{:#}",
-            log_set_changed_error(anyhow::anyhow!(
+            log_set_changed_error(test_anyhow!(
                 "oracle: ORA-01368: Redo log file header mismatch for thread 1 sequence 5757."
             ))
         );
@@ -2119,7 +2120,7 @@ mod tests {
         );
         let other = "oracle: ORA-01031: insufficient privileges";
         assert_eq!(
-            format!("{:#}", log_set_changed_error(anyhow::anyhow!(other))),
+            format!("{:#}", log_set_changed_error(test_anyhow!("{other}"))),
             other
         );
     }
@@ -2797,7 +2798,7 @@ mod engine_interface_tests {
     #[cfg(feature = "oracle")]
     #[test]
     fn an_oracle_log_set_change_does_not_get_the_setup_hint() {
-        let driver = || anyhow::anyhow!("oracle: ORA-01368: Redo log file header mismatch");
+        let driver = || test_anyhow!("oracle: ORA-01368: Redo log file header mismatch");
         let shown = format!(
             "{:#}",
             with_setup_hint(super::log_set_changed_error(driver()), ORACLE_CDC_HINT)

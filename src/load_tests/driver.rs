@@ -258,7 +258,7 @@ impl TargetLoader for FakeLoader {
             hook(table);
         }
         if let Some(e) = &self.kind_error {
-            anyhow::bail!("{e}");
+            test_bail!("{e}");
         }
         Ok(self
             .kinds
@@ -2665,8 +2665,8 @@ fn a_stop_before_the_write_keeps_the_code_and_the_exit_class_of_its_cause() {
             3,
             None,
         ),
-        (|| anyhow::anyhow!("connection reset by peer"), 2, None),
-        (|| anyhow::anyhow!("no partition statistics"), 1, None),
+        (|| test_anyhow!("connection reset by peer"), 2, None),
+        (|| test_anyhow!("no partition statistics"), 1, None),
     ];
     for (cause, exit, code) in causes {
         let stop = crate::load::before_write::<()>(Err(cause()))

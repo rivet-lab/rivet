@@ -802,10 +802,9 @@ mod tests {
             "schema \"dns_zones\" is not usable for this export",
             "dataset addns.events is read-only",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{msg}"));
+            let c = classify_error(&test_anyhow!("{msg}"));
             assert_eq!(c, PERMANENT, "{msg}");
-            let wrapped =
-                anyhow::anyhow!("{msg}").context("export 'dns_records': the read stopped");
+            let wrapped = test_anyhow!("{msg}").context("export 'dns_records': the read stopped");
             assert_eq!(classify_error(&wrapped), PERMANENT, "{wrapped:#}");
         }
     }
@@ -822,12 +821,8 @@ mod tests {
             "Unknown column 'dns error' in 'field list'",
             "table \"name resolution\" is read-only",
         ] {
-            assert_eq!(
-                classify_error(&anyhow::anyhow!("{msg}")),
-                PERMANENT,
-                "{msg}"
-            );
-            let wrapped = anyhow::anyhow!("{msg}").context("export 'orders': the read stopped");
+            assert_eq!(classify_error(&test_anyhow!("{msg}")), PERMANENT, "{msg}");
+            let wrapped = test_anyhow!("{msg}").context("export 'orders': the read stopped");
             assert_eq!(classify_error(&wrapped), PERMANENT, "{wrapped:#}");
         }
     }
@@ -838,7 +833,7 @@ mod tests {
             "FATAL: sorry, too many clients already",
             "FATAL: remaining connection slots are reserved for roles",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{msg}"));
+            let c = classify_error(&test_anyhow!("{msg}"));
             assert!(
                 matches!(c, RetryClass::Transient { .. }),
                 "{msg} must classify transient, got {c:?}"
@@ -859,7 +854,7 @@ mod tests {
             "oracle: ORA-12170: TNS:Connect timeout occurred",
             "oracle: ORA-12541: TNS:no listener",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{msg}"));
+            let c = classify_error(&test_anyhow!("{msg}"));
             assert_eq!(c, TRANSIENT_RECONNECT, "{msg}");
         }
     }
@@ -876,7 +871,7 @@ mod tests {
             "oracle: ORA-12520: TNS:listener could not find available handler",
         ] {
             assert_eq!(
-                classify_error(&anyhow::anyhow!("{msg}")),
+                classify_error(&test_anyhow!("{msg}")),
                 transient(true, 15_000),
                 "{msg}"
             );
@@ -894,7 +889,7 @@ mod tests {
             "oracle: ORA-00923: FROM keyword not found where expected",
             "oracle: ORA-00933: SQL command not properly ended",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{msg}"));
+            let c = classify_error(&test_anyhow!("{msg}"));
             assert_eq!(c, PERMANENT, "{msg}");
         }
     }
@@ -940,26 +935,26 @@ mod tests {
     }
 
     fn transient_err() -> anyhow::Error {
-        anyhow::anyhow!("connection reset by peer")
+        test_anyhow!("connection reset by peer")
     }
 
     fn permanent_err() -> anyhow::Error {
-        anyhow::anyhow!("permission denied for table users")
+        test_anyhow!("permission denied for table users")
     }
 
     use super::*;
 
     #[test]
     fn test_is_transient_matches() {
-        assert!(is_transient(&anyhow::anyhow!("statement timed out")));
-        assert!(is_transient(&anyhow::anyhow!("connection reset")));
+        assert!(is_transient(&test_anyhow!("statement timed out")));
+        assert!(is_transient(&test_anyhow!("connection reset")));
     }
 
     #[test]
     fn test_is_transient_rejects() {
-        assert!(!is_transient(&anyhow::anyhow!("syntax error")));
-        assert!(!is_transient(&anyhow::anyhow!("permission denied")));
-        assert!(!is_transient(&anyhow::anyhow!("table not found")));
+        assert!(!is_transient(&test_anyhow!("syntax error")));
+        assert!(!is_transient(&test_anyhow!("permission denied")));
+        assert!(!is_transient(&test_anyhow!("table not found")));
     }
 
     #[test]
@@ -978,7 +973,7 @@ mod tests {
             "ssl handshake failed",
         ];
         for msg in cases {
-            let c = classify_error(&anyhow::anyhow!("{}", msg));
+            let c = classify_error(&test_anyhow!("{}", msg));
             assert!(c.is_transient(), "should be transient: {}", msg);
             assert!(c.needs_reconnect(), "should need reconnect: {}", msg);
         }
@@ -986,11 +981,11 @@ mod tests {
 
     #[test]
     fn test_classify_timeout_no_reconnect() {
-        let c = classify_error(&anyhow::anyhow!("statement timed out"));
+        let c = classify_error(&test_anyhow!("statement timed out"));
         assert!(c.is_transient());
         assert!(!c.needs_reconnect(), "timeout should not require reconnect");
 
-        let c = classify_error(&anyhow::anyhow!("lock wait timeout exceeded"));
+        let c = classify_error(&test_anyhow!("lock wait timeout exceeded"));
         assert!(c.is_transient());
         assert!(!c.needs_reconnect());
     }
@@ -1010,7 +1005,7 @@ mod tests {
             "Query execution was interrupted, maximum statement execution time exceeded",
         ];
         for msg in cases {
-            let c = classify_error(&anyhow::anyhow!("{}", msg));
+            let c = classify_error(&test_anyhow!("{}", msg));
             assert_eq!(c, PERMANENT, "duration timeout must be permanent: {msg}");
         }
     }
@@ -1019,9 +1014,7 @@ mod tests {
     /// released — so it stays transient. Guards the split from the branch above.
     #[test]
     fn test_lock_wait_timeout_stays_transient() {
-        let c = classify_error(&anyhow::anyhow!(
-            "lock wait timeout exceeded; try restarting"
-        ));
+        let c = classify_error(&test_anyhow!("lock wait timeout exceeded; try restarting"));
         assert!(c.is_transient(), "lock-wait timeout must remain retryable");
         assert!(!c.needs_reconnect());
     }
@@ -1145,7 +1138,7 @@ mod tests {
             "Query execution was interrupted, maximum statement execution time exceeded",
         ] {
             assert_eq!(
-                classify_error(&anyhow::anyhow!("{}", msg)),
+                classify_error(&test_anyhow!("{}", msg)),
                 PERMANENT,
                 "native duration-timeout string must stay permanent: {msg}"
             );
@@ -1154,7 +1147,7 @@ mod tests {
 
     #[test]
     fn test_classify_capacity_errors_extra_delay() {
-        let c = classify_error(&anyhow::anyhow!("too many connections"));
+        let c = classify_error(&test_anyhow!("too many connections"));
         assert!(c.is_transient());
         assert!(c.needs_reconnect());
         assert!(
@@ -1163,14 +1156,14 @@ mod tests {
             c.extra_delay_ms()
         );
 
-        let c = classify_error(&anyhow::anyhow!("the database system is starting up"));
+        let c = classify_error(&test_anyhow!("the database system is starting up"));
         assert!(c.is_transient());
         assert!(c.extra_delay_ms() >= 10_000);
     }
 
     #[test]
     fn test_classify_deadlock_retryable() {
-        let c = classify_error(&anyhow::anyhow!("deadlock detected"));
+        let c = classify_error(&test_anyhow!("deadlock detected"));
         assert!(c.is_transient());
         assert!(
             !c.needs_reconnect(),
@@ -1191,7 +1184,7 @@ mod tests {
             "column not found",
         ];
         for msg in cases {
-            let c = classify_error(&anyhow::anyhow!("{}", msg));
+            let c = classify_error(&test_anyhow!("{}", msg));
             assert!(!c.is_transient(), "should NOT be transient: {}", msg);
         }
     }
@@ -1203,7 +1196,7 @@ mod tests {
         // hyper dispatch-task drop as permanent and abort the whole worker
         // after one try, even though the upload usually succeeds on retry.
         let raw = "Unexpected (temporary) at write, context: { url: https://storage.googleapis.com/bucket/k.parquet?partNumber=1&uploadId=abc, called: http_util::Client::send } => send http request, source: error sending request: client error (SendRequest): dispatch task is gone: runtime dropped the dispatch task";
-        let c = classify_error(&anyhow::anyhow!("{}", raw));
+        let c = classify_error(&test_anyhow!("{}", raw));
         assert!(c.is_transient(), "OpenDAL `(temporary)` must be retryable");
         assert!(
             !c.needs_reconnect(),
@@ -1217,7 +1210,7 @@ mod tests {
 
     #[test]
     fn test_classify_dispatch_task_gone_alone_retryable() {
-        let c = classify_error(&anyhow::anyhow!(
+        let c = classify_error(&test_anyhow!(
             "client error (SendRequest): dispatch task is gone: runtime dropped"
         ));
         assert!(
@@ -1235,7 +1228,7 @@ mod tests {
             "Access Denied: no permission",
         ];
         for msg in cases {
-            let c = classify_error(&anyhow::anyhow!("{}", msg));
+            let c = classify_error(&test_anyhow!("{}", msg));
             assert!(
                 !c.is_transient(),
                 "credential error should NOT be transient: {}",
@@ -1287,7 +1280,7 @@ mod tests {
             "invalid_grant",
             "token has been expired or revoked",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{needle}: connection reset by peer"));
+            let c = classify_error(&test_anyhow!("{needle}: connection reset by peer"));
             assert_eq!(c, PERMANENT, "{needle}");
         }
     }
@@ -1302,7 +1295,7 @@ mod tests {
             "send http request, source: client error (SendRequest)",
         ] {
             assert_eq!(
-                classify_error(&anyhow::anyhow!("{msg}")),
+                classify_error(&test_anyhow!("{msg}")),
                 transient(false, 500),
                 "{msg}"
             );
@@ -1310,7 +1303,7 @@ mod tests {
         // The SendRequest pair counts only together.
         for half in ["client error (SendRequest)", "send http request"] {
             assert_ne!(
-                classify_error(&anyhow::anyhow!("{half}")),
+                classify_error(&test_anyhow!("{half}")),
                 transient(false, 500),
                 "{half}"
             );
@@ -1492,11 +1485,7 @@ mod tests {
             ),
         ] {
             for needle in needles {
-                assert_eq!(
-                    classify_error(&anyhow::anyhow!("{needle}")),
-                    want,
-                    "{needle}"
-                );
+                assert_eq!(classify_error(&test_anyhow!("{needle}")), want, "{needle}");
             }
         }
         // A duration needle wins over the lock-wait needle that follows it in the text.
@@ -1506,7 +1495,7 @@ mod tests {
             "execution time exceeded",
             "max_execution_time",
         ] {
-            let c = classify_error(&anyhow::anyhow!("{needle}; the query timed out"));
+            let c = classify_error(&test_anyhow!("{needle}; the query timed out"));
             assert_eq!(c, PERMANENT, "{needle}");
         }
     }
@@ -1538,7 +1527,7 @@ mod tests {
             "ORA-01861: literal does not match format string",
             "ORA-01841: (full) year must be between -4713 and +9999",
         ] {
-            assert!(is_value_conversion(&anyhow::anyhow!("{msg}")), "{msg}");
+            assert!(is_value_conversion(&test_anyhow!("{msg}")), "{msg}");
         }
         for msg in [
             "Token error: 'Invalid object name.' (code: 208, state: 1, class: 16)",
@@ -1546,7 +1535,7 @@ mod tests {
             "ORA-00942: table or view does not exist",
             "connection reset by peer",
         ] {
-            assert!(!is_value_conversion(&anyhow::anyhow!("{msg}")), "{msg}");
+            assert!(!is_value_conversion(&test_anyhow!("{msg}")), "{msg}");
         }
     }
 
@@ -1580,7 +1569,7 @@ mod tests {
         );
         assert_eq!(classify_error(&blip), transient(false, 500));
         assert!(
-            classify_error(&anyhow::anyhow!("i/o timeout")).is_transient(),
+            classify_error(&test_anyhow!("i/o timeout")).is_transient(),
             "text still decides for a non-store error"
         );
     }
@@ -1621,7 +1610,7 @@ mod tests {
         let markers = [
             anyhow::Error::new(StatementDurationTimeout::postgres(10)),
             anyhow::Error::new(JobWaitTimeout::bigquery("job_1", 900)),
-            anyhow::anyhow!("handshake").context(TlsHandshakeFailed::new(
+            test_anyhow!("handshake").context(TlsHandshakeFailed::new(
                 "tls failed".to_string(),
                 codes::SOURCE_CONNECT_FAILED,
             )),
@@ -1629,6 +1618,6 @@ mod tests {
         for marker in &markers {
             assert_eq!(classify_marker(marker), Some(PERMANENT), "{marker:#}");
         }
-        assert_eq!(classify_marker(&anyhow::anyhow!("plain")), None);
+        assert_eq!(classify_marker(&test_anyhow!("plain")), None);
     }
 }

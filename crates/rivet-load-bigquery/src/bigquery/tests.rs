@@ -683,7 +683,7 @@ fn is_meta_column_matches_only_the_three_cdc_columns() {
 
 #[test]
 fn augment_partition_limit_fires_only_on_partition_plus_signal() {
-    let aug = |m: &str| augment_partition_limit(anyhow::anyhow!("{m}")).to_string();
+    let aug = |m: &str| augment_partition_limit(test_anyhow!("{m}")).to_string();
     assert!(aug("too many partitions, allowed 4000").contains("split the"));
     assert!(aug("partition quota reached").contains("split the"));
     assert!(aug("partition count will exceed the limit").contains("split the"));
@@ -693,7 +693,7 @@ fn augment_partition_limit_fires_only_on_partition_plus_signal() {
 
 #[test]
 fn partition_limit_error_is_augmented() {
-    let raw = anyhow::anyhow!("Too many partitions: cannot modify more than 4000 partitions");
+    let raw = test_anyhow!("Too many partitions: cannot modify more than 4000 partitions");
     let msg = augment_partition_limit(raw).to_string();
     assert!(
         msg.contains("split the"),
@@ -1626,7 +1626,7 @@ fn the_partition_quota_reason_survives_the_rest_transport_and_is_augmented() {
         panic!("expected a failed job");
     };
     assert!(detail.contains("Too many partitions") && detail.contains("4000"));
-    let err = augment_partition_limit(anyhow::anyhow!("{}", job_failed_message("job_x", &detail)));
+    let err = augment_partition_limit(test_anyhow!("{}", job_failed_message("job_x", &detail)));
     assert!(err.to_string().contains("split the"), "{err}");
     let chain = format!("{err:#}");
     assert!(

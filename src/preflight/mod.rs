@@ -625,7 +625,7 @@ mod tests {
         ] {
             assert!(settle(coded(other, "other")).is_ok(), "{}", other.id);
         }
-        assert!(settle(anyhow::anyhow!("plain")).is_ok());
+        assert!(settle(test_anyhow!("plain")).is_ok());
         assert_eq!(failed, 3, "the refusal is not counted, each warning is");
     }
 
@@ -1173,7 +1173,7 @@ mod tests {
     }
 
     fn src_err(msg: &str) -> &'static str {
-        categorize_source_error(&anyhow::anyhow!("{}", msg))
+        categorize_source_error(&test_anyhow!("{}", msg))
     }
 
     #[test]
@@ -1214,7 +1214,7 @@ mod tests {
     fn source_dns_translate_host_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
             "postgresql://u:p@db.bad:5432/db",
-            anyhow::anyhow!("could not translate host name \"db.bad\" to address"),
+            test_anyhow!("could not translate host name \"db.bad\" to address"),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1223,7 +1223,7 @@ mod tests {
     fn source_name_not_known_is_connectivity() {
         let seen = crate::connect::describe_connect_error(
             "postgresql://u:p@db.bad:5432/db",
-            anyhow::anyhow!("Name or service not known"),
+            test_anyhow!("Name or service not known"),
         );
         assert_eq!(categorize_source_error(&seen), "connectivity error");
     }
@@ -1243,7 +1243,7 @@ mod tests {
 
     fn dest_err(msg: &str, dtype: DestinationType) -> &'static str {
         let cfg = dest_config(dtype);
-        categorize_dest_error(&anyhow::anyhow!("{}", msg), &cfg)
+        categorize_dest_error(&test_anyhow!("{}", msg), &cfg)
     }
 
     fn local_dest(path: &str) -> DestinationConfig {
@@ -1744,13 +1744,13 @@ mod tests {
     }
 
     fn src_hint(msg: &str, st: SourceType) -> Option<&'static str> {
-        let err = anyhow::anyhow!("{}", msg);
+        let err = test_anyhow!("{}", msg);
         let cat = categorize_source_error(&err);
         source_error_hint(cat, &err, &st)
     }
 
     fn dest_hint(msg: &str, dt: DestinationType) -> Option<&'static str> {
-        let err = anyhow::anyhow!("{}", msg);
+        let err = test_anyhow!("{}", msg);
         let dest = DestinationConfig {
             destination_type: dt,
             bucket: Some("b".into()),
@@ -1820,7 +1820,7 @@ mod tests {
 
     #[test]
     fn categorize_dest_error_sas_expired_message_returns_sas_expired_category() {
-        let err = anyhow::anyhow!(
+        let err = test_anyhow!(
             "Azure SAS token already expired (se=2024-01-01T00:00:00Z). Generate a new SAS and re-export."
         );
         let dest = DestinationConfig {

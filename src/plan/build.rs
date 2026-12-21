@@ -1519,7 +1519,7 @@ mod tests {
                 message: "Table 'rivet.t' doesn't exist".to_string(),
                 code: 1146,
             })),
-            false => anyhow::anyhow!("the read failed"),
+            false => test_anyhow!("the read failed"),
         }
     }
 
@@ -1534,7 +1534,7 @@ mod tests {
     /// Only an explicit range-sliced `chunk_column:` plans past a failed introspection, and never past a missing table.
     #[test]
     fn only_a_range_sliced_chunk_column_plans_past_a_failed_probe() {
-        let failed = anyhow::anyhow!("the probe failed");
+        let failed = test_anyhow!("the probe failed");
         let mut sliced = minimal_export();
         sliced.chunk_column = Some("id".into());
         assert!(plans_on_the_column(&sliced, &failed));

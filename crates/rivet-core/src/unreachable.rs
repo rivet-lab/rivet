@@ -110,6 +110,10 @@ pub fn describe_http_error(url: &str, surface: Surface, err: reqwest::Error) -> 
 }
 
 /// The error with its unreachable-host hint and the code of the surface that dialled, before any connect code of a caller is put on it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the unreachable-target marker carries its own Code"
+)]
 pub fn describe_unreachable(url: &str, surface: Surface, err: anyhow::Error) -> anyhow::Error {
     let text = format!("{err:#}").to_ascii_lowercase();
     let (host, port) = url_host_port(url);

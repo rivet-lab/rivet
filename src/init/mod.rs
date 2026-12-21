@@ -1686,7 +1686,7 @@ mod tests {
             crate::config::SourceType::Mysql,
             &wh,
             Some("incremental"),
-            |_| Err(anyhow::anyhow!("unreachable")),
+            |_| Err(test_anyhow!("unreachable")),
         );
         assert_eq!(infos[0].columns[0].key_position, None);
     }
@@ -1742,7 +1742,7 @@ mod tests {
             match i.table.as_str() {
                 "ok" => Ok(Some(vec!["c".into(), "a".into()])),
                 "none" => Ok(None),
-                _ => Err(anyhow::anyhow!("denied")),
+                _ => Err(test_anyhow!("denied")),
             }
         });
         assert_eq!(unread, vec!["bad".to_string(), "denied".to_string()]);
@@ -2189,7 +2189,7 @@ mod tests {
     /// A vanished table is skipped, any other error aborts the scan, a table passes through.
     #[test]
     fn scan_step_skips_only_the_vanished_table_shape() {
-        let vanished = Err(anyhow::anyhow!(
+        let vanished = Err(test_anyhow!(
             "Table 'qa_broken_v' not found or has no columns. Check the table name \
              and that the user has SELECT privilege."
         ));
@@ -2199,7 +2199,7 @@ mod tests {
              SKIPPED — aborting on it is how one stale view failed every schema-wide init"
         );
 
-        let real = Err(anyhow::anyhow!("connection refused (os error 61)"));
+        let real = Err(test_anyhow!("connection refused (os error 61)"));
         assert!(
             scan_step(real, &mut Vec::new()).is_err(),
             "any other error must ABORT the scan — swallowing a connection drop emits a \
@@ -2722,7 +2722,7 @@ mod tests {
         let cause = probe_keyset_refusals(
             crate::config::SourceType::Postgres,
             &mut columns,
-            Err(anyhow::anyhow!("permission denied")),
+            Err(test_anyhow!("permission denied")),
             || unreachable!("the catalog is not asked when the probe failed"),
         )
         .unwrap();
@@ -2756,7 +2756,7 @@ mod tests {
             let cause = probe_keyset_refusals(
                 crate::config::SourceType::Postgres,
                 &mut t.columns,
-                Err(anyhow::anyhow!("permission denied")),
+                Err(test_anyhow!("permission denied")),
                 || Ok(Vec::new()),
             )
             .unwrap();

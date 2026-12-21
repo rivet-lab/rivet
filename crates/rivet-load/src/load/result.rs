@@ -454,7 +454,7 @@ pub(crate) mod tests {
                     "events",
                     &at("proj.analytics.events", None),
                     "loaded",
-                    &Err(anyhow::anyhow!("table 'events': connection reset by peer")),
+                    &Err(test_anyhow!("table 'events': connection reset by peer")),
                     &journal_of(&[("rivet_load_events_1", None, None)]),
                 ),
             ],
@@ -566,8 +566,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_table_failure_decides_the_exit_over_an_unwritable_document() {
-        let table = || Err(anyhow::anyhow!("table"));
-        let doc = || Err(anyhow::anyhow!("doc"));
+        let table = || Err(test_anyhow!("table"));
+        let doc = || Err(test_anyhow!("doc"));
         assert_eq!(exit_of(table(), doc()).unwrap_err().to_string(), "table");
         assert_eq!(exit_of(Ok(()), doc()).unwrap_err().to_string(), "doc");
         assert_eq!(exit_of(table(), Ok(())).unwrap_err().to_string(), "table");

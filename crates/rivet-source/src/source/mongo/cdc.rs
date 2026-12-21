@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(classify_op(&OperationType::Rename), OpClass::Skip);
 
         assert!(
-            error_names_its_own_cause(&anyhow::anyhow!(
+            error_names_its_own_cause(&test_anyhow!(
                 "change stream event exceeded the 16 MB BSON limit"
             )),
             "an error that already names its own cause must suppress the generic \
@@ -1040,7 +1040,7 @@ mod tests {
              was fine"
         );
         assert!(
-            !error_names_its_own_cause(&anyhow::anyhow!("connection refused")),
+            !error_names_its_own_cause(&test_anyhow!("connection refused")),
             "an opaque driver error needs the setup hint; suppressing it there \
              leaves the operator with nothing actionable"
         );

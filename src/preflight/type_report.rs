@@ -677,7 +677,7 @@ mod tests {
         let refuses = || {
             ScriptedSource::default()
                 .exports_nothing()
-                .unstreamable_with(|table| anyhow::bail!("{table} is not capturable"))
+                .unstreamable_with(|table| test_bail!("{table} is not capturable"))
         };
         let units = |relation: Option<&str>| {
             vec![super::ReportUnit {

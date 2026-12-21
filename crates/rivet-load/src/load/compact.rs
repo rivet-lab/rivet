@@ -331,6 +331,10 @@ pub fn base_rows_after(loader: &dyn load::TargetLoader, table: &str) -> Option<u
 }
 
 /// Several tables' compaction failed: one line naming each, carrying the code of the most stop-worthy one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a multi-failure summary with no representative Code"
+)]
 pub fn several_failed(n: usize, attempted: usize, failures: &[anyhow::Error]) -> anyhow::Error {
     let message = format!(
         "{n} of {attempted} compacted table(s) failed: {}",
@@ -434,7 +438,7 @@ mod document_tests {
                 entry(
                     "events",
                     "events",
-                    Err(anyhow::anyhow!("table 'events': connection reset by peer")),
+                    Err(test_anyhow!("table 'events': connection reset by peer")),
                 ),
             ],
         };

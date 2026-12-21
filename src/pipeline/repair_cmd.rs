@@ -1418,7 +1418,7 @@ mod tests {
             crate::error::codes::DEST_CONTROL_ARTIFACT_INVALID,
             "bad manifest",
         );
-        let uncoded = anyhow::anyhow!("write refused");
+        let uncoded = test_anyhow!("write refused");
         let vanished = crate::error::coded(
             crate::error::codes::DEST_OBJECT_NOT_FOUND,
             "manifest.json vanished",

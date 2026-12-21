@@ -98,26 +98,3 @@ fn a_secret_is_read_out_only_at_the_listed_sites() {
         "a credential is read out of its Secret beyond the listed sites"
     );
 }
-
-#[test]
-fn a_zeroized_text_credential_is_a_secret_everywhere_outside_its_module() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    rust_files(&root.join("src"), &mut files);
-    rust_files(&root.join("crates"), &mut files);
-    let raw: Vec<String> = files
-        .iter()
-        .filter(|f| !f.ends_with("crates/rivet-core/src/secret.rs"))
-        .filter(|f| {
-            let text = std::fs::read_to_string(f).expect("read source file");
-            text.lines()
-                .any(|l| !l.trim_start().starts_with("//") && l.contains("Zeroizing<String>"))
-        })
-        .map(|f| f.strip_prefix(root).unwrap().display().to_string())
-        .collect();
-    assert_eq!(
-        raw,
-        Vec::<String>::new(),
-        "a text credential is held as Zeroizing<String> instead of a Secret"
-    );
-}

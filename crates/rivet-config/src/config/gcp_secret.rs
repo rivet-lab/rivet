@@ -4,9 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use base64::Engine as _;
-use zeroize::Zeroizing;
 
-use crate::secret::Secret;
+use crate::secret::{Secret, SecretBytes};
 
 use crate::gcp_auth;
 use anyhow::{Context as _, Result};
@@ -145,7 +144,7 @@ fn fetch(
         .json()
         .with_context(|| format!("Secret Manager reply for '{name}' is not JSON"))?;
     let data = body["payload"]["data"].as_str().unwrap_or_default();
-    let bytes = Zeroizing::new(
+    let bytes = SecretBytes::from(
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .with_context(|| format!("Secret Manager payload of '{name}' is not base64"))?,
