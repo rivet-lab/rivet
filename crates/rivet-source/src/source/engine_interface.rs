@@ -64,6 +64,14 @@ pub trait EngineInterface: Sync {
         cfg: &CdcConfig,
         peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>>;
+
+    /// Refuse a keyed CDC load of `collection` whose checkpoint (`cdc.checkpoint:` as written, read beside `config_dir`) records keys this engine cannot dedup as one.
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        checkpoint: Option<&str>,
+        config_dir: &Path,
+        collection: &str,
+    ) -> Result<()>;
 }
 
 /// Where a change stream's resume anchor is ensured: the source, the slot or capture instance, the checkpoint file and the prior-run evidence.
@@ -136,6 +144,15 @@ impl EngineInterface for ReadsNothing {
         _cfg: &CdcConfig,
         _peek: PeekBound,
     ) -> Result<Box<dyn ChangeStream>> {
+        Err(test_anyhow!("the test engine reads nothing"))
+    }
+
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
         Err(test_anyhow!("the test engine reads nothing"))
     }
 }

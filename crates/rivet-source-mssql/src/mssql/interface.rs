@@ -1,6 +1,7 @@
 //! The SQL Server answers to the engine interface.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::config::{MongoConfig, SourceType, TlsConfig};
 use crate::error::Result;
@@ -119,5 +120,13 @@ impl EngineInterface for MssqlEngine {
             | CdcEngineOpts::Oracle { .. }
             | CdcEngineOpts::Mongo { .. }) => Err(opts_of_another_engine(SourceType::Mssql, other)),
         }
+    }
+    fn refuse_unloadable_checkpoint_keys(
+        &self,
+        _checkpoint: Option<&str>,
+        _config_dir: &Path,
+        _collection: &str,
+    ) -> Result<()> {
+        Ok(())
     }
 }
