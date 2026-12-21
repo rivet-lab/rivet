@@ -6,6 +6,7 @@
 //! test drives the real binary to prove the note is produced AND the exit is
 //! still 0 (the gating default is unchanged).
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 /// RAII table guard local to this test (the shared `PgTable` has a private
@@ -45,9 +46,9 @@ fn seed_bq_failing_table() -> BqFailTable {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_target_fail_without_strict_notes_ungated_exit() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_bq_failing_table();
     let out = tempfile::tempdir().unwrap();
@@ -82,12 +83,12 @@ fn check_target_fail_without_strict_notes_ungated_exit() {
 }
 
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn check_target_fail_with_strict_gates_exit_nonzero() {
     // Contrast: the same FAILing column WITH --strict gates the exit non-zero,
     // proving the note path is the only thing the no-strict change adds (the
     // gate itself is untouched).
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table = seed_bq_failing_table();
     let out = tempfile::tempdir().unwrap();

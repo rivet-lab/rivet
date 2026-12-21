@@ -12,6 +12,7 @@
 //! `crates/rivet-state/tests/schema_evolution.rs` (offline); this file proves the pipeline
 //! calls it correctly under real source conditions.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use postgres::NoTls;
 
@@ -43,9 +44,9 @@ fn latest_schema_changed(state_db: &std::path::Path, export_name: &str) -> Optio
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn schema_drift_added_column_is_detected_and_second_run_succeeds() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("qa71_add");
     let mut c = pg_connect();
@@ -102,9 +103,9 @@ fn schema_drift_added_column_is_detected_and_second_run_succeeds() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn schema_drift_removed_column_is_detected() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("qa71_rm");
     let mut c = pg_connect();
@@ -154,14 +155,14 @@ fn schema_drift_removed_column_is_detected() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_export_enforces_on_schema_drift_fail() {
     // run_keyset owns its own runner (run_single_export early-returns into it), so
     // the on_schema_drift gate single mode applies must be wired here too. Pre-fix
     // a keyset export — rivet's headline large-table path — with
     // `on_schema_drift: fail` returned exit 0 on a drifted schema: the opted-in
     // guardrail was silently absent. RED before the drift check in run_keyset.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_drift");
     let mut c = pg_connect();
     // TEXT primary key → chunked mode auto-selects KEYSET (range chunking needs a
@@ -213,9 +214,9 @@ fn keyset_export_enforces_on_schema_drift_fail() {
 /// before the `check_from_sink_schema` call in `run_keyset_parallel`.
 /// (runner-coverage-matrix schema_drift_gate: keyset-parallel cell.)
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn keyset_parallel_export_enforces_on_schema_drift_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_par_drift");
     let mut c = pg_connect();
     // TEXT PK → keyset; 20 rows so `parallel: 4` fans real ranges (each worker
@@ -266,9 +267,9 @@ fn keyset_parallel_export_enforces_on_schema_drift_fail() {
 /// `on_schema_drift: fail` must trip (exit 4) on a dropped column there too.
 /// (runner-coverage-matrix schema_drift_gate: chunked-range cell.)
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn chunked_range_export_enforces_on_schema_drift_fail() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("chunked_drift");
     let mut c = pg_connect();
     c.batch_execute(&format!(
@@ -455,11 +456,11 @@ fn a_refused_chunked_run_leaves_the_stored_baseline_as_it_found_it_oracle() {
 }
 
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn stable_schema_across_runs_reports_no_drift() {
     // Negative control: no schema change between runs → `schema_changed`
     // must be Some(false) (drift explicitly not detected), NOT None.
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table = seed_pg_numeric_table(5);
     let export_name = unique_name("qa71_stable");
     let out = tempfile::tempdir().unwrap();
@@ -501,9 +502,9 @@ fn stable_schema_across_runs_reports_no_drift() {
 /// Form-B checksums must be present (the data phase completed; only the gate
 /// failed). RED pre-fix on both assertions.
 #[test]
-#[ignore = "live: requires docker compose postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn drift_failed_keyset_run_still_records_observed_fingerprint_and_form_b() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let table_name = unique_name("keyset_drift_rec");
     let mut c = pg_connect();
     c.batch_execute(&format!(

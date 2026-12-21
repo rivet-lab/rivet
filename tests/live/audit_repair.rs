@@ -22,6 +22,7 @@
 //! repair file) and are expected to FAIL until the repair path updates state
 //! and the manifest.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 
 // ─── setup helper ─────────────────────────────────────────────────────────────
@@ -83,9 +84,9 @@ fn reconcile_json(rig: &Rig, export: &str) -> (bool, serde_json::Value) {
 // mismatch — the trust loop never converges. Asserts CORRECT behavior;
 // expected to FAIL until fixed.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_repair_then_reconcile_converges() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_and_run_chunked(100, 50);
     let state_db = rig.config_path().parent().unwrap().join(".rivet_state.db");
 
@@ -141,9 +142,9 @@ fn audit_repair_then_reconcile_converges() {
 // Asserts CORRECT behavior (manifest tracks the repair file); expected to FAIL
 // until fixed.
 #[test]
-#[ignore = "live: requires docker compose up -d postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn audit_repair_keeps_validate_clean() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_and_run_chunked(100, 50);
 
     // After the clean run, manifest.json + _SUCCESS + 2 chunk parts are at the
@@ -299,7 +300,7 @@ fn validate_full(rig: &Rig, export: &str) -> (Option<i32>, String) {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn repaired_prefix_passes_validate_full_value_checksum() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_gap_run_insert_repair();
 
     // Independent oracle: the DISTINCT (id, v) set of the declared parts equals the source, both ways.
@@ -366,7 +367,7 @@ fn repaired_prefix_passes_validate_full_value_checksum() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn the_load_resolver_reads_a_repaired_prefix_without_duplicates() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (_table, rig) = seed_gap_run_insert_repair();
     let out = rig.out_dir();
     let m: rivet::manifest::RunManifest =
@@ -391,7 +392,7 @@ fn the_load_resolver_reads_a_repaired_prefix_without_duplicates() {
 #[test]
 #[ignore = "live: requires docker compose up -d postgres duckdb"]
 fn repair_stays_additive_when_an_original_part_has_no_chunk_index() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_gap_run_insert();
     let out = rig.out_dir();
 
@@ -445,7 +446,7 @@ fn repaired_prefix_with_a_corrupted_part_still_fails_validate_full() {
     use parquet::arrow::ArrowWriter;
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
     let (table, rig) = seed_gap_run_insert_repair();
     let out = rig.out_dir();
     let m: serde_json::Value =

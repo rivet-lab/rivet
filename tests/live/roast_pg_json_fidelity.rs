@@ -1,5 +1,6 @@
 //! ROAST-RED live-pg-json-fidelity: PG json/jsonb cells keep the digits and the text the server holds.
 
+use crate::common::need::{Postgres, needs};
 use crate::common::*;
 use arrow::array::{Array, StringArray};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -72,9 +73,9 @@ fn export_doc_column_cell(table_name: &str, prefix: &str) -> String {
 // serde_json::Value, losing whitespace bytes and >17-sig-digit number precision.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_json_column_preserves_source_bytes_through_parquet() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("roast_json_bytes");
     let mut c = pg_connect();
@@ -109,9 +110,9 @@ fn roast_pg_json_column_preserves_source_bytes_through_parquet() {
 // PG's losslessly-stored 23-significant-digit numeric is silently rounded.
 // Asserts CORRECT behavior; expected to FAIL until the fix lands.
 #[test]
-#[ignore = "live: postgres"]
+#[ignore = "live: requires docker compose stand"]
 fn roast_pg_jsonb_high_precision_number_survives_export() {
-    require_alive(LiveService::Postgres);
+    let _pg = needs::<Postgres>();
 
     let table_name = unique_name("roast_jsonb_num");
     let doc_literal = format!(r#"{{"amount": {HIGH_PRECISION_DIGITS}}}"#);

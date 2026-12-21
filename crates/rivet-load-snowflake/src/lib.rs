@@ -12,9 +12,9 @@ pub mod facade;
 mod snowflake;
 mod snowflake_rest;
 
-pub(crate) use rivet_config::config;
+pub(crate) use rivet_config::facade::config;
 #[cfg(test)]
-pub(crate) use rivet_config::enrich;
+pub(crate) use rivet_config::facade::enrich;
 pub(crate) use rivet_core::facade::error;
 #[cfg(test)]
 pub(crate) use rivet_core::facade::gcp_auth;
