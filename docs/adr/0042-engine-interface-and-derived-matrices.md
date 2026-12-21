@@ -364,6 +364,11 @@ Groups 0 to 6 may run in parallel within the WIP cap.
 
 **Rows with no product enum.** The 12 S matrices and the scenario rows of six P and A matrices have no product type that lists them. Their rows are test bodies, declared once by the scenario attribute. Owner decision 1 allows this only as a harness axis; rule 18 names it as the second source.
 
+**Owner decisions, 2026-12-21.**
+
+1. The 12 S matrices and the scenario rows are accepted as harness axes. No product enum is added only for a test to read.
+2. `EngineStep`, the connection-URL capability and `CdcOption::owner` are accepted. Each is read by product code, not only by a test.
+
 ### D9 - Enforcement
 
 - The two default-hiding ledgers are shrink-only through the existing `hold` (`tests/offline/site_ledger.rs:119`), as the ADR-0040 D5 ledgers are. They are `tests/offline/ledgers/engine-branches.txt` (422 lines) and `tests/offline/ledgers/source-trait-defaults.txt` (17 lines: 15 `Source` defaults and 2 `BatchSink` defaults). Both come from the step-0 PR #1438 (`harness/engine-interface-ledgers`), which holds them in `tests/offline/engine_interface_ratchets.rs`.
