@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -555,6 +556,8 @@ def substitutions(rec: dict, metas: list[dict]) -> list[tuple[str, str]]:
     if rec.get("cwd"):
         subs.append((rec["cwd"], "<CWD>"))
     subs.append((str(ROOT), "<REPO>"))
+    tmp = tempfile.gettempdir()
+    subs.extend((t, "<TMP>") for t in {tmp, os.path.realpath(tmp), tmp.rstrip("/")})
     for m in metas:
         if m.get("binary"):
             subs.append((m["binary"], "<RIVET>"))
@@ -634,6 +637,7 @@ def learn(new: dict[str, dict[str, dict]], again: dict[str, dict[str, dict]], me
                 continue
             ln, _ = flat(rec, metas)
             la, _ = flat(again[test][key], metas)
+            la, ln = realign(ln, la), strip_counts(ln)
             for leaf in ln.keys() & la.keys():
                 if ln[leaf] == la[leaf]:
                     continue
@@ -662,6 +666,35 @@ def aligned(files: dict) -> dict:
     return out
 
 
+def lines_of(flat_leaves: dict[str, object]) -> dict[str, list]:
+    """`text leaf path -> its lines` of one flattened record."""
+    return {k[: -len("#lines")]: [flat_leaves.get(f"{k[: -len('#lines')]}:{i + 1}") for i in range(int(v))]
+            for k, v in flat_leaves.items() if k.endswith("#lines")}
+
+
+def realign(base: dict[str, object], other: dict[str, object]) -> dict[str, object]:
+    """`other` with each text's lines re-keyed onto the line of `base` they match (difflib over masked lines); a line only `other` has is keyed `path:+n`."""
+    ours, theirs = lines_of(base), lines_of(other)
+    out = {k: v for k, v in other.items() if not (k.endswith("#lines") or LINE_LEAF.search(k) and k.rsplit(":", 1)[0] in theirs)}
+    for path, lines in theirs.items():
+        mine = ours.get(path, [])
+        sm = difflib.SequenceMatcher(None, [VOLATILE.sub("#", str(x)) for x in mine], [VOLATILE.sub("#", str(x)) for x in lines], autojunk=False)
+        extra = 0
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag in ("equal", "replace") and i2 - i1 == j2 - j1:
+                out.update({f"{path}:{i + 1}": lines[j] for i, j in zip(range(i1, i2), range(j1, j2))})
+                continue
+            for j in range(j1, j2):
+                extra += 1
+                out[f"{path}:+{extra}"] = lines[j]
+    return out
+
+
+def strip_counts(flat_leaves: dict[str, object]) -> dict[str, object]:
+    """One flattened record without its line counts, which `realign` grades line by line."""
+    return {k: v for k, v in flat_leaves.items() if not k.endswith("#lines")}
+
+
 def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: list[dict], volatile: set[tuple[str, str]]) -> dict:
     """Grade one invocation: its leaf verdicts and the differing leaves."""
     if new is None or again is None:
@@ -669,6 +702,7 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
     if old is None:
         return {"verdict": "differs", "why": "only the new binary was run here", "diffs": []}
     (lo, uo), (ln, un), (la, ua) = (flat(r, metas) for r in (old, new, again))
+    lo, la, ln = realign(ln, lo), realign(ln, la), strip_counts(ln)
     racy = "file" in (new.get("streams") or {}).values()
     diffs, unstable = [], uo + un + ua
     for key in sorted(set(lo) | set(ln) | set(la)):
@@ -683,6 +717,8 @@ def grade_record(old: dict | None, new: dict | None, again: dict | None, metas: 
             diffs.append({"leaf": key, "old": lo.get(key, "<absent>"), "new": ln[key]})
         elif g == "unstable":
             unstable += 1
+    for d in diffs:
+        d["kind"] = "numbers" if VOLATILE.sub("#", str(d["old"])) == VOLATILE.sub("#", str(d["new"])) else "text"
     return {"verdict": "differs" if diffs else "same", "diffs": diffs, "unstable_leaves": unstable, "leaves": len(ln)}
 
 
@@ -721,7 +757,8 @@ def grade_test(name: str, sides: list[dict[str, dict]], junits: list[dict[str, s
         verdict = "unstable"
     else:
         verdict = "same"
-    return {"test": name, "verdict": verdict, "junit": [vo, vn, va], "invocations": [len(o), len(n), len(a)],
+    kinds = sorted({d["kind"] for g in differs.values() for d in g.get("diffs", [])} | ({"junit"} if vo != vn else set()))
+    return {"test": name, "verdict": verdict, "kinds": kinds, "junit": [vo, vn, va], "invocations": [len(o), len(n), len(a)],
             "graded": graded}
 
 
@@ -746,7 +783,8 @@ def compare(out: Path) -> int:
             by_source[s][r["verdict"]] += 1
         for t in tgt or {"(no destination)"}:
             by_target[t][r["verdict"]] += 1
-    report = {"sides": metas, "volatile_classes": len(volatile), "tests": len(results), "tests_calling_rivet": len(calling),
+    numbers_only = sum(1 for r in calling if r["verdict"] == "differs" and r.get("kinds") == ["numbers"])
+    report = {"sides": metas, "volatile_classes": len(volatile), "differs_in_numbers_only": numbers_only, "tests": len(results), "tests_calling_rivet": len(calling),
               "verdicts": dict(counts), "verdicts_without_rivet": dict(quiet),
               "invocations": [sum(len(v) for v in r.values()) for r in recs],
               "by_source": {k: dict(v) for k, v in by_source.items()},
@@ -781,6 +819,7 @@ def markdown(rep: dict) -> str:
         lines.append(f"| {m.get('side')} | `{m.get('binary')}` | {m.get('version')} | `{str(m.get('sha256'))[:12]}` | {m.get('nextest_exit')} | {m.get('seconds')} | {m.get('exit_reader')} |")
     argv = rep["sides"][0].get("argv")
     lines += ["", f"Command per side: `RIVET_BIN_OVERRIDE=<shim> {shlex.join(argv) if argv else '?'}`", "",
+              f"Of the differing tests, {rep['differs_in_numbers_only']} differ only in digit or hex runs (a count, a size, a time: read each).",
               f"Leaf classes masked because the two runs of the new binary disagreed on them: {rep['volatile_classes']}.",
               f"Tests: {rep['tests']}, of which {rep['tests_calling_rivet']} start rivet. Invocations recorded (old, new, again): {rep['invocations']}.",
               f"Verdicts of the tests that start rivet: {rep['verdicts']}. Junit-only verdicts of the rest: {rep['verdicts_without_rivet']}.", ""]
@@ -789,13 +828,13 @@ def markdown(rep: dict) -> str:
         rows = [r for r in rep["results"] if r["verdict"] == verdict]
         lines += [f"## {verdict} ({len(rows)})", ""]
         for r in rows:
-            lines.append(f"### `{r['test']}`  junit old/new/again {r['junit']}  invocations {r['invocations']}")
+            lines.append(f"### `{r['test']}`  {'+'.join(r.get('kinds') or [])}  junit old/new/again {r['junit']}  invocations {r['invocations']}")
             for key, g in r["graded"].items():
                 if g["verdict"] == "same":
                     continue
                 lines.append(f"- `{key}`: {g['verdict']}" + (f" ({g['why']})" if g.get("why") else ""))
                 for d in g.get("diffs", [])[:SHOWN_DIFFS]:
-                    lines.append(f"  - `{d['leaf']}` old {shown(d['old'])} new {shown(d['new'])}")
+                    lines.append(f"  - `{d['leaf']}` ({d['kind']}) old {shown(d['old'])} new {shown(d['new'])}")
                 if len(g.get("diffs", [])) > SHOWN_DIFFS:
                     lines.append(f"  - and {len(g['diffs']) - SHOWN_DIFFS} more leaves (report.json)")
             lines.append("")
@@ -816,6 +855,9 @@ def self_test() -> int:
     assert grade_leaf("x", 1, 2, 3, none) == "same"
     stamp = ("[2026-12-21T16:10:26Z WARN x] 9 rows", "[2026-12-21T16:11:12Z WARN x] 9 rows", "[2026-12-21T16:12:12Z WARN x] 10 rows")
     learned = learn({"t": {"run.0": {"stderr": f"{stamp[0]}\nb 2\n"}}}, {"t": {"run.0": {"stderr": f"{stamp[1]}\nb 2\n"}}}, [])
+    a = {"stderr#lines": 3, "stderr:1": "x 1", "stderr:2": "y", "stderr:3": ""}
+    b = {"stderr#lines": 4, "stderr:1": "x 2", "stderr:2": "WARN new", "stderr:3": "y", "stderr:4": ""}
+    assert realign(a, b) == {"stderr:1": "x 2", "stderr:+1": "WARN new", "stderr:2": "y", "stderr:3": ""}, realign(a, b)
     assert learned == {("line", shape_of("stderr:1", stamp[0])[1], i) for i in (7, 9)}, learned
     assert grade_leaf("stderr:1", stamp[0], stamp[1], stamp[1], none) == "differs"
     assert grade_leaf("stderr:4", stamp[0], stamp[1], stamp[1], learned) == "same"
