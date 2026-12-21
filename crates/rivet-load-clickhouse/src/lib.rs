@@ -1,5 +1,7 @@
 //! Rivet's clickhouse load target (ADR-0044): its loader, SQL dialect and type and partition rules.
 
+#![deny(clippy::disallowed_methods)]
+
 #[macro_use]
 extern crate rivet_core;
 
