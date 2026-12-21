@@ -229,8 +229,6 @@ mod rig_oracle_ratchet;
 mod runner_frame_gate;
 #[path = "offline/scenario_artifact_matrix_guard.rs"]
 mod scenario_artifact_matrix_guard;
-#[path = "offline/scenario_cells.rs"]
-mod scenario_cells;
 #[path = "offline/scenario_matrix_guard.rs"]
 mod scenario_matrix_guard;
 #[path = "offline/schema_drift.rs"]
